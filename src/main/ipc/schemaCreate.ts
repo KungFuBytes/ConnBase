@@ -32,15 +32,16 @@ function array(list:unknown[],limit:number) {
     Array.from(list).every((_,i)=>Object.hasOwn(list,i)));
 }
 
-function createStatement(engine:Engine,target:Target,definition:CreateDefinition) {
+function createStatements(engine:Engine,target:Target,definition:CreateDefinition) {
   const {database,schema,table}=target;
   const mysql=engine==='mysql', pg=engine==='postgresql';
   requireValid(schemaName(engine,table) && (engine==='sqlite' ? !/^sqlite_/i.test(table) : schemaName(engine,database)) &&
     (pg ? !!schema && schemaName(engine,schema) : schema===undefined));
-  shape(definition,mysql ? ['columns','primaryKey','mysql'] : ['columns','primaryKey']);
-  const {columns,primaryKey}=definition;
+  shape(definition,mysql ? ['columns','primaryKey','indexes','mysql'] : ['columns','primaryKey','indexes']);
+  const {columns,primaryKey,indexes}=definition;
   array(columns,512);
   array(primaryKey,mysql?16:32);
+  array(indexes,32);
   const quote=(name:string)=>quoteIdent(name,engine);
   const names=new Set<string>();
   const terms=columns.map(c=>{
@@ -53,6 +54,25 @@ function createStatement(engine:Engine,target:Target,definition:CreateDefinition
     primaryKey.every(k=>columns.some(c=>c.name===k && (engine==='sqlite'||!c.nullable))));
   if (primaryKey.length) terms.push('PRIMARY KEY ('+primaryKey.map(quote).join(', ')+')');
   const qualified=engine==='sqlite'?'main.'+quote(table):qualifyTable(table,engine,database,schema);
+  const indexSql:string[]=[];
+  const normalized=(value:string)=>pg?value:value.toLowerCase();
+  const reserved=new Set(mysql?['primary']:[normalized(table)]);
+  if (pg && primaryKey.length) reserved.add(table+'_pkey');
+  // Normalize the order of independent indexes. The order of each index's
+  // own key columns is part of its meaning and must be preserved exactly.
+  for(const [i,index] of indexes.entries()) {
+    shape(index,['name','columns']);
+    const {name,columns:fields}=index;
+    array(fields,mysql?16:32);
+    requireValid(schemaName(engine,name) && !reserved.has(normalized(name)) &&
+      (i===0 || indexes[i-1].name<name) && !(engine==='sqlite' && /^sqlite_/i.test(name)) &&
+      fields.length>0 && new Set(fields).size===fields.length &&
+      fields.every(field=>columns.some(c=>c.name===field)));
+    reserved.add(normalized(name));
+    const keys=' ('+fields.map(quote).join(', ')+')';
+    if(mysql) terms.push('KEY '+quote(name)+keys);
+    else indexSql.push('CREATE INDEX '+(pg?'':'main.')+quote(name)+' ON '+(pg?qualified:quote(table))+keys);
+  }
   let sql='CREATE TABLE '+qualified+' ('+terms.join(', ')+')';
   if (mysql) {
     const options=definition.mysql!;
@@ -62,7 +82,7 @@ function createStatement(engine:Engine,target:Target,definition:CreateDefinition
       collation.startsWith(charset+'_'));
     sql+=' ENGINE=InnoDB DEFAULT CHARSET='+charset+' COLLATE='+collation;
   }
-  return sql;
+  return {sql,indexSql};
 }
 
 export interface CreatePlan {
@@ -83,31 +103,33 @@ export class CreateRefused extends Error {}
 export async function planCreate(engine:Engine,pair:SchemaPair,from:SqlSchemaCreate,to:SqlSchemaCreate,
     signal:AbortSignal,check:()=>void):Promise<CreatePlan> {
   let source:CreatePlan['source'];
-  let sql:string;
+  let sql:string,indexSql:string[];
   try {
     const value=structuredClone(await from({...scope(pair.source),action:'source'},signal));
     shape(value,['kind','identity','revision','definition']);
     requireValid(value.kind==='source' && digest(value.identity) && digest(value.revision));
     source=value;
-    sql=createStatement(engine,pair.target,source.definition);
+    ({sql,indexSql}=createStatements(engine,pair.target,source.definition));
   } catch {
     check();
-    throw new CreateRefused('无法完整复制来源表「'+pair.source.table+'」。请检查权限、列类型、默认值、约束、额外索引及触发器。');
+    throw new CreateRefused('无法完整复制来源表「'+pair.source.table+'」。请检查权限、列类型、默认值、约束、特殊索引及触发器。');
   }
   check();
   let target:CreatePlan['target'];
   try {
     const value=structuredClone(await to({...scope(pair.target),action:'probe',definition:structuredClone(source.definition)},signal));
-    shape(value,['kind','identity','sql']);
-    requireValid(value.kind==='missing' && digest(value.identity) && value.sql===sql);
+    shape(value,['kind','identity','sql','indexSql']);
+    requireValid(value.kind==='missing' && digest(value.identity) && value.sql===sql && isDeepStrictEqual(value.indexSql,indexSql));
     target=value;
   } catch {
     check();
-    throw new CreateRefused('无法确认目标「'+pair.target.table+'」可新建。请检查同名对象、库和 Schema、查看及创建权限。');
+    const hint=engine==='mysql'?' 请同时核对目标会话的 SQL 和 InnoDB 严格模式。':'';
+    throw new CreateRefused('无法确认目标「'+pair.target.table+'」可新建。请检查表名和索引名冲突、库和 Schema、查看及创建权限。'+hint);
   }
   check();
   return {mode:'create',pair,source,target,blocked:[],steps:[{
-    kind:'table',id:randomUUID(),name:pair.target.table,sql,dependsOn:[],
+    // Display only. Execution uses separately verified statements.
+    kind:'table',id:randomUUID(),name:pair.target.table,sql:[sql,...indexSql].join(';\n'),dependsOn:[],
   }]};
 }
 
@@ -118,7 +140,7 @@ export function sameCreatePlan(before:CreatePlan,current:CreatePlan) {
 export async function executeCreate(plan:CreatePlan,to:SqlSchemaCreate,signal:AbortSignal) {
   const {source,target,pair}=plan;
   const result=structuredClone(await to({...scope(pair.target),action:'create',expected:target.identity,
-    definition:structuredClone(source.definition),sql:target.sql},signal));
+    definition:structuredClone(source.definition),sql:target.sql,indexSql:[...target.indexSql]},signal));
   // By the time the response reaches the host the table may have committed.
   // Missing or malformed evidence is never a failed transaction we can retry.
   shape(result,['kind','identity','definition','rows']);

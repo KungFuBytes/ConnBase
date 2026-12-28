@@ -68,8 +68,9 @@ function select(batch:Batch,req:Apply) {
     };
     for(const {table,steps} of items) {
       for(const step of steps) if(step.kind==='table'||step.kind==='index')reserve(step.name);
-      if (batch.engine==='postgresql' && table.mode==='create' && table.source.definition.primaryKey.length) {
-        reserve(table.pair.target.table+'_pkey');
+      if (table.mode==='create') {
+        for(const index of table.source.definition.indexes)reserve(index.name);
+        if(batch.engine==='postgresql' && table.source.definition.primaryKey.length)reserve(table.pair.target.table+'_pkey');
       }
     }
   }
@@ -222,7 +223,8 @@ export class SchemaDeployments {
       current();
       tables.push(plan);
     }
-    insist(tables.reduce((n,t)=>n+t.steps.length,0)<=256 && JSON.stringify(tables).length<=4_000_000,
+    insist(tables.reduce((n,t)=>n+t.steps.length+(t.mode==='create'?t.source.definition.indexes.length:0),0)<=256 &&
+      JSON.stringify(tables).length<=4_000_000,
       '结构计划过大，请缩小表范围。');
     const identities=new Set(tables.flatMap(t=>[t.source.identity,t.target.identity]));
     insist(identities.size===2*tables.length,'多个连接指向同一个表，请移除重复项。');
@@ -237,12 +239,14 @@ export class SchemaDeployments {
   private async apply(job:Job,batch:Batch,selected:Selection[]):Promise<SchemaDeploymentResponse> {
     const check=()=>{job.check();batch.current();};
     const stale='源表或目标表已变化，请刷新并重新预览。';
-    for (const {table:{pair:{target,mode}},steps} of selected) {
+    for (const {table,steps} of selected) {
+      const {target}=table.pair;
       check();
       const approved=await this.review(target.connectionId,{
         database:reviewDatabase(this.registry.getSession(target.connectionId).config,target.database),
-        table:[target.schema,target.table].filter(Boolean).join('.'),action:mode==='create'
-          ? '部署表结构（新建空表，1 步）':'部署表结构（'+steps.length+' 步）'});
+        table:[target.schema,target.table].filter(Boolean).join('.'),action:table.mode==='create'
+          ? '部署表结构（新建空表，'+table.source.definition.indexes.length+' 个普通索引）'
+          : '部署表结构（'+steps.length+' 步）'});
       insist(!batch.production || approved===true,'生产环境操作未获确认。');
     }
     // Preflight every selected pair after all prompts. A stale last pair must not leave the first half deployed.

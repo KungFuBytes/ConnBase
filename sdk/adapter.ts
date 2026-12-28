@@ -91,16 +91,17 @@ export type SqlSchemaSession = (
 export type CreateDefinition = {
   columns: {name:string;type:string;nullable:boolean}[];
   primaryKey:string[];
+  indexes:{name:string;columns:string[]}[];
   mysql?:{charset:string;collation:string};
 };
 export type CreateRequest = {database:string;schema?:string;table:string} & (
   | {action:'source'}
   | {action:'probe';definition:CreateDefinition}
-  | {action:'create';definition:CreateDefinition;expected:string;sql:string}
+  | {action:'create';definition:CreateDefinition;expected:string;sql:string;indexSql:string[]}
 );
 export type CreateResult =
   | {kind:'source';identity:string;revision:string;definition:CreateDefinition}
-  | {kind:'missing';identity:string;sql:string}
+  | {kind:'missing';identity:string;sql:string;indexSql:string[]}
   | {kind:'created';identity:string;definition:CreateDefinition;rows:0};
 export type SqlSchemaCreate=(input:CreateRequest,signal:AbortSignal)=>Promise<CreateResult>;
 

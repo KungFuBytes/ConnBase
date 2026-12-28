@@ -6,36 +6,65 @@ import type { ConnectionRegistry } from '../../src/main/drivers/registry';
 import { SchemaDeployments } from '../../src/main/ipc/schemaDeployment';
 import type { DeploymentPlan, SchemaDeploymentRequest, SchemaPair } from '../../src/shared/types/schemaDeployment';
 
-export async function checkSchemaCreate(registry: ConnectionRegistry, connectionId: string, database: string) {
+export async function checkSchemaCreate(registry: ConnectionRegistry, connectionId: string, database: string,
+    targetId = connectionId) {
   const { config, tunnel } = registry.getSession(connectionId);
+  const destination = registry.getSession(targetId);
   const pg = config.type === 'postgresql', sqlite = config.type === 'sqlite';
   if (config.env !== 'local' || config.readOnly || !config.connectorId || tunnel ||
+      destination.config.env !== 'local' || destination.config.readOnly || destination.tunnel ||
+      destination.config.type !== config.type || destination.config.connectorId !== config.connectorId ||
+      (sqlite ? targetId === connectionId : targetId !== connectionId) ||
       (!sqlite && ((!pg && config.type !== 'mysql') || config.host !== '127.0.0.1' || config.database !== database))) {
     throw Error('Table creation checks require a writable isolated connection.');
   }
   const db = registry.getSqlAdapter(connectionId);
+  const to = registry.getSqlAdapter(targetId);
   const owner = Object.assign(new EventEmitter(), { isDestroyed: () => false }) as unknown as WebContents;
   const host = new SchemaDeployments(registry, async () => false);
   const run = (request: SchemaDeploymentRequest) => host.run(owner, request, 1, () => {});
   const prefix = 'cb_make_' + randomUUID().replaceAll('-', '').slice(0, 16);
+  const schema = prefix + '_stage';
+  const composite = prefix + '_a_amount', single = prefix + '_z_tenant';
   const scope = { connectionId, database, ...(pg && { schema: 'public' }) };
   const pairs: SchemaPair[] = ['one','two'].map(key => ({
     mode: 'create',
     source: { ...scope, table: prefix + '_src_' + key },
-    target: { ...scope, table: prefix + '_dst_' + key },
+    target: { connectionId: targetId, database, ...(pg && { schema }), table: prefix + '_dst_' + key },
   }));
   const bad = { ...scope, table: prefix + '_unsupported' };
   const name = (table: string) => (pg ? 'public.' : sqlite ? 'main.' : '') + table;
+  const targetName = (table: string) => (pg ? schema + '.' : sqlite ? 'main.' : '') + table;
   const [src1, src2] = pairs.map(p => name(p.source.table));
-  const [dst1, dst2] = pairs.map(p => name(p.target.table));
-  async function query(sql: string) {
-    const result = await db.executeQuery(sql, database);
+  const [dst1, dst2] = pairs.map(p => targetName(p.target.table));
+  const guardTable = targetName(prefix + '_guard');
+  async function query(sql: string, adapter = db) {
+    const result = await adapter.executeQuery(sql, database);
     expect(result.hasError, result.results[0]?.error).toBe(false);
     return result.results[0].rows;
   }
+  const targetQuery = (sql: string) => query(sql, to);
+  // Inspect the actual ordered keys in native catalogs, independently of the deployment plan.
+  const indexParts = (table: string, namespace: string | undefined, adapter: typeof db) => query(pg
+    ? "SELECT ix.relname AS idx, a.attname AS col FROM pg_catalog.pg_index i " +
+      "JOIN pg_catalog.pg_class ix ON ix.oid=i.indexrelid " +
+      "CROSS JOIN LATERAL generate_series(0,i.indnkeyatts-1) AS k(pos) " +
+      "JOIN pg_catalog.pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=i.indkey[k.pos] " +
+      "WHERE i.indrelid='" + namespace + "." + table + "'::regclass AND NOT i.indisunique " +
+      "AND i.indisvalid AND i.indpred IS NULL AND i.indexprs IS NULL ORDER BY ix.relname,k.pos"
+    : sqlite
+      ? "SELECT i.name AS idx,x.name AS col FROM main.pragma_index_list('" + table + "','main') i " +
+        "JOIN main.pragma_index_xinfo(i.name,'main') x ON x.[key]=1 " +
+        "WHERE i.origin='c' AND i.[unique]=0 AND i.partial=0 AND x.[desc]=0 ORDER BY i.name,x.seqno"
+      : "SELECT INDEX_NAME AS idx,COLUMN_NAME AS col FROM information_schema.STATISTICS " +
+        "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='" + table + "' AND NON_UNIQUE=1 " +
+        "AND SUB_PART IS NULL AND COLLATION='A' ORDER BY INDEX_NAME,SEQ_IN_INDEX", adapter);
+  const expectedIndexes = [
+    { idx: composite, col:'amount' }, { idx: composite, col:'tenant' }, { idx: single, col:'tenant' },
+  ];
   // Verify absence independently of the driver's own missing-table proof.
-  const targets = () => query((pg
-    ? "SELECT relname AS obj FROM pg_catalog.pg_class WHERE relnamespace='public'::regnamespace AND relname"
+  const targets = () => targetQuery((pg
+    ? "SELECT relname AS obj FROM pg_catalog.pg_class WHERE relnamespace='" + schema + "'::regnamespace AND relname"
     : sqlite ? 'SELECT name AS obj FROM main.sqlite_schema WHERE name'
       : 'SELECT TABLE_NAME AS obj FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME') +
     " IN ('" + pairs.map(p => p.target.table).join("','") + "') ORDER BY obj");
@@ -49,43 +78,75 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
         targetTable: pairs[i].target.table, blocked: [] });
       expect(table.steps).toHaveLength(1);
       expect(table.steps[0]).toMatchObject({ kind: 'table', dependsOn: [] });
-      expect(table.steps[0].sql).toMatch(/^CREATE TABLE /i);
-      expect(table.steps[0].sql).not.toMatch(/IF NOT EXISTS|SELECT|source-only|;/i);
+      const { sql } = table.steps[0];
+      expect(sql).toMatch(/^CREATE TABLE /i);
+      expect(sql).not.toMatch(/IF NOT EXISTS|SELECT|source-only/i);
+      if (i === 0) {
+        expect(sql).not.toContain(';');
+      } else if (pg || sqlite) {
+        const indexPrefix = pg ? '' : 'main.';
+        const on = (pg ? '"' + schema + '".' : '') + '"' + table.targetTable + '"';
+        expect(sql.split(';\n').slice(1)).toEqual([
+          'CREATE INDEX ' + indexPrefix + '"' + composite + '" ON ' + on + ' ("amount", "tenant")',
+          'CREATE INDEX ' + indexPrefix + '"' + single + '" ON ' + on + ' ("tenant")',
+        ]);
+      } else {
+        expect(sql).not.toContain(';');
+        expect(sql).toContain('KEY `' + composite + '` (`amount`, `tenant`), KEY `' + single + '` (`tenant`)');
+      }
     }
     expect(await targets()).toEqual([]);
     return plan;
   };
   const apply = (plan: DeploymentPlan) => run({ action: 'apply', requestId: randomUUID(), token: plan.token,
     selected: plan.tables.map(t => t.steps[0].id), confirmTables: pairs.map(p => p.target.table) });
+  const createIndex = (index: string, table: string, fields: string) =>
+    'CREATE INDEX ' + (sqlite ? 'main.' : '') + index + ' ON ' + (sqlite ? table.slice('main.'.length) : table) + ' (' + fields + ')';
+  if (pg) await query('CREATE SCHEMA ' + schema);
   try {
     await query('CREATE TABLE ' + src1 + ' (id INTEGER PRIMARY KEY, label TEXT)');
     await query("INSERT INTO " + src1 + " VALUES (71,'source-only')");
     await query('CREATE TABLE ' + src2 +
-      ' (tenant INTEGER NOT NULL, seq INTEGER NOT NULL, note TEXT, PRIMARY KEY(seq,tenant))');
+      ' (tenant INTEGER NOT NULL, seq INTEGER NOT NULL, amount INTEGER, note TEXT, PRIMARY KEY(seq,tenant))');
+    await query("INSERT INTO " + src2 + " VALUES (6,71,35,'source-only')");
+    // Declare in reverse name order, with the composite key opposite to the table column order.
+    await query(createIndex(single, src2, 'tenant'));
+    await query(createIndex(composite, src2, 'amount,tenant'));
+    expect(await indexParts(pairs[1].source.table, pairs[1].source.schema, db)).toEqual(expectedIndexes);
     await query('CREATE TABLE ' + name(bad.table) + ' (id INTEGER PRIMARY KEY, flag INTEGER DEFAULT 9)');
     const invalid = await run({ action: 'preview', requestId: randomUUID(),
       pairs: [pairs[0], { ...pairs[1], source: bad }] });
     expect(invalid.kind).toBe('error');
     expect(await targets()).toEqual([]);
 
+    if (pg || sqlite) {
+      await targetQuery('CREATE TABLE ' + guardTable + ' (flag INTEGER)');
+      const beforeCollision = await preview();
+      const occupied = sqlite ? single.toUpperCase() : single;
+      await targetQuery(createIndex(occupied, guardTable, 'flag'));
+      expect((await run({action:'preview',requestId:randomUUID(),pairs})).kind).toBe('error');
+      expect((await apply(beforeCollision)).kind).toBe('error');
+      expect(await targets()).toEqual([]);
+      await targetQuery('DROP INDEX ' + targetName(occupied));
+    }
     if (pg) {
       // PostgreSQL might otherwise rename an implicit primary-key index and fail
       // only after an earlier table in the batch was created.
       const index=pairs[1].target.table+'_pkey';
-      await query('CREATE INDEX '+index+' ON '+name(bad.table)+' (flag)');
+      await targetQuery(createIndex(index, guardTable, 'flag'));
       expect((await run({action:'preview',requestId:randomUUID(),pairs})).kind).toBe('error');
       expect(await targets()).toEqual([]);
-      await query('DROP INDEX public.'+index);
+      await targetQuery('DROP INDEX ' + targetName(index));
     }
 
     // The last pair is now occupied. The first must not be created even on MySQL.
     const stale = await preview();
-    await query('CREATE TABLE ' + dst2 + ' (marker INTEGER)');
-    await query('INSERT INTO ' + dst2 + ' VALUES (93)');
+    await targetQuery('CREATE TABLE ' + dst2 + ' (marker INTEGER)');
+    await targetQuery('INSERT INTO ' + dst2 + ' VALUES (93)');
     expect((await apply(stale)).kind).toBe('error');
     expect(await targets()).toEqual([{ obj: pairs[1].target.table }]);
-    expect(await query('SELECT * FROM ' + dst2)).toEqual([{ marker: 93 }]);
-    await query('DROP TABLE ' + dst2);
+    expect(await targetQuery('SELECT * FROM ' + dst2)).toEqual([{ marker: 93 }]);
+    await targetQuery('DROP TABLE ' + dst2);
     expect((await apply(stale)).kind).toBe('error');
     expect(await targets()).toEqual([]);
 
@@ -96,24 +157,32 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
       targetTable: p.target.table, kind: 'table', status: 'applied',
     })));
     expect(await query('SELECT * FROM ' + src1)).toEqual([{ id: 71, label: 'source-only' }]);
+    expect(await query('SELECT * FROM ' + src2)).toEqual([{ tenant: 6, seq: 71, amount: 35, note: 'source-only' }]);
     for (const { source, target } of pairs) {
-      expect(await query('SELECT * FROM ' + name(target.table))).toEqual([]);
+      expect(await targetQuery('SELECT * FROM ' + targetName(target.table))).toEqual([]);
       const original = await db.getTableStructure(database, source.table, source.schema);
-      const created = await db.getTableStructure(database, target.table, target.schema);
+      const created = await to.getTableStructure(database, target.table, target.schema);
       expect(created.columns).toEqual(original.columns);
+      const expected = target.table === pairs[1].target.table ? expectedIndexes : [];
+      expect(await indexParts(source.table,source.schema,db)).toEqual(expected);
+      expect(await indexParts(target.table,target.schema,to)).toEqual(expected);
       if (target.table === pairs[1].target.table) {
         expect(created.indexes.find(index => index.primary)?.columns).toEqual(['seq','tenant']);
       }
     }
 
     // Restore the exact missing-name precondition so object collisions cannot mask a replay.
-    await query('DROP TABLE ' + dst1);
-    await query('DROP TABLE ' + dst2);
+    await targetQuery('DROP TABLE ' + dst1);
+    await targetQuery('DROP TABLE ' + dst2);
     expect((await apply(approved)).kind).toBe('error');
     expect(await targets()).toEqual([]);
   } finally {
     owner.emit('destroyed');
-    for (const table of [dst1, dst2, src1, src2, name(bad.table)]) {
+    for (const table of [dst1, dst2, ...(pg || sqlite ? [guardTable] : [])]) {
+      await targetQuery('DROP TABLE IF EXISTS ' + table);
+    }
+    if (pg) await targetQuery('DROP SCHEMA ' + schema);
+    for (const table of [src1, src2, name(bad.table)]) {
       await query('DROP TABLE IF EXISTS ' + table);
     }
   }

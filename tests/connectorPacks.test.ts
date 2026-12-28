@@ -182,7 +182,14 @@ it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 签名�
 },150000);
 
 it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('SQLite 签名包按来源创建空表并阻止名称冲突',async()=>{
-  await exercise('sqlite',undefined,(registry,config)=>checkSchemaCreate(registry,config.id,'main'));
+  await exercise('sqlite',undefined,async(registry,config)=>{
+    if (!config.filePath) throw Error('Expected an isolated SQLite file');
+    // Keep both files under exercise's disposable directory. SQLite index names are database-wide.
+    const target = { ...config, id:'create-target', filePath:config.filePath+'.target.sqlite' };
+    const state = await registry.connect(target);
+    expect(state.status,state.error).toBe('connected');
+    await checkSchemaCreate(registry,config.id,'main',target.id);
+  });
 },60000);
 
 it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('SQLite 包支持在线搜索、取消和重新核对对象',async()=>{

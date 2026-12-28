@@ -2,7 +2,7 @@
 // Real packaged Electron, signed SQLite connector and UI. Never use an existing profile.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdtemp, readFile, realpath, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
 import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
@@ -80,6 +80,8 @@ try {
   try {
     seed.exec(`CREATE TABLE catalog_source(id INTEGER PRIMARY KEY, label TEXT);
       CREATE TABLE detail_source(tenant INTEGER NOT NULL, seq INTEGER NOT NULL, note TEXT, PRIMARY KEY(seq,tenant));
+      CREATE INDEX ix_z_note ON detail_source(note);
+      CREATE INDEX ix_a_tenant ON detail_source(tenant,seq);
       INSERT INTO catalog_source VALUES(17,'private-label');
       INSERT INTO detail_source VALUES(9,7,'private-note'),(9,8,NULL);`);
   } finally { seed.close(); }
@@ -176,7 +178,9 @@ try {
   }));
   const statements=[
     'CREATE TABLE main."catalog_target" ("id" INTEGER, "label" TEXT, PRIMARY KEY ("id"))',
-    'CREATE TABLE main."detail_target" ("tenant" INTEGER NOT NULL, "seq" INTEGER NOT NULL, "note" TEXT, PRIMARY KEY ("seq", "tenant"))',
+    'CREATE TABLE main."detail_target" ("tenant" INTEGER NOT NULL, "seq" INTEGER NOT NULL, "note" TEXT, PRIMARY KEY ("seq", "tenant"));\n'+
+      'CREATE INDEX main."ix_a_tenant" ON "detail_target" ("tenant", "seq");\n'+
+      'CREATE INDEX main."ix_z_note" ON "detail_target" ("note")',
   ];
   for (const [i,step] of expected.entries()) {
     const table=deploy.getByRole('table',{name:'变更步骤 '+step.targetTable,exact:true});
@@ -210,7 +214,7 @@ try {
   assert.ok(Number.isFinite(Date.parse(exported.completedAt)));
   assert.equal(typeof exported.message,'string');
   assert.deepEqual(exported.steps,expected);
-  assert.doesNotMatch(raw,/private-(label|note)|\.sqlite|CREATE TABLE|catalog_source|detail_source|reportToken|ConnBase-create-schema-|[a-f0-9]{64}/iu);
+  assert.doesNotMatch(raw,/private-(label|note)|\.sqlite|CREATE|ix_a_tenant|ix_z_note|catalog_source|detail_source|reportToken|ConnBase-create-schema-|[a-f0-9]{64}/iu);
   assert.ok(!raw.includes(source.id) && !raw.includes(target.id));
   console.log('PASS ordered deployment receipt without source rows, paths, SQL, identities or tokens');
   await button('返回对比').click();
@@ -233,14 +237,19 @@ try {
     assert.deepEqual(columns('detail_target'),[
       [0,'tenant','INTEGER',1,null,2],[1,'seq','INTEGER',1,null,1],[2,'note','TEXT',0,null,0],
     ]);
+    assert.deepEqual(rows('PRAGMA main.index_info(ix_a_tenant)'),[[0,0,'tenant'],[1,1,'seq']]);
+    assert.deepEqual(rows('PRAGMA main.index_info(ix_z_note)'),[[0,2,'note']]);
     for (const {targetTable} of expected) assert.deepEqual(rows('SELECT count(*) FROM main.'+targetTable),[[0]]);
   });
   assert.deepEqual(errors,[]);
-  console.log('PASS independently verified both empty tables, exact column and PK order and unchanged source');
+  console.log('PASS independently verified both empty tables, exact column, PK and index order and unchanged source');
 
   // The live session does not retain filePath. Verify that requesting "main"
   // cannot bypass a filename-only production mark, even on the direct IPC route.
   const beforeDenial=await readFile(pathsDb.target);
+  // Use an empty namespace so both source index names are available.
+  const guardedFile=join(profile,'protected.sqlite');
+  await writeFile(guardedFile,initialTarget,{flag:'wx'});
   await desktop.evaluate(({dialog})=>{
     globalThis.aliasPrompts=[];
     dialog.showMessageBox=async(_win,opts)=>{
@@ -250,11 +259,11 @@ try {
       return {response:0};
     };
   });
-  const denied=await page.evaluate(async({source,target,filePath})=>{
+  const denied=await page.evaluate(async({source,protectedName,filePath})=>{
     const {connections,sql}=window.nexusApi;
     const now=new Date().toISOString();
     const guard=await connections.save({
-      id:crypto.randomUUID(),type:'sqlite',env:'local',name:'逐库保护',filePath,productionDatabases:[target.database],
+      id:crypto.randomUUID(),type:'sqlite',env:'local',name:'逐库保护',filePath,productionDatabases:[protectedName],
       connectorId:'drivers.sqlite',connectorSource:'local',host:'localhost',port:0,readOnly:false,
       ssh:{enabled:false,host:'',port:22,username:'',authMethod:'password'},
       ssl:{enabled:false,rejectUnauthorized:true},createdAt:now,updatedAt:now,
@@ -263,7 +272,7 @@ try {
        (await connections.connect(guard.id)).status!=='connected') throw Error('Cannot reopen alias fixture');
     try {
       const preview=await sql.schemaDeployment({action:'preview',requestId:crypto.randomUUID(),pairs:[{
-        mode:'create',source:{connectionId:source.id,database:source.database,table:'catalog_source'},
+        mode:'create',source:{connectionId:source.id,database:source.database,table:'detail_source'},
         target:{connectionId:guard.id,database:'main',table:'alias_guard_target'},
       }]});
       if(preview.kind!=='preview' || !preview.plan.production) throw Error('Unprotected SQLite alias');
@@ -274,7 +283,7 @@ try {
       await connections.disconnect(guard.id);
       await connections.disconnect(source.id);
     }
-  },{source,target,filePath:pathsDb.target});
+  },{source,protectedName:basename(guardedFile),filePath:guardedFile});
   assert.equal(denied.kind,'error');
   assert.match(denied.message,/取消生产环境/);
   const prompts=await desktop.evaluate(()=>globalThis.aliasPrompts);
@@ -282,10 +291,13 @@ try {
   assert.equal(prompts[0].title,'生产环境保护');
   assert.deepEqual([prompts[0].cancel,prompts[0].initial],[0,0]);
   assert.match(prompts[0].detail,/alias_guard_target/);
+  assert.match(prompts[0].detail,/2 个普通索引/);
+  assert.doesNotMatch(prompts[0].detail,/ix_a_tenant|ix_z_note|CREATE INDEX/);
+  assert.deepEqual(await readFile(guardedFile),initialTarget);
   assert.deepEqual(await readFile(pathsDb.target),beforeDenial);
   assert.deepEqual(await readFile(pathsDb.source),initialSource);
   assert.deepEqual(errors,[]);
-  console.log('PASS filename-protected SQLite main alias, system confirmation denied, no file changes');
+  console.log('PASS filename-protected SQLite main alias, two indexes in prompt, confirmation denied, no file changes');
 
 } finally {
   await desktop?.close();

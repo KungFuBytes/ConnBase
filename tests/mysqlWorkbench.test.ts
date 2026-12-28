@@ -17,6 +17,46 @@ import {exportDatasetToFile,importDatasetFromFile} from '../src/main/io/importEx
 import type {ConnectionConfig} from '../src/shared/types/connection';
 
 describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台',()=>{
+  it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('非严格实例可能截短索引，签名驱动在建表前停止',async()=>{
+    const path='./fixtures/isolatedMysql.mjs';
+    const db=await (await import(path)).startIsolatedMysql({nonStrict:true});
+    const registry=new ConnectionRegistry();
+    try {
+      const {host,port,user,password}=db.options;
+      expect(host).toBe('127.0.0.1');
+      const config:ConnectionConfig={...attachTestDriver(registry,'mysql'),id:'mode',name:'mode',
+        type:'mysql',env:'local',host,port,username:user,password,database:'shop',createdAt:'',updatedAt:'',
+        ssl:{enabled:false,rejectUnauthorized:true},ssh:{enabled:false,host:'',username:'',port:22,authMethod:'privateKey'}};
+      expect((await registry.connect(config)).status).toBe('connected');
+      const adapter=registry.getSqlAdapter(config.id);
+      const query=async(sql:string)=>{
+        const res=await adapter.executeQuery(sql,'shop');
+        expect(res.hasError).toBe(false);
+        return res.results[0].rows;
+      };
+      const [server]=await query('SELECT @@datadir AS dir,@@SESSION.sql_mode AS modes,@@SESSION.innodb_strict_mode AS strictness');
+      if(typeof server.dir!=='string'||await realpath(server.dir)!==await realpath(db.dataDir))throw Error('Unexpected MySQL data directory');
+      expect(server.modes).toContain('NO_ENGINE_SUBSTITUTION');
+      expect(server.modes).not.toMatch(/STRICT_(ALL|TRANS)_TABLES/);
+      expect(Number(server.strictness)).toBe(0);
+      // Baseline on the disposable server only. A successful CREATE may have lost key coverage.
+      await query('CREATE TABLE cb_control (sku VARCHAR(1000) NOT NULL, KEY ix_sku (sku)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+      const [index]=await query("SELECT SUB_PART AS prefix_size FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='shop' AND TABLE_NAME='cb_control' AND INDEX_NAME='ix_sku'");
+      expect(Number(index.prefix_size)).toBeGreaterThan(0);
+      expect(Number(index.prefix_size)).toBeLessThan(1000);
+      const create=adapter.capabilities?.['sql.schema-create'];
+      if(typeof create!=='function')throw Error('Signed driver lacks sql.schema-create');
+      const definition={columns:[{name:'sku',type:'varchar(1000)',nullable:false}],primaryKey:[],
+        indexes:[{name:'ix_sku',columns:['sku']}],mysql:{charset:'utf8mb4',collation:'utf8mb4_bin'}};
+      const signal=new AbortController().signal;
+      await expect(create({action:'source',database:'shop',table:'cb_control'},signal)).rejects.toThrow();
+      await expect(create({action:'probe',database:'shop',table:'cb_protected',definition},signal)).rejects.toThrow();
+      expect(await query("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='shop' AND TABLE_NAME='cb_protected'")).toEqual([]);
+    } finally {
+      try {await registry.disconnectAll();} finally {await db.close();}
+    }
+  },90000);
+
   it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('partial_revokes 开启时签名驱动拒绝合并预览和写入，所有原值保持不变',async()=>{
     const path='./fixtures/isolatedMysql.mjs';
     const db=await (await import(path)).startIsolatedMysql({partialRevokes:true});

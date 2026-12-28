@@ -10,7 +10,7 @@ function startup() {
   const scope={database:'shop',connectionId:'secret-session'};
   const pairs=['a','b'].map(n=>({mode:'create' as const,source:{...scope,table:'from_'+n},target:{...scope,table:'to_'+n}}));
   const definition:CreateDefinition={columns:[{name:'sku',type:'TEXT',nullable:false},
-    {name:'amount',type:'INTEGER',nullable:true}],primaryKey:['sku']};
+    {name:'amount',type:'INTEGER',nullable:true}],primaryKey:['sku'],indexes:[]};
   const options={tamper:false,lost:false,revision:'9',namespace:'1',mismatch:false,deny:'',failSource:false};
   const occupied=new Set<string>(),writes:string[]=[];
   const driver:SqlSchemaCreate=async req=>{
@@ -22,9 +22,11 @@ function startup() {
     const sql='CREATE TABLE main."'+req.table+'" ("sku" TEXT NOT NULL, "amount" INTEGER, PRIMARY KEY ("sku"))';
     const identity=options.namespace+suffix.repeat(63);
     if(occupied.has(req.table))throw Error('private name');
-    if(req.action==='probe')return {kind:'missing',identity,sql:options.tamper?sql+'; SELECT 1':sql};
+    const indexSql=definition.indexes.map(i=>'CREATE INDEX main."'+i.name+'" ON "'+req.table+'" ("'+i.columns.join('", "')+'")');
+    if(req.action==='probe')return {kind:'missing',identity,sql:options.tamper?sql+'; SELECT 1':sql,indexSql};
     expect(req.expected).toBe(identity);
     expect(req.sql).toBe(sql);
+    expect(req.indexSql).toEqual(indexSql);
     expect(req.definition).toEqual(definition);
     writes.push(req.table);
     occupied.add(req.table);
@@ -65,6 +67,81 @@ it('previews only empty tables, verifies host-owned DDL and exports a redacted o
   expect(await h.run({action:'export',reportToken:res.report.reportToken})).toEqual({kind:'export',saved:true});
   expect(h.saved()).not.toMatch(/sku|secret|private|CREATE|injected/);
   expect((await h.run(apply)).kind).toBe('error');
+});
+
+it('binds the complete ordered index SQL to one table choice and redacts the receipt',async()=>{
+  const h=startup();
+  h.definition.indexes.push({name:'ix_amount',columns:['amount','sku']},{name:'ix_product',columns:['sku']});
+  const {plan,apply}=await h.prepare();
+  const [first]=plan.tables;
+  expect(first.steps).toHaveLength(1);
+  expect(first.steps[0].sql.split(';\n').slice(1)).toEqual([
+    'CREATE INDEX main."ix_amount" ON "to_a" ("amount", "sku")',
+    'CREATE INDEX main."ix_product" ON "to_a" ("sku")',
+  ]);
+  first.steps[0].sql='forged';
+  const response=await h.run({...apply,selected:apply.selected.slice(0,1),confirmTables:['to_a']});
+  if(response.kind!=='report')throw Error('missing report');
+  expect(h.approve).toHaveBeenCalledWith('secret-session',expect.objectContaining({action:expect.stringContaining('2 个普通索引')}));
+  expect(h.writes).toEqual(['to_a']);
+  await h.run({action:'export',reportToken:response.report.reportToken});
+  expect(h.saved()).not.toMatch(/ix_|sku|amount|INDEX|forged/);
+});
+
+it('rejects index collisions between selected tables before any prompt or write',async()=>{
+  for(const name of ['ix_amount','TO_B']){
+    const h=startup();
+    h.definition.indexes.push({name,columns:['amount']});
+    if(name==='TO_B'){
+      const driver=h.adapter.capabilities['sql.schema-create']!;
+      h.adapter.capabilities['sql.schema-create']=async(req,signal)=>{
+        if(req.table.endsWith('_a'))return driver(req,signal);
+        const result=await driver(req,signal);
+        if(result.kind==='source')return {...result,definition:{...result.definition,indexes:[]}};
+        if(result.kind==='missing')return {...result,indexSql:[]};
+        return result;
+      };
+    }
+    const {apply}=await h.prepare();
+    expect(await h.run(apply)).toMatchObject({kind:'error'});
+    expect(h.approve).not.toHaveBeenCalled();
+    expect(h.writes).toEqual([]);
+  }
+});
+
+it('requires a current definition and rejects forged or incomplete index statements',async()=>{
+  for(const mode of ['old','no-index-sql','swapped','inject','duplicate','bad-key','extra','descending','changed','readback']){
+    const h=startup();
+    h.definition.indexes.push({name:'ix_a',columns:['amount','sku']},{name:'ix_b',columns:['sku']});
+    if(mode==='bad-key')h.definition.indexes[0].columns=['absent'];
+    if(mode==='duplicate')h.definition.indexes[0].columns=['sku','sku'];
+    if(mode==='extra')Object.assign(h.definition.indexes[0],{unique:true});
+    if(mode==='descending')h.definition.indexes.reverse();
+    const driver=h.adapter.capabilities['sql.schema-create']!;
+    h.adapter.capabilities['sql.schema-create']=async(req,signal)=>{
+      const result=structuredClone(await driver(req,signal));
+      if(mode==='old' && result.kind==='source')Reflect.deleteProperty(result.definition,'indexes');
+      if(result.kind==='missing'){
+        if(mode==='no-index-sql')Reflect.deleteProperty(result,'indexSql');
+        if(mode==='swapped')result.indexSql.reverse();
+        if(mode==='inject')result.indexSql[0]+='; DROP TABLE x';
+      }
+      if(mode==='readback' && result.kind==='created')result.definition.indexes[0].columns.reverse();
+      return result;
+    };
+    if(mode==='changed'||mode==='readback'){
+      const {apply}=await h.prepare();
+      if(mode==='changed')h.approve.mockImplementation(async()=>{h.definition.indexes[0].columns.reverse();return true;});
+      const out=await h.run({...apply,selected:apply.selected.slice(0,1),confirmTables:['to_a']});
+      if(mode==='readback'){
+        expect(out).toMatchObject({kind:'report',report:{steps:[{status:'unknown'}]}});
+        expect(h.writes).toEqual(['to_a']);
+        continue;
+      }
+      expect(out.kind).toBe('error');
+    }else expect((await h.run(h.preview)).kind,mode).toBe('error');
+    expect(h.writes,mode).toEqual([]);
+  }
 });
 
 it('refuses missing mode, malformed proofs, extra SQL, lossy definitions and missing connector methods',async()=>{
