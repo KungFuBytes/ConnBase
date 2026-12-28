@@ -1,14 +1,15 @@
-import React, { useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Upload } from 'lucide-react';
 import type { DbType } from '../../../shared/types/connection';
 import type { ImportFormat, ImportMapping, ImportMode, ImportPreview, ImportRequest, ImportReview, ImportSelection } from '../../../shared/types/workspace';
 import { formatError } from '../../../shared/utils/formatters';
-import { checkMapping, checkUpdateFields, convertImportValue, importConversions, mapImportRow } from '../../../shared/utils/importMapping';
+import { checkCsvMapping, checkMapping, checkUpdateFields, convertImportValue, importConversions, mapCsvRow, mapImportRow } from '../../../shared/utils/importMapping';
 import { isSqlDb } from '../../../shared/utils/sqlUtils';
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Select } from '../../design-system';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { ImportReviewPanel } from './ImportReviewPanel';
+import { useCsvImport } from './useCsvImport';
 
 interface ImportModalProps {
   open: boolean;
@@ -40,9 +41,17 @@ function proposedValue(value: unknown, field: ImportMapping, mode: ImportMode) {
   }
 }
 
-function validate(preview: ImportPreview | undefined, mapping: ImportMapping[], mode: ImportMode) {
-  if (!preview || preview.script !== undefined || !preview.total) return '';
+function validate(preview: ImportPreview | undefined, mapping: ImportMapping[], mode: ImportChoice) {
+  if (!preview || preview.script !== undefined) return '';
   try {
+    if (!preview.total) return '';
+    if (mode === 'stream') {
+      if (!preview.sample.length) return '文件没有可导入的内容，请重新选择。';
+      const columns = preview.columns ?? [];
+      const { keys } = checkCsvMapping(mapping, preview.mapping.map(m => m.source), columns);
+      for (const row of preview.sample) mapCsvRow(row, mapping, columns, keys);
+      return '';
+    }
     checkMapping(mapping, preview.mapping.map(m => m.source), preview.columns);
     if (mode === 'update') checkUpdateFields(mapping, preview.columns ?? []);
     else for (const row of preview.sample) mapImportRow(row, mapping, preview.columns);
@@ -52,21 +61,45 @@ function validate(preview: ImportPreview | undefined, mapping: ImportMapping[], 
   }
 }
 
-export const ImportModal = (props: ImportModalProps) => props.open ? <ImportDialog {...props} /> : null;
+export function ImportModal(props: ImportModalProps) {
+  if (!props.open) return null;
+  const { connectionId, dbType, database, schema, tableOrCollection, readOnly } = props;
+  return <ImportDialog key={JSON.stringify([connectionId, dbType, database, schema, tableOrCollection, readOnly])} {...props} />;
+}
+
+type ImportChoice = ImportMode | 'stream';
 
 function ImportDialog({ connectionId, dbType, database, schema, tableOrCollection, onImported, onClose, readOnly }: ImportModalProps) {
   const pushToast = useAppStore(s => s.pushToast);
+  const session = useAppStore(s => s.statuses[connectionId]);
+  const connection = useAppStore(s => s.connections.find(c => c.id === connectionId));
+  const opened = useRef({ session, revision: connection?.updatedAt });
   const [format, setFormat] = useState<ImportFormat>(isSqlDb(dbType) ? 'csv' : 'json');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<ImportPreview>();
   const [filePath, setFilePath] = useState('');
   const [mapping, setMapping] = useState<ImportMapping[]>([]);
-  const [mode, setMode] = useState<ImportMode>(readOnly ? 'update' : 'append');
+  const [choice, setChoice] = useState<ImportChoice>(readOnly ? 'update' : 'append');
+  const mode = choice === 'stream' ? 'append' : choice;
+  const streaming = choice === 'stream';
+  const canStream = format === 'csv' && !readOnly && session?.status === 'connected'
+    && opened.current.session === session && opened.current.revision === connection?.updatedAt
+    && connection?.type === dbType && !connection.readOnly && ['mysql', 'postgresql', 'sqlite'].includes(dbType);
   const [review, setReview] = useState<ImportReview>();
   const [index, setIndex] = useState(0);
-  const issue = validate(preview, mapping, mode);
+  const issue = useMemo(() => validate(preview, mapping, choice), [preview, mapping, choice]);
+  const csv = useCsvImport({ connectionId, dbType, database, schema, tableOrCollection }, streaming && canStream);
+  const ready = (!streaming || canStream) && (!preview || (!!preview.total && !issue));
   const sample = preview?.sample[index];
+
+  function clearPreview() {
+    if (streaming) csv.discard();
+    setPreview(undefined);
+    setMapping([]);
+    setFilePath('');
+    setIndex(0);
+  }
 
   function changeField(i: number, patch: Partial<ImportMapping>) {
     setMapping(fields => fields.map((field, j) => i === j ? { ...field, ...patch } : field));
@@ -74,20 +107,37 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
   }
 
   async function submit(action: ImportRequest['action'], selection?: ImportSelection[]) {
-    if (busy || (action !== 'preview' && (!preview?.total || issue))) return;
+    if (busy || !ready || (action !== 'preview' && !preview)) return;
     setBusy(true);
     setError('');
     try {
       const base = { connectionId, dbType, database, schema, tableOrCollection, format };
-      const request: ImportRequest = action === 'preview'
-        ? { ...base, action, mode }
-        : action === 'apply' || action === 'compare'
-          ? { ...base, action, token: preview!.token, mapping }
-          : { ...base, action, token: review!.token, selection: selection! };
-      const res = await getApi().io.importData(request);
-      if (res.canceled) return;
+      const res = streaming
+        ? await csv.run(preview, mapping)
+        : await getApi().io.importData(action === 'preview'
+          ? { ...base, action, mode }
+          : action === 'apply' || action === 'compare'
+            ? { ...base, action, token: preview!.token, mapping }
+            : { ...base, action, token: review!.token, selection: selection! });
+      if (!res) return;
+      if (res.canceled) {
+        if (streaming && preview) {
+          clearPreview();
+          setError('已取消追加。如需导入，请重新选择文件。');
+        }
+        return;
+      }
       if (res.canRemap) {
         setError(res.error || '请修改字段映射。');
+        return;
+      }
+      if (streaming && preview && (!res.success || res.importedCount !== preview.total)) {
+        clearPreview();
+        setError(res.error || '无法确认提交结果，请先核对目标表，不要重复提交。');
+        return;
+      }
+      if (streaming && !res.success) {
+        setError(res.error || '无法预览 CSV 文件，请重新选择。');
         return;
       }
       if (!res.success) throw new Error(res.error || '导入失败，请重试。');
@@ -108,13 +158,14 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
         level: 'success',
         title: format === 'sql' ? `脚本已执行 · 影响 ${res.importedCount} 行`
           : mode === 'update' ? `已更新 ${res.importedCount} 条记录` : `已导入 ${res.importedCount} 条记录`,
-        detail: res.filePath,
+        detail: streaming ? filePath : res.filePath,
       });
       onImported();
       onClose();
     } catch (err) {
-      setError(formatError(err));
-      if (action === 'apply') setPreview(undefined);
+      setError(streaming ? preview ? '无法确认提交结果，请先核对目标表，不要重复提交。' : '无法预览 CSV 文件，请重新选择。'
+        : formatError(err));
+      if (action === 'apply') clearPreview();
     } finally {
       setBusy(false);
     }
@@ -139,6 +190,15 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
     }
   }
 
+  if (streaming && !canStream) return (
+    <Dialog open title="大文件严格追加" onClose={onClose}>
+      <DialogBody>
+        <Alert tone="warning">连接或配置已变化，请重新打开导入窗口。若已发起追加，请先核对目标表，不要重复提交。</Alert>
+      </DialogBody>
+      <DialogFooter><Button onClick={onClose}>返回</Button></DialogFooter>
+    </Dialog>
+  );
+
   if (review) return (
     <Dialog open title={`核对已有记录 · ${tableOrCollection}`} description={filePath} width={860}
       onClose={() => { if (!busy) onClose(); }}>
@@ -157,8 +217,8 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
               : format === 'json' ? 'UTF-8，单个对象或对象数组。长编号和高精度金额请用双引号。' : '仅执行可信来源的 SQL 文件。'}>
               <Select value={format} disabled={busy} onChange={e => {
                 setFormat(e.target.value as ImportFormat);
-                if (e.target.value === 'xlsx') setMode('update');
-                if (e.target.value === 'sql') setMode('append');
+                if (e.target.value === 'xlsx') setChoice('update');
+                else if (streaming || e.target.value === 'sql') setChoice('append');
                 setError('');
               }}>
                 <option value="csv">CSV</option>
@@ -169,22 +229,25 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
             </Field>
             {isSqlDb(dbType) && format !== 'sql' && (
               <Field label="导入方式" hint={mode === 'update' ? '按完整主键核对。默认保留空白字段的原值，不新增记录。' : undefined}>
-                <Select disabled={busy || format === 'xlsx' || readOnly} value={mode} onChange={e => setMode(e.target.value as ImportMode)}>
+                <Select disabled={busy || format === 'xlsx' || readOnly} value={choice}
+                  onChange={e => { setChoice(e.target.value as ImportChoice); setError(''); }}>
                   {!readOnly && <option value="append">追加记录</option>}
+                  {canStream && <option value="stream">大文件严格追加</option>}
                   <option value="update">{readOnly ? '只读核对已有记录' : '核对已有记录，仅更新'}</option>
                 </Select>
               </Field>
             )}
             <p className="text-xs text-[var(--cb-secondary)]">
-              {format === 'xlsx' ? '文件最多 8 MiB，解压后最多 32 MiB，最多 128 列。'
+              {streaming ? '文件最多 1 GiB，最多 256 列，每条记录最多 256 KiB。须显式映射完整主键，主键值不能为空。'
+                : format === 'xlsx' ? '文件最多 8 MiB，解压后最多 32 MiB，最多 128 列。'
                 : mode === 'update' ? '文件最多 32 MiB，一次最多核对 10,000 条。' : '文件最多 32 MiB。'}
             </p>
           </>) : (
             <>
               <div className="cbui-row">
-                <span className="flex-1 min-w-0 truncate" title={filePath}>{filePath}</span>
-                <span>{preview.total} {format === 'sql' ? '条语句' : '条记录'}</span>
-                <Button size="sm" disabled={busy} onClick={() => { setPreview(undefined); setError(''); }}>重新选择</Button>
+                <span className="flex-1 min-w-24 truncate" title={filePath}>{filePath}</span>
+                <span>{streaming && '大文件严格追加 · '}{preview.total.toLocaleString()} {format === 'sql' ? '条语句' : '条记录'}</span>
+                <Button size="sm" disabled={busy} onClick={() => { clearPreview(); setError(''); }}>重新选择</Button>
               </div>
               {!preview.total && <Alert>文件没有可导入的内容，请重新选择。</Alert>}
               {preview.script !== undefined && (
@@ -193,7 +256,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
                   <pre className="cbui-code">{preview.script}</pre>
                 </>
               )}
-              {sample && (
+              {sample && !(streaming && busy) && (
                 <>
                   <div className="cbui-row">
                     <strong>字段映射</strong>
@@ -224,13 +287,14 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
                                   value={target} onChange={e => changeField(i, { target: e.target.value === 'skip' ? null : options[Number(e.target.value)].name })}>
                                   <option value="-1" disabled>请选择</option>
                                   <option value="skip">跳过字段</option>
-                                  {options.map((c, j) => <option key={c.name} value={j}>{c.name} {c.type}{mode === 'update' && 'primaryKey' in c && c.primaryKey ? ' · 主键' : ''}</option>)}
+                                  {options.map((c, j) => <option key={c.name} value={j}>{c.name} {c.type}{choice !== 'append' && 'primaryKey' in c && c.primaryKey ? ' · 主键' : ''}</option>)}
                                 </Select>
                               </td>
                               <td className="w-40 min-w-36">
                                 <Select size="sm" aria-label={`${field.source} 的转换方式`} disabled={busy || field.target === null}
                                   value={field.conversion} onChange={e => changeField(i, { conversion: e.target.value as ImportMapping['conversion'] })}>
-                                  {Object.entries(importConversions).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                                  {Object.entries(importConversions).map(([k, label]) => streaming && k === 'empty-default'
+                                    ? null : <option key={k} value={k}>{label}</option>)}
                                 </Select>
                               </td>
                               <td className="min-w-24 max-w-44 font-mono whitespace-pre-wrap">{proposedValue(value, field, mode)}</td>
@@ -241,7 +305,9 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
                     </table>
                   </div>
                   <p className="text-xs text-[var(--cb-secondary)]">
-                    预览前 {preview.sample.length} 条记录。{mode === 'update'
+                    预览前 {preview.sample.length} 条记录。{streaming
+                      ? '必须映射完整主键，主键值不能为空。每行写入相同的目标列。'
+                      : mode === 'update'
                       ? '下一步只读取匹配的记录。空白字段默认保留原值。'
                       : isSqlDb(dbType)
                       ? '省略的字段使用数据库默认值，目标列类型可能改变实际存储值。'
@@ -251,15 +317,24 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
               )}
             </>
           )}
+          {streaming && <Alert tone="warning">
+            先全量校验，再在一个事务中追加所有记录。遇到主键冲突或写入失败时回滚。提交结果未知时，请先核对目标表，不要重复提交。
+          </Alert>}
           {(issue || error) && <Alert tone="danger">{issue || error}</Alert>}
         </div>
       </DialogBody>
       <DialogFooter>
-        <Button onClick={onClose} disabled={busy}>取消</Button>
-        <Button variant="primary" busy={busy} disabled={!!preview && (!preview.total || !!issue)}
-          onClick={() => submit(!preview ? 'preview' : mode === 'update' ? 'compare' : 'apply')}>
-          {!preview ? '选择文件并预览' : mode === 'update' ? '核对差异' : format === 'sql' ? '执行整个脚本' : `确认导入 ${preview.total} 条`}
-        </Button>
+        {streaming && busy ? <>
+          <span role="status" aria-label="导入进度" className="flex-1 min-w-0 text-xs">{csv.progress}</span>
+          <Button onClick={csv.stop} disabled={csv.stopping || csv.committing}>停止导入</Button>
+        </> : <>
+          <Button onClick={onClose} disabled={busy}>取消</Button>
+          <Button variant="primary" busy={busy} disabled={!ready}
+            onClick={() => submit(!preview ? 'preview' : mode === 'update' ? 'compare' : 'apply')}>
+            {!preview ? '选择文件并预览' : streaming ? '确认校验并追加'
+              : mode === 'update' ? '核对差异' : format === 'sql' ? '执行整个脚本' : `确认导入 ${preview.total} 条`}
+          </Button>
+        </>}
       </DialogFooter>
     </Dialog>
   );

@@ -42,6 +42,26 @@ export function checkUpdateFields(mapping: ImportMapping[], columns: ColumnMeta[
   return { keys, fields };
 }
 
+export function checkCsvMapping(mapping: ImportMapping[], sources: string[], columns: ColumnMeta[]) {
+  checkMapping(mapping,sources,columns);
+  const keys=columns.filter(c=>c.primaryKey).map(c=>c.name);
+  const fields=mapping.flatMap(m=>m.target===null?[]:[m.target]);
+  if (!keys.length || keys.some(k=>!fields.includes(k))) throw Error('大文件严格追加需要映射完整主键。');
+  if (mapping.some(m=>m.conversion==='empty-default')) throw Error('严格追加每一行必须写入相同字段，不能按行省略空值。');
+  for(const col of columns) {
+    if(!col.autoIncrement && !col.nullable && col.defaultValue===null && !fields.includes(col.name))
+      throw Error('请映射必填字段「'+col.name+'」。');
+  }
+  return {keys,fields};
+}
+
+export function mapCsvRow(row: ImportPreview['sample'][number],mapping: ImportMapping[],columns: ColumnMeta[],keys:string[]) {
+  const record=mapImportRow(row,mapping,columns);
+  if (keys.some(name=>!Object.hasOwn(record,name) || record[name]==null || !String(record[name]).trim()))
+    throw Error('第 '+row.position+' 行主键不能为空。');
+  return record;
+}
+
 export function convertImportValue(value: unknown, conversion: ImportMapping['conversion']): unknown {
   if (value === undefined || value === null) return value;
   switch (conversion) {

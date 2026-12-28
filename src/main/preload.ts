@@ -294,6 +294,7 @@ const api: NexusApi = {
       return () => { ipcRenderer.removeListener('io:progress',receive); };
     },
     importData: (req) => ipcRenderer.invoke('io:importData', req),
+    importCsvStream: req => ipcRenderer.invoke('io:importCsvStream', req),
   },
   agent: {
     getConfig: () => ipcRenderer.invoke('agent:getConfig'),

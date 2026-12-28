@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {ManualSqlSessions} from '../../src/main/ipc/manualSql';
 import {QueryEdits} from '../../src/main/ipc/queryEdits';
+import {checkCsvImport} from './csvImportContract';
 import {SnapshotSources} from '../../src/main/plugins/snapshotSources';
 import {expect} from 'vitest';
 import {applyGridMutations, getGridData} from '../../src/main/ipc/tableGrid';
@@ -24,6 +25,7 @@ export async function checkWorkbench(registry:ConnectionRegistry, connectionId:s
   const dialect = config.type;
   if (dialect !== 'mysql' && dialect !== 'postgresql' && dialect !== 'sqlite') throw Error('Unexpected test driver');
   const db = registry.getSqlAdapter(connectionId);
+  await checkCsvImport(registry,connectionId,database);
   const query = async (sql:string) => {
     const res = await db.executeQuery(sql, database);
     expect(res.hasError, res.results.find(r=>r.error)?.error).toBe(false);

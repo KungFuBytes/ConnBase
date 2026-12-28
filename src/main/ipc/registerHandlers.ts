@@ -30,6 +30,7 @@ import type {
   ExportRequest,
   ExportResult,
   HistoryEntry,
+  CsvStreamRequest,
   ImportRequest,
   ImportResult,
   SavedSnippet,
@@ -40,6 +41,7 @@ import type { AgentOrchestrator } from '../agent/orchestrator';
 import { ConnectionRegistry } from '../drivers/registry';
 import { exportDatasetToFile, handleImportRequest, publishFile } from '../io/importExport';
 import { IoJobs } from '../io/jobs';
+import { CsvImports } from '../io/csvImports';
 import { LargeComparisons } from '../io/comparisonReports';
 import { ComparisonError } from '../../shared/utils/comparisonRows';
 import type { LargeComparisonRequest, LargeComparisonResult } from '../../shared/types/rowComparison';
@@ -991,6 +993,27 @@ export function registerIpcHandlers(params: {
     }
   });
 
+  const csvImports=new CsvImports(registry,async()=>{
+    const win=getMainWindow();
+    if(!win || win.isDestroyed()) throw Error('窗口已关闭。');
+    const result=await dialog.showOpenDialog(win,{title:'选择大文件 CSV',properties:['openFile'],
+      filters:[{name:'CSV',extensions:['csv']}]});
+    return result.canceled?undefined:result.filePaths[0];
+  },async(target,total)=>{
+    await reviewWrite(target.connectionId,{database:target.database,table:[target.schema,target.table].filter(Boolean).join('.'),
+      action:'CSV 严格追加 · '+total+' 行',unscoped:registry.getSession(target.connectionId).config.type==='sqlite'});
+  });
+  handle('io:importCsvStream',async(event,req:CsvStreamRequest):Promise<ImportResult>=>{
+    const epoch=params.access.epoch;
+    try {
+      return await jobs.run(event.sender,req.requestId,job=>csvImports.run(event.sender,req,job,epoch,()=>{
+        params.access.requireOpen(epoch);
+        params.access.requireOwner(event);
+      }));
+    } catch {
+      return {success:false,error:'无法启动导入，请检查当前任务与连接状态。'};
+    }
+  });
   handle('io:importData', async (_e, req: ImportRequest): Promise<ImportResult> => {
     try {
       if(req.action==='apply'||req.action==='update') {

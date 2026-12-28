@@ -131,6 +131,11 @@ export interface ImportMapping {
 }
 
 export type ImportMode = 'append' | 'update';
+export type CsvStreamRequest = ImportTarget & {format:'csv';requestId:string} & (
+  | {action:'preview'}
+  | {action:'apply';token:string;mapping:ImportMapping[]}
+  | {action:'discard';token:string}
+);
 export interface ImportSelection {
   position: number;
   fields: string[];

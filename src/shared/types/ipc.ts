@@ -335,6 +335,7 @@ export interface NexusApi {
     onProgress: (listener: (event: import('./transfer').IoProgress) => void) => () => void;
     exportData: (req: ExportRequest, requestId: string) => Promise<ExportResult>;
     importData: (req: ImportRequest) => Promise<ImportResult>;
+    importCsvStream: (req: import('./workspace').CsvStreamRequest) => Promise<ImportResult>;
   };
 
   // AI Agent & Model Hub

@@ -479,6 +479,43 @@ try {
       },[protectedId,pickSource]);
     } finally {await pickDb.end();}
   }
+  const csvDb=await mysql.createConnection({...db.options,database:'shop'});
+  try {
+    await csvDb.query('CREATE TABLE ipc_csv (id INT PRIMARY KEY,label VARCHAR(60)) ENGINE=InnoDB');
+    const path=join(profile,'导入验收.csv');
+    await writeFile(path,'id,label\r\n1,private-csv-one\r\n2,"列,二"');
+    const start=await desktop.evaluate(({dialog},path)=>{
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]});
+      return globalThis.writePrompts.length;
+    },path);
+    for(const allow of [false,true]){
+      await desktop.evaluate((_,flag)=>{globalThis.allowWrite=flag;},allow);
+      const reply=await page.evaluate(async connectionId=>{
+        const {connections,io}=window.nexusApi;
+        if((await connections.connect(connectionId)).status!=='connected') throw Error('CSV connection failed');
+        try {
+          const base={connectionId,dbType:'mysql',database:'shop',tableOrCollection:'ipc_csv',format:'csv'};
+          const preview=await io.importCsvStream({...base,action:'preview',requestId:crypto.randomUUID()});
+          if(preview.filePath!=='导入验收.csv' || preview.preview?.total!==2) throw Error(preview.error || 'CSV preview failed');
+          const {token,mapping}=preview.preview;
+          mapping[0].conversion='integer';
+          const request={...base,action:'apply',token,mapping,requestId:crypto.randomUUID()};
+          const result=await io.importCsvStream(request);
+          const replay=await io.importCsvStream({...request,requestId:crypto.randomUUID()});
+          if(replay.success) throw Error('Repeated CSV approval');
+          return result;
+        } finally {await connections.disconnect(connectionId);}
+      },protectedId);
+      if(allow) assert.equal(reply.importedCount,2,reply.error);
+      else assert.equal(reply.canceled,true,reply.error);
+      assert.deepEqual((await csvDb.query('SELECT id,label FROM ipc_csv ORDER BY id'))[0],
+        allow?[{id:1,label:'private-csv-one'},{id:2,label:'列,二'}]:[]);
+    }
+    const details=await desktop.evaluate((_,start)=>globalThis.writePrompts.slice(start),start);
+    assert.equal(details.length,2);
+    assert.ok(details.every(d=>/CSV 严格追加.*2 行.*shop.*ipc_csv/.test(d) && !/private-csv|导入验收/.test(d)));
+    console.log('PASS protected streaming CSV, masked confirmation, denial, single use and independent MySQL readback');
+  } finally {await csvDb.end();}
   // The temporary profile has no workspace password. OS lock must still revoke every grant.
   await desktop.evaluate(({dialog})=>{
     globalThis.canUnlock=false;
