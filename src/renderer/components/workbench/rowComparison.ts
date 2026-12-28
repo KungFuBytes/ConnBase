@@ -1,7 +1,11 @@
 import { assertReadOnlySql } from '../../../../sdk/readOnlySql';
-import type { ColumnMeta, TableStructure } from '../../../shared/types/database';
+import type { ColumnMeta } from '../../../shared/types/database';
+import type { ComparedRow } from '../../../shared/types/rowComparison';
+import {
+  canonical, comparisonRange, comparisonTable, definition, inspect, projection, rowId, verifySqliteTable,
+} from '../../../shared/utils/comparisonRows';
 import type { NexusApi } from '../../../shared/types/ipc';
-import { qualifyTable, quoteIdent, type SqlDialect } from '../../../shared/utils/sqlUtils';
+import { quoteIdent, type SqlDialect } from '../../../shared/utils/sqlUtils';
 
 type Row = Record<string, unknown>;
 type Reader = Pick<NexusApi['sql'], 'getTableStructure' | 'executeQuery' | 'cancelQuery'>;
@@ -14,17 +18,6 @@ export interface CompareTable {
   dialect: SqlDialect;
 }
 
-export const comparisonLabels = {
-  left: '仅左方', right: '仅右方', changed: '值不同', same: '相同', uncertain: '待核实',
-};
-export type ComparisonStatus = keyof typeof comparisonLabels;
-export interface ComparedRow {
-  key: Row;
-  status: ComparisonStatus;
-  different: string[];
-  left?: Row;
-  right?: Row;
-}
 interface Side {
   target: CompareTable;
   total: number;
@@ -49,69 +42,9 @@ export function sameTable(a: CompareTable, b: CompareTable) {
     a.schema === b.schema && a.table === b.table;
 }
 
-const definition = (columns: ColumnMeta[]) => columns.map(c => [c.name, c.type, c.primaryKey]);
-const normalizedType = (column: ColumnMeta) => column.type.trim().toLowerCase();
-
-function inspect(target: CompareTable, structure: TableStructure) {
-  if (structure.database !== target.database || structure.table !== target.table ||
-      (structure.schema !== undefined && structure.schema !== target.schema)) {
-    throw new Error('返回的表结构与所选表不一致。');
-  }
-  const { columns } = structure;
-  const unique = new Set(columns.map(c => c.name));
-  if (!columns.length || unique.size !== columns.length ||
-      columns.some(c => !c.name || !c.type || typeof c.primaryKey !== 'boolean')) {
-    throw new Error('列名重复或元数据不完整，无法对比。');
-  }
-  return columns;
-}
-
-function projection(left: ColumnMeta[], right: ColumnMeta[]) {
-  const leftKeys = left.filter(c => c.primaryKey);
-  const rightKeys = right.filter(c => c.primaryKey);
-  const byName = new Map(right.map(c => [c.name, c]));
-  const common = (c: ColumnMeta) => {
-    const other = byName.get(c.name);
-    return other && c.primaryKey === other.primaryKey && normalizedType(c) === normalizedType(other);
-  };
-  if (!leftKeys.length || leftKeys.length !== rightKeys.length || !leftKeys.every(common)) {
-    throw new Error('两表必须具有名称和类型相同的完整主键。');
-  }
-  const keys = leftKeys.map(c => c.name);
-  const fields = left.filter(c => !c.primaryKey && common(c)).map(c => c.name);
-  const selected = new Set([...keys, ...fields]);
-  const excluded = [...new Set([...left, ...right].map(c => c.name).filter(name => !selected.has(name)))];
-  if (!fields.length && excluded.length) throw new Error('除主键外没有名称和类型相同的列。');
-  return { keys, fields, excluded };
-}
-
-function canonical(value: unknown): unknown {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
-  if (typeof value === 'number' && Number.isFinite(value) &&
-      (!Number.isInteger(value) || Number.isSafeInteger(value))) return value;
-  if (value instanceof Date) return ['date', value.toISOString()];
-  if (value instanceof Uint8Array) return ['binary', ...value];
-  if (Array.isArray(value)) return ['array', value.map(canonical)];
-  if (typeof value === 'object' && (Object.getPrototypeOf(value) === null || Object.getPrototypeOf(value) === Object.prototype)) {
-    return ['object', Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
-      .map(([name, item]) => [name, canonical(item)])];
-  }
-  throw new Error('存在缺失、超出安全精度或无法比较的值，已停止对比。');
-}
-
-function rowId(row: Row, keys: string[]) {
-  return JSON.stringify(keys.map(key => {
-    const value = row[key];
-    if (!Object.hasOwn(row, key) || !['string', 'number', 'boolean'].includes(typeof value) ||
-        (typeof value === 'string' && !value.trim())) {
-      throw new Error('发现空值或不可靠的主键，已停止对比。');
-    }
-    return canonical(value);
-  }));
-}
-
 interface ReadOptions {
   sql: Reader;
+  io: Pick<NexusApi['io'], 'compareRows' | 'cancelJob'>;
   left: CompareTable;
   right: CompareTable;
   limit: number;
@@ -121,7 +54,7 @@ interface ReadOptions {
 }
 
 export async function compareTableRows(options: ReadOptions): Promise<RowComparison> {
-  const { sql, left, right, limit, signal, checkSession, progress } = options;
+  const { sql, io, left, right, limit, signal, checkSession, progress } = options;
   if (left.dialect !== right.dialect || sameTable(left, right)) throw new Error('请选择同一引擎中的另一张表。');
   if (left.dialect === 'clickhouse') throw new Error('此引擎的主键不保证唯一，无法可靠地对齐行。');
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > compareLimit) throw new Error('每侧读取上限无效。');
@@ -132,8 +65,10 @@ export async function compareTableRows(options: ReadOptions): Promise<RowCompari
   }
   async function structure(t: CompareTable) {
     check();
+    if (t.dialect === 'sqlite') await verifySqliteTable(t.table, query => read(t, query));
     const result = await sql.getTableStructure(t.connectionId, t.database, t.table, t.schema);
     check();
+    if (t.dialect === 'sqlite') await verifySqliteTable(t.table, query => read(t, query));
     return inspect(t, result);
   }
   async function read(t: CompareTable, query: string) {
@@ -155,7 +90,7 @@ export async function compareTableRows(options: ReadOptions): Promise<RowCompari
       signal.removeEventListener('abort', stop);
     }
   }
-  const qualified = (t: CompareTable) => qualifyTable(t.table, t.dialect, t.database, t.schema);
+  const qualified = (t: CompareTable) => comparisonTable(t, t.dialect);
   async function count(t: CompareTable) {
     const fn = t.dialect === 'mssql' ? 'COUNT_BIG' : 'COUNT';
     const rows = await read(t, `SELECT ${fn}(*) AS cb_count FROM ${qualified(t)}`);
@@ -170,6 +105,20 @@ export async function compareTableRows(options: ReadOptions): Promise<RowCompari
   const { keys, fields, excluded } = projection(a, b);
   const names = [...keys, ...fields];
   const encoder = new TextEncoder();
+  async function sqlitePage({ connectionId, database, table }: CompareTable, offset: number, limit: number) {
+    check();
+    const requestId = crypto.randomUUID();
+    const stop = () => { void io.cancelJob(requestId).catch(() => {}); };
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      const result = await io.compareRows({
+        action: 'sqlitePage', source: { connectionId, database, table }, keys, names, offset, limit, requestId,
+      });
+      check();
+      if (result.kind !== 'sqlitePage') throw Error(result.kind === 'error' ? result.message : 'SQLite 分页读取未完成。');
+      return result.rows;
+    } finally { signal.removeEventListener('abort', stop); }
+  }
   async function readSide(t: CompareTable, label: string) {
     const total = await count(t);
     const rows = new Map<string, Row>();
@@ -182,7 +131,7 @@ export async function compareTableRows(options: ReadOptions): Promise<RowCompari
       const size = Math.min(pageSize, end - offset);
       const page = t.dialect === 'mssql'
         ? ` OFFSET ${offset} ROWS FETCH NEXT ${size} ROWS ONLY` : ` LIMIT ${size} OFFSET ${offset}`;
-      const batch = await read(t, select + page);
+      const batch = t.dialect === 'sqlite' ? await sqlitePage(t, offset, size) : await read(t, select + page);
       if (batch.length !== size) throw new Error(`${label}行数变化或分页结果不完整，请重新对比。`);
       for (const result of batch) {
         const id = rowId(result, keys);
@@ -232,7 +181,7 @@ export const isDifference = (row: ComparedRow) => row.status !== 'same' && row.s
 export function comparisonExport(report: RowComparison, filtered: ComparedRow[]) {
   const { left, right, keys, fields, excluded, complete } = report;
   return filtered.filter(isDifference).map(({ key, status, different, left: l, right: r }) => ({
-    scope: { left, right, keys, fields, excluded, complete, consistentSnapshot: false, range: 'committed-tables' },
+    scope: { left, right, keys, fields, excluded, complete, consistentSnapshot: false, range: comparisonRange },
     status, key, different, left: l ?? null, right: r ?? null,
   }));
 }

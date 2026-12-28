@@ -16,7 +16,7 @@ import {
 } from '@codemirror/view';
 import type { SqlDialect } from '../../../shared/utils/sqlUtils';
 import { sqlAtCursor } from '../../../shared/utils/sqlExecution';
-import { inspectLimit, sqlLanguage, suggestSqlFields, type SqlCatalog } from './sqlSemantics';
+import { canUseSqlCatalog, inspectLimit, sqlLanguage, suggestSqlFields, type SqlCatalog } from './sqlSemantics';
 
 export interface CodeEditorHandle {
   getSelectedOrCurrentSql: () => string;
@@ -96,11 +96,10 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
         return [language.extension,autocompletion({override:[
           context=>{
             const {state,pos}=context;
-            if (state.doc.length<=inspectLimit) {
-              const fields = suggestSqlFields(state.doc.toString(),pos,dialect,catalog,syntaxTree(state));
-              if (fields) return fields;
-            }
-            return names(context);
+            if (state.doc.length>inspectLimit) return null;
+            const source=state.doc.toString(), parsed=syntaxTree(state);
+            const fields=suggestSqlFields(source,pos,dialect,catalog,parsed,context.explicit);
+            return fields ?? (canUseSqlCatalog(source,pos,parsed) ? names(context) : null);
           },
           keywordCompletionSource(language,true),
         ]})];

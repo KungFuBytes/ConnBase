@@ -1,5 +1,5 @@
 import type { BrowserWindow } from 'electron';
-import type { ApplyMutationsRequest, ColumnMeta, TableDataRequest } from '../../shared/types/database';
+import type { ApplyMutationsRequest, ColumnMeta, TableDataRequest, TableStructure } from '../../shared/types/database';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { assertGridFilter } from '../../shared/utils/gridFilters';
 import { isSqlDb } from '../../shared/utils/sqlUtils';
@@ -91,14 +91,16 @@ function checkValues(values: unknown, allowed: Set<string>) {
   }
 }
 
-export async function applyGridMutations(registry: GridRegistry, req: ApplyMutationsRequest) {
+export async function applyGridMutations(registry: GridRegistry, req: ApplyMutationsRequest,
+  beforeWrite?: (structure:TableStructure)=>void) {
   if (!req || typeof req.connectionId !== 'string' || typeof req.database !== 'string' ||
       typeof req.table !== 'string' || !req.table || (req.schema !== undefined && typeof req.schema !== 'string') ||
       !Array.isArray(req.mutations) || !req.mutations.length) throw new Error('表格变更请求无效。');
   const adapter = registry.getSqlAdapter(req.connectionId);
   const reason = writeRestriction(registry, req.connectionId);
   if (reason) throw new Error(reason);
-  const { columns } = await adapter.getTableStructure(req.database, req.table, req.schema);
+  const structure = await adapter.getTableStructure(req.database, req.table, req.schema);
+  const { columns } = structure;
   if (adapter !== registry.getSqlAdapter(req.connectionId)) throw new Error('连接已更换，请重新加载。');
   const keys = primaryKeyColumns(columns);
   if (!keys.length) throw new Error(noKey);
@@ -133,6 +135,7 @@ export async function applyGridMutations(registry: GridRegistry, req: ApplyMutat
     checkValues(change.originalValues, writable);
   }
   // Drivers recheck the snapshot and affected row count inside their own transaction.
+  beforeWrite?.(structure);
   return adapter.applyMutations(req);
 }
 

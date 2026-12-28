@@ -6,12 +6,12 @@ export interface SqlParameter { name: string; type: ParameterType; value: string
 interface Placeholder { start: number; end: number; name: string }
 
 const ambiguous = () => { throw Error('参数语句包含不明确的引号、转义、注释或占位符，请简化后重试。'); };
-const tooMany = () => { throw Error('每次最多 64 个不同参数、1,024 次引用，展开后不超过 4 MiB。'); };
+const tooMany = () => { throw Error('每次最多 64 个不同参数、1,024 次引用，语句和绑定值合计不超过 4 MiB。'); };
 const dialects = new Set<SqlDialect>(['mysql', 'oceanbase', 'sqlite', 'postgresql', 'opengauss', 'kingbase', 'mssql']);
 
 // Only scan when a candidate exists. Never interpret strings, quoted names, executable
 // comments, PG casts, array slices or dialect-specific escapes as value placeholders.
-function scan(sql: string, dialect: SqlDialect) {
+function scan(sql: string, dialect: SqlDialect, strict=false) {
   const slots: Placeholder[] = [];
   const names = new Set<string>();
   if (!/:[a-z_]/i.test(sql)) return { slots, names };
@@ -20,6 +20,10 @@ function scan(sql: string, dialect: SqlDialect) {
   let brackets = 0;
   for (let i = 0; i < sql.length;) {
     const ch = sql[i];
+    if(strict && (ch==='?' || ch==='@' || ch==='\x00' || (ch==='$' && (!pg || /\d/.test(sql[i+1]??''))) ||
+      (ch===':' && /\d/.test(sql[i+1]??'')) || (ch===';' && !/^[ \t\r\n]*$/.test(sql.slice(i+1))))) {
+      throw Error('命名参数一次只执行一条语句，不能混用其他占位符。');
+    }
     if (sql.startsWith('--', i) || (mysql && ch === '#')) {
       if (mysql && ch === '-' && !/\s/.test(sql[i+2] ?? ' ')) ambiguous();
       while (i < sql.length && sql[i] !== '\n' && sql[i] !== '\r') i++;
@@ -77,62 +81,67 @@ export function sqlParameters(sql: string, dialect: SqlDialect) {
   return [...scan(sql, dialect).names];
 }
 
-function literal({name, type, value}: SqlParameter, dialect: SqlDialect) {
-  const error = Error('请检查参数 :' + name + ' 的数据类型和值。');
-  if (typeof value !== 'string') throw error;
-  switch (type) {
-    case 'text': {
-      if (value.length > 16384 || /[\0\ud800-\udfff]/u.test(value)) throw error;
-      // The connector contract accepts SQL text only. A hex payload has no user-controlled
-      // SQL syntax, irrespective of client escaping or NO_BACKSLASH_ESCAPES.
-      if (dialect === 'mssql') {
-        let utf16 = '';
-        for (let i=0; i<value.length; i++) {
-          const n = value.charCodeAt(i);
-          utf16 += (n & 255).toString(16).padStart(2,'0') + (n >> 8).toString(16).padStart(2,'0');
-        }
-        return 'CONVERT(nvarchar(max), 0x' + utf16 + ')';
-      }
-      const hex = Array.from(new TextEncoder().encode(value), n=>n.toString(16).padStart(2,'0')).join('');
-      if (dialect === 'sqlite') return "CAST(X'" + hex + "' AS TEXT)";
-      if (dialect === 'mysql' || dialect === 'oceanbase') return "CONVERT(X'" + hex + "' USING utf8mb4)";
-      return "pg_catalog.convert_from(pg_catalog.decode('" + hex + "', 'hex'), 'UTF8')";
-    }
-    case 'number':
-      if (value.length > 128 || !/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)) throw error;
+export type BoundValue=string|number|boolean|null;
+
+export function parameterValue({name,type,value}:SqlParameter):BoundValue {
+  const error=Error('请检查参数 :'+name+' 的类型和值。长编号和高精度小数请用文本传递。');
+  if(typeof value!=='string') throw error;
+  switch(type) {
+    case 'text':
+      if(value.length>16384 || /[\0\ud800-\udfff]/u.test(value)) throw error;
       return value;
+    case 'number': {
+      if(value.length>128 || !/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)) throw error;
+      const n=Number(value);
+      if(!Number.isFinite(n) || (Number.isInteger(n) && !Number.isSafeInteger(n))) throw error;
+      // Reject decimal input silently shortened by the transport, including underflow.
+      const canonical=value.includes('.') ? value.replace(/0+$/,'').replace(/\.$/,'') : value;
+      const shortest=String(n).replace(/^(-?)(\d)(?:\.(\d+))?e-(\d+)$/,
+        (_,sign,leading,rest,scale)=>sign+'0.'+'0'.repeat(Number(scale)-1)+leading+(rest??''));
+      if(canonical!=='-0' && shortest!==canonical) throw error;
+      return n;
+    }
     case 'boolean':
-      if (value !== 'true' && value !== 'false') throw error;
-      return dialect === 'mssql' || dialect === 'sqlite' ? (value === 'true' ? '1' : '0') : value.toUpperCase();
+      if(value!=='true' && value!=='false') throw error;
+      return value==='true';
     case 'null':
-      if (value !== '') throw error;
-      return 'NULL';
+      if(value!=='') throw error;
+      return null;
     default: throw error;
   }
 }
 
-export function renderParameters(sql: string, dialect: SqlDialect, params: SqlParameter[]) {
-  const {slots, names} = scan(sql, dialect);
-  const values = new Map<string,string>();
-  if (names.size !== params.length) throw Error('参数数量与模板不一致。');
-  for (const param of params) {
-    if (!names.has(param.name) || values.has(param.name)) throw Error('请按模板填写参数。');
-    values.set(param.name, literal(param, dialect));
+/** The template never contains user values. The driver receives one positional argument per occurrence. */
+export function bindParameters(template:string,dialect:SqlDialect,params:SqlParameter[]) {
+  if(typeof template!=='string' || template.length>4194304 || !Array.isArray(params) || params.length>64) tooMany();
+  const {slots,names}=scan(template,dialect,true);
+  const items=new Map<string,BoundValue>();
+  if(!names.size || names.size!==params.length) throw Error('参数数量与模板不一致。');
+  for(const param of params) {
+    if(!param || typeof param!=='object' || Object.keys(param).length!==3 ||
+      !['name','value','type'].every(k=>Object.hasOwn(param,k)) || !names.has(param.name) || items.has(param.name))
+      throw Error('请按模板填写参数。');
+    items.set(param.name,parameterValue(param));
   }
-  const fragments: string[] = [];
-  let last = 0;
-  let length = sql.length;
-  for (const slot of slots) {
-    // Spaces prevent adjacent minus signs from forming a line comment.
-    const replacement = ' ' + values.get(slot.name)! + ' ';
-    if ((length += replacement.length) > 4*1024*1024) tooMany();
-    fragments.push(sql.slice(last, slot.start), replacement);
-    last = slot.end;
+  const postgres=dialect==='postgresql'||dialect==='opengauss'||dialect==='kingbase';
+  const values:BoundValue[]=[];
+  const fragments:string[]=[];
+  const encoder=new TextEncoder();
+  let last=0;
+  let bytes=1;
+  for(const slot of slots) {
+    const v=items.get(slot.name)!;
+    const position=values.push(v);
+    bytes+=1+encoder.encode(JSON.stringify(v)).length;
+    if(bytes>4194304) tooMany();
+    const placeholder=postgres?'$'+position:dialect==='mssql'?'@cb'+position:'?';
+    fragments.push(template.slice(last,slot.start),' '+placeholder+' ');
+    last=slot.end;
   }
-  fragments.push(sql.slice(last));
-  const expanded = fragments.join('');
-  if (new TextEncoder().encode(expanded).length > 4*1024*1024) tooMany();
-  return expanded;
+  fragments.push(template.slice(last));
+  const sql=fragments.join('');
+  if(bytes+encoder.encode(sql).length>4194304) tooMany();
+  return {sql,values};
 }
 
 /** Rows (including raw plans) can still contain values requested by the user. */

@@ -1,0 +1,176 @@
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { readFile, stat, truncate, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { WebContents } from 'electron';
+import { describe, expect, it, vi } from 'vitest';
+import type { SqlPush } from '../sdk/adapter';
+import type { ConnectionRegistry } from '../src/main/drivers/registry';
+import { LargeComparisons } from '../src/main/io/comparisonReports';
+import { ComparisonSpool } from '../src/main/io/comparisonSpool';
+import { IoJobs } from '../src/main/io/jobs';
+import type { LargeComparisonRequest } from '../src/shared/types/rowComparison';
+
+const row = (id: number | string, val: unknown = 'v', tenant = 'x') => ({ id, tenant, val });
+const left = { connectionId: 'test', database: 'memory', table: 'a' };
+const right = { ...left, table: 'b' };
+const owner = () => Object.assign(new EventEmitter(), { isDestroyed: () => false, send() {} }) as unknown as WebContents;
+const compare = { requestId: randomUUID(), action: 'compare', left, right } as const;
+
+function fixture(a = [row(1)], b = [row(2)]) {
+  const sender = owner();
+  const columns = ['id', 'tenant', 'val'].map(name => ({ name, primaryKey: name !== 'val', type: 'TEXT' }));
+  const jobs = new IoJobs();
+  const progress = vi.fn();
+  sender.send = progress;
+  const stream = vi.fn(async ({ sql }: { sql: string }, push: SqlPush) => {
+    const data = sql.includes('"a"') ? a : b;
+    for (let i = 0; i < data.length; i += 128) await push(data.slice(i, i + 128));
+  });
+  const getTableStructure = vi.fn(async (database: string, table: string) => ({ database, table, columns, schema: 'public' }));
+  const result = (count: number) => ({ results: [{ rows: [{ cb_count: count }], rowCount: 1 }] });
+  const executeQuery = vi.fn(async (sql: string) => result(sql.includes('"a"') ? a.length : b.length));
+  const adapter = { capabilities: { 'sql.stream-rows': stream }, executeQuery, getTableStructure };
+  const registry = {
+    getSqlAdapter: vi.fn(() => adapter),
+    getSession: () => ({ config: { type: 'postgresql' } }),
+  };
+  const save = vi.fn(async () => undefined);
+  const service = new LargeComparisons(registry as unknown as ConnectionRegistry, save);
+  const run = (req: LargeComparisonRequest, window = sender) =>
+    jobs.run(window, req.requestId, job => service.run(window, req, job, () => {}));
+  async function report() {
+    const summary = await run(compare);
+    if (summary.kind !== 'report') throw Error('missing report');
+    const { token } = summary;
+    const page = { action: 'page', token, filter: 'differences', query: '', page: 1, requestId: randomUUID() } as const;
+    return { summary, page, release: () => run({ action: 'release', token, requestId: randomUUID() }) };
+  }
+  return { sender, report, run, stream, executeQuery, result, registry, getTableStructure, jobs, progress, save };
+}
+
+describe('大表全量对比', () => {
+  it('按完整的带类型复合主键比较，保持 NULL、空文本、二进制和数值语义', async () => {
+    const f = fixture(
+      [row(1), row(1, null, 'y'), row(2, new Uint8Array([1, 2])), row('3'), row(4, false)],
+      [row(4, 'false'), row(3), row(2, new Uint8Array([1, 2])), row(1, '', 'y'), row(1)]);
+    const { summary, page, release } = await f.report();
+    try {
+      expect(summary.counts).toEqual({ left: 1, right: 1, same: 2, changed: 2 });
+      expect(f.stream.mock.calls.map(([req]) => req.sql)).toEqual([
+        'SELECT "id", "tenant", "val" FROM "public"."a"', 'SELECT "id", "tenant", "val" FROM "public"."b"',
+      ]);
+      expect(f.executeQuery.mock.calls.every(([sql]) => sql.startsWith('SELECT COUNT(*)'))).toBe(true);
+      expect(await f.run({ ...page, filter: 'changed', query: 'NULL' })).toMatchObject({
+        kind: 'page', matched: 1, rows: [{ key: { id: 1, tenant: 'y' }, left: { val: null }, right: { val: '' } }],
+      });
+    } finally { await release(); }
+    await expect(f.run(page)).rejects.toThrow(/过期/);
+    expect(f.sender.listenerCount('destroyed')).toBe(0);
+  });
+
+  it('拒绝不可信对象名、任意 SQL、重复表和超过行数上限的请求', async () => {
+    const f = fixture();
+    await expect(f.run({ ...compare, right: { ...right, table: 'x; DELETE FROM t' } })).rejects.toThrow();
+    await expect(f.run({ ...compare, sql: 'SELECT *' } as LargeComparisonRequest)).rejects.toThrow();
+    await expect(f.run({ ...compare, right: left })).rejects.toThrow();
+    expect(f.executeQuery).not.toHaveBeenCalled();
+    f.executeQuery.mockResolvedValueOnce(f.result(1_000_001));
+    await expect(f.run(compare)).rejects.toThrow(/100 万行/);
+    expect(f.stream).not.toHaveBeenCalled();
+  });
+
+  it('流截断、额外行、两侧重复主键、缺失列、数值越界和单行过宽均不发布统计', async () => {
+    for (const rows of [[row(1), row(1)], [row(Number.MAX_SAFE_INTEGER + 1)], [row(' ')],
+      [row(2, 'x'.repeat(65536))], [{ id: 2, tenant: 'b' } as ReturnType<typeof row>]]) {
+      for (const f of [fixture(rows, []), fixture([], rows)]) {
+        await expect(f.run(compare)).rejects.toThrow();
+        expect(f.sender.listenerCount('did-navigate')).toBe(0);
+      }
+    }
+    for (const n of [0, 2]) {
+      const f = fixture();
+      f.executeQuery.mockResolvedValueOnce(f.result(n));
+      await expect(f.run(compare)).rejects.toThrow(/不完整/);
+    }
+  });
+
+  it('复核两侧行数与结构；结束前行数或结构变化时丢弃差异', async () => {
+    const f = fixture();
+    f.executeQuery.mockResolvedValueOnce(f.result(1)).mockResolvedValueOnce(f.result(1))
+      .mockResolvedValueOnce(f.result(1)).mockResolvedValueOnce(f.result(0));
+    await expect(f.run(compare)).rejects.toThrow(/变化/);
+    const g = fixture();
+    g.stream.mockImplementationOnce(async (_, push) => {
+      await push([row(1)]);
+      g.getTableStructure.mockResolvedValueOnce({ ...left, schema: 'public', columns: [{ name: 'other', primaryKey: true, type: 'INT' }] });
+    });
+    await expect(g.run(compare)).rejects.toThrow(/变化/);
+  });
+
+  it('窗口隔离，拒绝过期令牌，连接替换后不可访问或导出', async () => {
+    const f = fixture();
+    const { page, release } = await f.report();
+    try {
+      await expect(f.run(page, owner())).rejects.toThrow(/过期/);
+      await expect(f.run({ ...page, token: 'another' })).rejects.toThrow(/过期/);
+      await expect(f.run({ ...page, query: 'z'.repeat(201) })).rejects.toThrow();
+      await expect(f.run({ ...page, page: 2 })).rejects.toThrow();
+      f.registry.getSqlAdapter.mockImplementation(() => ({ ...f.registry.getSqlAdapter.mock.results[0].value }));
+      await expect(f.run({ ...page, action: 'export' })).rejects.toThrow(/变化/);
+      expect(f.save).not.toHaveBeenCalled();
+    } finally { await release(); }
+  });
+
+  it('取消中止读取、分区核对或筛选，当前请求不发布半份结果', async () => {
+    for (const index of [0, 1, 2, 3]) {
+      const f = fixture();
+      f.progress.mockImplementation((_channel, { requestId, tableIndex, rows }) => {
+        if (index === tableIndex && rows) f.jobs.cancel(f.sender, requestId);
+      });
+      if (index === 3) {
+        const { page, release } = await f.report();
+        try { await expect(f.run({ ...page, query: 'v' })).rejects.toThrow(/取消/); }
+        finally { await release(); }
+      } else await expect(f.run(compare)).rejects.toThrow(/取消/);
+      expect(f.sender.listenerCount('destroyed')).toBe(0);
+    }
+  });
+
+  it('空表统计为零，导航立即撤销仍保留在窗口中的令牌', async () => {
+    const f = fixture([], []);
+    const { page, summary } = await f.report();
+    expect(summary.counts).toEqual({ same: 0, left: 0, right: 0, changed: 0 });
+    expect(await f.run(page)).toMatchObject({ matched: 0, rows: [] });
+    (f.sender as unknown as EventEmitter).emit('did-navigate');
+    await expect(f.run(page)).rejects.toThrow(/过期/);
+    expect(f.sender.listenerCount('destroyed')).toBe(0);
+  });
+
+  it('分区跨块筛选可分页，临时块不含明文，截断时拒绝读取，释放时删除', async () => {
+    const spool = await ComparisonSpool.create<{ val: string }>(1024 * 1024);
+    const dir = (spool as unknown as { dir: string }).dir;
+    const file = join(dir, 'blocks');
+    try {
+      const marker = 'unpublished-test-value';
+      for (let i = 0; i < 800; i++) await spool.append(1, { val: marker + i });
+      await spool.flush();
+      const raw = await readFile(file);
+      expect(raw.includes(marker)).toBe(false);
+      const mask = Uint8Array.from({ length: 800 }, (_, i) => i % 2);
+      const selected = [];
+      for await (const batch of spool.blocks(1, 254, 4, mask)) selected.push(...batch);
+      expect(selected.map(r => r.val)).toEqual([509, 511, 513, 515].map(i => marker + i));
+      raw[30] ^= 1;
+      await writeFile(file, raw);
+      await expect(spool.blocks(1).next()).rejects.toThrow();
+      raw[30] ^= 1;
+      await writeFile(file, raw);
+      await truncate(file, raw.length - 1);
+      await expect(async () => {
+        for await (const batch of spool.blocks(1)) expect(batch.length).toBeGreaterThan(0);
+      }).rejects.toThrow(/不完整/);
+    } finally { await spool.close(); }
+    await expect(stat(dir)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});

@@ -5,22 +5,18 @@ import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input, Select }
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { erCatalog } from './erDiagram';
+import { comparisonLabels, type ComparisonStatus } from '../../../shared/types/rowComparison';
+import { ComparisonRows } from './ComparisonRows';
+import { LargeComparisonDialog } from './LargeComparisonDialog';
 import {
-  compareLimit, compareTableRows, comparisonExport, comparisonLabels, isDifference, sameTable,
-  type CompareTable, type ComparedRow, type ComparisonStatus, type RowComparison,
+  compareLimit, compareTableRows, comparisonExport, isDifference, sameTable,
+  type CompareTable, type RowComparison,
 } from './rowComparison';
 
 const pageSize = 50;
 const statuses = Object.keys(comparisonLabels) as ComparisonStatus[];
 const pathOf = (t: CompareTable) => [t.connectionName, t.database, t.schema, t.table].filter(Boolean).join(' / ');
 type Filter = ComparisonStatus | 'all' | 'differences';
-
-function values(row: ComparedRow, side: 'left' | 'right') {
-  const record = row[side];
-  if (!record) return row.status === 'uncertain' ? '尚未读到' : '无此主键';
-  if (!row.different.length) return JSON.stringify(record);
-  return row.different.map(field => field + ' = ' + JSON.stringify(record[field])).join('\n');
-}
 
 interface Props {
   source: CompareTable;
@@ -51,6 +47,9 @@ export function RowComparisonDialog({ source, onClose }: Props) {
   })).filter(t => !sameTable(t, source));
   const target = targets.find(t => t.table === table);
   const [limit, setLimit] = useState('1000');
+  const [full, setFull] = useState<typeof sessions>();
+  const stale = full && (!target || !connection || full[id] !== sessions[id] ||
+    full[source.connectionId] !== sessions[source.connectionId]);
   const [report, setReport] = useState<RowComparison>();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -62,6 +61,13 @@ export function RowComparisonDialog({ source, onClose }: Props) {
   const running = useRef<AbortController | null>(null);
   const busy = Boolean(progress) || saving;
   const initialFocus = useRef<HTMLSelectElement>(null);
+
+  useEffect(() => {
+    if (stale) {
+      setFull(undefined);
+      setError('连接或表已变化，请重新选表对比。');
+    }
+  }, [stale]);
 
   useEffect(() => () => {
     running.current?.abort();
@@ -84,7 +90,7 @@ export function RowComparisonDialog({ source, onClose }: Props) {
     running.current = run;
     try {
       const report = await compareTableRows({
-        sql: getApi().sql, left: source, right: target, limit: Number(limit), signal: run.signal,
+        sql: getApi().sql, io: getApi().io, left: source, right: target, limit: Number(limit), signal: run.signal,
         checkSession: () => {
           const state = useAppStore.getState();
           return [source.connectionId, id].every(key => sessions[key]?.status === 'connected' &&
@@ -140,6 +146,10 @@ export function RowComparisonDialog({ source, onClose }: Props) {
     finally { setSaving(false); }
   }
 
+  if (full && !stale && target) {
+    return <LargeComparisonDialog left={source} right={target} onBack={() => setFull(undefined)} onClose={onClose} />;
+  }
+
   return (
     <Dialog open title="对比表数据" icon={<ArrowLeftRight size={16} />} description={`左方 · ${pathOf(source)}`}
       width={970} initialFocusRef={initialFocus} onClose={() => { if (!saving) onClose(); }}>
@@ -186,9 +196,18 @@ export function RowComparisonDialog({ source, onClose }: Props) {
             </Field>
           </fieldset>
           <p className="text-[var(--cb-secondary)]">
-            读取两表已提交的数据，忽略当前筛选和草稿。按完整主键升序，每侧最多 10,000 行、16 MiB。
+            快速对比读取各自会话可见的数据，忽略当前筛选和草稿。按完整主键升序，每侧最多 10,000 行、16 MiB。
+            {source.dialect === 'sqlite' && 'SQLite 只比较 main，可能包含未提交的修改。'}
             两侧分批读取，没有共同快照。并发改动、排序规则和驱动类型转换可能影响结果。
           </p>
+          {['mysql', 'postgresql', 'sqlite'].includes(source.dialect) && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" disabled={busy || !connection || !target} onClick={() => { reset(); setFull(sessions); }}>
+                大表全量对比
+              </Button>
+              <span className="text-[var(--cb-secondary)]">忽略上方行数上限，流式核对每侧最多 100 万行。</span>
+            </div>
+          )}
           {(!tree || catalog.error || !catalog.tables.length) && (
             <div className="cbui-row">
               <span>{catalog.error || '请选择已有表的数据库，或刷新对象树。'}</span>
@@ -230,21 +249,7 @@ export function RowComparisonDialog({ source, onClose }: Props) {
                     onClick={() => setPage(page + 1)}><ChevronRight size={14} /></Button>
                 </div>
               </div>
-              <table className="cbui-table table-fixed">
-                <thead><tr><th className="w-24">结果</th><th className="w-1/5">主键</th><th>左方</th><th>右方</th></tr></thead>
-                <tbody>
-                  {filtered.slice((page - 1) * pageSize, page * pageSize).map(row => (
-                    <tr key={JSON.stringify(row.key)}>
-                      <td>{comparisonLabels[row.status]}</td>
-                      <td className="font-mono-code break-all">{JSON.stringify(row.key)}</td>
-                      {(['left','right'] as const).map(side => (
-                        <td key={side}><pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono-code">{values(row, side)}</pre></td>
-                      ))}
-                    </tr>
-                  ))}
-                  {!filtered.length && <tr><td colSpan={4}>已读取的记录中没有符合条件的结果。</td></tr>}
-                </tbody>
-              </table>
+              <ComparisonRows rows={filtered.slice((page - 1) * pageSize, page * pageSize)} />
             </>
           )}
         </div>

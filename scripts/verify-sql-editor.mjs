@@ -12,12 +12,14 @@ const fixture = await build({
     import { TabBar } from './src/renderer/components/layout/TabBar';
     import { useAppStore } from './src/renderer/store/useAppStore';
     const store = useAppStore.getState();
-    const db = name=>({name,tables:[{name:'items',type:'table'}]});
+    const db = name=>({name,tables:[{name:'items',type:'table'},{name:'stale',type:'table'}]});
     useAppStore.setState({
       settings:{...store.settings, theme:'dark', confirmBeforeDestructive:true},
       connections:[{id:'c',name:'isolated',env:'prod',type:'sqlite'}],
       sqlTrees:{c:{databases:[db('first'),db('second')]}},
-      tableStructures:{'c::first::::items':{columns:[{name:'one'}]},'c::second::::items':{columns:[{name:'two',type:'VARCHAR',primaryKey:true}]}},
+      tableStructures:{'c::first::::items':{database:'first',table:'items',columns:[{name:'one'}]},
+        'c::second::::stale':{database:'first',table:'stale',columns:[{name:'wrong_database'}]},
+        'c::second::::items':{database:'second',table:'items',columns:[{name:'two',type:'VARCHAR',primaryKey:true}]}},
     });
     const tab={id:'sql',kind:'sql-query',connectionId:'c',dbType:'sqlite',database:'first',initialSql:"SELECT 'a;b';\\nDELETE FROM t;"};
     const calls=window.calls=[];
@@ -42,7 +44,7 @@ const fixture = await build({
           return {name:'saved.sql',id:id??'new'};
         },
         releaseScript:async id=>{window.released.push(id);},
-        executionOptions:async()=>({cancel:true,manual:true}),
+        executionOptions:async()=>({cancel:true,manual:true,bound:true}),
         previewDml:async req=>{
           window.impact=req;
           return {kind:'UPDATE',target:req.database+'.items',production:true,readOnly:true,matched:1,rows:[['1','old']],
@@ -58,8 +60,8 @@ const fixture = await build({
           if(window.decline)throw Error('已取消生产环境写入。');
           calls.push(['tx',token,sql]);return result(sql,[{id:7}]);
         },
-        executeQuery:async(id,sql,db)=>{
-          calls.push(['execute',sql,db]);
+        executeQuery:async(id,sql,db,requestId,params)=>{
+          calls.push(['execute',sql,db,...(params?[params]:[])]);
           if (sql.includes('repeated')) {
             const res=result(sql,[{id:3}]);res.hasError=true;res.results[0].error='echo '+sql;return res;
           }
@@ -81,7 +83,7 @@ const fixture = await build({
 });
 const style = await buildStyles({logLevel:'error',build:{write:false,rollupOptions:{input:'src/renderer/index.css'}}});
 const browser = await chromium.launch();
-try {
+async function verifyEditor() {
   const page = await browser.newPage({viewport:{width:1050,height:650}});
   const errors = [];
   page.setDefaultTimeout(8000);
@@ -92,6 +94,19 @@ try {
   await page.addScriptTag({content:fixture.outputFiles[0].text});
   const button=name=>page.getByRole('button',{name,exact:true});
   const editor=page.locator('.cm-content').first();
+  const replace=async sql=>{
+    await editor.focus();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.insertText(sql);
+  };
+  if (process.argv.includes('--semantics')) {
+    await page.getByLabel('当前数据库').selectOption('second');
+    await verifyLocalChecks(page,editor,replace);
+    assert.deepEqual(await page.evaluate(()=>window.calls),[]);
+    assert.deepEqual(errors,[]);
+    console.log('SQL scopes, local diagnostics and interactive disambiguation OK without query execution');
+    return;
+  }
   await editor.focus();
   await page.keyboard.press('Control+Home');
   await page.keyboard.press('Control+Enter');
@@ -152,26 +167,7 @@ try {
   await button('回滚').click();
   await button('手动事务').waitFor();
   assert.deepEqual(await page.evaluate(()=>window.calls.at(-1)),['finish','unique-token',false]);
-  const replace=async sql=>{
-    await editor.focus();
-    await page.keyboard.press('Control+a');
-    await page.keyboard.insertText(sql);
-  };
-  await replace('SELECT t. FROM items AS t');
-  await page.keyboard.press('Home');
-  for (let i=0;i<'SELECT t.'.length;i++) await page.keyboard.press('ArrowRight');
-  await page.keyboard.press('Control+Space');
-  await page.locator('.cm-completionLabel').filter({hasText:/^two$/}).first().waitFor();
-  assert.equal(await page.locator('.cm-completionLabel').filter({hasText:/^one$/}).count(),0);
-  await page.locator('.cm-completionDetail').filter({hasText:/items.*VARCHAR.*主键/}).first().waitFor();
-  await page.keyboard.press('Escape');
-  await replace('SELECT t.missing FROM items AS t');
-  const warning=page.getByRole('button',{name:/本地检查.*第 1 行.*items.*missing/});
-  await warning.click();
-  assert.ok(await editor.evaluate(el=>el===document.activeElement));
-  await replace('SELECT t.missing FROM not_loaded AS t');
-  await page.waitForTimeout(500);
-  assert.equal(await page.getByRole('button',{name:/本地检查/}).count(),0);
+  await verifyLocalChecks(page,editor,replace);
   await replace('UPDATE items SET two=:next WHERE id=1');
   await button('影响预览').click();
   await page.getByLabel('next 值').fill('future');
@@ -204,7 +200,8 @@ try {
   await button('确认运行').click();
   await page.getByText(/数据库错误可能包含/).waitFor();
   const bound=await page.evaluate(()=>window.calls.at(-1));
-  assert.ok(bound[1].includes('CAST(X') && !bound[1].includes('Neil'));
+  assert.equal(bound[1],'SELECT :id AS id, :name AS msg, :id AS repeated');
+  assert.deepEqual(bound[3],[{name:'id',type:'number',value:'3'},{name:'name',type:'text',value:"O'Neil; --"}]);
   const last=await page.evaluate(()=>window.state().history[0]);
   assert.equal(last.statement,'SELECT :id AS id, :name AS msg, :id AS repeated');
   assert.doesNotMatch(JSON.stringify(last),/CAST|4f27|Neil|echo/);
@@ -235,4 +232,43 @@ try {
   assert.ok(await page.evaluate(()=>window.released.includes('local')));
   assert.deepEqual(errors,[]);
   console.log('CodeMirror execution, local alias hints, diagnostics, plans, production guard, 200k rows, named parameters and script conflict recovery OK');
-} finally { await browser.close(); }
+}
+
+async function verifyLocalChecks(page,editor,replace) {
+  const hints=async text=>{
+    const sql=text.replace('|','');
+    await replace(sql);
+    const offset=text.indexOf('|');
+    const left=offset>sql.length/2;
+    await page.keyboard.press(left?'End':'Home');
+    for (let i=0;i<(left?sql.length-offset:offset);i++) await page.keyboard.press(left?'ArrowLeft':'ArrowRight');
+    await page.keyboard.press('Control+Space');
+    return sql;
+  };
+  const labels=page.locator('.cm-completionLabel');
+  const details=page.locator('.cm-completionDetail');
+  await hints('SELECT t.| FROM items AS t');
+  await labels.filter({hasText:/^two$/}).first().waitFor();
+  assert.equal(await labels.filter({hasText:/^one$/}).count(),0);
+  await details.filter({hasText:/items.*VARCHAR.*主键/}).first().waitFor();
+  await page.keyboard.press('Escape');
+  const sql=await hints('WITH items AS (SELECT i.two AS amount FROM second.items i) SELECT t.| FROM items t');
+  await labels.filter({hasText:/^amount$/}).first().waitFor();
+  assert.equal(await labels.filter({hasText:/^(one|two)$/}).count(),0);
+  await page.keyboard.press('Escape');
+  assert.equal(await editor.textContent(),sql);
+  await hints('SELECT two| FROM items a JOIN items b ON a.two=b.two');
+  await details.filter({hasText:/a\.two/}).first().waitFor();
+  await details.filter({hasText:/b\.two/}).first().waitFor();
+  await page.getByRole('button',{name:/本地检查.*多个对象/}).waitFor();
+  await details.filter({hasText:/b\.two/}).first().click();
+  assert.equal(await editor.textContent(),'SELECT "b"."two" FROM items a JOIN items b ON a.two=b.two');
+  await replace('SELECT t.missing FROM items AS t');
+  const warning=page.getByRole('button',{name:/本地检查.*第 1 行.*items.*missing/});
+  await warning.click();
+  assert.ok(await editor.evaluate(el=>el===document.activeElement));
+  await replace('SELECT t.missing FROM not_loaded AS t; SELECT s.missing FROM stale s');
+  await page.waitForTimeout(500);
+  assert.equal(await page.getByRole('button',{name:/本地检查/}).count(),0);
+}
+try { await verifyEditor(); } finally { await browser.close(); }

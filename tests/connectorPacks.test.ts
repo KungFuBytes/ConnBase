@@ -2,6 +2,8 @@ import { once } from 'node:events';
 import { checkTransfers } from './fixtures/transferContract';
 import {checkWorkbench, driverPath} from './fixtures/workbenchContract';
 import {checkSqlActivity} from './fixtures/sqlActivityContract';
+import { checkLargeComparison } from './fixtures/largeComparisonContract';
+import { readSlowLog } from '../src/main/tools/slowLog';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
@@ -83,7 +85,7 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
     if (!address || typeof address==='string') throw Error('No local port');
     const {port} = address;
     launching = true;
-    cli('pg_ctl','-w','-t','35','-l',join(directory,'server.log'),'-o','-h 127.0.0.1 -p '+port+' -F','start');
+    cli('pg_ctl','-w','-t','35','-l',join(directory,'server.log'),'-o','-h 127.0.0.1 -p '+port+' -F -c log_min_duration_statement=10','start');
     for(const driver of ['postgresql','kingbase','opengauss'] as const) {
       await exercise(driver,undefined,async(registry,config)=>{
         const {id}=config;
@@ -92,8 +94,15 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
         const query = await db.executeQuery('SELECT current_database() AS db, 6 * 7 AS n');
         expect(query.results[0].rows).toEqual([{db:'postgres',n:42}]);
         if(driver==='postgresql') {
+          for (const value of ['private-one','private-two']) {
+            expect((await db.executeQuery("SELECT pg_sleep(0.03), '" + value + "' AS private_alias")).hasError).toBe(false);
+          }
+          const log = await readSlowLog(join(directory,'server.log'), 'postgresql');
+          expect(log.groups.some(group => group.operation === 'SELECT' && group.count >= 2 && group.totalMs >= 50)).toBe(true);
+          expect(JSON.stringify(log)).not.toMatch(/private|pg_sleep|127\.0\.0\.1/);
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkWorkbench(registry,id,'postgres');
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSqlActivity(registry,config);
+          if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkLargeComparison(registry,config);
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkTransfers(config,directory);
           const schema=await db.getSchemaTree();
           expect(schema.databases[0].name).toBe('postgres');

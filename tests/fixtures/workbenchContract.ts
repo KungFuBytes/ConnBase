@@ -1,11 +1,13 @@
 import {join} from 'node:path';
 import {EventEmitter} from 'node:events';
 import {ManualSqlSessions} from '../../src/main/ipc/manualSql';
+import {QueryEdits} from '../../src/main/ipc/queryEdits';
+import {SnapshotSources} from '../../src/main/plugins/snapshotSources';
 import {expect} from 'vitest';
 import {applyGridMutations, getGridData} from '../../src/main/ipc/tableGrid';
 import type {ConnectionRegistry} from '../../src/main/drivers/registry';
 import {buildExplainStatement} from '../../src/shared/utils/sqlFormatter';
-import {renderParameters} from '../../src/shared/utils/sqlParameters';
+import {bindParameters} from '../../src/shared/utils/sqlParameters';
 import {previewDml} from '../../src/main/ipc/dmlPreview';
 import type {RowMutation} from '../../src/shared/types/database';
 
@@ -27,15 +29,41 @@ export async function checkWorkbench(registry:ConnectionRegistry, connectionId:s
     return res.results.at(-1)!.rows;
   };
   const table = {connectionId,database,table:'drafts',page:1,pageSize:20,sortColumn:'id'};
+  const sources=new SnapshotSources(registry,()=>false);
+  const edits=new QueryEdits(registry,sources,async()=>false);
+  await query('CREATE TABLE edit_rows (a INT,b INT,note VARCHAR(50),PRIMARY KEY(a,b))');
+  try {
+    await query("INSERT INTO edit_rows VALUES (1,1,'abc'),(1,2,NULL)");
+    const text='SELECT a,b,note FROM '+(dialect==='postgresql'?'public.':'')+'edit_rows ORDER BY b DESC';
+    const prepare=async(row:number)=>{
+      const proof=await edits.capture(connectionId,text,database);
+      const response=await db.executeQuery(text,database);
+      const result=sources.query(registry.getSession(connectionId),database,response,undefined,proof).results[0];
+      const source=result.snapshotSource!;
+      const {token,keys}=await edits.prepare(source,row);
+      expect(keys).toEqual([{name:'a',value:1},{name:'b',value:2-row}]);
+      return {source,token,row,changes:[{name:'note',value:"O'Neil 中文"}]};
+    };
+    const invalidated=await prepare(1);
+    await query("UPDATE edit_rows SET note='ABC' WHERE b=1");
+    await expect(edits.apply(invalidated,()=>{})).rejects.toThrow(/冲突/);
+    await edits.apply(await prepare(0),()=>{});
+    expect(await query(text)).toEqual([{a:1,b:2,note:"O'Neil 中文"},{a:1,b:1,note:'ABC'}]);
+  } finally {
+    sources.clear();
+    await query('DROP TABLE edit_rows');
+  }
   const apply = (mutations:RowMutation[]) => applyGridMutations(registry,{...table,mutations});
   await query("CREATE TABLE drafts(id INT PRIMARY KEY, label VARCHAR(60)); INSERT INTO drafts VALUES (1,'A'),(2,NULL)");
   const value = "O'Neil\\; DELETE FROM drafts; -- 中文😀";
-  const bound = renderParameters('SELECT :msg AS val, :n AS n, :nil AS missing, :empty AS blank FROM drafts WHERE id=:n',dialect,[
+  const bound = bindParameters('SELECT :msg AS val, id AS n, :nil AS missing, :empty AS blank FROM drafts WHERE id=:n',dialect,[
     {name:'msg',type:'text',value},{name:'n',type:'number',value:'1'},{name:'nil',type:'null',value:''},
     {name:'empty',type:'text',value:''},
   ]);
-  expect(await query(bound)).toEqual([{val:value,n:1,missing:null,blank:''}]);
-  expect((await query(buildExplainStatement(bound,dialect))).length).toBeGreaterThan(0);
+  const execute=db.capabilities!['sql.bound-query']!;
+  const readBound=await execute(bound.sql,bound.values,database);
+  expect(readBound.results[0].rows).toEqual([{val:value,n:1,missing:null,blank:''}]);
+  expect((await execute(buildExplainStatement(bound.sql,dialect),bound.values,database)).results[0].rows.length).toBeGreaterThan(0);
   const dmlTarget=dialect==='postgresql'?'public.drafts':'drafts';
   const guard={check:()=>{},approve:async()=>true,audit:()=>{}};
   const preview=await previewDml(registry,{connectionId,database,requestId:'sample',
@@ -83,6 +111,13 @@ export async function checkWorkbench(registry:ConnectionRegistry, connectionId:s
       "UPDATE drafts SET label='"+label+"' WHERE id=1",signal);
     const read='SELECT label FROM drafts WHERE id=1';
     const first=await begin();
+    const commitCheck=bindParameters('UPDATE drafts SET label=:val WHERE id=:id',dialect,[
+      {name:'val',type:'text',value:"q' ; --"},{name:'id',type:'number',value:'1'},
+    ]);
+    expect((await sessions.execute(owner,first,commitCheck.sql,undefined,false,commitCheck.values)).hasError).toBe(false);
+    const verifyCheck=bindParameters('SELECT label FROM drafts WHERE id=:id',dialect,[{name:'id',type:'number',value:'1'}]);
+    expect((await sessions.execute(owner,first,verifyCheck.sql,undefined,false,verifyCheck.values)).results[0].rows)
+      .toEqual([{label:"q' ; --"}]);
     expect((await update(first,'pending')).hasError).toBe(false);
     expect((await sessions.execute(owner,first,read)).results[0].rows).toEqual([{label:'pending'}]);
     expect(await query(read)).toEqual([{label:"B's"}]);

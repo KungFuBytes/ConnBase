@@ -4,8 +4,10 @@ import type { ActivityKind, ActivityRow, SqlActivitySnapshot } from '../../../sh
 import { formatError } from '../../../shared/utils/formatters';
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Input, Select } from '../../design-system';
 import { getApi } from '../../services/api';
+import { SlowLogDialog } from './SlowLogDialog';
 
 interface Props {
+  engine: 'mysql' | 'postgresql';
   connectionId: string;
   name: string;
   database: string;
@@ -38,13 +40,14 @@ export function SqlActivityAction(props:Props) {
   </>;
 }
 
-function SqlActivityDialog({connectionId,name,database,production,onClose}:Props & {onClose:()=>void}) {
+function SqlActivityDialog({connectionId,name,database,production,engine,onClose}:Props & {onClose:()=>void}) {
   const close = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const [snapshot,setSnapshot] = useState<SqlActivitySnapshot>();
   const [error,setError] = useState('');
   const [revision,setRevision] = useState(0);
   const [kind,setKind] = useState<ActivityKind>('queries');
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [minimum,setMinimum] = useState({queries:5,transactions:60,locks:0});
   const [session,setSession] = useState('');
   const loading = !snapshot && !error;
@@ -94,7 +97,7 @@ function SqlActivityDialog({connectionId,name,database,production,onClose}:Props
       .filter(Boolean).join(' · ') || '—';
   };
 
-  return <Dialog open title="会话诊断" icon={<Activity size={18}/>} width={820} onClose={onClose} initialFocusRef={close}>
+  return <><Dialog open title="会话诊断" icon={<Activity size={18}/>} width={820} onClose={onClose} initialFocusRef={close}>
     <DialogBody>
       <div className="space-y-3 text-xs">
         <div className="flex flex-wrap gap-2 items-center">
@@ -162,9 +165,12 @@ function SqlActivityDialog({connectionId,name,database,production,onClose}:Props
     </DialogBody>
     <DialogFooter>
       <Button ref={close} onClick={onClose}>关闭诊断</Button>
+      <Button onClick={()=>setHistoryOpen(true)}>历史慢日志</Button>
       <Button variant="primary" busy={loading} onClick={()=>{setError('');setSnapshot(undefined);setRevision(n=>n+1);}}>
         {!loading && <RefreshCw size={14} aria-hidden="true"/>}刷新诊断
       </Button>
     </DialogFooter>
-  </Dialog>;
+  </Dialog>
+  {historyOpen && <SlowLogDialog initial={engine} onClose={()=>setHistoryOpen(false)}/>}
+  </>;
 }

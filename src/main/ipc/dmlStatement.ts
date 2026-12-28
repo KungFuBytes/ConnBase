@@ -1,4 +1,4 @@
-import { renderParameters, type SqlParameter } from '../../shared/utils/sqlParameters';
+import { parameterValue, type SqlParameter } from '../../shared/utils/sqlParameters';
 import type { DmlPreviewRequest } from '../../shared/types/dmlPreview';
 
 export type Dialect = 'mysql'|'postgresql'|'sqlite';
@@ -50,8 +50,8 @@ export function parseDml(req:DmlPreviewRequest, dialect:Dialect) {
       const p=variables.get(name);
       if (!p) reject();
       used.add(name);
-      const literal=renderParameters(raw,dialect,[p]).trim();
-      return {literal,display:p.type==='null' ? null : p.value};
+      parameterValue(p);
+      return {literal:raw,display:p.type==='null' ? null : p.value};
     }
     if (raw.startsWith("'")) return {literal:raw,display:raw.slice(1,-1).replaceAll("''","'")};
     if (/^NULL$/i.test(raw)) return {literal:'NULL',display:null};

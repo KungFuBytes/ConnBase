@@ -63,6 +63,25 @@ try {
     const read='SELECT id, label FROM ipc_data ORDER BY id';
     try {
       await run("CREATE TABLE ipc_data (id INT PRIMARY KEY, label VARCHAR(40)); INSERT INTO ipc_data VALUES(1,'before')");
+      const literal="O'Neil; DELETE FROM ipc_data; --";
+      const args=[{name:'n',type:'number',value:'1'},{name:'value',type:'text',value:literal}];
+      const template='SELECT :value AS val, :value AS repeated FROM ipc_data WHERE id=:n';
+      const query=await sql.executeQuery(connectionId,template,'shop',crypto.randomUUID(),args);
+      if(query.hasError || query.results[0].sql!==template || query.results[0].rows[0]?.val!==literal ||
+          query.results[0].rows[0].repeated!==literal) throw Error('Bound values changed');
+      const planTemplate='SELECT id FROM ipc_data WHERE id=:n';
+      const planWithParameter=await sql.explainQuery(connectionId,planTemplate,'shop',crypto.randomUUID(),args.slice(0,1));
+      if(planWithParameter.hasError || !planWithParameter.results[0].rows.length) throw Error('Bound EXPLAIN failed');
+      const illegal=await sql.executeQuery(connectionId,template+';DELETE FROM ipc_data','shop',crypto.randomUUID(),args)
+        .then(()=>false,()=>true);
+      if(!illegal) throw Error('Bound multi-statement input was allowed');
+      const conflictResult=await sql.executeQuery(connectionId,'INSERT INTO ipc_data VALUES (:n, :value)','shop',crypto.randomUUID(),args);
+      if(!conflictResult.hasError || JSON.stringify(conflictResult).includes('Neil')) throw Error('Bound failure leaked arguments');
+      const boundTx=await sql.beginTransaction('parameter-check',connectionId,'shop');
+      const boundWrite=await sql.executeTransaction(boundTx,'UPDATE ipc_data SET label=:value WHERE id=:n',crypto.randomUUID(),args);
+      const verify=await sql.executeTransaction(boundTx,'SELECT label FROM ipc_data WHERE id=:n',crypto.randomUUID(),args.slice(0,1));
+      if(boundWrite.hasError || verify.results[0].rows[0]?.label!==literal) throw Error('Bound transaction failed');
+      await sql.finishTransaction(boundTx,false);
       const impact = sqlText=>sql.previewDml({connectionId,database:'shop',requestId:crypto.randomUUID(),sql:sqlText,params:[]});
       const sample = await impact("UPDATE ipc_data SET label='future' WHERE id=1");
       const refused = await impact('DELETE FROM ipc_data; DELETE FROM ipc_data').then(()=>false,()=>true);
@@ -109,7 +128,7 @@ try {
   },{id:randomUUID(),options:db.options});
   assert.deepEqual(JSON.parse(await readFile(exportFile,'utf8')),[{id:1,name:'updated'}]);
   assert.deepEqual(results,{
-    opts:{cancel:true,manual:true},hasPlan:true,rejected:true,
+    opts:{cancel:true,manual:true,bound:true},hasPlan:true,rejected:true,
     isolated:[{id:1,label:'before'}],pending:[{id:1,label:'pending'}],snapshot:[{id:1,label:'before'}],
     affected:1,conflict:false,after:[{id:1,label:'updated'}],
   });
@@ -141,6 +160,11 @@ try {
     await check(()=>sql.executeQuery(connectionId,'DELETE FROM shop.ipc_data WHERE id=1','information_schema'));
     await check(()=>sql.applyMutations({connectionId,database:'shop',table:'ipc_data',
       mutations:[{type:'delete',primaryKeys:{id:1},originalValues:{label:'updated'}}]}));
+    const page=await sql.executeQuery(connectionId,'SELECT * FROM ipc_data WHERE id=1','shop');
+    const source=page.results[0].snapshotSource;
+    const meta=await sql.prepareQueryEdit(source,0);
+    if(!meta.production || meta.keys[0]?.value!==1) throw Error('Missing protected row identity');
+    await check(()=>sql.applyQueryEdit({source,row:0,token:meta.token,changes:[{name:'label',value:'must-not-be-shown'}]}));
     const tx=await sql.beginTransaction('protected',connectionId,'shop');
     await check(()=>sql.executeTransaction(tx,statement,crypto.randomUUID()));
     if(!await sql.transactionActive(tx)) throw Error('Approval cancellation lost the transaction handle');
@@ -150,20 +174,28 @@ try {
     return connectionId;
   },db.options);
   const prompts=await desktop.evaluate(()=>{globalThis.allowWrite=true;return globalThis.writePrompts;});
-  assert.equal(prompts.length,4);
+  assert.equal(prompts.length,5);
   assert.ok(prompts.every(text=>!text.includes('must-not-be-shown')));
   await page.evaluate(async id=>{
     const {connections,sql}=window.nexusApi;
     try {
       const reply=await sql.executeQuery(id,'UPDATE ipc_data SET label=label WHERE id=1','shop');
       if(reply.hasError) throw Error('Approved SQL stopped');
+      const page=await sql.executeQuery(id,'SELECT id,label FROM shop.ipc_data LIMIT 1','shop');
+      const source=page.results[0].snapshotSource;
+      const meta=await sql.prepareQueryEdit(source,0);
+      const req={source,row:0,token:meta.token,changes:[{name:'label',value:'approved'}]};
+      await sql.applyQueryEdit(req);
+      const res=await sql.executeQuery(id,'SELECT label FROM ipc_data WHERE id=1','shop');
+      const replay=await sql.applyQueryEdit(req).then(()=>true,()=>false);
+      if(replay || res.results[0]?.rows[0]?.label!=='approved') throw Error('Incorrect query edit or replay');
       const tx=await sql.beginTransaction('protectedAgain',id,'shop');
       await sql.executeTransaction(tx,'UPDATE ipc_data SET label=label WHERE id=1',crypto.randomUUID());
       await sql.finishTransaction(tx,true);
     } finally {await connections.disconnect(id);}
   },protectedId);
-  assert.equal(await desktop.evaluate(()=>globalThis.writePrompts.length),7);
-  console.log('PASS — database production guard, SQL, qualified target, grid, manual write, cancellation and one-use approval.');
+  assert.equal(await desktop.evaluate(()=>globalThis.writePrompts.length),9);
+  console.log('PASS — production guard, single-row result edits, bound SQL, EXPLAIN, transaction rollback and one-use approval.');
   const fixtureScript = join(profile,'test.sql');
   await desktop.evaluate(({dialog},file)=>{
     dialog.showSaveDialog=async()=>({canceled:false,filePath:file});

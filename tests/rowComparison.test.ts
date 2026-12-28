@@ -3,7 +3,7 @@ import type { ColumnMeta, TableStructure } from '../src/shared/types/database';
 import type { NexusApi } from '../src/shared/types/ipc';
 import { compareTableRows, comparisonExport, type CompareTable } from '../src/renderer/components/workbench/rowComparison';
 
-const left: CompareTable = { connectionId: 'a', connectionName: 'A', database: 'main', table: 'orders', dialect: 'sqlite' };
+const left: CompareTable = { connectionId: 'a', connectionName: 'A', database: 'main', table: 'orders', dialect: 'postgresql' };
 const right: CompareTable = { ...left, connectionId: 'b', connectionName: 'B' };
 const col = (name: string, primaryKey: boolean): ColumnMeta =>
   ({ name, primaryKey, type: 'TEXT', nullable: !primaryKey, defaultValue: null });
@@ -25,7 +25,7 @@ function fixture(a: Row[], b: Row[], other = [...columns].reverse()) {
     return { hasError: false, totalDurationMs: 1, results: [{ sql, columns: [], rows, rowCount: rows.length, durationMs: 1 }] };
   });
   const options = { left, right, signal: controller.signal, limit: 500, progress, checkSession,
-    sql: { getTableStructure, executeQuery, cancelQuery } };
+    io: { compareRows: vi.fn(), cancelJob: vi.fn() }, sql: { getTableStructure, executeQuery, cancelQuery } };
   return { options, executeQuery, controller, progress, checkSession, cancelQuery, getTableStructure };
 }
 

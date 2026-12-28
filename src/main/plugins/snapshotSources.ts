@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ColumnMeta, QueryExecutionResponse, QueryResultSet, TableDataRequest, TableDataResponse } from '../../shared/types/database';
 import { snapshotLimits as limits, type SnapshotRequest } from '../../shared/types/pluginSnapshot';
 import type { ConnectionRegistry } from '../drivers/registry';
+import { simpleSelection, type QueryTable } from '../ipc/querySelection';
 import { isRecord, requireValid } from '../tools/localToolPackage';
 
 type Session = ReturnType<ConnectionRegistry['getSession']>;
@@ -12,6 +13,8 @@ interface Source {
   expires: number;
   active?: () => boolean;
   names: string[];
+  editable?: QueryTable;
+  stamp?:string;
   schema?: Pick<ColumnMeta, 'type' | 'nullable' | 'primaryKey'>[];
   rows?: Cell[][];
   size: number;
@@ -147,13 +150,32 @@ export class SnapshotSources {
     return { ...data, snapshotSource: this.remember(session, target, data, data.columns) };
   }
 
-  query(session: Session, database: string | undefined, response: QueryExecutionResponse, active?: () => boolean) {
+  query(session: Session, database: string | undefined, response: QueryExecutionResponse, active?: () => boolean,
+    proof?: {sql:string;stamp:string}) {
     requireValid(this.registry.getSession(session.config.id) === session, expired);
     return { ...response, results: response.results.map((result, i) => {
       const target = [session.config.name, session.config.env, database || '默认库', '查询结果 ' + (i + 1)].join(' / ');
-      return { ...result, snapshotSource: result.cancelled || result.error || !result.rows.length
-        ? undefined : this.remember(session, target, result, undefined, active) };
+      const id = result.cancelled || result.error || !result.rows.length
+        ? undefined : this.remember(session, target, result, undefined, active);
+      if (id && proof && !active && !response.hasError && response.results.length===1 && !session.config.readOnly) {
+        const source=this.entries.get(id)!;
+        source.editable=simpleSelection(proof.sql,session.config.type,database,source.names);
+        source.stamp=proof.stamp;
+      }
+      return { ...result, snapshotSource:id };
     }) };
+  }
+
+  /** Host-only access. The plugin snapshot API cannot request or supply an edit target. */
+  editSource(id:string) {
+    const source=this.entries.get(id);
+    requireValid(source && !source.active && source.expires>Date.now() &&
+      this.registry.getSession(source.session.config.id)===source.session,expired);
+    requireValid(!this.schemaOnly(),'结构保护已开启，请在表格中修改。');
+    requireValid(!source.session.config.readOnly,'当前连接为只读。');
+    requireValid(source.rows,'查询结果过大，请缩小查询范围后重试。');
+    requireValid(source.editable,'仅可编辑直接选取原始列的单表查询。请包含完整主键，去掉别名、函数和联表，PostgreSQL 请写明 Schema。');
+    return {session:source.session,table:source.editable,names:source.names,rows:source.rows,stamp:source.stamp};
   }
 
   prepare(request: SnapshotRequest) {

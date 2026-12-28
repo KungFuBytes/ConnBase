@@ -110,22 +110,26 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
   const [execution, setExecution] = useState({ id: "", plan: false, database: "" });
   const [pinned, setPinned] = useState<Array<{key:string; data: QueryResultSet; plan:boolean; database:string}>>([]);
   const [pinKey,setPinKey] = useState('');
+  const [editedResults,setEditedResults]=useState<string[]>([]);
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Build CodeMirror SQL schema completion map from known tables & cached columns
   const catalog = useMemo(() => {
     const entries:CatalogTable[]=[];
-    const db=sqlTree?.databases.find(item=>item.name===database);
+    const matches=sqlTree?.databases.filter(item=>item.name===database);
+    const db=matches?.length===1 ? matches[0] : undefined;
     if (db) {
       const allTables = [
         ...(db.tables || []),
         ...(db.views || []),
-        ...(db.schemas || []).flatMap(s => [...s.tables,...s.views].map(t=>({...t,schema:t.schema || s.name}))),
+        ...(db.schemas || []).flatMap(s => [...s.tables,...s.views]
+          .filter(t=>t.schema===undefined || t.schema===s.name).map(t=>({...t,schema:s.name}))),
       ];
       for (const tbl of allTables) {
         const st = tableStructures[structureCacheKey(tab.connectionId, db.name, tbl.name, tbl.schema)];
-        entries.push({name:tbl.name,schema:tbl.schema,columns:st?.columns});
+        const columns=st?.database===db.name && st.schema===tbl.schema && st.table===tbl.name ? st.columns : undefined;
+        entries.push({name:tbl.name,schema:tbl.schema,columns});
       }
     }
     return createCatalog(entries,database);
@@ -159,6 +163,7 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
     try {
       const names = sqlParameters(toRun,dialect);
       if (names.length) {
+        if(!tx.options.bound) throw Error('请安装支持原生参数绑定的连接器并重新连接。');
         setPrompt({names,sql:toRun,dialect,database,transaction:tx.token,plan,preview});
         return;
       }
@@ -170,7 +175,8 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
     else await executeSql(toRun,plan);
   };
 
-  const executeSql = async (toRun: string, plan: boolean, template?: string) => {
+  const executeSql = async (toRun: string, plan: boolean, params?: SqlParameter[]) => {
+    const template=params?toRun:undefined;
     if (queryId.current || running || tx.changing || tx.notice || script.busy || (plan && tx.token)) return;
     if (tx.token && splitSqlStatements(toRun).length !== 1) {
       pushToast({ level: 'warning', title: '手动事务中请一次执行一条语句' });
@@ -182,8 +188,8 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
     try {
       const api = getApi().sql;
       const execute = plan ? api.explainQuery : api.executeQuery;
-      const response = tx.token ? await tx.execute(toRun,queryId.current)
-        : await execute(tab.connectionId, toRun, database || undefined, queryId.current);
+      const response = tx.token ? await tx.execute(toRun,queryId.current,params)
+        : await execute(tab.connectionId, toRun, database || undefined, queryId.current,params);
       const res = template ? hideParameterDetails(response,template) : response;
       if (!res.results.length) throw Error('未收到语句执行结果。');
       for (const result of res.results) {
@@ -324,7 +330,7 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
             </select>
           )}
           {conn && (dialect==='mysql' || dialect==='postgresql') &&
-            <SqlActivityAction key={JSON.stringify([conn.id,database])} connectionId={conn.id}
+            <SqlActivityAction key={JSON.stringify([conn.id,database])} connectionId={conn.id} engine={dialect}
               name={conn.name} database={database} production={isProduction(conn,database)} />}
           {tx.options.manual && !tx.token && <Button size="sm" disabled={busy} onClick={tx.begin}
             title="固定本标签的连接，每次执行一条读写语句，空闲 5 分钟后回滚">手动事务</Button>}
@@ -524,6 +530,11 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
                   </div>
                 ) : activeResult && activeResult.columns.length > 0 ? (
                   <QueryResults key={pin?.key ?? currentKey} data={activeResult}
+                    edited={editedResults.includes(pin?.key ?? currentKey)}
+                    onEdited={()=>setEditedResults([...editedResults.filter(key=>pinned.some(p=>p.key===key)),currentKey])}
+                    editingDisabled={pin?'固定结果只读':tx.token || tx.notice?'事务期间只读':
+                      conn?.readOnly?'连接只读':execution.database!==database?'所选库已变化，请重新查询':
+                      busy?'请等待当前操作完成':!['mysql','postgresql','sqlite'].includes(dialect)?'当前连接器只读展示结果':undefined}
                     plan={pin?.plan ?? execution.plan} dialect={dialect} connectionId={tab.connectionId} database={pin?.database ?? execution.database} />
                 ) : activeResult ? (
                   <div className="p-4 text-xs text-emerald-400 flex items-center gap-2">
@@ -554,7 +565,7 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
           return;
         }
         if (prompt.preview) void previewImpact(sql,params);
-        else void executeSql(sql,prompt.plan,prompt.sql);
+        else void executeSql(sql,prompt.plan,params);
       }}/>}
       {script.dialog}
       <SaveSnippetModal

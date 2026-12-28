@@ -39,6 +39,9 @@ import type { AgentOrchestrator } from '../agent/orchestrator';
 import { ConnectionRegistry } from '../drivers/registry';
 import { exportDatasetToFile, handleImportRequest, publishFile } from '../io/importExport';
 import { IoJobs } from '../io/jobs';
+import { LargeComparisons } from '../io/comparisonReports';
+import { ComparisonError } from '../../shared/utils/comparisonRows';
+import type { LargeComparisonRequest, LargeComparisonResult } from '../../shared/types/rowComparison';
 import { TableTransfers } from '../io/transfer';
 import { TransferBatches } from '../io/transferBatch';
 import type { TransferBatchRequest, TransferBatchResult } from '../../shared/types/transfer';
@@ -49,9 +52,12 @@ import { ManualSqlSessions } from './manualSql';
 import type { PluginSnapshots } from '../plugins/pluginSnapshots';
 import { registerSqlScripts } from './sqlScripts';
 import { previewDml } from './dmlPreview';
+import { QueryEdits } from './queryEdits';
+import {bindParameters,hideParameterDetails,type SqlParameter} from '../../shared/utils/sqlParameters';
 import { approveSqlWrite, type WriteTarget } from './production';
 import { isProduction } from '../../shared/utils/production';
 import { readSqlActivity, validateActivityRequest } from './sqlActivity';
+import { readSlowLog, validateSlowLogRequest } from '../tools/slowLog';
 import type { DmlPreviewRequest } from '../../shared/types/dmlPreview';
 import { buildExplainStatement } from '../../shared/utils/sqlFormatter';
 import { isSqlDb } from '../../shared/utils/sqlUtils';
@@ -316,10 +322,20 @@ export function registerIpcHandlers(params: {
 
   const runningSql=new Map<string,AbortController>();
   const transactions = new ManualSqlSessions(registry);
+  const edits = new QueryEdits(registry,params.snapshots.sources,reviewWrite);
+  handle('sql:prepareQueryEdit', (_e,source:string,row:number)=>edits.prepare(source,row));
+  handle('sql:applyQueryEdit', (event,req:import('../../shared/types/queryEdits').QueryEditRequest)=>{
+    const epoch=params.access.epoch;
+    return edits.apply(req,()=>{
+      params.access.requireOpen(epoch);
+      params.access.requireOwner(event);
+    });
+  });
   handle('sql:executionOptions', (_event, connectionId: string) => {
     const {adapter,config} = registry.getSession(connectionId);
     return {
       cancel: adapter.capabilities?.['sql.cancel-query'] === true,
+      bound: typeof adapter.capabilities?.['sql.bound-query']==='function',
       manual: !config.readOnly && typeof adapter.capabilities?.['sql.manual-transaction'] === 'function',
     };
   });
@@ -362,6 +378,34 @@ export function registerIpcHandlers(params: {
     try {return await run(controller.signal);}
     finally {sender.removeListener('destroyed',stop);runningSql.delete(key);}
   };
+  let readingSlowLog = false;
+  handle('sql:slowLog', (event, request: unknown, ...extra: unknown[]) => {
+    validateSlowLogRequest(request);
+    if (extra.length) throw Error('慢日志不接受外部路径。');
+    if (readingSlowLog) throw Error('请先完成或取消正在读取的慢日志。');
+    const window = getMainWindow();
+    if (!window) throw Error('主窗口不可用。');
+    const epoch = params.access.epoch;
+    return cancellable(event, request.requestId, async signal => {
+      const active = () => {
+        params.access.requireOpen(epoch);
+        params.access.requireOwner(event);
+        if (signal?.aborted) throw Error('已取消慢日志分析。');
+      };
+      readingSlowLog = true;
+      try {
+        const selected = await dialog.showOpenDialog(window, {
+          title:'选择已轮换的慢日志文件 · 只读', properties:['openFile','dontAddToRecent'],
+        });
+        active();
+        if (selected.canceled || !selected.filePaths[0]) return null;
+        return await readSlowLog(selected.filePaths[0], request.format, active, (read, size) => {
+          active();
+          event.sender.send('sql:slowLogProgress', { requestId:request.requestId, read, size });
+        });
+      } finally { readingSlowLog = false; }
+    });
+  });
   handle('sql:activity', (event, request:unknown)=>{
     validateActivityRequest(request);
     const epoch=params.access.epoch;
@@ -387,31 +431,48 @@ export function registerIpcHandlers(params: {
       audit:entry=>{store.addHistory(entry);},
     },signal));
   });
-  handle('sql:executeTransaction', (event,token:string,sql:string,requestId:string) =>
+  function compile(id:string,template:string,parameters?:SqlParameter[]) {
+    if(parameters===undefined) return;
+    const {config,adapter}=registry.getSession(id);
+    if(!isSqlDb(config.type) || typeof adapter.capabilities?.['sql.bound-query']!=='function')
+      throw Error('请安装支持原生参数绑定的连接器。');
+    return bindParameters(template,config.type,parameters);
+  }
+  handle('sql:executeTransaction', (event,token:string,template:string,requestId:string,parameters?:SqlParameter[]) =>
     cancellable(event, requestId, async signal => {
       const source = transactions.source(event.sender, token);
+      const bound=compile(source.session.config.id,template,parameters);
+      const sql=bound?.sql??template;
       const protectedWrite=await reviewWrite(source.session.config.id,{database:source.database,action:'执行事务语句',sql});
       signal?.throwIfAborted();
       if(!source.unchanged()) throw Error('事务已变化，请重新核对。');
-      const result = await transactions.execute(event.sender, token, sql, signal,protectedWrite);
-      return params.snapshots.sources.query(source.session, source.database, result, source.active);
+      const result = await transactions.execute(event.sender, token, sql, signal,protectedWrite,bound?.values)
+        .catch(error=>{throw bound?Error('绑定语句未完成，请核对事务状态。'):error;});
+      return params.snapshots.sources.query(source.session, source.database, bound?hideParameterDetails(result,template):result, source.active);
     }));
-  async function runQuery(connectionId: string, sql: string, database?: string, signal?: AbortSignal) {
+  async function runQuery(connectionId: string, template: string, database?: string, signal?: AbortSignal,
+      parameters?:SqlParameter[],plan=false) {
     const session = registry.getSession(connectionId);
+    const dialect=session.config.type;
+    if(!isSqlDb(dialect)) throw new Error('请选择 SQL 连接。');
+    const bound=compile(connectionId,template,parameters);
+    const text=bound?.sql??template;
+    const sql=plan?buildExplainStatement(text,dialect):text;
     await reviewWrite(connectionId,{database,action:'执行 SQL',sql});
     signal?.throwIfAborted();
     if (registry.getSession(connectionId)!==session) throw Error('连接已更换。');
-    const result = await registry.getSqlAdapter(connectionId).executeQuery(sql, database, signal);
-    return params.snapshots.sources.query(session, database, result);
+    const adapter = registry.getSqlAdapter(connectionId);
+    const proof=await edits.capture(connectionId,sql,database,signal);
+    signal?.throwIfAborted();
+    if(registry.getSession(connectionId)!==session) throw Error('连接已更换。');
+    const result = bound ? await adapter.capabilities!['sql.bound-query']!(sql,bound.values,database,signal)
+      .catch(()=>{throw Error('参数化语句未完成，请核对执行结果。');}) : await adapter.executeQuery(sql, database, signal);
+    return params.snapshots.sources.query(session, database, bound?hideParameterDetails(result,template):result,undefined,proof);
   }
-  handle('sql:executeQuery', (event,connectionId:string,sql:string,database?:string,requestId?:string) =>
-    cancellable(event,requestId,signal=>runQuery(connectionId,sql,database,signal)));
-  handle('sql:explainQuery', (event, connectionId:string, sql:string, database?:string,requestId?:string)=>{
-    const dialect = registry.getSession(connectionId).config.type;
-    if (!isSqlDb(dialect)) throw new Error('请选择 SQL 连接。');
-    const statement = buildExplainStatement(sql, dialect);
-    return cancellable(event,requestId,signal=>runQuery(connectionId,statement,database,signal));
-  });
+  handle('sql:executeQuery', (event,connectionId:string,sql:string,database?:string,requestId?:string,parameters?:SqlParameter[]) =>
+    cancellable(event,requestId,signal=>runQuery(connectionId,sql,database,signal,parameters)));
+  handle('sql:explainQuery', (event,connectionId:string,sql:string,database?:string,requestId?:string,parameters?:SqlParameter[]) =>
+    cancellable(event,requestId,signal=>runQuery(connectionId,sql,database,signal,parameters,true)));
 
   handle('sql:applyMutations', async (_e, req: ApplyMutationsRequest) => {
     await reviewWrite(req.connectionId,{database:req.database,table:req.table,action:'提交表格变更'});
@@ -732,6 +793,28 @@ export function registerIpcHandlers(params: {
 
   // ─── Data Import / Export ────────────────────────────────────
   const jobs=new IoJobs();
+  const comparisons = new LargeComparisons(registry, async () => {
+    const win = getMainWindow();
+    if (!win || win.isDestroyed()) throw new ComparisonError('请返回主窗口导出。');
+    const result = await dialog.showSaveDialog(win, {
+      title: '导出含原始行值的差异 JSON', defaultPath: 'table-differences.json',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    return result.canceled ? undefined : result.filePath;
+  });
+  handle('io:compareRows', async (event, req: LargeComparisonRequest): Promise<LargeComparisonResult> => {
+    const epoch = params.access.epoch;
+    try {
+      return await jobs.run(event.sender, req.requestId, job => comparisons.run(event.sender, req, job, () => {
+        params.access.requireOpen(epoch);
+        params.access.requireOwner(event);
+      }));
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return { kind: 'canceled' };
+      return { kind: 'error', message: error instanceof ComparisonError ? error.message :
+        '全表对比或导出未完成，请核对连接、读取权限和临时磁盘空间。' };
+    }
+  });
   const approveTransfer=async (target:import('../../shared/types/transfer').TransferTable)=>{
     await reviewWrite(target.connectionId,{database:target.database,table:target.table,action:'传输并写入目标表'});
   };

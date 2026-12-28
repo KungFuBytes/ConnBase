@@ -39,10 +39,11 @@ export function createCatalog(tables: CatalogTable[], database?: string) {
     add([table.name],table);
     const qualifier=table.schema || database;
     if (qualifier) add([qualifier,table.name],table);
-    if (table.schema) names[fullName(table)] = table.columns?.map(c=>c.name) ?? [];
+    // Generic completions must not reveal physical columns behind an alias or CTE.
+    names[table.name] = [];
+    if (table.schema) names[fullName(table)] = [];
   }
-  for (const table of tables) names[table.name] = lookup.get(key([table.name]))?.columns?.map(c=>c.name) ?? [];
-  return {lookup,names};
+  return {lookup,names,database};
 }
 
 export type SqlCatalog = ReturnType<typeof createCatalog>;
@@ -64,71 +65,334 @@ function unquote(sql:string,n:Node) {
   const close = token.at(-1)!;
   return token.slice(1,-1).replaceAll(close+close,close);
 }
-function parts(sql:string,node:Node) {
+function identifier(sql:string,n:Node,dialect:SqlDialect) {
+  const id=unquote(sql,n);
+  if (n.name==='QuotedIdentifier') return id;
+  if (dialect==='postgresql' || dialect==='kingbase' || dialect==='opengauss') return id.toLowerCase();
+  if (dialect==='dameng') return id.toUpperCase();
+  return id;
+}
+function parts(node:Node, name:(n:Node)=>string) {
   return node.name === 'CompositeIdentifier'
-    ? children(node).filter(plain).map(n=>unquote(sql,n))
-    : plain(node) ? [unquote(sql,node)] : [];
+    ? children(node).filter(plain).map(name)
+    : plain(node) ? [name(node)] : [];
 }
 
-// Deliberately skip scopes we cannot resolve without knowing the server's name
-// resolution rules. A metadata gap must not turn into an unknown-column error.
-function scope(sql: string, nodes: Node[], catalog: SqlCatalog) {
-  const from=nodes.findIndex(n=>word(sql,n)==='FROM');
-  if (from < 1 || word(sql,nodes[0])!=='SELECT') return;
-  const sources=new Map<string,CatalogTable|undefined>();
-  const references=new Set<number>();
-  let count=0;
-  let only: CatalogTable|undefined;
-  let inFrom=true;
-  function set(path:string[], table?:CatalogTable) {
-    const id=key(path);
-    sources.set(id,sources.has(id) ? undefined : table);
+// A script can switch away from the database or search path selected in the tab.
+// We never run the script to discover the effective catalog.
+function changesCatalog(sql:string,statement:Node) {
+  const tokens=children(statement);
+  const first=text(sql,tokens[0]).toUpperCase();
+  if (['USE','ATTACH','DETACH'].includes(first)) return true;
+  if (!['SET','RESET','ALTER','CREATE','DROP','RENAME','DISCARD'].includes(first)) return false;
+  const prefix=tokens.slice(1,5).map(n=>text(sql,n).toUpperCase());
+  return prefix.some(w=>['SCHEMA','DATABASE','SEARCH_PATH','CURRENT_SCHEMA','SESSION','TABLE','VIEW','ALL'].includes(w));
+}
+
+export function canUseSqlCatalog(sql:string,pos:number,tree:Tree) {
+  if (sql.length>inspectLimit || tree.length<sql.length) return false;
+  for (let n=tree.topNode.firstChild;n && n.to<=pos;n=n.nextSibling) {
+    if (n.name==='Statement' && changesCatalog(sql,n)) return false;
   }
-  for (let i=0; i<nodes.length; i++) {
-    const n=nodes[i], w=word(sql,n);
-    if (i && ['SELECT','WITH','UNION','INTERSECT','EXCEPT'].includes(w)) return;
-    if (n.name==='Parens' && /\b(?:SELECT|WITH)\b/i.test(text(sql,n))) return;
-    if (i<from || !inFrom) continue;
-    if (['WHERE','GROUP','HAVING','ORDER','LIMIT','OFFSET','FETCH'].includes(w)) {inFrom=false;continue;}
-    if (text(sql,n)===',') return;
-    if (w!=='FROM' && w!=='JOIN') continue;
-    const table=nodes[i+1];
-    if (!table || nodes[i+2]?.name==='Parens') return;
-    const path=parts(sql,table);
-    if (!path.length || path.length>2) return;
-    references.add(table.from);
-    const source=catalog.lookup.get(key(path)) ?? undefined;
-    count++;
-    only=source;
-    const next=nodes[i+2];
-    const alias=word(sql,next)==='AS' ? nodes[i+3] : next;
-    if (plain(alias)) set([unquote(sql,alias)],source);
-    else {
-      set([path.at(-1)!],source);
-      if (path.length>1) set(path,source);
+  return true;
+}
+
+type Field = NonNullable<CatalogTable['columns']>[number];
+type Relation = CatalogTable & { partial?: boolean };
+type Derived = { columns: Field[]; partial: boolean; width?: number };
+type Bindings = Map<string, Relation | undefined>;
+interface Source { alias: string; relation?: Relation }
+type Report = (node: Node, message: string) => void;
+interface Caret {
+  from: number;
+  path?: string[];
+  owner?: Relation;
+  sources?: Source[];
+}
+
+const clause = new Set(['WHERE','GROUP','HAVING','ORDER','LIMIT','OFFSET','FETCH','WINDOW','QUALIFY','FOR','RETURNING']);
+const sets = new Set(['UNION','INTERSECT','EXCEPT']);
+const maxDepth = 16;
+const maxColumns = 2048;
+
+function body(node: Node) {
+  const tokens = children(node);
+  return tokens.at(-1)?.name === ')' ? tokens.slice(1,-1) : [];
+}
+
+function columnList(sql:string, node:Node, name:(n:Node)=>string) {
+  const list = body(node);
+  if (!list.length || list.length % 2 === 0 ||
+      list.some((n,i)=>i%2 ? text(sql,n)!==',' : !plain(n))) return;
+  const names = list.filter(plain).map(name);
+  if (new Set(names.map(n=>n.toLowerCase())).size===names.length) return names;
+}
+
+function derived(name:string, output?:Derived, names?:string[]): Relation|undefined {
+  if (!output) return;
+  if (names) {
+    if (names.length !== output.width) return;
+    return {name, columns:names.map((name,i)=>({name,type:!output.partial ? output.columns[i]?.type : undefined}))};
+  }
+  return {name,columns:output.columns,partial:output.partial};
+}
+
+// Resolve each SELECT independently. An unknown or duplicate local binding shadows
+// outer scopes. Only expression subqueries may reference their enclosing query.
+function analyze(sql:string, statement:Node, dialect:SqlDialect, catalog:SqlCatalog, caret?:Caret, report?:Report) {
+  const outputName = (n:Node) => identifier(sql,n,dialect);
+  const exact=['postgresql','kingbase','opengauss','dameng','clickhouse'].includes(dialect);
+  const bindingKey=(path:string[])=>exact ? JSON.stringify(path) : key(path);
+  const fieldKey=(name:string)=>exact ? name : name.toLowerCase();
+  const fields = new Map<Relation,Map<string,Field|null>>();
+  const field = (relation:Relation|undefined, name:string) => {
+    if (!relation?.columns?.length) return;
+    let index = fields.get(relation);
+    if (!index) {
+      index = new Map();
+      for (const c of relation.columns) {
+        const k = fieldKey(c.name);
+        index.set(k,index.has(k) ? null : c);
+      }
+      fields.set(relation,index);
+    }
+    return index.get(fieldKey(name));
+  };
+  const complete = (r?:Relation) => !!r?.columns?.length && !r.partial;
+  const check = (owner:Relation|undefined, node:Node) => {
+    const name = outputName(node);
+    if (owner && complete(owner) && field(owner,name)===undefined && !systemField(name,dialect)) {
+      report?.(node,fullName(owner)+' 的已加载结构中没有列「'+name+'」');
+    }
+  };
+  const keyword = (n?:Node)=>word(sql,n);
+  const comma = (n?:Node)=>text(sql,n)===',';
+  let budget = 128;
+
+  function query(nodes:Node[], inherited:Bindings, outer:Bindings|undefined, depth:number):Derived|undefined {
+    if (!nodes.length || depth>maxDepth || --budget<0) return;
+    let ctes = inherited;
+    let i=0;
+    if (keyword(nodes[0])==='WITH') {
+      i++;
+      if (keyword(nodes[i])==='RECURSIVE') return;
+      const defs: Array<{name:string; names?:string[]; query:Node}> = [];
+      ctes = new Map(inherited);
+      while (i<nodes.length) {
+        if (!plain(nodes[i]) || defs.length>=64) return;
+        const name=outputName(nodes[i++]);
+        if (defs.some(d=>key([d.name])===key([name]))) return;
+        let names:string[]|undefined;
+        if (nodes[i]?.name==='Parens') {
+          names=columnList(sql,nodes[i++],outputName);
+          if (!names) return;
+        }
+        if (keyword(nodes[i++])!=='AS') return;
+        if (text(sql,nodes[i]).toUpperCase()==='NOT') i++;
+        if (text(sql,nodes[i]).toUpperCase()==='MATERIALIZED') i++;
+        if (nodes[i]?.name!=='Parens') return;
+        defs.push({name,names,query:nodes[i++]});
+        ctes.set(bindingKey([name]),undefined);
+        if (!comma(nodes[i])) break;
+        i++;
+      }
+      for (const d of defs) {
+        const output=query(body(d.query),ctes,undefined,depth+1);
+        ctes.set(bindingKey([d.name]),derived(d.name,output,d.names));
+      }
+    }
+    let first:Derived|undefined, branches=0;
+    for (let j=i;j<=nodes.length;j++) {
+      if (j!==nodes.length && !sets.has(keyword(nodes[j]))) continue;
+      if (++branches>64) return;
+      const out=select(nodes.slice(i,j),ctes,outer,depth);
+      if (branches===1) first=out;
+      else if (first && (!out || !first.width || first.width!==out.width)) first=undefined;
+      i=j+1;
+      if (['ALL','DISTINCT'].includes(keyword(nodes[i]))) i++;
+    }
+    return first;
+  }
+
+  function select(nodes:Node[], ctes:Bindings, outer:Bindings|undefined, depth:number):Derived|undefined {
+    if (keyword(nodes[0])!=='SELECT' || nodes.slice(1).some(n=>['SELECT','WITH','INTO','LATERAL','APPLY','PIVOT','UNPIVOT'].includes(keyword(n)))) return;
+    const from=nodes.findIndex(n=>keyword(n)==='FROM');
+    const sources:Source[]=[];
+    const local:Bindings=new Map();
+    const declarations=new Set<number>();
+    const bind=(path:string[], relation?:Relation)=>{
+      const id=bindingKey(path);
+      local.set(id,local.has(id)?undefined:relation);
+    };
+    let merged=false;
+    for (let i=from;i>=0 && i<nodes.length;i++) {
+      const n=nodes[i], w=keyword(n);
+      if (clause.has(w)) break;
+      if (w==='NATURAL' || w==='USING') merged=true;
+      if (w!=='FROM' && w!=='JOIN' && !comma(n)) continue;
+      const table=nodes[++i];
+      if (!table || sources.length>=64) return;
+      declarations.add(table.from);
+      const path=parts(table,outputName);
+      const subquery=table.name==='Parens';
+      if (!subquery && (!path.length || path.length>2 || nodes[i+1]?.name==='Parens')) return;
+      const as=keyword(nodes[i+1])==='AS';
+      if (as) i++;
+      const alias=plain(nodes[i+1]) ? outputName(nodes[++i]) : undefined;
+      if (!alias && (as || subquery)) return;
+      const name=alias ?? path.at(-1)!;
+      let relation:Relation|undefined;
+      if (subquery) {
+        relation=derived(name,query(body(table),ctes,undefined,depth+1));
+      } else {
+        const id=bindingKey(path);
+        if (path.length===1 && ctes.has(id)) relation=ctes.get(id);
+        else {
+          relation=catalog.lookup.get(key(path)) ?? undefined;
+          if (relation && (exact || dialect==='mysql' || dialect==='oceanbase') &&
+              (path.at(-1)!==relation.name || path.length===2 && path[0]!== (relation.schema || catalog.database))) relation=undefined;
+        }
+      }
+      if (alias && nodes[i+1]?.name==='Parens') {
+        declarations.add(nodes[++i].from);
+        const names=columnList(sql,nodes[i],outputName);
+        if (!names || !relation?.columns || relation.partial || names.length!==relation.columns.length) return;
+        const columns=relation.columns;
+        relation={name,columns:names.map((name,j)=>({name,type:columns[j].type}))};
+      }
+      bind([name],relation);
+      if (!alias && path.length>1) bind(path,relation);
+      sources.push({alias:name,relation});
+    }
+    const bindings:Bindings=new Map(outer);
+    for (const [path,source] of local) bindings.set(path,source);
+    const known=sources.length>0 && !merged && sources.every(s=>complete(s.relation) && local.get(bindingKey([s.alias]))===s.relation);
+    const qualified=(node:Node)=>{
+      const identifiers=children(node).filter(plain);
+      const last=identifiers.at(-1);
+      if (!last || identifiers.length<2 || last.to!==node.to) return;
+      const owner=bindings.get(bindingKey(identifiers.slice(0,-1).map(outputName)));
+      return {owner,last};
+    };
+    function inspectExpressions(tokens:Node[], level:number) {
+      if (level>maxDepth) return;
+      for (let i=0;i<tokens.length;i++) {
+        const n=tokens[i];
+        if (declarations.has(n.from)) continue;
+        if (n.name==='Parens') {
+          const inner=body(n);
+          if (['SELECT','WITH'].includes(keyword(inner[0]))) query(inner,ctes,bindings,level+1);
+          else inspectExpressions(inner,level+1);
+        } else if (n.name==='CompositeIdentifier' && tokens[i+1]?.name!=='Parens') {
+          if (caret?.from===n.from && caret.path) caret.owner=bindings.get(bindingKey(caret.path));
+          const ref=qualified(n);
+          if (ref && report) check(ref.owner,ref.last);
+        }
+      }
+    }
+    inspectExpressions(nodes,depth);
+
+    const out:Derived={columns:[],partial:false,width:0};
+    const end=nodes.findIndex(n=>keyword(n)==='FROM' || clause.has(keyword(n)));
+    const stop=end<0 ? nodes.length : end;
+    if (from>0 && comma(nodes[from-1])) report?.(nodes[from-1],'FROM 前多了逗号');
+    let start=['ALL','DISTINCT'].includes(keyword(nodes[1]))?2:1;
+    for (let i=start;i<=stop;i++) {
+      if (i!==stop && !comma(nodes[i])) continue;
+      const part=nodes.slice(start,i);
+      start=i+1;
+      if (!part.length || out.columns.length>=maxColumns) return;
+      const head=part[0], tail=part.at(-1)!;
+      if (text(sql,tail)==='*' && (part.length===1 || part.length===2 && head.name==='CompositeIdentifier')) {
+        const tables=part.length===1 ? sources.map(s=>s.relation) : [bindings.get(bindingKey(parts(head,outputName)))];
+        if (!tables.length || part.length===1 && merged || !tables.every(complete)) {
+          out.partial=true;
+          out.width=undefined;
+          continue;
+        }
+        for (const table of tables) {
+          const cols=table!.columns!;
+          if (out.columns.length+cols.length>maxColumns) return;
+          for (const c of cols) out.columns.push({name:c.name,type:c.type});
+          if (out.width!==undefined) out.width+=cols.length;
+        }
+        continue;
+      }
+      if (out.width!==undefined) out.width++;
+      const explicit=plain(tail) && keyword(part.at(-2))==='AS';
+      const implicit=plain(tail) && part.length>1 && (plain(part.at(-2)) ||
+        ['CompositeIdentifier','Parens','Number','String','Bool'].includes(part.at(-2)!.name));
+      const alias=explicit || implicit ? outputName(tail) : undefined;
+      const single=part.length===(explicit?3:implicit?2:1);
+      let source:Field|undefined;
+      if (single && plain(head)) {
+        const name=outputName(head);
+        if (caret?.from===head.from && known) caret.sources=sources;
+        if (known) {
+          const matches=sources.map(s=>field(s.relation,name)).filter(c=>c!==undefined);
+          if (matches.length===1) source=matches[0] ?? undefined;
+          else if (matches.length>1) report?.(head,'列「'+name+'」来自多个对象，请用表名或别名限定');
+          else if (!outer && sources.length===1) check(sources[0].relation,head);
+        }
+      } else if (single && head.name==='CompositeIdentifier') {
+        const ref=qualified(head);
+        if (ref) source=field(ref.owner,outputName(ref.last)) ?? undefined;
+      }
+      if (alias || source) out.columns.push({name:alias ?? source!.name,type:source?.type});
+      else out.partial=true;
+    }
+    return out;
+  }
+  query(children(statement).filter(n=>n.name!==';'),new Map(),undefined,0);
+}
+
+function choices(sources:Source[], dialect:SqlDialect):Completion[] {
+  const options:Completion[]=[];
+  const byName=new Map<string,number>();
+  for (const {relation} of sources) for (const c of relation?.columns ?? []) {
+    const id=c.name.toLowerCase();
+    byName.set(id,(byName.get(id)??0)+1);
+  }
+  for (const {alias,relation} of sources) {
+    if (!relation?.columns) continue;
+    const localNames = new Set<string>(), repeated = new Set<string>();
+    for (const c of relation.columns) {
+      const id=c.name.toLowerCase();
+      if (localNames.has(id)) repeated.add(id);
+      localNames.add(id);
+    }
+    for (const c of relation.columns) {
+      const id=c.name.toLowerCase();
+      if (repeated.has(id)) continue;
+      const qualify=byName.get(id)!>1;
+      options.push({
+        label:c.name, type:'property',
+        detail:[qualify ? alias+'.'+c.name : '',fullName(relation),c.type,c.primaryKey?'主键':'',c.nullable===false?'NOT NULL':''].filter(Boolean).join(' · '),
+        apply:(qualify ? quoteIdent(alias,dialect)+'.' : '') + quoteIdent(c.name,dialect),
+      });
+      if (options.length>=maxColumns) return options;
     }
   }
-  return {from,sources,references,only:count===1 ? only : undefined};
+  return options;
 }
 
-export function suggestSqlFields(sql: string, pos: number, dialect: SqlDialect, catalog: SqlCatalog, parsed?: Tree): CompletionResult|undefined {
+export function suggestSqlFields(sql: string, pos: number, dialect: SqlDialect, catalog: SqlCatalog, parsed?: Tree, explicit=false): CompletionResult|undefined {
   if (sql.length>inspectLimit) return;
   const tree=parsed ?? sqlLanguage(dialect).language.parser.parse(sql);
-  if (tree.length<sql.length) return;
+  if (!canUseSqlCatalog(sql,pos,tree)) return;
   const at=tree.resolveInner(pos,-1);
   if (at.name!=='.' && !plain(at)) return;
-  const chain=at.parent;
-  if (chain?.name!=='CompositeIdentifier' || chain.parent?.name!=='Statement') return;
-  const ref=scope(sql,children(chain.parent),catalog);
-  if (!ref || ref.references.has(chain.from)) return;
-  const path=children(chain).filter(n=>n.to<=at.from && plain(n)).map(n=>unquote(sql,n));
-  const source=ref.sources.get(key(path));
-  if (!source?.columns?.length) return;
-  const options: Completion[]=source.columns.map(c=>({
-    label:c.name, type:'property',
-    detail:[fullName(source),c.type,c.primaryKey?'主键':'',c.nullable===false?'NOT NULL':''].filter(Boolean).join(' · '),
-    apply:quoteIdent(c.name,dialect),
-  }));
+  const chain=at.parent?.name==='CompositeIdentifier' ? at.parent : undefined;
+  if (!chain && !explicit) return;
+  const path=chain && children(chain).filter(n=>n.to<=at.from && plain(n)).map(n=>identifier(sql,n,dialect));
+  if (path && !path.length) return;
+  let statement:Node|null=at;
+  while (statement && statement.name!=='Statement') statement=statement.parent;
+  if (!statement) return;
+  const caret:Caret={from:chain?.from ?? at.from,path};
+  analyze(sql,statement,dialect,catalog,caret);
+  const options=choices(caret.owner ? [{alias:'',relation:caret.owner}] : caret.sources ?? [],dialect);
+  if (!options.length) return;
   return {from:at.name==='.' ? pos : at.from, to:at.to, options};
 }
 
@@ -158,35 +422,12 @@ export function inspectSql(sql: string, dialect: SqlDialect, catalog: SqlCatalog
       else if (sql.slice(node.from,node.to)===')') add(node.from,node.to,'右括号缺少配对的左括号');
     }
   }});
-  // An incomplete parse is not sufficient evidence for column diagnostics.
-  if (issues.length) return issues;
-  const fields=new Map<CatalogTable,Set<string>>();
-  const check = (table:CatalogTable|undefined, node:Node)=>{
-    if (!table?.columns?.length) return;
-    const name=unquote(sql,node);
-    if (systemField(name,dialect)) return;
-    if (!fields.has(table)) fields.set(table,new Set(table.columns.map(c=>c.name.toLowerCase())));
-    if (!fields.get(table)!.has(name.toLowerCase())) add(node.from,node.to,fullName(table)+' 的已加载结构中没有列「'+name+'」');
-  };
+  const syntax=issues.slice();
   for (const statement of children(tree.topNode)) {
-    if (statement.name!=='Statement' || issues.length>=maxIssues) continue;
-    const tokens=children(statement);
-    const ref=scope(sql,tokens,catalog);
-    if (!ref) continue;
-    for (let i=1; i<tokens.length && issues.length<maxIssues; i++) {
-      const n=tokens[i], next=tokens[i+1];
-      if (i===ref.from-1 && text(sql,n)===',') add(n.from,n.to,'FROM 前多了逗号');
-      if (n.name==='CompositeIdentifier' && !ref.references.has(n.from) && next?.name!=='Parens') {
-        const identifiers=children(n).filter(plain);
-        const column=identifiers.pop();
-        if (!column || !identifiers.length || column.to!==n.to) continue;
-        const owner=ref.sources.get(key(identifiers.map(x=>unquote(sql,x))));
-        check(owner,column);
-      } else if (i<ref.from && ref.only && plain(n) &&
-          (i===1 || text(sql,tokens[i-1])===',') && (i===ref.from-1 || text(sql,next)===',' || word(sql,next)==='AS')) {
-        check(ref.only,n);
-      }
-    }
+    if (statement.name!=='Statement') continue;
+    if (issues.length>=maxIssues || changesCatalog(sql,statement)) break;
+    if (syntax.some(issue=>issue.from>=statement.from && issue.from<statement.to)) continue;
+    analyze(sql,statement,dialect,catalog,undefined,(node,message)=>add(node.from,node.to,message));
   }
-  return issues;
+  return issues.sort((a,b)=>a.from-b.from);
 }

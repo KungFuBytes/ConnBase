@@ -116,7 +116,8 @@ export class ManualSqlSessions {
     return entry;
   }
 
-  async execute(owner: WebContents, token: string, sql: string, signal?: AbortSignal, protectedWrite=false) {
+  async execute(owner: WebContents, token: string, sql: string, signal?: AbortSignal, protectedWrite=false,
+      values?:import('../../../sdk/adapter').SqlBoundValue[]) {
     const entry = this.take(owner, token);
     entry.revision=(entry.revision ?? 0)+1;
     if (protectedWrite) entry.protectedWrite=true;
@@ -126,7 +127,9 @@ export class ManualSqlSessions {
     signal?.addEventListener('abort',stop,{once:true});
     try {
       if (signal?.aborted) throw Error('已取消事务内查询。');
-      const result = await entry.tx.execute(sql,controller.signal);
+      if(values && typeof entry.tx.executeBound!=='function') throw Error('手动事务不支持原生参数绑定。');
+      const result = values ? await entry.tx.executeBound!(sql,values,controller.signal)
+        : await entry.tx.execute(sql,controller.signal);
       if (result.hasError || result.results.some(r=>r.cancelled || r.error)) await this.abort(entry);
       else if (controller.signal.aborted || !this.active(owner,token)) throw Error(ended);
       else this.arm(entry);

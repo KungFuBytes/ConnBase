@@ -21,9 +21,22 @@
 
 1. 在对象树中展开需要查询的表，加载列结构。
 2. 写下 `SELECT p. FROM products AS p`，把光标放到 `p.` 后按 Ctrl+Space。列表会显示来源表、字段类型、主键与非空标记。JOIN 中的不同别名分别解析。如有同名表，可在 FROM 或 JOIN 里指定完整 Schema。
-3. 编辑器在停止输入后检查括号、引号、块注释等常见问题，并根据已加载结构校对简单 SELECT 的投影和别名列名。点击「本地检查」可回到对应行，多项提示可逐项定位。它不阻止执行，最终语法和字段权限由服务器决定。
+3. 多表查询中，在简单投影列上按 Ctrl+Space。当两侧都含有同一列，候选会分别标出来源。以 `SELECT id FROM products a JOIN products b ON a.id=b.id` 为例，在 `id` 后按 Ctrl+Space，选中候选后才会填入带别名限定的列名。按 Esc 可保持原文。
+4. 编辑器在停止输入后检查括号、引号、块注释等常见问题，并根据已加载结构校对 SELECT 的简单投影和限定列名。点击「本地检查」可回到对应行，多项提示可逐项定位。它不阻止执行，最终语法和字段权限由服务器决定。
 
-检查只读取当前数据库的本地缓存，不随打字执行 SQL。未知表、未加载的列、无法区分的同名表、CTE、带子查询或集合运算的复杂作用域会跳过相应列检查。脚本超过 131,072 个 UTF-16 单元时暂停检查，小脚本最多显示 20 项。查询标签执行 DDL 后刷新对象树会使旧列缓存失效，请重新展开要查询的表。
+别名按语句和 SELECT 分支独立解析。表达式中的关联子查询可以引用外层别名，内层同名别名优先。非递归 CTE、带别名的派生表可按显式列清单、投影别名、已加载字段和能展开的 `*` 提示输出列。集合运算分支的列数一致时，使用首个分支的列名。例如在以下查询的 `r.` 后补全，可看到 `product_id` 和 `total`。
+
+```sql
+WITH recent AS (
+  SELECT p.id AS product_id, COUNT(*) AS total
+  FROM products p GROUP BY p.id
+)
+SELECT r. FROM recent r
+```
+
+补全和检查只读取标签当前数据库的本地缓存，不随打字执行 SQL。未知来源、重名对象、递归 CTE、无法确认输出的表达式会跳过相应检查。带 `USING` 或 `NATURAL JOIN` 的合并列不提供未限定列消歧。识别到脚本中切库、调整搜索路径或变更表结构的语句后，后续语句暂停引用原缓存。执行 DDL 后请刷新对象树、重新展开要查询的表，并在对应库的新脚本中继续编辑。
+
+脚本超过 131,072 个 UTF-16 单元时暂停结构补全和检查，小脚本最多显示 20 项。嵌套深度超过 16 层、来源过多或结果列超过 2,048 项时，只分析可确认的部分。
 
 ## 命名参数
 
@@ -37,9 +50,19 @@ SELECT id, label FROM items WHERE id >= :minimum AND label = :label;
 2. 把 `minimum` 设为数值，填写整数或小数，把 `label` 设为文本，可直接输入引号与中文。布尔、空文本、NULL 需明确选择。用 `IS NULL` 检查空值。
 3. 核对当前数据库和模板，点「确认运行」。执行计划同样会先询问参数。生产环境写入确认、连接器只读检查和手动事务限制仍然生效。取消后会清除本次参数。
 
-只用于值表达式，不支持替换表名、列名、排序方向或 SQL 片段。工作台在引号和注释外识别参数，遇到歧义转义、可执行注释等情况会拒绝处理。文本上限为 16,384 个 UTF-16 单元，展开的语句不超过 4 MiB。MySQL、PostgreSQL、SQLite 已做实库测试。OceanBase、Kingbase、openGauss、SQL Server 采用相应方言编码，未做同等实库验证。
+参数只用于值表达式。表名、列名、排序方向和 SQL 片段不能作为参数。一次运行一条，不可混用原生位置参数。工作台只在引号和注释外识别参数。遇到歧义转义、可执行注释或多条语句时会要求调整。每个文本最多 16,384 个 UTF-16 单元，语句和按引用次数计算的参数数组合计最多 4 MiB。数字不接受科学计数法、超出安全整数范围或不能按输入精度往返的值。请将长编号设为文本，金额等高精度值可传文本并在 SQL 中明确转换为目标类型。
 
-当前连接器接口接收 SQL 文本。客户端检查类型后，将文本编码成由十六进制载荷构造的方言表达式。这里没有使用驱动端预编译绑定。手动事务等只接受简单语句的模式可能拒绝这类表达式。历史和错误提示会隐藏参数值，但数据库日志、返回的列名、执行计划、查询结果及用户主动导出的文件可能含实值或其可逆编码。请勿用来传递密码或密钥。
+连接器必须声明并提供 `sql.bound-query`。模板和参数分开传递，MySQL、SQLite 用 `?`，PostgreSQL 用 `$1` 等位置参数，SQL Server 用 `@cb1` 等命名参数。连接器缺少能力时，先在插件管理中更新并重连。SQL Server 只处理受限单表语法。PG 查询单独投影参数时可能需要用 `CAST` 指明类型。OceanBase、Kingbase、openGauss 和 SQL Server 尚未在对应厂商实库上验证。
+
+历史只保存模板，参数化语句错误信息经过隐藏。数据库日志、计划、查询返回的内容和用户导出的文件仍可能含实值。不要传递密码或密钥。
+
+## 从查询结果修改一行
+
+例如执行 `SELECT id, label FROM items WHERE id = 7`，PostgreSQL 要写明 Schema，例如 `public.items`。勾选一行，点「编辑此行」，按主键核对，修改字段，点「核对变更」查看新旧值，最后点「提交 1 行」。生产库另需确认。提交后保留原始查询结果，请手动重新查询，不会自动重跑脚本。
+
+- 适用于 MySQL InnoDB、PostgreSQL 普通表和 SQLite 主库表。查询执行前会多读一次系统目录，记录表和主键定义摘要。无法核对目录时仍可读数据。支持 `*` 或直接列名、简单 AND 比较、排序、LIMIT。限定常用英文标识符。拒绝别名、联表、聚合、子查询、表达式、批量语句和参数化结果。手动事务内的结果、固定结果、只读连接和结构保护模式下均不可编辑。
+- 结果必须包含完整且不重复的主键。只可改能精确核对的文本、整数和布尔列。SQLite 仅接受整数主键。已知不精确的值和二进制列不参与修改。原始快照留在主进程，最多 10 分钟，受缓存总量限制。连接更换、断开、锁屏或快照失效时请重查。
+- 编辑时对照查询前的表信息，提交时重新检查表结构。按完整主键和变更字段的原值执行一次带参数的事务更新，要求影响一行。没有跨连接快照，不能识别全部同名重建、同值替换、触发器或先改回原值的情况。请勿与结构部署并行操作。提交状态不明时先回读，不重复提交。
 
 ## 管理本地脚本
 
@@ -81,7 +104,7 @@ MySQL 显示访问方式、使用的索引和估算行数，PostgreSQL 和 SQLit
 
 ## 本地验收
 
-运行 `pnpm test tests/dmlPreview.test.ts tests/sqlSemantics.test.ts tests/sqlParameters.test.ts tests/sqlScript.test.ts tests/sqlExecution.test.ts tests/manualSql.test.ts tests/queryResults.test.ts tests/tableDdl.test.ts` 检查只读影响预览、别名补全、列检查、命名参数、文件冲突、语句范围、会话生命周期、结果排序和 DDL 回读。运行 `node scripts/verify-sql-editor.mjs`，用 Playwright 在临时页面验证真实编辑器、模拟 IPC、草稿保护、参数历史脱敏与 20 万行结果的界面交互。
+运行 `pnpm test tests/dmlPreview.test.ts tests/sqlSemantics.test.ts tests/sqlParameters.test.ts tests/sqlScript.test.ts tests/sqlExecution.test.ts tests/manualSql.test.ts tests/queryResults.test.ts tests/tableDdl.test.ts` 检查只读影响预览、别名补全、列检查、命名参数、文件冲突、语句范围、会话生命周期、结果排序和 DDL 回读。运行 `node scripts/verify-sql-editor.mjs --semantics` 单独核对切库、CTE 输出、同名列消歧、检查定位与未执行 SQL。运行 `node scripts/verify-sql-editor.mjs`，用 Playwright 在临时页面验证真实编辑器、模拟 IPC、草稿保护、参数历史脱敏与 20 万行结果的界面交互。
 
 实库验收使用 `CONNBASE_TEST_MYSQL_HOME` 和 `CONNBASE_TEST_POSTGRES_HOME` 指定本机测试版数据库程序所在目录。将 `CONNBASE_TEST_DEV_CBP_DIR` 指向与本客户端签名匹配、已构建的开发版连接器目录，再运行 `pnpm test tests/mysqlWorkbench.test.ts tests/connectorPacks.test.ts --maxWorkers=1`。测试会创建临时数据库，检查未提交数据的可见性、提交、回滚、取消锁等待和批量冲突。不要传入生产连接配置。
 

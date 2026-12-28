@@ -143,8 +143,16 @@ const api: NexusApi = {
     importConfigs: () => ipcRenderer.invoke('conn:importConfigs'),
   },
   sql: {
+    slowLog: request => ipcRenderer.invoke('sql:slowLog',request),
+    onSlowLogProgress: listener => {
+      const receive = (_event: IpcRendererEvent, value: import('../shared/types/slowLog').SlowLogProgress) => listener(value);
+      ipcRenderer.on('sql:slowLogProgress',receive);
+      return () => { ipcRenderer.removeListener('sql:slowLogProgress',receive); };
+    },
     activity: req => ipcRenderer.invoke('sql:activity', req),
     previewDml: req => ipcRenderer.invoke('sql:previewDml',req),
+    prepareQueryEdit: (source,row) => ipcRenderer.invoke('sql:prepareQueryEdit',source,row),
+    applyQueryEdit: req => ipcRenderer.invoke('sql:applyQueryEdit',req),
     openScript: () => ipcRenderer.invoke('sql:openScript'),
     saveScript: (id,text) => ipcRenderer.invoke('sql:saveScript',id,text),
     releaseScript: id => ipcRenderer.invoke('sql:releaseScript',id),
@@ -153,16 +161,16 @@ const api: NexusApi = {
     getTableStructure: (connectionId, database, table, schema) =>
       ipcRenderer.invoke('sql:getTableStructure', connectionId, database, table, schema),
     getTableData: (req) => ipcRenderer.invoke('sql:getTableData', req),
-    explainQuery: (connectionId, sql, database, requestId) =>
-      ipcRenderer.invoke('sql:explainQuery', connectionId, sql, database, requestId),
-    executeQuery: (connectionId, sql, database,requestId) =>
-      ipcRenderer.invoke('sql:executeQuery', connectionId, sql, database,requestId),
+    explainQuery: (connectionId, sql, database, requestId,params) =>
+      ipcRenderer.invoke('sql:explainQuery', connectionId, sql, database, requestId,params),
+    executeQuery: (connectionId, sql, database,requestId,params) =>
+      ipcRenderer.invoke('sql:executeQuery', connectionId, sql, database,requestId,params),
     cancelQuery: id=>ipcRenderer.invoke('sql:cancelQuery',id),
     executionOptions: id => ipcRenderer.invoke('sql:executionOptions',id),
     beginTransaction: (tab,id,db) => ipcRenderer.invoke('sql:beginTransaction',tab,id,db),
     transactionActive: token => ipcRenderer.invoke('sql:transactionActive',token),
     finishTransaction: (token,commit) => ipcRenderer.invoke('sql:finishTransaction',token,commit),
-    executeTransaction: (token,sql,requestId) => ipcRenderer.invoke('sql:executeTransaction',token,sql,requestId),
+    executeTransaction: (token,sql,requestId,params) => ipcRenderer.invoke('sql:executeTransaction',token,sql,requestId,params),
     applyMutations: (req) => ipcRenderer.invoke('sql:applyMutations', req),
     previewDDL: (req) => ipcRenderer.invoke('sql:previewDDL', req),
     applyDDL: (req) => ipcRenderer.invoke('sql:applyDDL', req),
@@ -267,6 +275,7 @@ const api: NexusApi = {
     exportData: (req, id) => ipcRenderer.invoke('io:exportData', req, id),
     transferData: (req) => ipcRenderer.invoke('io:transferData',req),
     transferBatch: req => ipcRenderer.invoke('io:transferBatch',req),
+    compareRows: req => ipcRenderer.invoke('io:compareRows', req),
     exportTransferReport: token => ipcRenderer.invoke('io:exportTransferReport',token),
     cancelJob: id => ipcRenderer.invoke('io:cancelJob',id),
     onProgress: listener => {

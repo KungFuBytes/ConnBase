@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import type { SqlDialect } from '../../../shared/utils/sqlUtils';
-import { renderParameters, type ParameterType, type SqlParameter } from '../../../shared/utils/sqlParameters';
+import { bindParameters, type ParameterType, type SqlParameter } from '../../../shared/utils/sqlParameters';
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Input, Select } from '../../design-system';
 
 export interface ParameterPrompt {
@@ -31,8 +31,8 @@ export function SqlParameterDialog({prompt, onClose, onRun}: {
         if (r.type!=='empty' && r.type!=='null' && r.value==='') throw Error('请填写参数 :' + r.name + '，或明确选择空文本或 NULL。');
         return {...r,type:r.type==='empty' ? 'text' : r.type};
       });
-      const compiled=renderParameters(prompt.sql,prompt.dialect,params);
-      onRun(prompt.preview ? prompt.sql : compiled,params);
+      bindParameters(prompt.sql,prompt.dialect,params);
+      onRun(prompt.sql,params);
     } catch (e) { setError((e as Error).message); }
   };
   return <Dialog open title="填写 SQL 参数" width={580} initialFocusRef={first} onClose={onClose}

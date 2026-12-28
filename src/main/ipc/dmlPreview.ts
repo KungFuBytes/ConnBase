@@ -4,6 +4,7 @@ import type { HistoryEntry } from '../../shared/types/workspace';
 import { qualifyTable, quoteIdent } from '../../shared/utils/sqlUtils';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { parseDml } from './dmlStatement';
+import { bindParameters } from '../../shared/utils/sqlParameters';
 import { isProduction } from '../../shared/utils/production';
 
 interface Guard {
@@ -77,9 +78,13 @@ export async function previewDml(registry:ConnectionRegistry, req:DmlPreviewRequ
       ' FROM '+qualifyTable(table,dialect,database,schema) +
       (where ? ' WHERE '+where : '') +
       (pk.length ? ' ORDER BY '+pk.map(q).join(', ') : '')+' LIMIT 20';
-    assertReadOnlySql(query,dialect);
+    const predicates=req.params.filter(p=>conditions.some(c=>c.literal===':'+p.name));
+    const bound=predicates.length?bindParameters(query,dialect,predicates):undefined;
+    const execute=adapter.capabilities?.['sql.bound-query'];
+    if(bound && typeof execute!=='function') throw Error('请安装支持原生参数绑定的连接器后再预览。');
+    assertReadOnlySql(bound?.sql??query,dialect);
     validate();
-    const response=await adapter.executeQuery(query,database,signal)
+    const response=await (bound?execute!(bound.sql,bound.values,database,signal):adapter.executeQuery(query,database,signal))
       .catch(()=>{throw Error(signal?.aborted ? cancelled : failed);});
     validate();
     const result=response.results[0];

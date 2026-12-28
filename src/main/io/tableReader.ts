@@ -6,9 +6,11 @@ import type { ExportFilter } from '../../shared/types/workspace';
 import { assertGridFilter } from '../../shared/utils/gridFilters';
 import { isSqlDb, qualifyTable, quoteIdent } from '../../shared/utils/sqlUtils';
 import type { ConnectionRegistry } from '../drivers/registry';
+import { comparisonTable } from '../../shared/utils/comparisonRows';
+import { decodeSqliteText, sqliteProjection } from './sqliteComparison';
 
 export function tableReader(registry: ConnectionRegistry, source: TransferTable, columns: ColumnMeta[], filter?: ExportFilter,
-  projection: 'all'|'keys' = 'all') {
+  projection: 'all'|'keys'|'comparison' = 'all') {
   const {connectionId,table,database,schema} = source;
   const {type} = registry.getSession(connectionId).config;
   if (!isSqlDb(type) || !columns.length || new Set(columns.map(c=>c.name)).size !== columns.length) {
@@ -16,11 +18,14 @@ export function tableReader(registry: ConnectionRegistry, source: TransferTable,
   }
   const adapter = registry.getSqlAdapter(connectionId);
   const stream = adapter.capabilities?.['sql.stream-rows'];
-  const fields = columns.filter(c=>projection==='all'||c.primaryKey).map(c=>c.name);
+  const fields = columns.filter(c=>projection!=='keys'||c.primaryKey).map(c=>c.name);
   if (!fields.length) throw Error('无法核对完整主键。');
   const order: string[] = [];
-  const select = projection==='keys' ? fields.map(name=>quoteIdent(name,type)).join(', ') : '*';
-  let sql = 'SELECT '+select+' FROM '+qualifyTable(table,type,database,schema);
+  const sqliteCompare = projection === 'comparison' && type === 'sqlite';
+  const select = projection === 'all' ? '*' : sqliteCompare ? sqliteProjection(fields) :
+    fields.map(name => quoteIdent(name, type)).join(', ');
+  const from = projection === 'comparison' ? comparisonTable(source, type) : qualifyTable(table,type,database,schema);
+  let sql = 'SELECT '+select+' FROM '+from;
   if (filter !== undefined) {
     if (!filter || !Number.isSafeInteger(filter.totalRows) || filter.totalRows < 0 ||
         !['ASC','DESC'].includes(filter.sortDirection)) throw Error('需要有效的筛选和排序。');
@@ -31,7 +36,10 @@ export function tableReader(registry: ConnectionRegistry, source: TransferTable,
       order.push(quoteIdent(filter.sortColumn,type)+' '+filter.sortDirection);
     }
   }
-  for (const c of columns) if (c.primaryKey && c.name !== filter?.sortColumn) order.push(quoteIdent(c.name,type));
+  // Hash partitioning compares complete keys regardless of database sort order.
+  if (projection!=='comparison') {
+    for (const c of columns) if (c.primaryKey && c.name !== filter?.sortColumn) order.push(quoteIdent(c.name,type));
+  }
   if (order.length) sql += ' ORDER BY '+order.join(', ');
   assertReadOnlySql(sql,type);
   return async (push: SqlPush,signal: AbortSignal) => {
@@ -46,6 +54,7 @@ export function tableReader(registry: ConnectionRegistry, source: TransferTable,
       check();
       if (!Array.isArray(rows) || rows.length>128 || rows.some(row => !row || Object.keys(row).length!==fields.length ||
           fields.some(name=>!Object.hasOwn(row,name) || row[name]===undefined))) throw Error('读取到不完整的字段或批次。');
+      if (sqliteCompare) for (const row of rows) decodeSqliteText(row, fields);
       await push(rows);
       count += rows.length;
       // Yield even for a fully synchronous in-memory SQLite source.

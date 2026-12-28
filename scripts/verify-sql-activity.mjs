@@ -23,6 +23,19 @@ const fixture = await build({
     const row=(session,seconds,state,operation='')=>({session,seconds,state,operation});
     const sample=rows=>({sampledAt:Date.now(),truncated:false,rows});
     window.nexusApi={sql:{
+      onSlowLogProgress:fn=>{window.progress=fn;return ()=>{window.progress=null;};},
+      slowLog:async req=>{
+        window.logRequest=req;
+        window.progress({requestId:req.requestId,read:1048576,size:2097152});
+        if (window.logPending) return new Promise(resolve=>{window.finishLog=resolve;});
+        return {format:req.format,count:3,size:1048576,lines:50,ignoredLines:2,totalMs:100,
+          issues:{metrics:1},examples:[{line:13,issue:'metrics'}],groups:[
+            {operation:'SELECT',pattern:'SELECT … FROM … WHERE … = ?',fingerprint:'abc123',totalMs:80,maxMs:80,count:1,
+              firstLine:44,slowestLine:44,examined:10000,sent:5,lockMs:3},
+            {operation:'UPDATE',pattern:'UPDATE … SET … = ?',fingerprint:'def456',totalMs:20,maxMs:15,count:2,
+              firstLine:15,slowestLine:32,examined:5,sent:0,lockMs:0},
+          ]};
+      },
       executionOptions:async()=>({cancel:true,manual:true}),
       cancelQuery:async id=>{window.cancelled=id;},
       activity:async req=>{
@@ -70,6 +83,31 @@ try {
     assert.deepEqual(await page.evaluate(()=>window.requests.map(v=>[v.connectionId,v.database])),[['c','sample']]);
     assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
     await page.evaluate(()=>document.documentElement.dataset.cbTheme='dark');
+    await button('历史慢日志').click();
+    const history=page.getByRole('dialog',{name:'历史慢日志',exact:true});
+    await button('选择慢日志文件').click();
+    await history.getByRole('table',{name:'慢日志指纹'}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>Object.keys(window.logRequest).sort()),['format','requestId']);
+    assert.equal(await page.evaluate(()=>window.logRequest.format),engine);
+    assert.ok(await history.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    assert.equal(await history.getByText('锁耗时 ms',{exact:true}).count(),engine==='mysql'?1:0);
+    await history.getByLabel('降序排列').selectOption('count');
+    assert.match(await history.locator('tbody tr').first().innerText(),/def456/);
+    await history.getByLabel('语句类型').selectOption('SELECT');
+    assert.equal(await history.locator('tbody tr').count(),1);
+    await history.getByText('查看前 20 个问题位置').click();
+    await history.getByText(/第 13 行/).waitFor();
+    await page.evaluate(()=>window.logPending=true);
+    await button('另选慢日志').click();
+    await history.getByText(/已读取 1 MiB/).waitFor();
+    await button('取消读取').click();
+    assert.equal(await page.evaluate(()=>window.cancelled===window.logRequest.requestId),true);
+    await page.evaluate(()=>window.finishLog(null));
+    await history.getByText(/本次分析已取消/).waitFor();
+    assert.equal(await history.locator('tbody tr').count(),1);
+    await page.keyboard.press('Escape');
+    await history.waitFor({state:'detached'});
+    assert.ok(await dialog.isVisible());
     await button('41').click();
     await page.getByText('事务内空闲',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('筛选会话编号').inputValue(),'41');

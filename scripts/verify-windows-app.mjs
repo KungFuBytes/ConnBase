@@ -127,6 +127,7 @@ async function upgradeSqlite() {
   });
   assert.ok(installed.capabilities.includes('sql.verified-append'));
   assert.ok(installed.capabilities.includes('sql.stream-rows'));
+  assert.ok(installed.capabilities.includes('sql.bound-query'));
   console.log('PASS signed SQLite update in isolated Windows profile',installed.version);
 }
 
@@ -144,7 +145,15 @@ async function transferInPackage() {
       return result.results.at(-1).rows;
     };
     await run(source,'CREATE TABLE source_data (id INTEGER PRIMARY KEY, label TEXT)');
-    await run(source,"INSERT INTO source_data VALUES (1,'001'),(2,NULL)");
+    const args=[{name:'text',value:"O'Neil; --",type:'text'},{name:'id',value:'1',type:'number'}];
+    const added=await sql.executeQuery(first.id,'INSERT INTO source_data VALUES (:id,:text)','main',crypto.randomUUID(),args);
+    if(added.hasError) throw Error('Prepared insert failed');
+    await run(source,"INSERT INTO source_data VALUES (2,NULL)");
+    const original=await sql.executeQuery(first.id,'SELECT * FROM source_data WHERE id=1','main');
+    if(original.results[0].rows[0]?.label!==args[0].value) throw Error('Prepared text changed');
+    const id=original.results[0].snapshotSource;
+    const proof=await sql.prepareQueryEdit(id,0);
+    await sql.applyQueryEdit({source:id,row:0,token:proof.token,changes:[{name:'label',value:'001'}]});
     await run(target,'CREATE TABLE archived (k INTEGER PRIMARY KEY, name TEXT)');
     const plan=await io.transferData({action:'preview',requestId:crypto.randomUUID(),source,target,
       mapping:[{source:'id',target:'k'},{source:'label',target:'name'}]});
@@ -156,7 +165,7 @@ async function transferInPackage() {
     return run(target,'SELECT * FROM archived ORDER BY k');
   },join(profile,'归档.sqlite'));
   assert.deepEqual(data,[{k:1,name:'001'},{k:2,name:null}]);
-  console.log('PASS packaged host → updated SQLite → transfer, reconnect and exact readback');
+  console.log('PASS packaged host → updated SQLite → bound INSERT, result edit, transfer, reconnect and exact readback');
 }
 
 async function query(statement) {

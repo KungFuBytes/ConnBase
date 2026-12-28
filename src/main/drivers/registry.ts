@@ -165,11 +165,11 @@ export class ConnectionRegistry {
     try {
       task.adapter = driver.createAdapter(settings, effectiveHost, effectivePort, viaTunnel);
       if (task.adapter.kind !== plugin.profile.kind) throw new Error('连接器类型与签名清单不符');
-      for (const name of ['sql.safe-mutations','sql.cancel-query','sql.manual-transaction','sql.stream-rows','sql.verified-append']) {
+      for (const name of ['sql.safe-mutations','sql.cancel-query','sql.manual-transaction','sql.stream-rows','sql.verified-append','sql.bound-query']) {
         const declared = plugin.profile.capabilities.includes(name);
         const capability = task.adapter.capabilities?.[name];
         const sessionOnly = name === 'sql.manual-transaction' || name === 'sql.verified-append';
-        const available = sessionOnly || name === 'sql.stream-rows' ? typeof capability === 'function' : capability === true;
+        const available = sessionOnly || name === 'sql.stream-rows' || name === 'sql.bound-query' ? typeof capability === 'function' : capability === true;
         if ((declared && plugin.profile.kind !== 'sql') ||
             (available && !declared) || (declared && !available && !(sessionOnly && settings.readOnly))) {
           throw Error(`连接器实际能力与签名清单不一致：${name}`);

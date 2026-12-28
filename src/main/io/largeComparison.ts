@@ -1,0 +1,205 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { assertReadOnlySql } from '../../../sdk/readOnlySql';
+import type { ColumnMeta } from '../../shared/types/database';
+import type { ComparedRow, ComparisonSummary, DifferenceType } from '../../shared/types/rowComparison';
+import { differenceTypes } from '../../shared/types/rowComparison';
+import type { TransferTable } from '../../shared/types/transfer';
+import { canonical, ComparisonError, comparisonTable, definition, inspect, projection, rowId } from '../../shared/utils/comparisonRows';
+import { checkSqliteSource } from './sqliteComparison';
+import type { ConnectionRegistry } from '../drivers/registry';
+import { ComparisonSpool } from './comparisonSpool';
+import type { IoJob } from './jobs';
+import { tableReader } from './tableReader';
+
+type Row = Record<string, unknown>;
+const partitions = 128;
+const mib = 1024 * 1024;
+const changed = '连接、行数或表结构已变化，或流式读取不完整，请重新对比。';
+const duplicate = '发现重复主键，无法可靠对齐，请重新对比。';
+const invalid = '请选择同一引擎中的两张不同表。';
+const unsafeName = /[;\\\0]|--|\/\*/;
+
+function endpoint(registry: ConnectionRegistry, t: TransferTable) {
+  if (!t || Object.keys(t).some(k => !['connectionId', 'database', 'schema', 'table'].includes(k)) ||
+      [t.connectionId, t.database, t.table, ...(t.schema === undefined ? [] : [t.schema])]
+        .some(s => typeof s !== 'string' || !s.trim() || s.length > 1024 || unsafeName.test(s))) {
+    throw new ComparisonError('请指定有效的连接、数据库和表。');
+  }
+  const adapter = registry.getSqlAdapter(t.connectionId);
+  const type = registry.getSession(t.connectionId).config.type;
+  if ((type !== 'mysql' && type !== 'postgresql' && type !== 'sqlite') ||
+      typeof adapter.capabilities?.['sql.stream-rows'] !== 'function') {
+    throw new ComparisonError('请使用支持流式读取的 MySQL、PostgreSQL 或 SQLite 连接器。');
+  }
+  if (type !== 'postgresql' && t.schema !== undefined) throw new ComparisonError(invalid);
+  const table = type === 'postgresql' ? { ...t, schema: t.schema ?? 'public' } : t;
+  const sql = 'SELECT COUNT(*) AS cb_count FROM ' + comparisonTable(table, type);
+  assertReadOnlySql(sql, type);
+  return {
+    type, table,
+    check() {
+      if (registry.getSqlAdapter(t.connectionId) !== adapter) throw new ComparisonError(changed);
+    },
+    async columns(signal: AbortSignal) {
+      if (type === 'sqlite') await checkSqliteSource(adapter, table, signal);
+      signal.throwIfAborted();
+      const result = await adapter.getTableStructure(t.database, t.table, table.schema);
+      signal.throwIfAborted();
+      if (type === 'sqlite') await checkSqliteSource(adapter, table, signal);
+      if (result.schema !== table.schema) throw new ComparisonError(changed);
+      return inspect(table, result);
+    },
+    async count(signal: AbortSignal) {
+      const result = await adapter.executeQuery(sql, t.database, signal);
+      const [set] = result.results;
+      const n = set?.rows[0]?.cb_count;
+      if (result.hasError || result.results.length !== 1 || set.error || set.cancelled ||
+          set.rows.length !== 1 || set.rowCount !== 1 || !/^\d+$/.test(String(n))) {
+        throw new ComparisonError('无法核对表行数，请检查读取权限。');
+      }
+      if (Number(n) > 1_000_000) throw new ComparisonError('每侧最多读取 100 万行，未生成结果。');
+      return Number(n);
+    },
+  };
+}
+
+export interface ComparisonData {
+  summary: ComparisonSummary;
+  left: TransferTable;
+  right: TransferTable;
+  spool: ComparisonSpool<ComparedRow>;
+  check: () => void;
+}
+
+export async function compareLargeTables(registry: ConnectionRegistry, left: TransferTable, right: TransferTable,
+  job: IoJob, guard: () => void): Promise<ComparisonData> {
+  const a = endpoint(registry, left);
+  const b = endpoint(registry, right);
+  if (a.type !== b.type || (left.connectionId === right.connectionId && left.database === right.database &&
+      a.table.schema === b.table.schema && left.table === right.table)) throw new ComparisonError(invalid);
+  const check = () => {
+    guard();
+    a.check();
+    b.check();
+  };
+  const active = () => { job.signal.throwIfAborted(); check(); };
+  active();
+  const ca = await a.columns(job.signal);
+  active();
+  const cb = await b.columns(job.signal);
+  active();
+  const { keys, fields, excluded } = projection(ca, cb);
+  const names = new Set([...keys, ...fields]);
+  if ([...names].some(name => unsafeName.test(name))) throw new ComparisonError('列名含不支持的字符。');
+  const signature = JSON.stringify([definition(ca), definition(cb)]);
+  const leftRows = await a.count(job.signal);
+  active();
+  const rightRows = await b.count(job.signal);
+  active();
+  const counts = { left: 0, right: 0, changed: 0, same: 0 };
+
+  async function read(index: number, table: TransferTable, columns: ColumnMeta[], total: number, input: ComparisonSpool<Row>) {
+    let seen = 0;
+    active();
+    job.progress('preview', 0, total, index);
+    const stream = tableReader(registry, table, columns.filter(c => names.has(c.name)), undefined, 'comparison');
+    await stream(async rows => {
+      active();
+      if (seen + rows.length > total) throw new ComparisonError(changed);
+      for (const row of rows) {
+        const key = rowId(row, keys);
+        // Hashes select a partition only. A collision cannot make two keys equal.
+        const part = createHash('sha256').update(key).digest()[0] % partitions;
+        await input.append(part, row, true);
+        for (const field of fields) canonical(row[field]);
+      }
+      seen += rows.length;
+      if (seen % 1024 < rows.length || seen === total) job.progress('preview', seen, total, index);
+    }, job.signal);
+    active();
+    if (seen !== total) throw new ComparisonError(changed);
+    await input.flush();
+    active();
+  }
+
+  const spool = await ComparisonSpool.create<ComparedRow>(768 * mib);
+  async function save(status: DifferenceType, row: Row, different: string[] = [], other?: Row) {
+    const key = Object.fromEntries(keys.map(name => [name, row[name]]));
+    counts[status]++;
+    await spool.append(differenceTypes.indexOf(status), {
+      status, key, different, left: status === 'right' ? undefined : row, right: status === 'right' ? row : other,
+    });
+  }
+
+  async function join(lhs: ComparisonSpool<Row>, rhs: ComparisonSpool<Row>) {
+    let processed = 0;
+    for (let part = 0; part < partitions; part++) {
+      const pending = new Map<string, Row>();
+      const seen = new Set<string>();
+      for await (const rows of lhs.blocks(part)) {
+        active();
+        for (const row of rows) {
+          const id = rowId(row, keys);
+          if (pending.has(id)) throw new ComparisonError(duplicate);
+          pending.set(id, row);
+        }
+        processed += rows.length;
+      }
+      for await (const rows of rhs.blocks(part)) {
+        active();
+        for (const row of rows) {
+          const id = rowId(row, keys);
+          if (seen.has(id)) throw new ComparisonError(duplicate);
+          seen.add(id);
+          const l = pending.get(id);
+          if (!l) await save('right', row);
+          else {
+            pending.delete(id);
+            const diff = fields.filter(f => JSON.stringify(canonical(l[f])) !== JSON.stringify(canonical(row[f])));
+            if (diff.length) await save('changed', l, diff, row);
+            else counts.same++;
+          }
+        }
+        processed += rows.length;
+      }
+      for (const row of pending.values()) {
+        job.signal.throwIfAborted();
+        await save('left', row);
+      }
+      job.progress('preview', processed, leftRows + rightRows, 2);
+    }
+    await spool.flush();
+  }
+
+  try {
+    const lhs = await ComparisonSpool.create<Row>(256 * mib);
+    try {
+      await read(0, a.table, ca, leftRows, lhs);
+      const rhs = await ComparisonSpool.create<Row>(256 * mib);
+      try {
+        await read(1, b.table, cb, rightRows, rhs);
+        await join(lhs, rhs);
+      } finally { await rhs.close(); }
+    } finally { await lhs.close(); }
+    active();
+    if (counts.same + counts.changed + counts.left !== leftRows ||
+        counts.same + counts.changed + counts.right !== rightRows ||
+        await a.count(job.signal) !== leftRows) throw new ComparisonError(changed);
+    active();
+    if (await b.count(job.signal) !== rightRows) throw new ComparisonError(changed);
+    active();
+    const currentA = await a.columns(job.signal);
+    active();
+    if (JSON.stringify([definition(currentA), definition(await b.columns(job.signal))]) !== signature) {
+      throw new ComparisonError(changed);
+    }
+    active();
+    return {
+      left: a.table, right: b.table, check, spool,
+      summary: { kind: 'report', token: randomUUID(), counts, keys, fields, excluded, leftRows, rightRows },
+    };
+  } catch (error) {
+    await spool.close();
+    throw error;
+  }
+}

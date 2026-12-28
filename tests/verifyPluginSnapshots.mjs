@@ -17,6 +17,7 @@ try {
   await bundle({
     stdin: { resolveDir: process.cwd(), contents: `
       export { getGridData } from './src/main/ipc/tableGrid';
+      export { QueryEdits } from './src/main/ipc/queryEdits';
       export { SqliteAdapter } from './plugins/connectors/sqlite/adapter';
       export { SnapshotSources } from './src/main/plugins/snapshotSources';
       export { PluginSnapshots } from './src/main/plugins/pluginSnapshots';
@@ -27,7 +28,7 @@ try {
     ` },
     bundle: true, platform: 'node', outfile: main, loader: { '.wasm': 'dataurl' }, external: ['electron'],
   });
-  const { getGridData, SqliteAdapter, SnapshotSources, PluginSnapshots, ScriptHost,
+  const { getGridData, QueryEdits, SqliteAdapter, SnapshotSources, PluginSnapshots, ScriptHost,
     LocalToolStore, buildToolPackage, extensionBase, textProfile } = createRequire(import.meta.url)(main);
   db = new SqliteAdapter({ filePath: ':memory:' });
   await db.connect();
@@ -72,7 +73,7 @@ try {
         import { QueryResults } from '../src/renderer/components/workbench/QueryResults';
         import { useAppStore } from '../src/renderer/store/useAppStore';
         window.nexusApi = {
-          sql:{ getTableData:window.readPage },
+          sql:{ getTableData:window.readPage, prepareQueryEdit:window.editPreview, applyQueryEdit:window.editResult },
           plugins:{ previewSnapshot:window.preview, runSnapshot:window.runTool, revokeSnapshot:window.revoke },
         };
         const root = createRoot(document.getElementById('root'));
@@ -91,6 +92,9 @@ try {
   const errors = [];
   page.on('pageerror', err => errors.push(err.message));
   const reviews = [];
+  const edits=new QueryEdits(registry,sources,async()=>false);
+  await page.exposeFunction('editPreview',(id,row)=>edits.prepare(id,row));
+  await page.exposeFunction('editResult',req=>edits.apply(req,()=>{}));
   await page.exposeFunction('readPage', async req => sources.grid(req, await getGridData(registry, req)));
   await page.exposeFunction('preview', req => {
     assert.doesNotMatch(JSON.stringify(req), /private-|first|second|password/);
@@ -107,7 +111,9 @@ try {
   await page.addScriptTag({ type: 'module', content: output.find(a => a.isEntry).code });
   await page.waitForFunction(() => !!window.mount);
   const mount = data => page.evaluate(args => window.mount(...args), [config, tools.list(), data]);
-  const query = sources.query(session, 'memory', await db.executeQuery('SELECT * FROM orders ORDER BY id'));
+  const text='SELECT * FROM orders ORDER BY id';
+  const proof=await edits.capture('a',text,'memory');
+  const query = sources.query(session, 'memory', await db.executeQuery(text),undefined,proof);
   await mount(query.results[0]);
   const button = name => page.getByRole('button', { name, exact: true });
   const click = name => button(name).click();
@@ -174,6 +180,23 @@ try {
   await dialog.waitFor({ state: 'hidden' });
   assert.equal(confirmations.length, 3);
   assert.doesNotMatch(confirmations.join(''), /private-|internal-default|first|second/);
+  await mount(query.results[0]);
+  await click('id');
+  await click('id ↑');
+  await field('选择第 2 行').check();
+  await click('编辑此行');
+  await field('title').fill('edited');
+  await page.keyboard.press('Escape');
+  await click('保留输入');
+  assert.equal(await field('title').inputValue(),'edited');
+  await click('核对变更');
+  await dialog.getByText(/主键.*id = 2/).waitFor();
+  assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await click('提交 1 行');
+  await page.getByText(/已提交 1 行/).waitFor();
+  assert.deepEqual((await db.executeQuery('SELECT title FROM orders ORDER BY id')).results[0].rows,
+    [{title:'first'},{title:'edited'}]);
+  console.log('PASS — descending result, PK row, discard guard, narrow dark review and actual SQLite readback.');
   assert.deepEqual(errors, []);
   console.log('Snapshot UI passed: selected result, table row, masked schema, two authors, cancellation and one-use confirmation.');
 } finally {

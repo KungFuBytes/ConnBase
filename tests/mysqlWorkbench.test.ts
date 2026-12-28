@@ -2,6 +2,7 @@ import mysql from 'mysql2/promise';
 import { checkTransfers } from './fixtures/transferContract';
 import {checkWorkbench} from './fixtures/workbenchContract';
 import {checkSqlActivity} from './fixtures/sqlActivityContract';
+import { checkLargeComparison } from './fixtures/largeComparisonContract';
 import {join} from 'node:path';
 import {readFile, writeFile} from 'node:fs/promises';
 import {describe,it,expect,vi} from 'vitest';
@@ -30,6 +31,7 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台'
       const adapter=registry.getSqlAdapter('writer');
       if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkWorkbench(registry,writer.id,'shop');
       if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSqlActivity(registry,writer,conf('limited',true,db.limited));
+      if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkLargeComparison(registry,writer);
       if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkTransfers(writer,db.dataDir);
       const table={connectionId:writer.id,database:'shop',table:'items'};
       const ddl={...table,isNewTable:true,columns:[

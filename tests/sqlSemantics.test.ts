@@ -46,7 +46,8 @@ describe('local SQL schema assistance',()=>{
     expect(issues.map(i=>i.line)).toEqual([1,2]);
     expect(issues[0].message).toContain('child');
     expect(inspect("SELECT id AS label, :n, x.rowid, x.\"Full Name\", COUNT(*) FROM items x WHERE x.id=:id ORDER BY label")).toEqual([]);
-    expect(inspect("SELECT t.unknown FROM items t UNION SELECT t.unknown FROM child t")).toEqual([]);
+    expect(inspect("SELECT t.unknown FROM items t UNION SELECT t.unknown FROM child t").map(i=>i.message))
+      .toEqual([expect.stringContaining('items'),expect.stringContaining('child')]);
     expect(inspect("SELECT id FROM items WHERE id IN (SELECT bad FROM items)")).toEqual([]);
     expect(inspect("SELECT 't.unknown' FROM items t /* t.unknown */")).toEqual([]);
     expect(inspect('SELECT x.id FROM items x JOIN missing t ON x.id=t.n')).toEqual([]);
@@ -68,5 +69,92 @@ describe('local SQL schema assistance',()=>{
   it('avoids large-document scans and limits diagnostic volume',()=>{
     expect(inspect(' '.repeat(200000)+'SELECT unknown FROM items')).toEqual([]);
     expect(inspect('SELECT unknown FROM items;\n'.repeat(200)).length).toBeLessThanOrEqual(20);
+  });
+});
+
+describe('SQL query boundaries and projected columns',()=>{
+  const labels=(sql:string)=>suggest(sql)?.options.map(o=>o.label);
+  const bad=(sql:string)=>inspect(sql).map(i=>sql.slice(i.from,i.to));
+
+  it('projects CTE names without leaking a shadowed physical table, including chained definitions',()=>{
+    const prefix='WITH items AS (SELECT pid AS parent_id FROM child), final AS (SELECT t.* FROM items t) ';
+    expect(labels(prefix+'SELECT x.| FROM final x')).toEqual(['parent_id']);
+    expect(labels(prefix+'SELECT x.| FROM main.items x')).toEqual(['id','Full Name']);
+    expect(labels(prefix+'SELECT i.| FROM items i; SELECT i.id FROM child i')).toEqual(['parent_id']);
+    expect(labels(prefix+'SELECT i.parent_id FROM items i; SELECT i.| FROM items i')).toEqual(['id','Full Name']);
+    expect(bad(prefix+'SELECT x.id, x.parent_id FROM final AS x')).toEqual(['id']);
+    expect(labels('WITH v(a,b) AS (SELECT 1, 2) SELECT y.| FROM v y')).toEqual(['a','b']);
+    expect(labels('WITH v(a,b) AS (SELECT 1) SELECT y.| FROM v y')).toBeUndefined();
+    expect(labels('WITH RECURSIVE items AS (SELECT * FROM items) SELECT items.| FROM items')).toBeUndefined();
+    expect(labels('WITH items AS (SELECT * FROM items) SELECT i.| FROM items i')).toBeUndefined();
+  });
+
+  it('exposes only named outputs of derived relations, stars and explicit or implicit aliases',()=>{
+    expect(labels('SELECT x.| FROM (SELECT i.id AS order_id, i."Full Name" person, COUNT(*) AS total FROM items i) x'))
+      .toEqual(['order_id','person','total']);
+    expect(labels('SELECT x.| FROM (SELECT i.*, c.pid FROM items i JOIN child c ON i.id=c.pid) x'))
+      .toEqual(['id','Full Name','pid']);
+    expect(labels('SELECT x.| FROM (SELECT *, 1+1 FROM child) x')).toEqual(['pid']);
+    expect(labels('SELECT q.| FROM (SELECT id, id, "Full Name" FROM items) q')).toEqual(['Full Name']);
+    expect(labels('SELECT q.| FROM (SELECT *, c.* FROM cold u JOIN child c ON 1=1) q')).toEqual(['pid']);
+    expect(bad('SELECT x.unverified FROM (SELECT id, 1+2 FROM items) x')).toEqual([]);
+    expect(bad('SELECT x.hidden FROM (SELECT id FROM items) x')).toEqual(['hidden']);
+    expect(suggest('SELECT q.| FROM (SELECT i.id AS "Order Key" FROM items i) q')?.options[0])
+      .toMatchObject({label:'Order Key',apply:'"Order Key"',detail:'q · int'});
+  });
+
+  it('checks correlated references and isolates aliases inside scalar queries, expressions and derived tables',()=>{
+    expect(labels('SELECT i.id FROM items i WHERE EXISTS (SELECT i.| FROM child i)')).toEqual(['pid']);
+    expect(labels('SELECT i.id FROM items i WHERE EXISTS (SELECT c.pid FROM child c WHERE c.pid=i.|)')).toEqual(['id','Full Name']);
+    expect(labels('SELECT i.id FROM items i WHERE EXISTS (SELECT i.| FROM missing i)')).toBeUndefined();
+    expect(labels('SELECT (SELECT MAX(c.|) FROM child c) FROM items i')).toEqual(['pid']);
+    expect(labels('SELECT COUNT(i.|) FROM items i WHERE EXISTS (SELECT 1 FROM child i)')).toEqual(['id','Full Name']);
+    expect(labels('SELECT * FROM items i, (SELECT i.| FROM child c) derived')).toBeUndefined();
+    expect(bad('SELECT i.pid FROM items i WHERE EXISTS (SELECT i.id FROM child i WHERE i.pid=3)')).toEqual(['pid','id']);
+    expect(bad('SELECT MAX(i.missing) FROM items i WHERE (i.id=1 AND i.bad IS NULL)')).toEqual(['missing','bad']);
+    expect(bad('SELECT id FROM items i WHERE EXISTS (SELECT id FROM child c)')).toEqual([]);
+  });
+
+  it('keeps aliases and source positions separate across UNION branches and statement boundaries',()=>{
+    expect(labels('SELECT x.id FROM items x UNION ALL SELECT x.| FROM child x')).toEqual(['pid']);
+    expect(labels('SELECT a.| FROM (SELECT id AS label FROM items UNION ALL SELECT pid FROM child) a')).toEqual(['label']);
+    expect(labels('SELECT a.| FROM (SELECT id FROM items UNION SELECT pid, pid FROM child) a')).toBeUndefined();
+    const sql='WITH t AS (SELECT a.miss FROM items a)\nSELECT x.unknown FROM child x;\nSELECT y.bad FROM items y;\nSELECT (1';
+    expect(inspect(sql).map(i=>[sql.slice(i.from,i.to),i.line])).toEqual([['miss',1],['unknown',2],['bad',3],['(',4]]);
+    expect(bad("SELECT 'u.bad, SELECT a.missing' FROM items u /* FROM child u */; SELECT q.bad FROM child q"))
+      .toEqual(['bad']);
+  });
+
+  it('offers qualified alternatives for ambiguous simple projections only with complete metadata',()=>{
+    const sql='SELECT id FROM items a JOIN items b ON a.id=b.id';
+    expect(inspect(sql)).toMatchObject([{message:expect.stringContaining('多个对象')}]);
+    const options=suggestSqlFields(sql,9,'sqlite',catalog,undefined,true)?.options.filter(o=>o.label==='id');
+    expect(options?.map(o=>o.apply)).toEqual(['"a"."id"','"b"."id"']);
+    expect(bad('SELECT id FROM items a JOIN items b USING(id)')).toEqual([]);
+    expect(bad('SELECT id FROM items a NATURAL JOIN items b')).toEqual([]);
+    expect(bad('SELECT id FROM items a JOIN cold b ON a.id=b.id')).toEqual([]);
+    expect(labels('SELECT i.| FROM items i, child i')).toBeUndefined();
+    expect(labels('SELECT i.| FROM other.items i')).toBeUndefined();
+    expect(labels('SELECT t.| FROM items t WHERE EXISTS (SELECT t.id FROM cold t)')).toEqual(['id','Full Name']);
+  });
+
+  it('respects quoted and unquoted output names, exact aliases, and dialect quoting',()=>{
+    const pg=(s:string)=>suggestSqlFields(s.replace('|',''),s.indexOf('|'),'postgresql',catalog)?.options.map(o=>o.apply);
+    expect(pg('WITH v(AbC,"MiX") AS (SELECT 1,2) SELECT "T".| FROM v "T"')).toEqual(['"abc"','"MiX"']);
+    expect(pg('SELECT t.| FROM items "T"')).toBeUndefined();
+    expect(pg('SELECT t.| FROM "ITEMS" t')).toBeUndefined();
+    expect(pg('SELECT t.| FROM (SELECT i.id AS AbC FROM ITEMS i) T')).toEqual(['"abc"']);
+    const sql='SELECT t. FROM (SELECT i.id AS `Sales Price` FROM items i) t';
+    expect(suggestSqlFields(sql,9,'mysql',catalog)?.options[0].apply).toBe('`Sales Price`');
+  });
+
+  it('avoids stale columns and warnings after scripts change databases, search paths or definitions',()=>{
+    for (const stmt of ['USE other','SET search_path TO other','ALTER SESSION SET CURRENT_SCHEMA=other',
+      'CREATE TEMP TABLE items (v int)','DROP VIEW items','ATTACH DATABASE \'x\' AS other']) {
+      expect(labels(stmt+'; SELECT x.| FROM items x')).toBeUndefined();
+      expect(bad('SELECT x.bad FROM child x; '+stmt+'; SELECT x.stale FROM items x')).toEqual(['bad']);
+    }
+    expect(labels("SELECT 'USE other'; /* DROP TABLE items */ SELECT i.| FROM items i")).toEqual(['id','Full Name']);
+    expect(labels('SELECT i.| FROM items i; USE other')).toEqual(['id','Full Name']);
   });
 });

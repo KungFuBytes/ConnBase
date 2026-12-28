@@ -8,7 +8,7 @@ export function useSqlTransaction(tab: WorkspaceTab, database: string, running: 
   const status = useAppStore(s=>s.statuses[tab.connectionId]);
   const pushToast = useAppStore(s=>s.pushToast);
   const updateTab = useAppStore(s=>s.updateTab);
-  const [options,setOptions] = useState({cancel:false,manual:false});
+  const [options,setOptions] = useState({cancel:false,manual:false,bound:false});
   const [token,setToken] = useState('');
   const [changing,setChanging] = useState(false);
   const [notice,setNotice] = useState('');
@@ -21,7 +21,7 @@ export function useSqlTransaction(tab: WorkspaceTab, database: string, running: 
     let active = true;
     getApi().sql.executionOptions(tab.connectionId).then(value=>{
       if (active) setOptions(value);
-    }).catch(()=>{ if(active)setOptions({cancel:false,manual:false}); });
+    }).catch(()=>{ if(active)setOptions({cancel:false,manual:false,bound:false}); });
     return ()=>{active=false;};
   },[tab.connectionId,status]);
 
@@ -91,9 +91,9 @@ export function useSqlTransaction(tab: WorkspaceTab, database: string, running: 
     finally { setChanging(false); }
   }
 
-  async function execute(sql:string, requestId:string) {
+  async function execute(sql:string, requestId:string, params?:import('../../../shared/utils/sqlParameters').SqlParameter[]) {
     try {
-      const response = await getApi().sql.executeTransaction(token,sql,requestId);
+      const response = await getApi().sql.executeTransaction(token,sql,requestId,params);
       if (response.hasError || response.results.some(r=>r.error||r.cancelled)) {
         release('事务已因出错或取消而结束，请核对数据。');
       } else renew();

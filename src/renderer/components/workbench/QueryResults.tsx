@@ -6,6 +6,7 @@ import { Button, Input, Dialog, DialogBody, DialogFooter } from '../../design-sy
 import {useAppStore} from '../../store/useAppStore';
 import {ExportModal} from '../modals/ExportModal';
 import {PluginSnapshotDialog} from './PluginSnapshotDialog';
+import {QueryEditAction} from './QueryEditAction';
 import {explainRows, resultOrder, resultSlice, rowHeight, type ResultSort} from './queryResultModel';
 
 interface Props {
@@ -14,9 +15,12 @@ interface Props {
   plan: boolean;
   connectionId: string;
   database: string;
+  editingDisabled?: string;
+  edited?: boolean;
+  onEdited?: ()=>void;
 }
 
-export function QueryResults({data,dialect,plan,connectionId,database}: Props) {
+export function QueryResults({data,dialect,plan,connectionId,database,editingDisabled,edited,onEdited}: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(360);
   const [top, setTop] = useState(0);
@@ -25,6 +29,7 @@ export function QueryResults({data,dialect,plan,connectionId,database}: Props) {
   const [selected, setSelected] = useState(new Set<number>());
   const [exporting, setExporting] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [updated,setUpdated] = useState(false);
   const [cell, setCell] = useState<{name:string; text:string}>();
   const [raw, setRaw] = useState(false);
   const pushToast = useAppStore(s=>s.pushToast);
@@ -61,6 +66,11 @@ export function QueryResults({data,dialect,plan,connectionId,database}: Props) {
         <div className="w-48 shrink-0"><Input aria-label="筛选当前结果" placeholder="筛选当前结果" value={filter}
           onChange={e=>{setFilter(e.target.value);setSelected(new Set());}} /></div>
         <span>{order.length} / {data.rows.length} 行</span>
+        {(updated || edited) && <span role="status" className="text-[var(--cb-warning)]">已提交 1 行 · 此处仍是原结果，请重新查询</span>}
+        {!plan && !updated && !edited && selected.size===1 && (editingDisabled || !data.snapshotSource
+          ? <span className="text-[var(--cb-secondary)]">{editingDisabled || '快照不可用，请缩小范围后重新查询'}</span>
+          : <QueryEditAction key={data.snapshotSource+'-'+[...selected][0]} source={data.snapshotSource} row={[...selected][0]}
+              onUpdated={()=>{setUpdated(true);setSelected(new Set());onEdited?.();}}/>)}
         {selected.size>0 && <Button size="sm" variant="ghost" onClick={()=>setSelected(new Set())}>取消选择 ({selected.size})</Button>}
         {selected.size>0 && <Button size="sm" onClick={()=>setSharing(true)}>工具快照</Button>}
       </>}

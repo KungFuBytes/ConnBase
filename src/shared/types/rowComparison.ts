@@ -1,0 +1,52 @@
+import type { TransferTable } from './transfer';
+
+type Row = Record<string, unknown>;
+export const comparisonLabels = {
+  left: '仅左方', right: '仅右方', changed: '值不同', same: '相同', uncertain: '待核实',
+};
+export type ComparisonStatus = keyof typeof comparisonLabels;
+export interface ComparedRow {
+  key: Row;
+  status: ComparisonStatus;
+  different: string[];
+  left?: Row;
+  right?: Row;
+}
+
+export const differenceTypes = ['left', 'right', 'changed'] as const;
+export type DifferenceType = typeof differenceTypes[number];
+export type DifferenceFilter = { filter: DifferenceType | 'differences'; query: string };
+export const comparisonPageSize = 50;
+export const comparisonIdleMs = 15 * 60 * 1000;
+export type SqliteComparisonPage = {
+  action: 'sqlitePage'; source: TransferTable; names: string[]; keys: string[]; offset: number; limit: number;
+};
+export type LargeComparisonRequest = { requestId: string } & (
+  | SqliteComparisonPage
+  | { action: 'compare'; left: TransferTable; right: TransferTable }
+  | (DifferenceFilter & { action: 'page'; token: string; page: number })
+  | (DifferenceFilter & { action: 'export'; token: string })
+  | { action: 'release'; token: string }
+);
+
+export interface ComparisonSummary {
+  kind: 'report';
+  token: string;
+  counts: Record<DifferenceType | 'same', number>;
+  keys: string[];
+  fields: string[];
+  excluded: string[];
+  leftRows: number;
+  rightRows: number;
+}
+export interface ComparisonPage {
+  kind: 'page';
+  rows: ComparedRow[];
+  page: number;
+  matched: number;
+}
+export type LargeComparisonResult = ComparisonSummary | ComparisonPage
+  | { kind: 'sqlitePage'; rows: Row[] }
+  | { kind: 'export'; rows: number }
+  | { kind: 'released' | 'canceled' }
+  | { kind: 'error'; message: string };

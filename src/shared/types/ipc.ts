@@ -137,9 +137,11 @@ export interface NexusApi {
   };
 
   // SQL Operations
-  sql: {
+  sql: import('./slowLog').SlowLogApi & {
     activity: (req:import('./sqlActivity').SqlActivityRequest) => Promise<import('./sqlActivity').SqlActivitySnapshot>;
     previewDml: (req:import('./dmlPreview').DmlPreviewRequest) => Promise<import('./dmlPreview').DmlPreview>;
+    prepareQueryEdit: (source:string,row:number) => Promise<import('./queryEdits').QueryEditPreview>;
+    applyQueryEdit: (req:import('./queryEdits').QueryEditRequest) => Promise<void>;
     openScript: () => Promise<{file: SqlScriptFile; text:string} | null>;
     saveScript: (id:string|null, text:string) => Promise<SqlScriptFile | null>;
     releaseScript: (id:string) => Promise<void>;
@@ -152,19 +154,22 @@ export interface NexusApi {
       schema?: string
     ) => Promise<TableStructure>;
     getTableData: (req: TableDataRequest) => Promise<TableDataResponse>;
-    explainQuery: (connectionId: string, sql: string, database?: string, requestId?: string) => Promise<QueryExecutionResponse>;
+    explainQuery: (connectionId: string, sql: string, database?: string, requestId?: string,
+      params?:import('../utils/sqlParameters').SqlParameter[]) => Promise<QueryExecutionResponse>;
     executeQuery: (
       connectionId: string,
       sql: string,
       database?: string,
-      requestId?: string
+      requestId?: string,
+      params?:import('../utils/sqlParameters').SqlParameter[]
     ) => Promise<QueryExecutionResponse>;
     cancelQuery: (requestId:string) => Promise<void>;
-    executionOptions: (connectionId: string) => Promise<{cancel: boolean; manual: boolean}>;
+    executionOptions: (connectionId: string) => Promise<{cancel: boolean; manual: boolean; bound:boolean}>;
     beginTransaction: (tab: string, connectionId: string, database?: string) => Promise<string>;
     transactionActive: (token: string) => Promise<boolean>;
     finishTransaction: (token: string, commit: boolean) => Promise<void>;
-    executeTransaction: (token: string, sql: string, requestId: string) => Promise<QueryExecutionResponse>;
+    executeTransaction: (token: string, sql: string, requestId: string,
+      params?:import('../utils/sqlParameters').SqlParameter[]) => Promise<QueryExecutionResponse>;
     applyMutations: (req: ApplyMutationsRequest) => Promise<ApplyMutationsResult>;
     previewDDL: (req: DDLChangeRequest) => Promise<string[]>;
     applyDDL: (req: DDLChangeRequest) => Promise<{ success: boolean; statements: string[]; error?: string }>;
@@ -317,6 +322,7 @@ export interface NexusApi {
   io: {
     transferData: (req: import('./transfer').TransferRequest) => Promise<import('./transfer').TransferResult>;
     transferBatch: (req: import('./transfer').TransferBatchRequest) => Promise<import('./transfer').TransferBatchResult>;
+    compareRows: (req: import('./rowComparison').LargeComparisonRequest) => Promise<import('./rowComparison').LargeComparisonResult>;
     exportTransferReport: (token:string) => Promise<boolean>;
     cancelJob: (requestId: string) => Promise<void>;
     onProgress: (listener: (event: import('./transfer').IoProgress) => void) => () => void;

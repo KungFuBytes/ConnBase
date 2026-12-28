@@ -25,16 +25,50 @@ const bundle = await build({
     open('orders');
     const requests = [], writes = [];
     const test = window.gridTest = { open, requests, writes };
+    test.reconnect = () => useAppStore.setState({ statuses: { c: { status: 'connected' } } });
     window.nexusApi = {
       window: {
         reportGridDrafts: dirty => { test.dirty = dirty; },
         onReviewGridDrafts: fn => { test.requestClose = fn; return () => {}; },
         close: () => { test.closed = true; },
       },
-      io: { exportData: async request => {
-        test.exported = request;
-        return { success: true, rowCount: request.rows.length, filePath: 'comparison.json' };
-      } },
+      io: {
+        exportData: async request => {
+          test.exported = request;
+          return { success: true, rowCount: request.rows.length, filePath: 'comparison.json' };
+        },
+        onProgress: fn => { test.progress = fn; return () => { test.progress = null; }; },
+        cancelJob: async id => test.stop(id),
+        compareRows: async req => {
+          if (req.action === 'sqlitePage') return { kind: 'sqlitePage', rows: [
+            { tenant: 'A', id: 1, name: req.source.table === 'copy' ? 'remote' : 'row1', note: null },
+            { tenant: 'A', id: 2, name: 'same', note: null },
+          ] };
+          if (req.action === 'release') { test.released = req.token; return { kind: 'released' }; }
+          if (req.action === 'compare') {
+            test.fullRequest = req;
+            if (!test.stopped) return new Promise(resolve => {
+              test.progress({ requestId: req.requestId, phase: 'preview', tableIndex: 0, rows: 128, total: 120000 });
+              test.stop = id => {
+                if (id === req.requestId) { test.stopped = true; resolve({ kind: 'canceled' }); }
+              };
+            });
+            return {
+              kind: 'report', token: 'session', keys: ['tenant', 'id'], fields: ['name'], excluded: ['note'],
+              counts: { left: 50, right: 0, same: 119949, changed: 1 }, leftRows: 120000, rightRows: 119950,
+            };
+          }
+          if (req.action === 'export') {
+            test.largeExport = req;
+            return { kind: 'export', rows: 1 };
+          }
+          const filtered = req.filter === 'changed' || req.query === 'latest';
+          const rows = req.page === 2 || filtered
+            ? [{ key: { id: 119999 }, status: 'changed', different: ['name'], left: { name: 'old' }, right: { name: 'latest' } }]
+            : Array.from({ length: 50 }, (_, id) => ({ key: { id }, status: 'left', different: [], left: { name: 'local' } }));
+          return { kind: 'page', page: req.page, matched: filtered ? 1 : 51, rows };
+        },
+      },
       sql: {
         getTableStructure: async (id, database, table) => ({
           database, table, columns: ['tenant', 'id', 'name', 'note'].map((name, i) => ({
@@ -42,10 +76,7 @@ const bundle = await build({
           })),
         }),
         executeQuery: async (id, sql) => {
-          const rows = sql.includes('COUNT(') ? [{ cb_count: 2 }] : [
-            { tenant: 'A', id: 1, name: sql.includes('"copy"') ? 'remote' : 'row1', note: null },
-            { tenant: 'A', id: 2, name: 'same', note: null },
-          ];
+          const rows = sql.includes('temp.sqlite_master') ? [{ cb_main: 1 }] : [{ cb_count: 2 }];
           return { results: [{ sql, rows, rowCount: rows.length }], hasError: false };
         },
         getSchemaTree: async () => ({ databases: [] }),
@@ -138,6 +169,38 @@ try {
   await click('导出筛选后差异 JSON (1)');
   await dialog.getByText(/已导出 1 条差异/).waitFor();
   assert.deepEqual(await page.evaluate(() => gridTest.exported.rows.map(r => r.status)), ['changed']);
+  await click('大表全量对比');
+  await page.setViewportSize({ width: 390, height: 610 });
+  await click('开始全表对比');
+  await dialog.getByText(/读取左方 · 128 \/ 120000 行/).waitFor();
+  await click('停止任务');
+  await dialog.getByText('操作已取消。').waitFor();
+  await click('开始全表对比');
+  await dialog.getByText('匹配 51 条').waitFor();
+  assert.equal(await page.evaluate(() => gridTest.fullRequest.left.table), 'orders');
+  assert.equal(await page.evaluate(() => gridTest.fullRequest.right.table), 'copy');
+  assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+  await click('差异下一页');
+  await dialog.getByText('name = "latest"', { exact: true }).waitFor();
+  await page.getByLabel('差异类型').selectOption('changed');
+  await dialog.getByText('匹配 1 条').waitFor();
+  const search = page.getByLabel('搜索全表差异');
+  await search.fill('latest');
+  assert.equal(await button('导出匹配差异 JSON (1)').isDisabled(), true);
+  await search.press('Enter');
+  await click('导出匹配差异 JSON (1)');
+  await dialog.getByText('已导出 1 条差异。').waitFor();
+  assert.equal(await page.evaluate(() => gridTest.largeExport.filter), 'changed');
+  assert.equal(await page.evaluate(() => gridTest.largeExport.query), 'latest');
+  await click('返回选表');
+  assert.equal(await page.evaluate(() => gridTest.released), 'session');
+  await click('大表全量对比');
+  await click('开始全表对比');
+  await dialog.getByText('匹配 51 条').waitFor();
+  await page.evaluate(() => gridTest.reconnect());
+  await dialog.getByText('连接或表已变化，请重新选表对比。').waitFor();
+  assert.equal(await dialog.getByText('匹配 51 条').count(), 0);
+  await page.setViewportSize({ width: 1024, height: 660 });
   assert.equal(await page.evaluate(() => gridTest.writes.length), 0);
   await click('返回表格');
   await cell('草稿').waitFor();
@@ -254,7 +317,7 @@ try {
   await click('放弃变更');
   assert.equal(await page.evaluate(() => gridTest.closed && !gridTest.dirty), true);
   assert.deepEqual(errors, []);
-  console.log('PASS — composite keys, read-only copy, draft history, per-field preview, filters, guarded navigation, conflicts and window close');
+  console.log('PASS — composite keys, full comparison, cancellation, difference filters, export, read-only copy, draft history, per-field preview, guarded navigation, conflicts and window close');
 } finally {
   await browser.close();
 }

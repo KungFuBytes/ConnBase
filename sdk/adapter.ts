@@ -45,9 +45,12 @@ export interface BaseAdapter {
 export interface SqlTransaction {
   active(): boolean;
   execute(sql: string, signal?: AbortSignal): Promise<QueryExecutionResponse>;
+  executeBound?(sql: string, values: SqlBoundValue[], signal?: AbortSignal): Promise<QueryExecutionResponse>;
   finish(commit: boolean): Promise<void>;
 }
 
+export type SqlBoundValue = string | number | boolean | null;
+export type SqlBoundQuery = (sql:string, values:SqlBoundValue[], database?:string, signal?:AbortSignal) => Promise<QueryExecutionResponse>;
 export type SqlBatch = Record<string, unknown>[];
 export type SqlPush = (rows: SqlBatch) => Promise<void>;
 export interface SqlStreamRequest { database: string; sql: string; fields: string[] }
@@ -60,6 +63,7 @@ export type SqlVerifiedAppend = (
 export interface SqlAdapter extends BaseAdapter {
   readonly capabilities?: Readonly<Record<string, unknown> & {
     'sql.safe-mutations'?: boolean;
+    'sql.bound-query'?: SqlBoundQuery;
     'sql.cancel-query'?: boolean;
     'sql.manual-transaction'?: (database?: string) => Promise<SqlTransaction>;
     'sql.stream-rows'?: SqlRowStream;
