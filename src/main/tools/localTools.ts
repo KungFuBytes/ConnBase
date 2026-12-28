@@ -1,17 +1,21 @@
+import { pluginCatalog } from '../../shared/plugins/catalog';
 import { BINLOG_READER } from '../../shared/types/binlog';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { extensionPermissions, isScriptProfile, type ConnectorSummary, type DriverDescriptor, type LocalTool, type ToolPreview } from '../../shared/types/localTools';
+import { requireAppVersion } from '../../shared/utils/pluginCompatibility';
 import { isToolVersion, newer } from '../../shared/utils/toolVersion';
 import { isRecord, MAX_PACKAGE, parseCbpBytes, readLocalPackage, requireValid } from './localToolPackage';
 import { checkExtensionFiles, isPluginId, requireUtf8File, validateExtension } from './localToolExtension';
 export { isPluginId } from './localToolExtension';
 
+export class UnsupportedPluginIndex extends Error {}
+
 const MAX_TOOLS = 200;
 const MAX_STORE_BYTES = 1024 * 1024;
 const PREVIEW_TTL = 5 * 60 * 1000;
-const TOOL_KEYS = ['id', 'name', 'author', 'description', 'version'];
+const TOOL_KEYS = ['id', 'name', 'author', 'description', 'version', 'minAppVersion'];
 const LOCAL_FIELDS = [...TOOL_KEYS, 'filter', 'connector', 'enabled', 'script', 'scriptHash', 'extension'];
 const MANIFEST_KEYS = [...TOOL_KEYS, 'schemaVersion', 'kind', 'extension', 'targets', 'permissions'];
 type Installed = LocalTool & { archiveHash?: string };
@@ -78,10 +82,12 @@ function validateTool(input: Record<string, unknown>, enabled: unknown): LocalTo
     '工具标识仅支持小写字母、数字和分隔符 . 或 -，请避开内置标识');
   const version = text(input.version, 64, 'version');
   requireValid(isToolVersion(version), '版本号需符合 SemVer，例如 1.0.0');
+  requireValid(isToolVersion(input.minAppVersion), 'minAppVersion 必须为有效的最低客户端 SemVer 版本号');
   requireValid(typeof enabled === 'boolean', '工具启用状态无效');
   const tool: LocalTool = {
     id,
     version,
+    minAppVersion: input.minAppVersion,
     name: text(input.name, 64, 'name'),
     description: text(input.description, 512, 'description'),
     author: input.author === undefined ? '未署名' : text(input.author, 100, 'author'),
@@ -116,10 +122,17 @@ function requireCompatibleUpgrade(current: LocalTool, incoming: LocalTool) {
   requireValid(current.script === incoming.script, '升级不能更改脚本权限');
   requireValid(JSON.stringify(current.extension) === JSON.stringify(incoming.extension), '升级不能更改运行方式或扩展配置');
   requireValid(current.connector?.driver === incoming.connector?.driver, '升级不能更改连接器驱动');
+  if (current.connector && incoming.connector) {
+    const previous = current.connector.profile;
+    const next = incoming.connector.profile;
+    requireValid(previous.kind === next.kind && previous.transport === next.transport, '升级不能更改连接器类型或传输方式');
+    const missing = previous.capabilities.filter(cap => !next.capabilities.includes(cap));
+    requireValid(!missing.length, '升级不能移除现有连接器能力：' + missing.join('、'));
+  }
 }
 
 export function parsePublishManifest(m: Record<string, unknown>, code?: Buffer, panel?: Buffer, archiveHash?: string): LocalTool {
-  requireValid(isRecord(m) && m.schemaVersion === '1.2', '请使用 1.2 版插件清单');
+  requireValid(isRecord(m) && m.schemaVersion === '1.3', '请使用 1.3 版插件清单');
   onlyKeys(m, MANIFEST_KEYS, '插件清单');
   const { extension, ...metadata } = m;
   requireValid(isRecord(extension) && isRecord(extension.runtime), '缺少 extension.runtime 声明');
@@ -169,7 +182,7 @@ export function inspectToolPackage(content: Uint8Array): LocalTool {
 }
 
 function samePackage(a: LocalTool, b: LocalTool) {
-  return a.id === b.id && a.version === b.version && a.script === b.script && a.scriptHash === b.scriptHash
+  return a.id === b.id && a.version === b.version && a.minAppVersion === b.minAppVersion && a.script === b.script && a.scriptHash === b.scriptHash
     && JSON.stringify(a.connector) === JSON.stringify(b.connector)
     && JSON.stringify(a.extension) === JSON.stringify(b.extension)
     && a.name === b.name && a.description === b.description && a.author === b.author;
@@ -209,6 +222,9 @@ export class LocalToolStore {
       return rows.map(row => {
         requireValid(isRecord(row), '配置无效');
         onlyKeys(row, [...LOCAL_FIELDS, 'archiveHash'], '配置');
+        if (!isToolVersion(row.minAppVersion)) {
+          throw new UnsupportedPluginIndex('plugins.json 缺少有效的 minAppVersion，无法加载旧版或无效插件。原文件已保留。请退出客户端，备份并移走 plugins 目录，再安装 1.3 契约的插件。');
+        }
         const tool: Installed = validateTool(row, row.enabled);
         if (tool.script || tool.connector) {
           requireValid(typeof row.archiveHash === 'string' && SHA256.test(row.archiveHash), '脚本归档摘要无效');
@@ -221,7 +237,8 @@ export class LocalToolStore {
         ids.add(tool.id);
         return tool;
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof UnsupportedPluginIndex) throw error;
       throw new Error('本地工具配置 plugins.json 读取失败，请备份并检查该文件。原文件已保留。');
     }
   }
@@ -245,7 +262,7 @@ export class LocalToolStore {
   }
 
   extensionFiles(tool: LocalTool): { code?: Buffer; panel?: string } {
-    requireValid(tool.script === 'extension' && tool.extension, '只允许读取 1.2 扩展文件');
+    requireValid(tool.script === 'extension' && tool.extension, '只允许读取 1.3 扩展文件');
     const { code, panel } = this.readArchive(tool);
     return { code, panel: panel?.toString('utf8') };
   }
@@ -262,6 +279,7 @@ export class LocalToolStore {
       && isRecord(tool.filter) && Object.keys(tool.filter).length === 0
       && samePackage(current, tool),
       '脚本插件已变更、停用或卸载，请重新打开');
+    requireAppVersion(current.minAppVersion);
     const path = this.archivePath(current);
     try {
       const file = lstatSync(path);
@@ -292,6 +310,7 @@ export class LocalToolStore {
   }
 
   private review(tool: LocalTool, content?: Uint8Array): ToolPreview {
+    requireAppVersion(tool.minAppVersion);
     const rows = this.list();
     const installed = rows.find(t => t.id === tool.id);
     const notices: string[] = [];
@@ -301,6 +320,10 @@ export class LocalToolStore {
       tool.enabled = installed.enabled;
       if (tool.author !== installed.author) notices.push('作者信息与已安装版本不同，请确认来源。');
       if (!tool.enabled) notices.push('更新后仍会保持停用。');
+      const added = tool.connector?.profile.capabilities.filter(cap => !installed.connector?.profile.capabilities.includes(cap));
+      if (added?.length) notices.push('新增连接器能力：' + added.join('、') + '。');
+      const [candidate] = pluginCatalog([{ ...tool, enabled: true }, ...rows.filter(item => item.id !== tool.id)]);
+      if (!candidate.available) notices.push('更新后暂时无法运行。' + candidate.reason);
       const affected = rows.filter(parent => parent.extension?.runtime.type === 'pipeline' &&
         parent.extension.runtime.steps.some(step => step.id === installed.id && step.version === installed.version));
       if (affected.length) notices.push('升级后下列组合工具将缺少 v' + installed.version + ' 依赖，请先核对可用版本。' +
@@ -318,6 +341,7 @@ export class LocalToolStore {
     const pending = this.pending;
     requireValid(pending && pending.token === token && Date.now() < pending.expires, '预览已失效，请重新选择工具包');
     this.pending = undefined;
+    requireAppVersion(pending.tool.minAppVersion);
     const rows = this.installed();
     const current = rows.find(t => t.id === pending.tool.id);
     if (current) {
@@ -349,6 +373,7 @@ export class LocalToolStore {
     const rows = this.installed();
     const tool = rows.find(t => t.id === id);
     requireValid(tool, '本地工具不存在');
+    if (enabled) requireAppVersion(tool.minAppVersion);
     tool.enabled = enabled;
     return this.persist(rows);
   }

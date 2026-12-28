@@ -1,4 +1,4 @@
-// Desktop 1.2 smoke. Run after pnpm build and pnpm build:sdk. CONNBASE_TEST_EXE selects a packaged executable.
+// Desktop 1.3 smoke. Run after pnpm build and pnpm build:sdk. CONNBASE_TEST_EXE selects a packaged executable.
 // Only Electron's native file and confirmation dialogs are replaced. Use the bundled SDK examples.
 import offlineProfile from '../dist-fixtures/offline-profile.cjs';
 import { checkPanelTheme, packPanel } from '../tests/fixtures/panelTheme.mjs';
@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -19,7 +19,7 @@ const project = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const packaged = process.env.CONNBASE_TEST_EXE || process.env.CONNBASE_ELECTRON_EXE;
 const executablePath = packaged ? resolve(packaged) : createRequire(import.meta.url)('electron');
 const samples = join(project, 'examples', 'sdk');
-const evidence = join(project, 'release', 'qa', 'sdk12');
+const evidence = join(project, 'release', 'qa', 'sdk13');
 const env = { ...process.env };
 for (const key of Object.keys(env)) {
   if (/^(CONNBASE_|NEXUS_|ELECTRON_RUN_AS_NODE|VITE_DEV_SERVER_URL)/i.test(key)) delete env[key];
@@ -58,6 +58,7 @@ async function install(example, id, check) {
   await dialog.getByText(id, {exact:true}).waitFor();
   const preview = await dialog.innerText();
   for (const pattern of check) assert.match(preview, pattern);
+  assert.ok(preview.includes('2.0.0-beta.4'), '安装前应显示最低客户端版本');
   await dialog.getByRole('checkbox').check();
   if (example === 'pipeline') await shot('pipeline-preview');
   await click('确认安装', dialog);
@@ -100,10 +101,26 @@ try {
   });
 
   await openLibrary();
-  await install('pipeline', 'example.upper-count', [/组合工具/, /example.uppercase v1\.0\.0/, /example.text-stats v1\.0\.0/]);
+  await install('pipeline', 'example.upper-count', [/组合工具/, /example.uppercase v1\.0\.1/, /example.text-stats v1\.0\.1/]);
   const combo = card('example.upper-count');
   assert.equal(await button('打开',combo).count(),0);
-  await click('处理 example.uppercase v1.0.0',combo);
+  // A valid higher-version archive must reach the host check without changing the installed tool.
+  const futureSource = join(profile,'future');
+  const future = join(profile,'future.cbp');
+  await mkdir(futureSource);
+  const spec = JSON.parse(await readFile(join(samples,'pipeline','manifest.json'),'utf8'));
+  await writeFile(join(futureSource,'manifest.json'),JSON.stringify({...spec, version:'2.0.0', minAppVersion:'999.0.0'}));
+  execFileSync(process.execPath,[join(project,'dist-sdk','cli.cjs'),'pack',futureSource,future],{env,windowsHide:true});
+  await pick(future);
+  await click('导入本地插件');
+  const warning = page.getByRole('alert').filter({hasText:/升级客户端.*999\.0\.0/});
+  await warning.waitFor();
+  assert.equal(await page.getByRole('dialog').count(),0);
+  assert.equal(await page.evaluate(async()=> (await window.nexusApi.tools.list())[0].version),spec.version);
+  await shot('client-requirement');
+  await click('关闭',warning);
+  console.log('PASS — incompatible upgrade rejected, previous plugin retained');
+  await click('处理 example.uppercase v1.0.1',combo);
   await pick(join(samples,'text-stats.cbp'));
   await click('导入本地插件');
   const wrongMember=page.getByRole('dialog');
@@ -113,7 +130,7 @@ try {
   await click('取消',wrongMember);
   await install('uppercase', 'example.uppercase', [/WebAssembly/i, /ai:tool/]);
   await click('返回原任务');
-  await click('处理 example.text-stats v1.0.0',combo);
+  await click('处理 example.text-stats v1.0.1',combo);
   await install('text-stats', 'example.text-stats', [/QuickJS/]);
   await click('返回原任务');
   console.log('PASS — local pipeline, blocked mismatched file, explicit dependency confirmation, resume');
@@ -157,6 +174,7 @@ try {
   await shot('ai');
   const [plugin] = list();
   assert.equal(plugin.id, 'example.word-panel');
+  assert.equal(plugin.minAppVersion,'2.0.0-beta.4');
   const {name} = await page.evaluate(()=>window.nexusApi.plugins.getAccess('example.word-panel'));
   assert.equal((await rpc('tools/list')).result.tools.length,bridge.exposedToolCount+1);
   const input = '本地 test';

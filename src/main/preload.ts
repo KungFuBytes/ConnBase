@@ -19,6 +19,19 @@ for (const name of ['pointerdown', 'pointermove', 'wheel']) {
 }
 
 const api: NexusApi = {
+  updates: {
+    state: () => ipcRenderer.invoke('updates:state'),
+    configure: value => ipcRenderer.invoke('updates:configure', value),
+    check: () => ipcRenderer.invoke('updates:check'),
+    download: () => ipcRenderer.invoke('updates:download'),
+    cancel: () => ipcRenderer.invoke('updates:cancel'),
+    install: () => ipcRenderer.invoke('updates:install'),
+    subscribe: listener => {
+      const receive = (_: IpcRendererEvent, state: import('../shared/types/updates').UpdateState) => listener(state);
+      ipcRenderer.on('updates:changed', receive);
+      return () => { ipcRenderer.removeListener('updates:changed', receive); };
+    },
+  },
   security: {
     status: () => ipcRenderer.invoke('security:status'),
     unlock: password => ipcRenderer.invoke('security:unlock', password),

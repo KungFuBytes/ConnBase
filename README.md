@@ -6,11 +6,11 @@
 
 在 ConnBase 的同一个窗口里，你可以管理数据库和 SSH 连接、编写 SQL、查看表关系、分析 MySQL 日志。
 
-**Windows x64 安装包 · v2.0.0-beta.3**　[GitHub 下载](https://github.com/KungFuBytes/ConnBase/releases/download/v2.0.0-beta.3/ConnBase-Setup-2.0.0-beta.3-x64.exe) · [Gitee 下载](https://gitee.com/chaolemen/connbase/releases/download/v2.0.0-beta.3/ConnBase-Setup-2.0.0-beta.3-x64.exe) · [安装与校验](docs/ConnBase-使用指南.md)
+**Windows x64 安装包 · v2.0.0-beta.4**　[GitHub 下载](https://github.com/KungFuBytes/ConnBase/releases/download/v2.0.0-beta.4/ConnBase-Setup-2.0.0-beta.4-x64.exe) · [Gitee 下载](https://gitee.com/chaolemen/connbase/releases/download/v2.0.0-beta.4/ConnBase-Setup-2.0.0-beta.4-x64.exe) · [安装与校验](docs/ConnBase-使用指南.md)
 
 直接运行安装包，首次使用无需 Node.js、插件构建环境或数据库服务器。新配置已配好 12 个连接器和 4 个工具，可以直接打开 JSON 格式化面板或连接 SQLite。本测试版未做 Windows 代码签名，安装前请核对发行页上的 SHA-256。
 
-**升级后使用 Binlog**　新版保留已安装的插件。若 MySQL 连接器仍为 2.0.0，请先断开相关连接，在「扩展中心 → 导入本地插件」选择安装目录中的 `resources/bundled-plugins/mysql.cbp`，确认更新到 2.1.0。全新配置已包含新版驱动。
+**从 beta.3 升级**　请先退出客户端，备份配置，再手动运行上方安装包。若提示插件索引不受支持，可选择「备份并安装随附插件」。第三方插件需重新安装符合 1.3 规范的版本。详见[覆盖安装步骤](docs/ConnBase-使用指南.md#覆盖安装)。此后点击左上角 **ConnBase** 即可[检查客户端更新](docs/版本与更新.md)。
 
 [界面预览](#界面预览) · [从源码安装](#从源码安装) · [第一次使用](#第一次使用) · [打包安装](#打包安装) · [开发路线图](#开发路线图) · [开发插件](sdk/README.md) · [参与共建](#参与共建)
 
@@ -185,11 +185,11 @@ node dist-sdk/cli.cjs check my-tool
 node dist-sdk/cli.cjs pack my-tool my-tool.cbp
 ```
 
-将生成的 `my-tool.cbp` 导入桌面端，在工具箱输入 `one two one`。结果应显示 `one` 两次、`two` 一次。桌面和 SDK 只接受 `schemaVersion: "1.2"` 的清单，插件自身版本独立管理。
+将生成的 `my-tool.cbp` 导入桌面端，在工具箱输入 `one two one`。结果应显示 `one` 两次、`two` 一次。桌面和 SDK 只接受 `schemaVersion: "1.3"` 的清单，插件自身版本独立管理。清单中须用 `minAppVersion` 指定最低客户端版本。
 
 ## 文档
 
 - 使用工作台可查阅 [Windows 使用指南](docs/ConnBase-使用指南.md)和 [Binlog 行级解析验证](docs/Binlog-行级解析验证.md)。
-- 开发插件可查看 [manifest.json 清单规范](sdk/MANIFEST.md)、[JSON Schema](sdk/manifest.schema.json)、[SDK](sdk/README.md)、[本地开发与试跑](docs/本地工具.md)、[独立插件开发](docs/独立插件开发.md)和[插件规范 1.2](docs/PLUGIN_API_1_2.md)。
+- 开发插件可查看 [manifest.json 清单规范](sdk/MANIFEST.md)、[JSON Schema](sdk/manifest.schema.json)、[SDK](sdk/README.md)、[本地开发与试跑](docs/本地工具.md)、[独立插件开发](docs/独立插件开发.md)和[插件规范 1.3](docs/PLUGIN_API_1_3.md)。
 - 阅读源码可从[技术架构](docs/TECH_SPEC_CONNBASE.md)、[连接器](plugins/connectors)、[工具](plugins/tools)、[设计规范](docs/ConnBase-Design-System.md)和[离线组件手册](docs/ConnBase-Design-System.html)入手。
 - 贡献代码前请阅读[贡献指南](CONTRIBUTING.md)。报告安全问题请参阅[安全说明](SECURITY.md)，不要公开凭据、连接配置、真实业务数据或未经脱敏的日志。

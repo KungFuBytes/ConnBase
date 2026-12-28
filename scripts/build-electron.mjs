@@ -40,6 +40,7 @@ export async function buildElectron(watch = false) {
 
   const mainOpts = {
     ...common,
+    define: { __CONNBASE_UPDATE_ORIGIN__: JSON.stringify(process.env.CONNBASE_UPDATE_ORIGIN || '') },
     entryPoints: [path.resolve(root, 'src/main/index.ts')],
     outfile: path.resolve(root, 'dist-electron/main.cjs'),
   };

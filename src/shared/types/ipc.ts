@@ -66,6 +66,7 @@ import type {
 import type { ExtensionApi, ScriptRequest, ScriptResponse } from './pluginScript';
 
 export interface NexusApi {
+  updates: import('./updates').UpdateApi;
   security: import('./security').SecurityApi;
   plugins: ExtensionApi & {
     run(request: ScriptRequest): Promise<ScriptResponse>;

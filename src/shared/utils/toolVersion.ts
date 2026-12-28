@@ -25,3 +25,8 @@ export function newer(a: string, b: string): boolean {
   }
   return left.length > right.length;
 }
+
+/** 客户端最低版本按 SemVer 优先级比较，构建元数据不影响兼容性。 */
+export function supportsAppVersion(minAppVersion: string, appVersion: string): boolean {
+  return isToolVersion(minAppVersion) && isToolVersion(appVersion) && !newer(minAppVersion, appVersion);
+}

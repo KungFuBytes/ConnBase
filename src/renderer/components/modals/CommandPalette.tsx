@@ -28,6 +28,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { isSqlDb } from '../../../shared/utils/sqlUtils';
+import { isElectronAvailable } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { DbIcon } from '../common/DbIcon';
 import { groupTitleFor, searchable } from '../common/connectionSearch';
@@ -107,6 +108,8 @@ function JumpDialog() {
         icon: <History/>, run: () => setSidebarTab('history') },
       { id: 'snippets', group: '工作空间', label: '收藏片段', keywords: 'SQL snippets',
         icon: <BookMarked/>, run: () => setSidebarTab('snippets') },
+      ...(isElectronAvailable() ? [{ id: 'about', group: '设置', label: '关于 ConnBase 与检查更新', keywords: '版本 升级 下载 about update',
+        icon: <Download/>, run: () => { window.dispatchEvent(new Event('connbase:about')); } }] : []),
       { id: 'models', group: '设置', label: '大模型配置与隐私设置', keywords: 'AI 模型中心 信创 安全 API DeepSeek models',
         icon: <Settings2/>, run: () => setAgentModalOpen(true, 'models') },
       { id: 'bridge', group: '设置', label: 'MCP 与 CLI', keywords: '本机 MCP Server connbase CLI Cursor Claude Desktop Antigravity',

@@ -1,10 +1,11 @@
 {
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
+  "minAppVersion": "2.0.0-beta.4",
   "id": "example.uppercase",
   "kind": "tool",
   "name": "英文大写",
   "description": "通过 WebAssembly 将英文小写字母转为大写。",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "targets": [],
   "permissions": [
     "ai:tool"

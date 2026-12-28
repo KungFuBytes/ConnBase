@@ -149,7 +149,7 @@ try {
   const review = page.getByRole('dialog');
   await review.getByText('核对连接器与驱动').waitFor();
   assert.match(await review.innerText(), /Postgres/);
-  assert.match(await review.innerText(), /v2\.0\.0/);
+  assert.match(await review.innerText(), /v2\.0\.1/);
   assert.match(await review.innerText(), /已验签/);
   assert.match(await review.innerText(), /5432/);
   assert.doesNotMatch(await review.innerText(), /筛选条件/);

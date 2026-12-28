@@ -4,6 +4,7 @@ import { createHash, createPrivateKey, sign } from 'node:crypto';
 import { join } from 'node:path';
 import { buildToolPackage } from '../src/main/tools/buildPackage';
 import { MAX_DRIVER, packageEntry, parseCbpBytes, parseManifestBytes, readCbpBytes, requireValid, isRecord } from '../src/main/tools/localToolPackage';
+import { requireAppVersion } from '../src/shared/utils/pluginCompatibility';
 import { parsePublishManifest } from '../src/main/tools/localTools';
 import { runScript } from '../src/main/plugins/scriptRunner';
 import { scriptInput } from '../src/main/plugins/scriptInput';
@@ -13,7 +14,7 @@ const templates = new Map([
   ['', 'text-stats'], ['--binlog', 'event-stats'], ['--wasm', 'uppercase'], ['--panel', 'word-panel'],
   ['--protocol', 'protocol'], ['--pipeline', 'pipeline'], ['--stdio', 'stdio'],
 ]);
-const usage = `ConnBase SDK 1.2
+const usage = `ConnBase SDK 1.3
   node cli.cjs init <目录> [--binlog|--wasm|--panel|--protocol|--pipeline|--stdio]
   node cli.cjs check <目录或 .cbp>
   node cli.cjs pack <目录> <输出.cbp>
@@ -70,6 +71,7 @@ async function main() {
   const tool=parsePublishManifest(manifest,code,panel,archiveHash);
   const runtime=tool.extension?.runtime.type;
   if (command==='run') {
+    requireAppVersion(tool.minAppVersion);
     requireValid(runtime!=='pipeline','组合工具需在 ConnBase 桌面端安装同来源、指定版本的依赖后运行');
     requireValid(runtime!=='stdio','本地服务需在 ConnBase 桌面端绑定可信程序并确认后运行');
     requireValid(tool.script && code,'连接器与筛选器需在 ConnBase 桌面端使用');
@@ -98,7 +100,7 @@ async function main() {
   }
   if (command==='pack' && option) await writeFile(option,archive,{flag:'wx'});
   const sha256=createHash('sha256').update(archive).digest('hex');
-  console.log(JSON.stringify({id:tool.id,version:tool.version,profile:tool.script ?? (tool.connector?'connector':'binlog-filter'),
+  console.log(JSON.stringify({id:tool.id,version:tool.version,minAppVersion:tool.minAppVersion,profile:tool.script ?? (tool.connector?'connector':'binlog-filter'),
     runtime, targets:manifest.targets, permissions:manifest.permissions,
     driver:tool.connector?.driver, capabilities:tool.connector?.profile.capabilities,
     deviceModels:tool.extension?.runtime.type==='protocol' ? tool.extension.runtime.deviceModels : undefined,

@@ -353,8 +353,8 @@ async function pluginCommand({ positionals, flags }: ParsedArgs) {
     if (flags.json) console.log(JSON.stringify(plugins, null, 2));
     else if (!plugins.length) console.log('暂无已授权 CLI 的插件。请在扩展中心检查插件权限。');
     else console.log(stripVTControlCharacters(renderTable(
-      ['ID', 'NAME', 'VERSION', 'KIND', 'DESCRIPTION'],
-      plugins.map(p => [p.id, p.name, p.version, p.kind, p.description])
+      ['ID', 'NAME', 'VERSION', 'MIN APP', 'KIND', 'DESCRIPTION'],
+      plugins.map(p => [p.id, p.name, p.version, p.minAppVersion, p.kind, p.description])
     )));
     return;
   }

@@ -12,7 +12,7 @@ const dir = mkdtempSync(join(tmpdir(), 'cb-cli-plugins-'));
 const cli = join(dir, 'cli.cjs');
 const bridge = join(dir, 'bridge.json');
 const plugin = {
-  id: 'example.upper', name: '文本转换', version: '1.0.0', kind: 'text',
+  id: 'example.upper', name: '文本转换', version: '1.0.0', minAppVersion:'2.0.0-beta.4', kind: 'text',
   description: '转换文本', inputSchema: { type: 'object' },
 };
 const requests: unknown[] = [];
@@ -79,7 +79,9 @@ it('lists only the capabilities advertised by the local bridge, with their input
   expect(output.status, output.stderr).toBe(0);
   expect(JSON.parse(output.stdout)).toEqual([plugin]);
   expect(requests).toEqual([{ method: 'GET', path: '/api/v1/plugins' }]);
-  expect((await run(['list'])).stdout).toContain('文本转换');
+  const table = (await run(['list'])).stdout;
+  expect(table).toContain('文本转换');
+  expect(table).toContain(plugin.minAppVersion);
 });
 
 it('sends UTF-8 stdin unchanged and prints a typed JSON result', async () => {

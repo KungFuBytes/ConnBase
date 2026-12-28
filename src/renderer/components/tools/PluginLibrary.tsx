@@ -1,3 +1,4 @@
+import { appVersionIssue } from '../../../shared/utils/pluginCompatibility';
 import { Button, Input } from '../../design-system';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, Blocks, ChevronDown, FileCode2, Network, Search, Trash2, X } from 'lucide-react';
@@ -14,6 +15,8 @@ import './pluginLibrary.css';
 export function PluginNeeds({plugin, busy}:{plugin: Plugin; busy: boolean}) {
   const {localTools, plugins, resolveDependency, dependency} = useAppStore();
   if (dependency || plugin.available || !plugin.enabled || plugin.kind !== 'tool') return null;
+  const tool = localTools.find(item => item.id === plugin.id);
+  if (!tool || !!appVersionIssue(tool.minAppVersion)) return null;
   const runtime = plugin.extension?.runtime;
   const request = { taskName:plugin.name, parentId:plugin.id };
   if (runtime?.type === 'pipeline') return <div className="cb-row ex-missing">
@@ -114,7 +117,7 @@ function InstalledPlugin({ plugin, item, actions }: {
           {plugin.enabled ? plugin.reason : '已停用'}
         </span>}
       </div>
-      <div className="ex-details"><code>{item.id}</code><span>{item.author}</span></div>
+      <div className="ex-details"><code>{item.id}</code><span>{item.author}</span><span>需要 ConnBase {item.minAppVersion} 或更高版本</span></div>
     </div>
     <div className="ct-summary">
       <p>{item.description}</p>
@@ -131,7 +134,7 @@ function InstalledPlugin({ plugin, item, actions }: {
       {privileges.controls}
     </div>
     <div className="cb-row pl-actions">
-      <Button size="sm" variant="ghost" disabled={actions.pending || privileges.busy} onClick={() => actions.toggle(plugin)}>
+      <Button size="sm" variant="ghost" disabled={actions.pending || privileges.busy || (!plugin.enabled && !!appVersionIssue(item.minAppVersion))} onClick={() => actions.toggle(plugin)}>
         {plugin.enabled ? '停用' : '启用'}
       </Button>
       <Button size="sm" variant="ghost" className="pl-remove" disabled={actions.pending || privileges.busy} aria-label={'卸载 ' + item.name}

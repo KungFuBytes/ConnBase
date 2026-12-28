@@ -1,13 +1,16 @@
 import { guestNotices } from './guest-notices.mjs';
 import { build } from 'esbuild';
 import ts from 'typescript';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../',import.meta.url));
 const out=join(root,'dist-sdk');
 await mkdir(out,{recursive:true});
+for (const name of await readdir(out)) {
+  if (/^PLUGIN_API_\d+_\d+\.md$/.test(name) && name !== 'PLUGIN_API_1_3.md') await unlink(join(out, name));
+}
 await guestNotices(root,out);
 await build({
   absWorkingDir:root, entryPoints:{cli:'sdk/cli.ts',sandbox:'src/main/plugins/sandbox.ts'},
@@ -65,10 +68,10 @@ await writeFile(join(out, 'README.md'), readme.replaceAll('](../docs/', ']('));
 for (const file of ['manifest.schema.json','MANIFEST.md','index.d.ts']) {
   await copyFile(join(root,'sdk',file),join(out,file));
 }
-for (const file of ['PLUGIN_API_1_2.md','独立插件开发.md']) {
+for (const file of ['PLUGIN_API_1_3.md','独立插件开发.md']) {
   await copyFile(join(root,'docs',file),join(out,file));
 }
 await writeFile(join(out,'package.json'), JSON.stringify({
-  name:'@connbase/sdk',version:'1.2.0',private:true,types:'./index.d.ts',engines:{node:'>=22.12.0'},
+  name:'@connbase/sdk',version:'1.3.0',private:true,types:'./index.d.ts',engines:{node:'>=22.12.0'},
 },null,2)+'\n');
-console.log('SDK 1.2 → dist-sdk');
+console.log('SDK 1.3 → dist-sdk');

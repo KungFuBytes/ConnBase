@@ -7,6 +7,13 @@
 - 读取失败时保留原始文件和数据，不得静默清空或覆盖。新建空配置仅适用于首次初始化。
 - 验收覆盖现行格式可用、废弃格式被拒绝。插件自身的版本号与插件契约版本分开判断。
 
+## 分支与发布
+
+- 日常开发、修复和文档更新都在 `dev` 分支进行。动手前确认当前仓库与分支，禁止直接在 `main` 上开发或提交。
+- 在 `dev` 上完成自动化检查和本次改动涉及的集成测试、实际使用验收。发现问题先在 `dev` 修复并复测，确认稳定后再将 `dev` 合入 `main`。
+- 两个平台的 `main` 只通过本仓库的 `dev → main` 合并请求更新，禁止直推或绕过门禁。按[贡献指南](CONTRIBUTING.md#分支与发布)核对 GitHub 的 `verify`、`dev-to-main`，在可信本机运行 `node scripts/verify-dev.mjs --gitee` 同步同一提交的 `dev-verify`。新提交需重新验证。
+- `main` 是稳定分支。从 `main` 的发布提交打版本标签并构建发布包，确保 GitHub 和 Gitee 上的分支、发布提交和标签一致。
+
 ## UI 开发
 
 - 桌面端和插件面板遵循 [ConnBase Design System](docs/ConnBase-Design-System.md)。共用 `design-system/connbase.css` 中的语义变量和控件样式。桌面表单和弹窗优先复用 `src/renderer/design-system`。

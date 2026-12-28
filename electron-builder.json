@@ -1,6 +1,10 @@
 {
   "appId": "com.nexusdb.studio",
   "productName": "ConnBase",
+  "dmg": { "artifactName": "ConnBase-dmg-${version}-${arch}.dmg" },
+  "deb": { "artifactName": "ConnBase-deb-${version}-${arch}.deb" },
+  "rpm": { "artifactName": "ConnBase-rpm-${version}-${arch}.rpm" },
+  "appImage": { "artifactName": "ConnBase-AppImage-${version}-${arch}.AppImage" },
   "directories": {
     "output": "release"
   },

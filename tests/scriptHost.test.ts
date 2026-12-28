@@ -81,7 +81,7 @@ it('runs the installed Binlog tool only while its independently installed reader
   };
   const tool = await install('binlog');
   const available = () => pluginCatalog(tools.list()).find(item => item.id === tool.id)?.available;
-  expect(tool.version).toBe('2.0.0');
+  expect(tool.version).toBe('2.0.1');
   expect(available()).toBe(false);
   const connector = await install('mysql');
   expect(available()).toBe(true);

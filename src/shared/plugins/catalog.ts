@@ -1,3 +1,4 @@
+import { appVersionIssue } from '../utils/pluginCompatibility';
 import { BINLOG_READER } from '../types/binlog';
 import type { ConnectionConfig, DbType } from '../types/connection';
 import type { LocalTool, PluginExtension, DriverDescriptor } from '../types/localTools';
@@ -41,11 +42,12 @@ export type ProtocolPlugin = Descriptor & {
 export type Plugin = ConnectorPlugin | ToolPlugin | ProtocolPlugin;
 
 function installed(item: LocalTool): Plugin {
+  const issue = appVersionIssue(item.minAppVersion);
   const shared: Descriptor = {
     id:item.id, name:item.name, description:item.description, version:item.version,
     source:'local', targets:[],
-    enabled:item.enabled, available:item.enabled,
-    reason:item.enabled ? undefined : '插件已停用',
+    enabled:item.enabled, available:!issue && item.enabled,
+    reason:issue || (item.enabled ? undefined : '插件已停用'),
   };
   if (item.extension) {
     const {runtime}=item.extension;
@@ -128,7 +130,7 @@ export function pluginCatalog(external: readonly LocalTool[] = []): Plugin[] {
 /** A pipeline can only call computing plugins from the same channel. No implicit process or connection grants. */
 export function canCompose(step:{id:string;version:string}, item:LocalTool) {
   return item.id===step.id && item.version===step.version && item.enabled &&
-    item.script==='extension' &&
+    !appVersionIssue(item.minAppVersion) && item.script==='extension' &&
       (item.extension?.runtime.type==='wasm' || item.extension?.runtime.type==='quickjs');
 }
 

@@ -1,4 +1,4 @@
-# ConnBase 插件清单规范 · 1.2
+# ConnBase 插件清单规范 · 1.3
 
 每个插件在包根目录放一个 UTF-8 编码的 `manifest.json`。**开发时声明适用范围，打包时校验，安装前展示，连接后再检测实际能力。** 驱动标识、工具权限和设备型号用途不同，不能互换。
 
@@ -10,7 +10,8 @@
 
 | 字段 | 规则 |
 | --- | --- |
-| `schemaVersion` | 固定字符串 `"1.2"`，与插件版本分开判断。 |
+| `schemaVersion` | 固定字符串 `"1.3"`，与插件版本分开判断。 |
+| `minAppVersion` | 最低 ConnBase 客户端版本，完整 SemVer，最多 64 字符，例如 `2.0.0-beta.4`。低于此版本时无法安装或运行。 |
 | `id` | 最长 100 字符，小写字母或数字组成的段，用单个点或短横线分隔。首段不能是 `builtin`、`connbase`、`binlog`。 |
 | `version` | 插件自己的 SemVer 版本号，最多 64 字符，例如 `1.0.0`。 |
 | `kind` | 签名驱动和自定义协议使用 `connector`，其他运行方式使用 `tool`。 |
@@ -39,7 +40,8 @@
 
 ```json
 {
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
+  "minAppVersion": "2.0.0-beta.4",
   "id": "example.log-count",
   "kind": "tool",
   "name": "日志计数",
@@ -61,7 +63,8 @@
 
 ```json
 {
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
+  "minAppVersion": "2.0.0-beta.4",
   "id": "example.mysql",
   "kind": "connector",
   "name": "MySQL",
@@ -93,7 +96,8 @@
 
 ```json
 {
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
+  "minAppVersion": "2.0.0-beta.4",
   "id": "example.sensor",
   "kind": "connector",
   "name": "传感器报文",
@@ -136,4 +140,4 @@ node cli.cjs check my-reader.cbp
 | PostgreSQL 连接器声明 `mysql.binlog.read` | 移除不适用的能力，按驱动实际实现声明。 |
 | 在 `targets` 填 `ESP32` 或添加顶层 `tags` | 在自定义协议的 `runtime.deviceModels` 中声明型号。 |
 | `deviceModels: []` 或 `["ESP32", "ESP32"]` | 不限定型号则省略字段，有限定则去重。 |
-| 只改插件 `version` 就声明支持新版清单 | 插件版本和清单版本独立。使用当前的 1.2 清单并通过 SDK 校验。 |
+| 只改插件 `version` 就声明支持新版清单 | 插件版本和清单版本独立。使用当前的 1.3 清单并通过 SDK 校验。 |

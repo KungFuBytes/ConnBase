@@ -30,7 +30,7 @@ it('installs only the explicitly imported archive in each fresh profile', async 
     const [tool] = store.install(preview.token);
     const category = connectors.includes(name) ? 'connectors' : 'tools';
     const spec = JSON.parse(readFileSync(join('plugins', category, name, 'manifest.json'), 'utf8'));
-    expect(tool.id).toBe(spec.id);
+    expect(tool).toMatchObject({ id: spec.id, version: spec.version, minAppVersion: spec.minAppVersion });
     if (category === 'connectors') {
       expect(tool.id).toBe('drivers.' + name);
       const {defaultPort, profile} = spec.extension.runtime;

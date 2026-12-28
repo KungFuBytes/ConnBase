@@ -1,6 +1,6 @@
 # ConnBase Design System
 
-[打开离线组件手册](./ConnBase-Design-System.html) · [共享样式](../design-system/connbase.css) · [React 控件](../src/renderer/design-system/index.ts) · [插件面板契约](./PLUGIN_API_1_2.md#自定义界面)
+[打开离线组件手册](./ConnBase-Design-System.html) · [共享样式](../design-system/connbase.css) · [React 控件](../src/renderer/design-system/index.ts) · [插件面板契约](./PLUGIN_API_1_3.md#自定义界面)
 
 ## 使用范围
 

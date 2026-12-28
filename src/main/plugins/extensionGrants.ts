@@ -1,3 +1,4 @@
+import { appVersionIssue, requireAppVersion } from '../../shared/utils/pluginCompatibility';
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, join, isAbsolute, extname } from 'node:path';
 import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -41,7 +42,7 @@ function decode(source:string):Grant[] {
   return rows;
 }
 export function identity(tool: LocalTool) {
-  return createHash('sha256').update(JSON.stringify([tool.id,tool.version,tool.scriptHash])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([tool.id,tool.version,tool.minAppVersion,tool.scriptHash])).digest('hex');
 }
 
 export function persistSettings(path:string, value:unknown) {
@@ -99,7 +100,7 @@ export class ExtensionGrants {
     return () => !!grant && grant===this.get(tool,channel) && this.state(tool)[channel];
   }
   state(tool:LocalTool):ExtensionAccess {
-    const allowed=(channel:PluginChannel)=>supportsChannel(tool,channel) && tool.enabled && !!this.get(tool,channel);
+    const allowed=(channel:PluginChannel)=>!appVersionIssue(tool.minAppVersion) && supportsChannel(tool,channel) && tool.enabled && !!this.get(tool,channel);
     const ai=allowed('ai'),mcp=allowed('mcp'),cli=allowed('cli');
     const slug=tool.id.replace(/[^a-z0-9]/g,'_').slice(0,39);
     const program=this.get(tool)?.program;
@@ -109,6 +110,7 @@ export class ExtensionGrants {
   grant(tool:LocalTool,channel:PluginChannel,enabled:boolean) {
     requireValid(supportsChannel(tool,channel) && typeof enabled==='boolean','该插件不支持此调用方式');
     requireValid(!enabled || tool.enabled,'插件未启用或已撤销');
+    if (enabled) requireAppVersion(tool.minAppVersion);
     if (!!this.get(tool,channel)===enabled) return;
     const key=identity(tool);
     const rows=this.rows.filter(row=>row.id!==tool.id || (row.key===key && row.channel && row.channel!==channel));
