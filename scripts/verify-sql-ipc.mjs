@@ -22,7 +22,7 @@ for (const key of Object.keys(env)) {
 const profile=await mkdtemp(join(tmpdir(),'connbase-sql-ipc-'));
 let desktop, db;
 try {
-  db=await startIsolatedMysql();
+  db=await startIsolatedMysql({secondDatabase:true});
   await offlineProfile.createOfflineProfile(profile);
   desktop=await _electron.launch({
     executablePath:createRequire(import.meta.url)('electron'),env,cwd:root,timeout:35000,
@@ -132,6 +132,51 @@ try {
     isolated:[{id:1,label:'before'}],pending:[{id:1,label:'pending'}],snapshot:[{id:1,label:'before'}],
     affected:1,conflict:false,after:[{id:1,label:'updated'}],
   });
+  // Both tables have the same primary keys and original labels. An optimistic
+  // comparison alone would not prevent a write through the wrong database.
+  const matchingFile=join(profile,'same-name-matches.json');
+  await desktop.evaluate(({dialog},file)=>{
+    dialog.showSaveDialog=async()=>({canceled:false,filePath:file});
+  },matchingFile);
+  const switched=await page.evaluate(async ()=>{
+    const {connections,sql,io}=window.nexusApi;
+    const {id:connectionId}=(await connections.list()).connections.find(c=>c.name==='Isolated');
+    if((await connections.connect(connectionId)).status!=='connected') throw Error('Could not reopen isolated connection');
+    const run=async (database,text)=>{
+      const res=await sql.executeQuery(connectionId,text,database,crypto.randomUUID());
+      if(res.hasError) throw Error('Same-name table query failed in '+database);
+      return res.results.at(-1);
+    };
+    try {
+      for(const database of ['shop','shopmirror']) {
+        await run(database,'CREATE TABLE ipc_twins (id INT PRIMARY KEY, marker VARCHAR(32), label VARCHAR(32)) ENGINE=InnoDB');
+        await run(database,"INSERT INTO ipc_twins VALUES (1,DATABASE(),'before'),(2,DATABASE(),'other'),(3,DATABASE(),'excluded')");
+      }
+      const find='SELECT id,marker,label FROM ipc_twins WHERE id=1';
+      const first=await run('shop',find);
+      const second=await run('shopmirror',find);
+      if(first.rows.length!==1 || first.rows[0].marker!=='shop' ||
+          second.rows.length!==1 || second.rows[0].marker!=='shopmirror') throw Error('Wrong database after switch');
+      const source=second.snapshotSource;
+      const meta=await sql.prepareQueryEdit(source,0);
+      if(meta.target!=='Isolated / shopmirror / ipc_twins' || meta.keys[0]?.value!==1 ||
+          meta.fields.find(f=>f.name==='label')?.value!=='before') throw Error('Wrong edit target');
+      await sql.applyQueryEdit({source,row:0,token:meta.token,changes:[{name:'label',value:'revised'}]});
+      const mirror=(await run('shopmirror',find)).rows;
+      const original=(await run('shop',find)).rows;
+      const filter={whereClause:'id <= 2',sortColumn:'id',sortDirection:'DESC'};
+      const page=await sql.getTableData({connectionId,database:'shopmirror',table:'ipc_twins',page:1,pageSize:1,...filter});
+      const exported=await io.exportData({scope:'matching',connectionId,database:'shopmirror',dbType:'mysql',
+        tableOrCollection:'ipc_twins',format:'json',filter:{...filter,totalRows:page.totalRows}},crypto.randomUUID());
+      if(!exported.success) throw Error('Matching export failed');
+      return {original,mirror,visible:page.rows,total:page.totalRows,exported:exported.rowCount};
+    } finally {await connections.disconnect(connectionId);}
+  });
+  const edited={id:1,marker:'shopmirror',label:'revised'};
+  const other={id:2,marker:'shopmirror',label:'other'};
+  assert.deepEqual(switched,{original:[{id:1,marker:'shop',label:'before'}],mirror:[edited],visible:[other],total:2,exported:2});
+  assert.deepEqual(JSON.parse(await readFile(matchingFile,'utf8')),[other,edited]);
+  console.log('PASS — switch databases on one connection, edit only the intended row and export matching rows across pages.');
   // Exercise the native production gate directly through IPC, without the editor.
   await desktop.evaluate(({dialog})=>{
     globalThis.writePrompts=[];
@@ -196,6 +241,72 @@ try {
   },protectedId);
   assert.equal(await desktop.evaluate(()=>globalThis.writePrompts.length),9);
   console.log('PASS — production guard, single-row result edits, bound SQL, EXPLAIN, transaction rollback and one-use approval.');
+  // The temporary profile has no workspace password. OS lock must still revoke every grant.
+  await desktop.evaluate(({dialog})=>{
+    globalThis.canUnlock=false;
+    globalThis.nativeWrites=[];
+    dialog.showMessageBox=async(_win,options)=>{
+      if(options.title==='确认生产环境操作') return {response:1};
+      if(options.defaultId!==0 || options.cancelId!==0) throw Error('Unsafe default confirmation');
+      if(options.title==='临时写入授权') return {response:globalThis.canUnlock?1:0};
+      if(options.title!=='生产环境保护') throw Error('Unexpected temporary action');
+      globalThis.nativeWrites.push(options.detail);
+      return {response:globalThis.allowWrite?1:0};
+    };
+  });
+  const scope=await page.evaluate(async options=>{
+    const {connections,sql}=window.nexusApi;
+    const src=(await connections.list()).connections.find(c=>c.name==='Isolated');
+    const config=await connections.save({...src,id:crypto.randomUUID(),name:'Temporary test',
+      productionDatabases:['shop'],readOnly:true,password:options.password,savedSecrets:[]});
+    if((await connections.connect(config.id)).status!=='connected') throw Error('Read-only login failed');
+    const body={connectionId:config.id,database:'shop',tab:crypto.randomUUID()};
+    const denied=await sql.openTemporaryWrite({...body,minutes:1}).then(()=>false,()=>true);
+    if(!denied) throw Error('Ignored native denial');
+    return body;
+  },db.options);
+  await desktop.evaluate(()=>{globalThis.canUnlock=true;globalThis.allowWrite=false;});
+  const req={...scope,sql:'UPDATE ipc_data SET label=:v WHERE id=:n',
+    params:[{name:'n',type:'number',value:'1'},{name:'v',type:'text',value:"temp' ; --"}]};
+  await page.evaluate(async ({scope,req})=>{
+    const {sql}=window.nexusApi;
+    const {token}=await sql.openTemporaryWrite({...scope,minutes:1});
+    let stopped=false;
+    try{await sql.executeTemporaryWrite({...req,token,requestId:crypto.randomUUID()});}
+    catch(e){stopped=String(e).includes('取消');}
+    if(!stopped) throw Error('Missing production gate on temporary write');
+    await sql.revokeTemporaryWrite(token).catch(()=>{});
+  },{scope,req});
+  await desktop.evaluate(()=>{globalThis.allowWrite=true;});
+  const active=await page.evaluate(async ({scope,req})=>{
+    const {connections,sql,workspace}=window.nexusApi;
+    const {connectionId:id}=scope;
+    const read=async()=> (await sql.executeQuery(id,'SELECT label FROM ipc_data WHERE id=1','shop')).results[0].rows[0].label;
+    if(await read()!=='approved') throw Error('Cancelled write altered data');
+    const {token}=await sql.openTemporaryWrite({...scope,minutes:5});
+    const plain=await sql.executeQuery(id,"UPDATE ipc_data SET label='bad' WHERE id=1",'shop').then(r=>r.hasError,()=>true);
+    if(!plain || await read()!=='approved') throw Error('Primary session became writable');
+    const result=await sql.executeTemporaryWrite({...req,token,requestId:crypto.randomUUID()});
+    if(result.hasError || result.results[0]?.affectedRows!==1 || await read()!==req.params[1].value) throw Error('Temporary transaction failed');
+    const history=(await workspace.getHistory())[0];
+    if(history.temporaryWrite!==true || history.statement!=='-- 临时写入 · 单条事务' || history.status!=='success' ||
+        history.rowCount!==1 || JSON.stringify(history).includes("temp'")) throw Error('Unexpected temporary write history');
+    const saved=(await connections.list()).connections.find(c=>c.id===id);
+    if(!saved.readOnly || (await sql.executionOptions(id)).manual || !await sql.beginTransaction('forbidden',id,'shop').then(()=>false,()=>true)) throw Error('Read-only bypassed');
+    return token;
+  },{scope,req});
+  const details=await desktop.evaluate(({powerMonitor})=>{
+    powerMonitor.emit('lock-screen');
+    return globalThis.nativeWrites;
+  });
+  assert.ok(details.length>=2 && details.every(d=>!d.includes("temp'")));
+  await page.evaluate(async ({req,token})=>{
+    const {sql,connections}=window.nexusApi;
+    const stopped=await sql.executeTemporaryWrite({...req,token,requestId:crypto.randomUUID()}).then(()=>false,()=>true);
+    if(!stopped) throw Error('OS lock did not revoke access');
+    await connections.disconnect(req.connectionId);
+  },{req,token:active});
+  console.log('PASS — separate one-statement write, production cancellation, original read-only session, redaction and OS lock revocation.');
   const fixtureScript = join(profile,'test.sql');
   await desktop.evaluate(({dialog},file)=>{
     dialog.showSaveDialog=async()=>({canceled:false,filePath:file});

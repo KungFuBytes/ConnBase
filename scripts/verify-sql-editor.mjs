@@ -24,6 +24,7 @@ const fixture = await build({
     const tab={id:'sql',kind:'sql-query',connectionId:'c',dbType:'sqlite',database:'first',initialSql:"SELECT 'a;b';\\nDELETE FROM t;"};
     const calls=window.calls=[];
     window.state=useAppStore.getState;
+    window.setState=useAppStore.setState;
     window.saves=[];
     window.released=[];
     useAppStore.setState({tabs:[{...tab,title:'Draft'}],activeTabId:tab.id,selectedConnectionId:'c'});
@@ -99,6 +100,12 @@ async function verifyEditor() {
     await page.keyboard.press('Control+a');
     await page.keyboard.insertText(sql);
   };
+  if (process.argv.includes('--temporary-write')) {
+    await verifyTemporaryWrite(page,editor,replace);
+    assert.deepEqual(errors,[]);
+    console.log('Temporary SQL authorization, isolated execution, review, revocation and stale responses OK');
+    return;
+  }
   if (process.argv.includes('--semantics')) {
     await page.getByLabel('当前数据库').selectOption('second');
     await verifyLocalChecks(page,editor,replace);
@@ -270,5 +277,206 @@ async function verifyLocalChecks(page,editor,replace) {
   await replace('SELECT t.missing FROM not_loaded AS t; SELECT s.missing FROM stale s');
   await page.waitForTimeout(500);
   assert.equal(await page.getByRole('button',{name:/本地检查/}).count(),0);
+}
+async function verifyTemporaryWrite(page,editor,replace) {
+  const button = name=>page.getByRole('button',{name,exact:true});
+  const dialog = page.getByRole('dialog',{name:'核对临时写入'});
+  const apply = button('申请临时写入'), prepare = button('核对写入');
+  await page.setViewportSize({width:720,height:490});
+  assert.equal(await apply.count(),0);
+  await page.evaluate(()=>{
+    document.documentElement.dataset.theme='dark';
+    const control=window.control={opens:[],revoked:[],writes:[],ordinary:[],cancelled:[],history:[],listeners:new Set()};
+    const read = async (kind,sql)=>{
+      control.ordinary.push(kind);
+      return {results:[{sql,columns:[{name:'id'}],rows:[{id:1}],rowCount:1,durationMs:1}],
+        hasError:false,totalDurationMs:1};
+    };
+    Object.assign(window.nexusApi.sql,{
+      executionOptions:async()=>({cancel:true,bound:true,manual:false}),
+      executeQuery:async(_id,sql)=>read('run',sql),
+      explainQuery:async(_id,sql)=>read('plan',sql),
+      cancelQuery:async id=>control.cancelled.push(id),
+      onTemporaryWriteCleared:listener=>{
+        control.listeners.add(listener);
+        return ()=>control.listeners.delete(listener);
+      },
+      openTemporaryWrite:async request=>{
+        control.opens.push(request);
+        if (control.decline) throw Error('cancelled');
+        const grant={token:'grant-'+control.opens.length,expires:Date.now()+request.minutes*60000};
+        if (control.pauseOpen) await new Promise(resolve=>{control.finishOpen=resolve;});
+        return grant;
+      },
+      revokeTemporaryWrite:async token=>control.revoked.push(token),
+      executeTemporaryWrite:async request=>{
+        control.writes.push(request);
+        if (control.pauseWrite) await new Promise(resolve=>{control.finishWrite=resolve;});
+        if (control.fail) throw Error("Error invoking remote method 'sql:executeTemporaryWrite': Error: "+control.fail);
+        const statement='-- 临时写入 · 单条事务';
+        control.history.unshift({statement});
+        return {hasError:false,totalDurationMs:7,results:[{sql:request.sql,columns:[],rows:[],rowCount:0,
+          durationMs:7,affectedRows:control.pauseWrite?99:3}]};
+      },
+    });
+    window.nexusApi.workspace.getHistory=async()=>[...control.history];
+    const conn={id:'c',name:'isolated',type:'mysql',env:'prod',readOnly:true};
+    const tab={id:'write-tab',kind:'sql-query',connectionId:'c',dbType:'mysql',database:'first',initialSql:'SELECT 1',title:'Draft'};
+    window.setState({connections:[conn],statuses:{c:{connectionId:'c',status:'connected'}},
+      tabs:[tab,{...tab,id:'other',title:'Other'}],activeTabId:tab.id});
+  });
+  const open=async()=>{await apply.click();await prepare.waitFor();};
+  const token=()=>page.evaluate(()=>'grant-'+window.control.opens.length);
+  const revoked=t=>page.waitForFunction(id=>window.control.revoked.includes(id),t);
+  const writeCount=()=>page.evaluate(()=>window.control.writes.length);
+  await page.getByText(/切换标签或数据库即撤销/).waitFor();
+  await page.getByLabel('临时写入时长').selectOption('5');
+  await open();
+  assert.deepEqual(await page.evaluate(()=>window.control.opens[0]),{tab:'write-tab',connectionId:'c',database:'first',minutes:5});
+  assert.match(await page.getByRole('timer').innerText(),/^(5:00|4:\d\d)$/);
+  await prepare.click();
+  await page.getByText(/请选中一条简单的 INSERT/).waitFor();
+  await editor.focus();
+  await page.keyboard.press('Control+Enter');
+  await button('固定结果').click();
+  await button('固定 1 (1)').click();
+  assert.equal(await prepare.isDisabled(),true);
+  await button('取消固定').click();
+  await button('运行').click();
+  await button('运行全部').click();
+  await editor.focus();
+  await page.keyboard.press('Control+Shift+Enter');
+  await button('执行计划').click();
+  await page.waitForFunction(()=>window.control.ordinary.length===5);
+  assert.deepEqual(await page.evaluate(()=>window.control.ordinary),['run','run','run','run','plan']);
+  await replace('DELETE FROM items WHERE id=1; DELETE FROM items WHERE id=2;');
+  await page.keyboard.press('Control+a');
+  await prepare.click();
+  await page.getByText(/请选中一条简单的 INSERT/).waitFor();
+  assert.equal(await writeCount(),0);
+  const sql='UPDATE items SET note=:note WHERE id=:id';
+  await replace(sql);
+  await prepare.click();
+  await page.getByLabel('note 值').fill("O'Neil; --");
+  await page.getByLabel('id 类型').selectOption('number');
+  await page.getByLabel('id 值').fill('42');
+  await button('下一步').click();
+  await dialog.getByText(sql,{exact:true}).waitFor();
+  await dialog.getByText(/O'Neil/).waitFor();
+  await dialog.getByText(/生产环境还需系统确认/).waitFor();
+  assert.equal(await writeCount(),0);
+  await button('提交').click();
+  await page.getByText(/临时写入已提交，影响 3 行/).waitFor();
+  const request=await page.evaluate(()=>window.control.writes[0]);
+  assert.match(request.requestId,/^[a-f0-9-]{36}$/i);
+  assert.deepEqual(request,{tab:'write-tab',connectionId:'c',database:'first',token:'grant-1',sql,requestId:request.requestId,
+    params:[{name:'note',type:'text',value:"O'Neil; --"},{name:'id',type:'number',value:'42'}]});
+  await page.waitForFunction(()=>window.state().history[0]?.statement==='-- 临时写入 · 单条事务');
+  assert.doesNotMatch(JSON.stringify(await page.evaluate(()=>window.state().history)),/items|Neil|42/);
+  await button('恢复只读').click();
+  await revoked('grant-1');
+  await page.getByText(/临时写入已提交，影响 3 行/).waitFor();
+  await page.getByLabel('临时写入时长').selectOption('1');
+  await open();
+  assert.equal(await page.evaluate(()=>window.control.opens.at(-1).minutes),1);
+  await prepare.click();
+  await page.getByLabel('note 值').waitFor();
+  await page.keyboard.press('Escape');
+  await revoked(await token());
+  await replace('INSERT INTO items (id) VALUES (1)');
+  await open();
+  await prepare.click();
+  await dialog.waitFor();
+  await page.keyboard.press('Escape');
+  await revoked(await token());
+  assert.equal(await writeCount(),1);
+
+  await open();
+  await page.getByRole('combobox',{name:'当前数据库'}).selectOption('second');
+  await revoked(await token());
+  await open();
+  assert.equal(await page.evaluate(()=>window.control.opens.at(-1).database),'second');
+  await page.getByText('Other',{exact:true}).click();
+  await revoked(await token());
+  await apply.waitFor();
+  await open();
+  assert.equal(await page.evaluate(()=>window.control.opens.at(-1).tab),'other');
+  await button('关闭标签页 Other').click();
+  await revoked(await token());
+  await open();
+  await page.evaluate(()=>window.setState({statuses:{}}));
+  await revoked(await token());
+  await apply.waitFor({state:'hidden'});
+  await page.evaluate(()=>window.setState({statuses:{c:{connectionId:'c',status:'connected'}}}));
+  await open();
+  await page.evaluate(()=>window.setState({connections:[{...window.state().connections[0],name:'changed'}]}));
+  await revoked(await token());
+  await page.evaluate(()=>{
+    window.control.pauseOpen=true;
+    window.setState({tabs:window.state().tabs.map(t=>({...t,dbType:'postgresql'})),
+      connections:[{...window.state().connections[0],type:'postgresql'}]});
+  });
+  await apply.click();
+  await page.waitForFunction(()=>!!window.control.finishOpen);
+  await page.evaluate(()=>{
+    for (const listener of window.control.listeners) listener();
+    window.control.pauseOpen=false;
+    window.control.finishOpen();
+  });
+  await revoked(await token());
+  assert.equal(await prepare.count(),0);
+  await open();
+  await prepare.click();
+  await dialog.waitFor();
+  await page.evaluate(()=>{for (const listener of window.control.listeners) listener();});
+  await dialog.waitFor({state:'hidden'});
+  await apply.waitFor();
+  await page.evaluate(()=>{window.control.decline=true;});
+  await apply.click();
+  await page.getByText(/未获临时授权/).waitFor();
+  await page.evaluate(()=>{window.control.decline=false;});
+  for (const message of ['已取消生产环境写入。','数据库已确认提交，但授权或会话已结束。请刷新数据，勿重复提交。',
+    '临时写入已提交，历史保存失败。请回读确认，勿重复提交。',
+    '仅支持一条简单的 INSERT、UPDATE 或 DELETE。请去掉脚本、注释、跨库引用和特殊转义。']) {
+    await page.evaluate(value=>{window.control.fail=value;},message);
+    await open();
+    await prepare.click();
+    await button('提交').click();
+    await revoked(await token());
+    await page.getByText(message,{exact:true}).waitFor();
+  }
+  await page.evaluate(()=>{window.control.fail='echo-private-value';});
+  await open();
+  await prepare.click();
+  await button('提交').click();
+  await revoked(await token());
+  await page.getByText(/无法确认提交结果，请回读数据库，勿重复提交/).waitFor();
+  assert.doesNotMatch(await page.locator('body').innerText(),/echo-private-value/);
+  await page.evaluate(()=>{window.control.fail=false;window.control.pauseWrite=true;});
+  await replace('DELETE FROM items WHERE id=1');
+  await open();
+  await prepare.click();
+  await button('提交').click();
+  await page.waitForFunction(()=>!!window.control.finishWrite);
+  await button('取消写入并恢复只读').click();
+  await revoked(await token());
+  assert.equal(await page.evaluate(()=>window.control.cancelled[0]===window.control.writes.at(-1).requestId),true);
+  await page.evaluate(()=>window.control.finishWrite());
+  await page.waitForFunction(()=>window.state().history.length===2 &&
+    window.state().toasts.some(entry=>entry.title.includes('之前的临时写入已确认提交')));
+  await apply.waitFor();
+  assert.doesNotMatch(await page.locator('body').innerText(),/影响 99 行/);
+  await page.clock.install();
+  await open();
+  await page.clock.fastForward(61000);
+  await revoked(await token());
+  await page.getByText(/临时授权已到期/).waitFor();
+  await page.evaluate(()=>window.setState({sqlTrees:{c:{databases:[{name:'missing',tables:[]}]}}}));
+  await apply.waitFor({state:'hidden'});
+  await page.evaluate(()=>window.setState({sqlTrees:{c:{databases:[{name:'second',tables:[]}]}}}));
+  await apply.waitFor();
+  await page.evaluate(()=>window.setState({connections:[{...window.state().connections[0],readOnly:false}]}));
+  await apply.waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(()=>window.control.listeners.size),0);
 }
 try { await verifyEditor(); } finally { await browser.close(); }

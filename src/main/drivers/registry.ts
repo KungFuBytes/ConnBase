@@ -6,6 +6,7 @@ import type {
 } from '../../shared/types/connection';
 import { connectionFailure, safeServerVersion } from './connectionDiagnosis';
 import { driverConfig, jumpConfig, sessionConfig } from './driverCredentials';
+import { isDeepStrictEqual } from 'node:util';
 import { PluginHost } from '../plugins/pluginHost';
 import { SshPool } from './sshPool';
 import { reportPluginFailure } from '../diagnostics/capture';
@@ -39,6 +40,7 @@ interface TestOptions {
 }
 
 interface Opening extends TestOptions, Providers {
+  temporary?: boolean;
   controller: AbortController;
   step: ConnectionStep;
   config: ConnectionConfig;
@@ -63,6 +65,12 @@ export class ConnectionRegistry {
 
   onTunnelLost?: (id: string, connectedAt?:string) => void;
   onSessionClosed?: (id: string) => void;
+  private readonly closeListeners = new Set<(id: string) => void>();
+
+  subscribeSessionClosed(listener: (id: string) => void) {
+    this.closeListeners.add(listener);
+    return () => { this.closeListeners.delete(listener); };
+  }
 
   constructor(readonly plugins = new PluginHost()) {}
 
@@ -119,6 +127,10 @@ export class ConnectionRegistry {
   private tunnelLost(task: Opening) {
     const id = task.config.id;
     return () => {
+      if (task.temporary) {
+        this.abort(task);
+        return;
+      }
       const session = this.sessions.get(id);
       if (!session || !task.tunnel || session.tunnel !== task.tunnel) return;
       void this.closeSession(id);
@@ -163,7 +175,11 @@ export class ConnectionRegistry {
     const viaTunnel = Boolean(task.tunnel);
     const settings = driverConfig(config, plugin.profile, viaTunnel);
     try {
-      task.adapter = driver.createAdapter(settings, effectiveHost, effectivePort, viaTunnel);
+      const candidate = driver.createAdapter(settings, effectiveHost, effectivePort, viaTunnel);
+      if (task.temporary && [...this.sessions.values()].some(s => s.adapter === candidate)) {
+        throw Error('临时写入需要独立连接。');
+      }
+      task.adapter = candidate;
       if (task.adapter.kind !== plugin.profile.kind) throw new Error('连接器类型与签名清单不符');
       for (const name of ['sql.safe-mutations','sql.cancel-query','sql.manual-transaction','sql.stream-rows','sql.verified-append','sql.bound-query']) {
         const declared = plugin.profile.capabilities.includes(name);
@@ -217,6 +233,37 @@ export class ConnectionRegistry {
     return task.cancelled ? { success: false, latencyMs: result.latencyMs, message: cancelled } : result;
   }
 
+  // A single editor operation owns this adapter. Never register it as an active session.
+  async withTemporarySql<T>(base: ManagedSession, config: ConnectionConfig, signal: AbortSignal,
+    work: (adapter: SqlAdapter, signal: AbortSignal) => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    if (this.getSession(config.id) !== base || config.readOnly !== true || base.adapter.kind !== 'sql' ||
+        (config.type !== 'mysql' && config.type !== 'postgresql') ||
+        !isDeepStrictEqual(sessionConfig(config), base.config) || !!base.tunnel !== !!config.ssh.enabled) {
+      throw Error('只读连接已变化，请重新连接。');
+    }
+    const login = { ...config, readOnly: false };
+    const task = this.begin(login);
+    if (!task) throw Error(busy);
+    task.temporary = true;
+    const stop = () => this.abort(task);
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      if (task.tunnelSource !== base.tunnelSource) throw Error('跳板机已变化。');
+      const { adapter } = await this.open(task, login);
+      this.assertActive(task);
+      if (this.getSession(config.id) !== base || adapter.kind !== 'sql' ||
+          typeof adapter.capabilities?.['sql.manual-transaction'] !== 'function') {
+        throw Error('临时事务会话不可用。');
+      }
+      return await work(adapter, task.controller.signal);
+    } finally {
+      signal.removeEventListener('abort', stop);
+      await closeResources(task);
+      this.opening.delete(task);
+    }
+  }
+
   async connect(config: ConnectionConfig): Promise<ActiveConnectionState> {
     const task = this.begin(config);
     if (!task) return { connectionId: config.id, status: 'error', error: busy };
@@ -255,6 +302,9 @@ export class ConnectionRegistry {
     const session = this.sessions.get(id);
     if (!session) return;
     this.sessions.delete(id);
+    for (const listener of this.closeListeners) {
+      try { listener(id); } catch { /* Always finish disconnecting the remaining resources. */ }
+    }
     this.onSessionClosed?.(id);
     await closeResources(session);
   }

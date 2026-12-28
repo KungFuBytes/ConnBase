@@ -165,6 +165,11 @@ export interface NexusApi {
     ) => Promise<QueryExecutionResponse>;
     cancelQuery: (requestId:string) => Promise<void>;
     executionOptions: (connectionId: string) => Promise<{cancel: boolean; manual: boolean; bound:boolean}>;
+    openTemporaryWrite: (request:{tab:string;connectionId:string;database:string;minutes:1|5})=>Promise<{token:string;expires:number}>;
+    revokeTemporaryWrite: (token:string)=>Promise<void>;
+    executeTemporaryWrite: (request:{tab:string;connectionId:string;database:string;token:string;sql:string;
+      params?:import('../utils/sqlParameters').SqlParameter[]; requestId:string})=>Promise<QueryExecutionResponse>;
+    onTemporaryWriteCleared:(listener:()=>void)=>()=>void;
     beginTransaction: (tab: string, connectionId: string, database?: string) => Promise<string>;
     transactionActive: (token: string) => Promise<boolean>;
     finishTransaction: (token: string, commit: boolean) => Promise<void>;

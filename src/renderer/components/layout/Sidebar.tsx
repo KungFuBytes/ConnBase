@@ -520,6 +520,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
                   <div
                     key={item.id}
                     onClick={() => {
+                      if (item.temporaryWrite) return;
                       const conn = connections.find((c) => c.id === item.connectionId);
                       if (item.binlog) return openBinlog(item.connectionId, item.binlog.toolId, item.binlog);
                       if (!conn) return;
@@ -537,7 +538,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
                         );
                       }
                     }}
-                    className="p-2 rounded-md border border-[var(--cb-border)] bg-[var(--cb-panel)] hover:border-brand-500/40 cursor-pointer space-y-1"
+                    className={'p-2 rounded-md border border-[var(--cb-border)] bg-[var(--cb-panel)] space-y-1'+
+                      (item.temporaryWrite ? '' : ' hover:border-brand-500/40 cursor-pointer')}
                   >
                     <div className="flex items-center justify-between gap-1 text-[10px]">
                       <span className="flex items-center gap-1 font-medium truncate">
@@ -552,9 +554,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
                         {item.status==='cancelled' && '已取消 · '}{formatDuration(item.durationMs)}
                       </span>
                     </div>
-                    <pre className="font-mono-code text-[11px] text-[var(--cb-text)] line-clamp-3 whitespace-pre-wrap break-all">
+                    {item.temporaryWrite ? <div className="text-[11px] text-[var(--cb-text)] break-all">
+                      临时写入{item.database && ' · '+item.database}
+                      {item.status==='success' && ' · 已提交'}
+                      {item.status==='error' && <div className="text-[var(--cb-warning)]">
+                        {item.errorMessage || '写入未完成，请检查授权和数据库状态。'}
+                      </div>}
+                    </div> : <pre className="font-mono-code text-[11px] text-[var(--cb-text)] line-clamp-3 whitespace-pre-wrap break-all">
                       {item.statement}
-                    </pre>
+                    </pre>}
                     <div className="text-[10px] text-[var(--cb-muted)] flex justify-between">
                       <span>{new Date(item.executedAt).toLocaleTimeString()}</span>
                       {item.rowCount !== undefined && <span>{item.rowCount} {item.binlog ? '个事件' : '行'}</span>}

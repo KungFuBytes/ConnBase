@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
-import { BrowserWindow, dialog } from 'electron';
+import { app, BrowserWindow, dialog, powerMonitor } from 'electron';
+import { TemporarySqlWrites, temporaryFailureOutcome, type TemporarySqlOpen, type TemporarySqlRequest } from './temporarySql';
 import type { WorkspaceAccess } from '../security/access';
 import type {
   AgentConfig,
@@ -404,6 +405,63 @@ export function registerIpcHandlers(params: {
           event.sender.send('sql:slowLogProgress', { requestId:request.requestId, read, size });
         });
       } finally { readingSlowLog = false; }
+    });
+  });
+  const temporary = new TemporarySqlWrites(registry,store,params.access,async target=>{
+    const owner=getMainWindow();
+    if(!owner || owner.isDestroyed()) return false;
+    const clean=(s:string)=>s.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,'�').slice(0,180);
+    const result=await dialog.showMessageBox(owner,{
+      type:'warning',title:'临时写入授权',
+      message:(target.production?'生产环境 · ':'')+'允许此 SQL 标签页在 '+target.minutes+' 分钟内单独提交写入？',
+      detail:clean(target.name)+' / '+clean(target.database)+'\n仅允许逐条提交简单的新增、修改或删除。数据库账号仍需写权限。原会话和自动化工具继续只读。',
+      buttons:['取消','临时允许写入'],defaultId:0,cancelId:0,noLink:true,
+    });
+    return result.response===1;
+  },reviewWrite);
+  const clearTemporary=()=>{
+    temporary.clear();
+    const win=getMainWindow();
+    if(win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('sql:temporaryWriteCleared');
+  };
+  // These events must revoke the lease even when the workspace password is disabled.
+  powerMonitor.on('lock-screen',clearTemporary);
+  powerMonitor.on('suspend',clearTemporary);
+  app.on('before-quit',()=>temporary.clear());
+  handle('sql:openTemporaryWrite',(event,req:TemporarySqlOpen)=>temporary.open(event,req));
+  handle('sql:revokeTemporaryWrite',(event,token:string)=>temporary.revoke(event,token));
+  handle('sql:executeTemporaryWrite',(event,requestId:string,req:TemporarySqlRequest)=>{
+    if(typeof requestId!=='string' || !/^[\w-]{1,100}$/.test(requestId) || !req || typeof req.connectionId!=='string')
+      throw Error('临时写入请求无效。');
+    const {config}=registry.getSession(req.connectionId);
+    const started=Date.now();
+    const epoch=params.access.epoch;
+    return cancellable(event,requestId,async signal=>{
+      let state:'success'|'cancelled'|'error'='error';
+      let count:number|undefined;
+      let errorMessage:string|undefined;
+      try {
+        const result=await temporary.execute(event,req,signal);
+        state=result.hasError?'error':'success';
+        count=result.results[0]?.affectedRows;
+        return result;
+      } catch(error) {
+        const outcome=temporaryFailureOutcome(error,!!signal?.aborted);
+        state=outcome.status;
+        count=outcome.rowCount;
+        errorMessage=outcome.errorMessage;
+        throw error;
+      } finally {
+        if(params.access.ready && params.access.epoch===epoch) {
+          try {
+            store.addHistory({connectionId:config.id,connectionName:config.name,dbType:config.type,
+              database:typeof req.database==='string' && req.database.length<=128?req.database:undefined,
+              temporaryWrite:true,statement:'-- 临时写入 · 单条事务',durationMs:Date.now()-started,status:state,rowCount:count,errorMessage});
+          } catch {
+            if(state==='success') throw Error('临时写入已提交，历史保存失败。请回读确认，勿重复提交。');
+          }
+        }
+      }
     });
   });
   handle('sql:activity', (event, request:unknown)=>{

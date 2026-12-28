@@ -1,5 +1,6 @@
 import { once } from 'node:events';
 import { checkTransfers } from './fixtures/transferContract';
+import { checkTemporaryPostgres } from './fixtures/temporaryPostgres';
 import {checkWorkbench, driverPath} from './fixtures/workbenchContract';
 import {checkSqlActivity} from './fixtures/sqlActivityContract';
 import { checkLargeComparison } from './fixtures/largeComparisonContract';
@@ -101,6 +102,7 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
           expect(log.groups.some(group => group.operation === 'SELECT' && group.count >= 2 && group.totalMs >= 50)).toBe(true);
           expect(JSON.stringify(log)).not.toMatch(/private|pg_sleep|127\.0\.0\.1/);
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkWorkbench(registry,id,'postgres');
+          if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkTemporaryPostgres(registry,config);
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSqlActivity(registry,config);
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkLargeComparison(registry,config);
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkTransfers(config,directory);

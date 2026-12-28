@@ -11,6 +11,7 @@ export interface ParameterPrompt {
   transaction: string;
   plan: boolean;
   preview: boolean;
+  temporary?: boolean;
 }
 
 type Entry = { name: string; value: string; type: ParameterType | 'empty' };
@@ -36,10 +37,11 @@ export function SqlParameterDialog({prompt, onClose, onRun}: {
     } catch (e) { setError((e as Error).message); }
   };
   return <Dialog open title="填写 SQL 参数" width={580} initialFocusRef={first} onClose={onClose}
-    description={prompt.preview ? '只读影响预览，历史仅保存操作摘要。数据库日志和样本可能包含参数值。' : '历史仅保存模板。数据库日志、执行计划和查询结果可能包含参数值。'}>
+    description={prompt.temporary ? '下一步核对语句和参数，取消会恢复只读。历史仅保存操作摘要。' :
+      prompt.preview ? '只读影响预览，历史仅保存操作摘要。数据库日志和样本可能包含参数值。' : '历史仅保存模板。数据库日志、执行计划和查询结果可能包含参数值。'}>
     <DialogBody>
       <div className="space-y-3 text-xs">
-        <div className="break-all">{prompt.database || '默认库'} · {prompt.preview ? '只读预览' : prompt.transaction ? '手动事务' : '普通执行'}</div>
+        <div className="break-all">{prompt.database || '默认库'} · {prompt.temporary ? '临时写入' : prompt.preview ? '只读预览' : prompt.transaction ? '手动事务' : '普通执行'}</div>
         <pre className="whitespace-pre-wrap break-all max-h-24 overflow-auto bg-[var(--cb-surface)] p-2 rounded">{prompt.sql}</pre>
         {rows.map(({name,type,value},idx)=><div key={name} className="space-y-1">
           <p className="break-all font-mono-code">:{name}</p>
@@ -65,7 +67,7 @@ export function SqlParameterDialog({prompt, onClose, onRun}: {
     </DialogBody>
     <DialogFooter>
       <Button onClick={onClose}>取消</Button>
-      <Button variant="primary" onClick={submit}>{prompt.preview ? '只读预览' : prompt.plan ? '查看执行计划' : '确认运行'}</Button>
+      <Button variant="primary" onClick={submit}>{prompt.temporary ? '下一步' : prompt.preview ? '只读预览' : prompt.plan ? '查看执行计划' : '确认运行'}</Button>
     </DialogFooter>
   </Dialog>;
 }

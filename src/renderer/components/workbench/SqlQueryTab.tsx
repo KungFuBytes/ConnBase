@@ -34,6 +34,7 @@ import { QueryResults } from './QueryResults';
 import { useSqlTransaction } from './useSqlTransaction';
 import { useSqlScript } from './useSqlScript';
 import { SqlParameterDialog, type ParameterPrompt } from './SqlParameterDialog';
+import { TemporaryWriteBar } from './TemporaryWriteBar';
 import { SaveSnippetModal } from '../modals/SaveSnippetModal';
 
 interface SqlQueryTabProps {
@@ -72,6 +73,7 @@ function LocalSqlChecks({text,dialect,catalog,onLocate}: {
 export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
   const connections = useAppStore((s) => s.connections);
   const sqlTree = useAppStore((s) => s.sqlTrees[tab.connectionId]);
+  const activeSession = useAppStore(s=>s.page==='workbench' && s.activeTabId===tab.id ? s.statuses[tab.connectionId] : undefined);
   const tableStructures = useAppStore((s) => s.tableStructures);
   const settings = useAppStore((s) => s.settings);
   const recordHistory = useAppStore((s) => s.recordHistory);
@@ -91,7 +93,9 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
   const script = useSqlScript(tab, database, sqlText);
   const [prompt, setPrompt] = useState<ParameterPrompt>();
   const [impact,setImpact] = useState<{preview:DmlPreview;sql:string}>();
-  const busy = running || tx.changing || !!tx.notice || !!prompt || script.busy;
+  const [temporaryBusy,setTemporaryBusy] = useState(false);
+  const ordinaryBusy = running || tx.changing || !!tx.notice || !!prompt || script.busy;
+  const busy = ordinaryBusy || temporaryBusy;
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     if (!running) return;
@@ -409,6 +413,12 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
         </div>
       </div>
 
+      {activeSession?.status==='connected' && activeSession.connectionId===tab.connectionId &&
+        conn?.readOnly && conn.type===dialect && (dialect==='mysql' || dialect==='postgresql') && !tx.token &&
+        database.trim() && sqlTree?.databases.filter(d=>d.name===database).length===1 &&
+        <TemporaryWriteBar tab={tab.id} connection={conn} session={activeSession} database={database}
+          disabled={ordinaryBusy || !!pin} onBusy={setTemporaryBusy}
+          getSql={()=>editorRef.current?.getSelectedOrCurrentSql() ?? ''}/>}
       {(tx.token || tx.notice) && <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-1 text-xs bg-[var(--cb-surface)] border-b border-[var(--cb-border)]">
         {tx.notice ? <>
           <span role="alert" className="text-[var(--cb-warning)]">{tx.notice}</span>

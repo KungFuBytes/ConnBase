@@ -51,6 +51,7 @@ export interface BinlogLocation {
 
 export interface HistoryEntry {
   binlog?: BinlogLocation;
+  temporaryWrite?: true;
   id: string;
   connectionId: string;
   connectionName: string;

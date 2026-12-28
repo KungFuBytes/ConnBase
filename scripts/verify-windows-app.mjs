@@ -129,6 +129,21 @@ async function upgradeSqlite() {
   assert.ok(installed.capabilities.includes('sql.stream-rows'));
   assert.ok(installed.capabilities.includes('sql.bound-query'));
   console.log('PASS signed SQLite update in isolated Windows profile',installed.version);
+  for(const name of ['postgresql','kingbase','opengauss','oceanbase','mssql']) {
+    await desktop.evaluate(({dialog},file)=>{
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+    },resolve(candidates,name+'.cbp'));
+    const version=await page.evaluate(async name=>{
+      const {tools}=window.nexusApi;
+      const preview=await tools.preview();
+      const installed=await tools.install(preview.token);
+      const driver=installed.find(t=>t.id==='drivers.'+name);
+      const receipt=await tools.verifyPackage(driver.id,driver.version);
+      if(!receipt.signed || !driver.connector.profile.capabilities.includes('sql.bound-query')) throw Error('Missing binding capability');
+      return driver.version;
+    },name);
+    console.log('PASS signed binding capability and installation receipt',name,version);
+  }
 }
 
 async function transferInPackage() {
@@ -166,6 +181,64 @@ async function transferInPackage() {
   },join(profile,'归档.sqlite'));
   assert.deepEqual(data,[{k:1,name:'001'},{k:2,name:null}]);
   console.log('PASS packaged host → updated SQLite → bound INSERT, result edit, transfer, reconnect and exact readback');
+}
+
+async function temporaryWriteInPackage() {
+  const {startIsolatedMysql}=await import('../tests/fixtures/isolatedMysql.mjs');
+  const mysql=await import('mysql2/promise');
+  const db=await startIsolatedMysql();
+  let setup;
+  try {
+    setup=await mysql.createConnection({...db.options,database:'shop'});
+    await setup.query('CREATE TABLE qa_edit (id INT PRIMARY KEY, label VARCHAR(40))');
+    await setup.query("INSERT INTO qa_edit VALUES (1,'original')");
+    await desktop.evaluate(({dialog},file)=>{
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+      dialog.showMessageBox=async(_win,opts)=>{
+        if(opts.title!=='临时写入授权' || opts.defaultId!==0 || opts.cancelId!==0) throw Error('Unexpected unlock');
+        return {response:1};
+      };
+    },resolve(candidates,'mysql.cbp'));
+    const result=await page.evaluate(async options=>{
+      const {tools,connections,sql}=window.nexusApi;
+      const preview=await tools.preview();
+      const packages=await tools.install(preview.token);
+      const driver=packages.find(d=>d.id==='drivers.mysql');
+      const proof=await tools.verifyPackage(driver.id,driver.version);
+      if(!proof.signed || !driver.connector.profile.capabilities.includes('sql.bound-query')) throw Error('Bad signature or capability');
+      const now=new Date().toISOString();
+      const config=await connections.save({id:crypto.randomUUID(),name:'临时只读验收',connectorId:driver.id,connectorSource:'local',
+        type:'mysql',env:'local',host:options.host,port:options.port,username:options.user,password:options.password,database:'shop',
+        readOnly:true,ssh:{enabled:false,host:'',port:22,username:'',authMethod:'password'},
+        ssl:{enabled:false,rejectUnauthorized:true},createdAt:now,updatedAt:now});
+      if((await connections.connect(config.id)).status!=='connected') throw Error('Cannot open read-only session');
+      try {
+        const scope={tab:crypto.randomUUID(),connectionId:config.id,database:'shop'};
+        const {token}=await sql.openTemporaryWrite({...scope,minutes:1});
+        const req={...scope,token,requestId:crypto.randomUUID(),sql:'UPDATE qa_edit SET label=:v WHERE id=1',
+          params:[{name:'v',type:'text',value:"Q'1; --"}]};
+        const write=await sql.executeTemporaryWrite(req);
+        await sql.revokeTemporaryWrite(token);
+        const rejected=await sql.executeTemporaryWrite({...req,requestId:crypto.randomUUID()}).then(()=>false,()=>true);
+        const ro=await sql.executeQuery(config.id,'DELETE FROM qa_edit','shop').then(r=>r.hasError,()=>true);
+        const read=await sql.executeQuery(config.id,'SELECT label FROM qa_edit WHERE id=1','shop');
+        return {version:driver.version,written:write.results[0].affectedRows,rejected,ro,label:read.results[0].rows[0]?.label};
+      } finally { await connections.disconnect(config.id); }
+    },db.options);
+    assert.deepEqual(result,{version:result.version,written:1,rejected:true,ro:true,label:"Q'1; --"});
+    assert.equal((await setup.query('SELECT label FROM qa_edit WHERE id=1'))[0][0].label,result.label);
+    // Rehydrate the history from the main process, including the cancelled attempt.
+    await page.reload();
+    await button('历史').click();
+    const receipt=page.getByText('临时写入 · shop · 已提交',{exact:true});
+    await receipt.waitFor();
+    assert.match(await receipt.locator('..').innerText(),/1 行/);
+    assert.doesNotMatch(await receipt.locator('..').innerText(),/qa_edit|Q'1|:v/);
+    console.log('PASS persisted temporary write receipt, committed status and redaction');
+    console.log('PASS signed MySQL update, temporary write, original read-only connection, revocation and external readback',result.version);
+  } finally {
+    try {await setup?.end();} finally {await db.close();}
+  }
 }
 
 async function query(statement) {
@@ -223,6 +296,7 @@ try {
   await closeQuery.waitFor({state:'detached'});
   console.log('PASS SQL draft prompt, cancel and discard in the temporary profile');
   if (candidates) await transferInPackage();
+  if (candidates && process.env.CONNBASE_TEST_MYSQL_HOME) await temporaryWriteInPackage();
   assert.deepEqual(errors, []);
   console.log('PASS restart, saved connection, persisted data and SQL editor results');
 } finally {

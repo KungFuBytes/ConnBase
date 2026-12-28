@@ -167,6 +167,14 @@ const api: NexusApi = {
       ipcRenderer.invoke('sql:executeQuery', connectionId, sql, database,requestId,params),
     cancelQuery: id=>ipcRenderer.invoke('sql:cancelQuery',id),
     executionOptions: id => ipcRenderer.invoke('sql:executionOptions',id),
+    openTemporaryWrite: request=>ipcRenderer.invoke('sql:openTemporaryWrite',request),
+    revokeTemporaryWrite: token=>ipcRenderer.invoke('sql:revokeTemporaryWrite',token),
+    executeTemporaryWrite: ({requestId,...request})=>ipcRenderer.invoke('sql:executeTemporaryWrite',requestId,request),
+    onTemporaryWriteCleared: listener=>{
+      const notify=()=>listener();
+      ipcRenderer.on('sql:temporaryWriteCleared',notify);
+      return ()=>{ipcRenderer.removeListener('sql:temporaryWriteCleared',notify);};
+    },
     beginTransaction: (tab,id,db) => ipcRenderer.invoke('sql:beginTransaction',tab,id,db),
     transactionActive: token => ipcRenderer.invoke('sql:transactionActive',token),
     finishTransaction: (token,commit) => ipcRenderer.invoke('sql:finishTransaction',token,commit),
