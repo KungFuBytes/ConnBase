@@ -13,7 +13,7 @@ export function signedDriver(driver: string) {
 // All connection tests exercise real signed packages. SSH is an independent dependency.
 export function mysqlFixtureCapabilities() {
   const names = signedDriver('mysql').item.connector!.profile.capabilities.filter(name=>name.startsWith('sql.'));
-  return Object.fromEntries(names.map(name=>[name, ['sql.manual-transaction','sql.stream-rows','sql.verified-append','sql.bound-query'].includes(name)
+  return Object.fromEntries(names.map(name=>[name, ['sql.manual-transaction','sql.stream-rows','sql.verified-append','sql.verified-merge','sql.bound-query'].includes(name)
     ? async()=>{ throw Error('Unexpected manual transaction'); } : true]));
 }
 

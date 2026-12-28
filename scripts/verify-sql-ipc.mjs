@@ -111,7 +111,7 @@ try {
         if(status.status!=='connected')throw Error('Cannot open second isolated connection');
         await run('CREATE TABLE ipc_copy (id INT PRIMARY KEY, name VARCHAR(40))');
         const target={...grid,connectionId:copy.id,table:'ipc_copy'};
-        const preview=await io.transferData({action:'preview',requestId:crypto.randomUUID(),source:grid,target,
+        const preview=await io.transferData({action:'preview',mode:'append',requestId:crypto.randomUUID(),source:grid,target,
           mapping:[{source:'id',target:'id'},{source:'label',target:'name'}]});
         if (preview.preview?.total!==1) throw Error('Invalid transfer preview');
         const result=await io.transferData({action:'apply',requestId:crypto.randomUUID(),
@@ -241,6 +241,39 @@ try {
   },protectedId);
   assert.equal(await desktop.evaluate(()=>globalThis.writePrompts.length),9);
   console.log('PASS — production guard, single-row result edits, bound SQL, EXPLAIN, transaction rollback and one-use approval.');
+  // The production dialog must distinguish a primary-key update from a plain append.
+  const prepareSync=async id=>page.evaluate(async id=>{
+    const {connections,io}=window.nexusApi;
+    const original=(await connections.list()).connections.find(c=>c.name==='Isolated');
+    for(const key of [original.id,id]) if((await connections.connect(key)).status!=='connected') throw Error('Reconnect failed');
+    const req={action:'preview',mode:'upsert',requestId:crypto.randomUUID(),
+      source:{connectionId:original.id,database:'shop',table:'ipc_data'},
+      target:{connectionId:id,database:'shop',table:'ipc_copy'},
+      mapping:[{source:'id',target:'id'},{source:'label',target:'name'}]};
+    const {preview}=await io.transferData(req);
+    if(preview?.counts.update!==1 || preview.decisions[0]?.before?.name!=='updated' ||
+        preview.sample[0]?.name!=='approved') throw Error('Merge review did not preserve old and new values');
+    return [preview.token,original.id];
+  },id);
+  const sync=async ([token,sourceId])=>page.evaluate(async ({token,id,sourceId})=>{
+    const {connections,sql,io}=window.nexusApi;
+    try {
+      const req={action:'apply',token,confirmTable:'ipc_copy',requestId:crypto.randomUUID()};
+      const result=await io.transferData(req);
+      const replay=await io.transferData({...req,requestId:crypto.randomUUID()});
+      const read=await sql.executeQuery(id,'SELECT name FROM ipc_copy WHERE id=1','shop');
+      return [result.success,replay.success,read.results[0].rows[0].name];
+    } finally {await connections.disconnect(id);await connections.disconnect(sourceId);}
+  },{token,id:protectedId,sourceId});
+  await desktop.evaluate(()=>{globalThis.allowWrite=false;});
+  assert.deepEqual(await sync(await prepareSync(protectedId)),[false,false,'updated']);
+  await desktop.evaluate(()=>{globalThis.allowWrite=true;});
+  assert.deepEqual(await sync(await prepareSync(protectedId)),[true,false,'approved']);
+  const approvals=await desktop.evaluate(()=>globalThis.writePrompts.slice(9));
+  assert.equal(approvals.length,2);
+  assert.ok(approvals.every(d=>d.includes('新增或更新') && d.includes('更新 1 行') && d.includes('ipc_copy') &&
+    !d.includes('approved') && !d.includes('updated')));
+  console.log('PASS — protected merge preview, cancellation, replay denial, approval counts and readback.');
   // The temporary profile has no workspace password. OS lock must still revoke every grant.
   await desktop.evaluate(({dialog})=>{
     globalThis.canUnlock=false;
@@ -343,7 +376,8 @@ try {
     assert.equal(preview.rows.length,1);
     assert.equal(preview.rows[0].table,'ipc_copy');
     assert.equal(preview.rows[0].operation,'UPDATE');
-    assert.match(preview.rows[0].before[1],/updated/);
+    // The previous approved sync updated this same row. Check its persisted binlog image.
+    assert.match(preview.rows[0].before[1],/approved/);
     assert.match(preview.rows[0].after[1],/after/);
     console.log('PASS Electron native picker → rotated MySQL binlog → before/after row images');
   } finally {await writer.end();}

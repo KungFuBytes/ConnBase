@@ -8,6 +8,7 @@ import { ConnectionRegistry } from '../../src/main/drivers/registry';
 import { IoJobs } from '../../src/main/io/jobs';
 import { TableTransfers } from '../../src/main/io/transfer';
 import { checkTransferBatch } from './transferBatchContract';
+import { checkTransferMerge } from './transferMergeContract';
 import { exportDatasetToFile } from '../../src/main/io/importExport';
 import type { ConnectionConfig } from '../../src/shared/types/connection';
 import type { TransferRequest, IoProgress } from '../../src/shared/types/transfer';
@@ -47,13 +48,14 @@ export async function checkTransfers(remote: ConnectionConfig, directory: string
     if(cancel && event.rows>=128) jobs.cancel(owner,event.requestId);
   }}) as unknown as WebContents;
   const run = (req:TransferRequest) => jobs.run(owner,req.requestId,job=>transfers.run(owner,req,job));
-  const preview = () => run({requestId:randomUUID(),action:'preview',source,target,mapping});
+  const preview = () => run({requestId:randomUUID(),action:'preview',mode:'append',source,target,mapping});
   const apply = (token:string,confirmTable=target.table) => run({requestId:randomUUID(),action:'apply',token,confirmTable});
   const readTarget = () => query(target,'SELECT * FROM cb_transfer_b ORDER BY k');
   try {
     for (const c of [remote,other]) {
       const status=await registry.connect(c);
       expect(status.status,status.error).toBe('connected');
+      expect(registry.getSqlAdapter(c.id).capabilities?.['sql.verified-merge'],c.type).toBeTypeOf('function');
     }
     await query(source,'CREATE TABLE cb_transfer_a (id INT PRIMARY KEY, code VARCHAR(50))');
     const count=310;
@@ -91,8 +93,20 @@ export async function checkTransfers(remote: ConnectionConfig, directory: string
       await query(source,'DROP TABLE cb_transfer_json');
     }
     await query(target,'CREATE TABLE cb_transfer_b (k INTEGER PRIMARY KEY, label TEXT)');
+    if (remote.type==='sqlite') {
+      expect(registry.getSqlAdapter(remote.id).capabilities?.['sql.committed-stream']).toBe(true);
+      await query(source,'BEGIN');
+      await query(source,"UPDATE cb_transfer_a SET code='pending' WHERE id=1");
+      await expect(preview()).rejects.toThrow();
+      expect(await query(source,'SELECT code FROM cb_transfer_a WHERE id=1')).toEqual([{code:'pending'}]);
+      await query(source,'ROLLBACK');
+      expect(await readTarget()).toEqual([]);
+    }
     const plan = (await preview()).preview!;
     expect(plan.total).toBe(count);
+    expect(plan.mode).toBe('append');
+    expect(plan.counts).toEqual({insert:count,update:0,skip:0,unchanged:0});
+    expect(plan.decisions).toEqual(plan.sample.map(()=>({action:'insert',before:null})));
     expect(plan.sample[0]).toEqual({k:1,label:"000'文"});
     expect(plan.sample[2].label).toBeNull();
     await expect(apply(plan.token,'wrong')).rejects.toThrow(/确认/);
@@ -135,13 +149,14 @@ export async function checkTransfers(remote: ConnectionConfig, directory: string
     expect((await registry.connect(other)).status).toBe('connected');
     expect(await readTarget()).toEqual(rows);
     await query(source,'DELETE FROM cb_transfer_a');
-    const reverse=(await run({requestId:randomUUID(),action:'preview',source:target,target:source,
+    const reverse=(await run({requestId:randomUUID(),action:'preview',mode:'append',source:target,target:source,
       mapping:[{source:'k',target:'id'},{source:'label',target:'code'}],
       filter:{whereClause:'k <= 300',sortDirection:'ASC',totalRows:300}})).preview!;
     expect((await apply(reverse.token,source.table)).rowCount).toBe(300);
     expect(await query(source,'SELECT * FROM cb_transfer_a ORDER BY id')).toEqual(
       rows.slice(0,300).map(row=>({id:row.k,code:row.label})));
     await query(source,'DROP TABLE cb_transfer_a');
+    await checkTransferMerge(registry,target,source);
     await checkTransferBatch(registry,source,target,directory);
     expect(owner.listenerCount('destroyed')).toBe(0);
   } finally { await registry.disconnectAll(); }

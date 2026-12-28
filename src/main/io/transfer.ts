@@ -1,27 +1,50 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { WebContents } from 'electron';
 import type { SqlBatch, SqlPush } from '../../../sdk/adapter';
-import type { TransferMapping, TransferRequest, TransferResult, TransferTable } from '../../shared/types/transfer';
+import type { TransferCounts, TransferDecision, TransferMapping, TransferMode, TransferRequest, TransferResult, TransferTable } from '../../shared/types/transfer';
 import type { ColumnMeta } from '../../shared/types/database';
 import type { ConnectionRegistry } from '../drivers/registry';
 import type { IoJob } from './jobs';
 import { tableReader } from './tableReader';
+import { checkSqliteSource } from './sqliteComparison';
+import { TransferConflict, TransferReview, transferMode, written } from './transferReview';
 
 type Preview = Extract<TransferRequest,{action:'preview'}>;
 export type TransferProof = {
   req: Preview; source: object; target: object; signature: string;
-  digest: string; total: number;
+  digest: string; total: number; counts: TransferCounts; targetDigests: string[];
 };
 type Plan = TransferProof & { owner: WebContents; release: () => void };
-export class TransferConflict extends Error {}
+export type ApproveTransfer = (target:TransferTable,mode:TransferMode,counts:TransferCounts)=>Promise<void>;
 const changed = '连接、结构或源数据已变化，请重新预览。';
+const safeFailures = new Set([
+  changed,
+  'SQLite 文件已更改或不可用，请重新连接。',
+  '传输前请先提交或回滚当前 SQLite 事务。',
+  'SQLite 存在未保存的更改，请核对源文件后重新连接。',
+  'SQLite 主键或文本含 NUL、U+FFFD 或无效 UTF-8，无法核对原值。',
+  '无法核对目标表触发器，请确认当前账号或已启用角色具有 TRIGGER 权限。',
+  '不支持带触发器的目标表。',
+  '目标主键存在排序规则、类型转换或唯一性冲突，请核对原值。',
+  '匹配行数已变化或结果不完整，请刷新表格后重试。',
+]);
 
-function checkTable(table: TransferTable) {
-  if (!table || [table.connectionId,table.database,table.table,...(table.schema===undefined?[]:[table.schema])]
-    .some(name=>typeof name!=='string'||!name||name.includes('\0'))) throw Error('请指定有效的连接、库和表。');
+// A signed connector can still propagate a native error containing a key value or connection string.
+function safeTransferFailure(error:unknown,signal:AbortSignal):never {
+  signal.throwIfAborted();
+  if (error instanceof TransferConflict) throw error;
+  const message=error && typeof error==='object' && 'message' in error ? error.message : undefined;
+  if (typeof message==='string' && safeFailures.has(message)) throw new TransferConflict(message);
+  throw Error('传输未完成。请检查目标表主键或唯一键冲突、触发器、字段类型、权限和连接状态后重新预览。');
 }
 
-function checkMapping(mapping: TransferMapping[], source: ColumnMeta[], target: ColumnMeta[]) {
+function checkTable(table: TransferTable) {
+  if (!table || Object.keys(table).some(k=>!['connectionId','database','schema','table'].includes(k)) ||
+    [table.connectionId,table.database,table.table,...(table.schema===undefined?[]:[table.schema])]
+      .some(name=>typeof name!=='string'||!name||name.length>512||name.includes('\0'))) throw Error('请指定有效的连接、库和表。');
+}
+
+function checkMapping(mapping: TransferMapping[], source: ColumnMeta[], target: ColumnMeta[],mode:TransferMode) {
   const keys = target.filter(c=>c.primaryKey).map(c=>c.name);
   const sources = new Map(source.map(c=>[c.name,c]));
   const targets = new Map(target.map(c=>[c.name,c]));
@@ -42,8 +65,10 @@ function checkMapping(mapping: TransferMapping[], source: ColumnMeta[], target: 
     pairs.push({from:from.name,to});
   }
   const fields=pairs.map(p=>p.to.name);
+  if ((mode==='update'||mode==='upsert') && fields.length===keys.length)
+    throw new TransferConflict('请至少映射一个待更新的非主键字段。');
   for (const col of target) {
-    if (!fields.includes(col.name) && (col.primaryKey || (!col.autoIncrement && !col.nullable && col.defaultValue===null))) {
+    if (!fields.includes(col.name) && (col.primaryKey || (mode!=='update' && !col.autoIncrement && !col.nullable && col.defaultValue===null))) {
       throw Error('缺少目标表主键或必填字段「'+col.name+'」。');
     }
   }
@@ -62,7 +87,7 @@ export class TableTransfers {
   private plans = new Map<string,Plan>();
   constructor(private registry: ConnectionRegistry,
     private record?: (owner:WebContents,proof:TransferProof)=>string,
-    private approve?:(target:TransferTable)=>Promise<void>) {}
+    private approve?:ApproveTransfer) {}
 
   async run(owner: WebContents, input: TransferRequest, job: IoJob): Promise<TransferResult> {
     const {registry} = this;
@@ -77,12 +102,12 @@ export class TableTransfers {
       }
       plan.release();
       req=plan.req;
-      if (this.approve) await this.approve(req.target);
+      if (this.approve) await this.approve(req.target,req.mode,plan.counts);
     } else if (input.action==='preview' && Object.keys(input).every(k=>
-      ['requestId','action','source','target','mapping','filter'].includes(k))) req=structuredClone(input);
+      ['requestId','action','source','target','mapping','filter','mode'].includes(k))) req=structuredClone(input);
     else throw Error('传输操作无效。');
-    const {proof,sample}=await processTransfer(registry,owner,req,job,plan);
-    if (plan) return {success:true,rowCount:proof.total,reportToken:this.record?.(owner,proof)};
+    const {proof,sample,decisions}=await processTransfer(registry,owner,req,job,plan);
+    if (plan) return {success:true,rowCount:written(proof.counts),reportToken:this.record?.(owner,proof)};
     if (this.plans.size>=8) this.plans.values().next().value?.release();
     const token=randomUUID();
     const release=()=>{
@@ -98,15 +123,18 @@ export class TableTransfers {
     owner.once('did-navigate',release);
     owner.once('render-process-gone',release);
     this.plans.set(token,{...proof,owner,release});
-    return {success:true,preview:{token,total:proof.total,sample}};
+    return {success:true,preview:{token,total:proof.total,sample,decisions,counts:{...proof.counts},mode:req.mode}};
   }
 }
 
 // Both workflows recheck the captured adapter identities, column definitions and mapped stream.
 export async function processTransfer(registry:ConnectionRegistry, owner:WebContents, req:Preview, job:IoJob,
-  plan?:TransferProof, preflightKeys=false): Promise<{proof:TransferProof;sample:SqlBatch}> {
+  plan?:TransferProof, preflightKeys=false): Promise<{proof:TransferProof;sample:SqlBatch;decisions:TransferDecision[]}> {
     const {signal,progress}=job;
-    const {source,target,filter,mapping}=req;
+    const {source,target,filter,mapping,mode}=req;
+    transferMode(mode);
+    if (filter!==undefined && (!filter || Object.keys(filter).some(k=>
+      !['whereClause','sortColumn','sortDirection','totalRows'].includes(k)))) throw Error('筛选范围无效。');
     checkTable(source);
     checkTable(target);
     if (source.connectionId===target.connectionId) throw Error('请选择其他连接作为目标。');
@@ -115,11 +143,16 @@ export async function processTransfer(registry:ConnectionRegistry, owner:WebCont
     const origin=registry.getSession(source.connectionId);
     const dest=registry.getSession(target.connectionId);
     const append=dst.capabilities?.['sql.verified-append'];
+    const merge=dst.capabilities?.['sql.verified-merge'];
     if (dest.config.readOnly) throw Error('目标连接为只读。');
     if (![origin,dest].every(s=>['mysql','postgresql','sqlite'].includes(s.config.type)) ||
-        typeof src.capabilities?.['sql.stream-rows']!=='function' || typeof append!=='function') {
+        typeof src.capabilities?.['sql.stream-rows']!=='function' || (mode==='append' && typeof append!=='function')) {
       throw Error('请使用支持流式读取和事务追加的 MySQL、PostgreSQL 或 SQLite 连接器。');
     }
+    if (mode!=='append' && typeof merge!=='function')
+      throw new TransferConflict('请升级目标连接器以支持按主键跳过或更新。');
+    if (origin.config.type==='sqlite' && src.capabilities?.['sql.committed-stream']!==true)
+      throw new TransferConflict('请升级 SQLite 来源连接器，以核对文件和未提交的事务。');
     const check = () => {
       signal.throwIfAborted();
       if (owner.isDestroyed() || src!==registry.getSqlAdapter(source.connectionId) ||
@@ -127,27 +160,37 @@ export async function processTransfer(registry:ConnectionRegistry, owner:WebCont
           (plan && (src!==plan.source || dst!==plan.target))) throw Error(changed);
     };
     check();
+    // PRAGMA table_info can otherwise resolve a TEMP table over the main table.
+    try {
+      if (origin.config.type==='sqlite') await checkSqliteSource(src,source,signal);
+      if (dest.config.type==='sqlite') await checkSqliteSource(dst,target,signal);
+    } catch {
+      signal.throwIfAborted();
+      throw new TransferConflict('无法确认 SQLite 主库表，请核对连接与同名临时对象。');
+    }
+    check();
     const [a,b]=await Promise.all([
       src.getTableStructure(source.database,source.table,source.schema),
       dst.getTableStructure(target.database,target.table,target.schema),
-    ]);
+    ]).catch(()=>{ throw new TransferConflict('无法读取表结构，请核对两端连接和权限。'); });
     check();
     const matches=(t:TransferTable,actual:typeof a,type:string)=>actual.database===t.database && actual.table===t.table &&
       actual.schema===(t.schema ?? (type==='postgresql'?'public':undefined));
     if (!matches(source,a,origin.config.type) || !matches(target,b,dest.config.type)) throw Error(changed);
     const signature=JSON.stringify([a.columns,b.columns,origin.config.env,dest.config.env]);
     if (plan && signature!==plan.signature) throw Error(changed);
-    const {keys,fields,map}=checkMapping(mapping,a.columns,b.columns);
-    const keySet=preflightKeys ? new Set<string>() : undefined;
+    const {keys,fields,map}=checkMapping(mapping,a.columns,b.columns,mode);
+    const keySet=preflightKeys || mode!=='append' ? new Set<string>() : undefined;
     const keyOf=(row:Record<string,unknown>)=>createHash('sha256').update(JSON.stringify(keys.map(k=>row[k]))).digest('base64');
-    const read=tableReader(registry,source,a.columns,filter);
-    const sample:SqlBatch=[];
+    const read=tableReader(registry,source,a.columns,filter,'transfer');
+    const review=new TransferReview(mode,keys,fields,plan?.targetDigests);
+    const {sample,decisions}=review;
     const hash=createHash('sha256');
     let count=0;
     let produced=false;
     let verified=false;
     const produce=async (push?:SqlPush)=>{
-      if (produced || (plan && typeof push!=='function')) throw Error('连接器未按约定接收写入批次。');
+      if (produced || ((plan || mode!=='append') && typeof push!=='function')) throw Error('连接器未按约定接收写入批次。');
       produced=true;
       await read(async batch=>{
         check();
@@ -155,40 +198,42 @@ export async function processTransfer(registry:ConnectionRegistry, owner:WebCont
         for (const row of rows) {
           hash.update(JSON.stringify(row)+'\n');
           if (keySet) {
-            if (keySet.size>=100_000) throw new TransferConflict('单表超过 10 万行，请缩小范围或使用单表传输。');
+            if (keySet.size>=100_000) throw new TransferConflict('单表超过 10 万行，请缩小范围或使用单表严格追加。');
             const key=keyOf(row);
             if (keySet.has(key)) throw new TransferConflict('源表映射后的主键重复。');
             keySet.add(key);
           }
         }
-        if (push) await push(rows);
-        else if (sample.length<5) sample.push(...rows.slice(0,5-sample.length));
+        await review.batch(rows,push);
+        check();
         count+=rows.length;
-        progress(push?'write':'preview',count,plan?.total??filter?.totalRows);
+        progress(plan?'write':'preview',count,plan?.total??filter?.totalRows);
       },signal);
       check();
-      if (!count) throw Error('传输范围没有数据。');
+      if (!count) throw new TransferConflict('传输范围没有数据。');
+      review.finish(count);
       if (plan) {
         if (count!==plan.total || hash.digest('hex')!==plan.digest) throw Error(changed);
         progress('commit',count,count);
         verified=true;
       }
     };
-    if (plan) {
+    if (plan || mode!=='append') {
       try {
-        await append({database:target.database,schema:target.schema,table:target.table,fields,keys},produce,signal);
-        if (!verified) throw Error('提交结果未知，请回查目标表。');
+        const params={database:target.database,schema:target.schema,table:target.table,fields,keys};
+        if (mode==='append') await append!(params,produce,signal);
+        else await merge!({...params,mode,preview:!plan},produce,review.observe,signal);
+        if (plan && !verified) throw Error('提交结果未知，请回查目标表。');
+        if (!produced) throw new TransferConflict('目标连接器未执行预检。');
       } catch(error) {
-        if (signal.aborted) signal.throwIfAborted();
-        if (error instanceof Error && error.message===changed) throw error;
-        if (error instanceof Error && error.message.startsWith('提交结果未知')) throw error;
-        // Never forward SQL, key values, or driver connection strings to the renderer.
-        throw Error('传输未完成。请检查目标表主键或唯一键冲突、触发器、字段类型、权限和连接状态后重新预览。');
+        if (plan && error instanceof Error && error.message.startsWith('提交结果未知'))
+          throw Error('提交结果未知，请先核对目标表。');
+        safeTransferFailure(error,signal);
       }
-      return {proof:plan,sample};
-    }
-    await produce();
-    if (keySet) {
+      if (plan) return {proof:plan,sample,decisions};
+      check();
+    } else await produce().catch(error=>safeTransferFailure(error,signal));
+    if (keySet && mode==='append') {
       // Compare exact mapped keys only. Collation, conversion and unique constraints still belong to the target transaction.
       await tableReader(registry,target,b.columns,undefined,'keys')(async batch=>{
         check();
@@ -196,5 +241,6 @@ export async function processTransfer(registry:ConnectionRegistry, owner:WebCont
       },signal);
       check();
     }
-    return {proof:{req,source:src,target:dst,signature,digest:hash.digest('hex'),total:count},sample};
+    return {proof:{req,source:src,target:dst,signature,digest:hash.digest('hex'),total:count,
+      counts:review.counts,targetDigests:review.digests},sample,decisions};
 }

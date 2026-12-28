@@ -126,6 +126,8 @@ async function upgradeSqlite() {
     return {version:driver.version,capabilities:driver.connector.profile.capabilities};
   });
   assert.ok(installed.capabilities.includes('sql.verified-append'));
+  assert.ok(installed.capabilities.includes('sql.verified-merge'));
+  assert.ok(installed.capabilities.includes('sql.committed-stream'));
   assert.ok(installed.capabilities.includes('sql.stream-rows'));
   assert.ok(installed.capabilities.includes('sql.bound-query'));
   console.log('PASS signed SQLite update in isolated Windows profile',installed.version);
@@ -170,17 +172,29 @@ async function transferInPackage() {
     const proof=await sql.prepareQueryEdit(id,0);
     await sql.applyQueryEdit({source:id,row:0,token:proof.token,changes:[{name:'label',value:'001'}]});
     await run(target,'CREATE TABLE archived (k INTEGER PRIMARY KEY, name TEXT)');
-    const plan=await io.transferData({action:'preview',requestId:crypto.randomUUID(),source,target,
+    const plan=await io.transferData({action:'preview',mode:'append',requestId:crypto.randomUUID(),source,target,
       mapping:[{source:'id',target:'k'},{source:'label',target:'name'}]});
     if (plan.preview?.total!==2) throw Error('Transfer preview failed');
     const result=await io.transferData({requestId:crypto.randomUUID(),action:'apply',token:plan.preview.token,confirmTable:'archived'});
     if(result.rowCount!==2) throw Error('Transfer failed');
+    await run(source,"UPDATE source_data SET label='revised' WHERE id=1");
+    await run(source,"INSERT INTO source_data VALUES(3,'third')");
+    await run(target,"INSERT INTO archived VALUES(4,'keep')");
+    const merge=async()=>io.transferData({action:'preview',mode:'upsert',requestId:crypto.randomUUID(),source,target,
+      mapping:[{source:'id',target:'k'},{source:'label',target:'name'}]});
+    const review=(await merge()).preview;
+    if (review?.counts.insert!==1 || review.counts.update!==1 || review.counts.unchanged!==1 ||
+        review.decisions[0]?.before?.name!=='001') throw Error('Wrong merge plan');
+    const apply=token=>io.transferData({requestId:crypto.randomUUID(),action:'apply',token,confirmTable:'archived'});
+    if((await apply(review.token)).rowCount!==2) throw Error('Merge did not write the planned 2 rows');
+    const repeat=(await merge()).preview;
+    if(repeat?.counts.unchanged!==3 || (await apply(repeat.token)).rowCount!==0) throw Error('Repeated merge was not a no-op');
     await connections.disconnect(copy.id);
     if ((await connections.connect(copy.id)).status!=='connected') throw Error('Cannot reconnect to target');
     return run(target,'SELECT * FROM archived ORDER BY k');
   },join(profile,'归档.sqlite'));
-  assert.deepEqual(data,[{k:1,name:'001'},{k:2,name:null}]);
-  console.log('PASS packaged host → updated SQLite → bound INSERT, result edit, transfer, reconnect and exact readback');
+  assert.deepEqual(data,[{k:1,name:'revised'},{k:2,name:null},{k:3,name:'third'},{k:4,name:'keep'}]);
+  console.log('PASS packaged SQLite bound INSERT, edit, append, merge, no-op replay, reconnect and readback');
 }
 
 async function temporaryWriteInPackage() {

@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DatabaseZap, RefreshCw } from 'lucide-react';
 import type { ActiveConnectionState, ConnectionConfig } from '../../../shared/types/connection';
 import type { ColumnMeta } from '../../../shared/types/database';
-import type { IoProgress, TransferMapping, TransferResult, TransferTable } from '../../../shared/types/transfer';
+import type { IoProgress, TransferCounts, TransferMapping, TransferMode, TransferResult, TransferTable } from '../../../shared/types/transfer';
 import type { ExportFilter } from '../../../shared/types/workspace';
 import { formatError } from '../../../shared/utils/formatters';
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input, Select } from '../../design-system';
@@ -12,6 +12,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { erCatalog } from './erDiagram';
 import { inspectMapping, matchingFields, TransferMappingPanel, type Choices } from './TransferMappingPanel';
 import { TransferBatchDialog, TransferReportExport } from './TransferBatchDialog';
+import { countsText, modes, TransferModeField, TransferSamples, usePreviewExpiry, validPreview, writeRows } from './TransferReview';
 
 interface Props {
   source: TransferTable;
@@ -59,11 +60,11 @@ export function TransferDialog({ source, revision, columns, matching, remembered
   }>();
   const [choices, setChoices] = useState<Choices>([]);
   const [preview, setPreview] = useState<TransferResult['preview']>();
-  const [sampleIndex, setSampleIndex] = useState(0);
+  const [mode,setMode] = useState<TransferMode>('append');
   const [confirmation, setConfirmation] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [completed, setCompleted] = useState<number>();
+  const [completed, setCompleted] = useState<TransferCounts>();
   const [batch,setBatch] = useState(false);
   const [reportToken,setReportToken] = useState('');
   const [progress, setProgress] = useState<IoProgress>();
@@ -77,7 +78,9 @@ export function TransferDialog({ source, revision, columns, matching, remembered
     sourceSession.current?.status !== 'connected' || sourceSession.current !== sessions[source.connectionId] ||
     (definition && (definition.session !== sessions[connectionId] || definition.config.updatedAt !== connection?.updatedAt ||
       definition.config.env !== connection?.env || !connection || !tables.some(t => t.table === table)));
-  const { issue, mapping } = definition ? inspectMapping(columns, definition.columns, choices) : {};
+  const { issue, mapping } = definition ? inspectMapping(mode,columns, definition.columns, choices) : {};
+  const writes = preview ? writeRows(preview.counts) : 0;
+  const verb = mode==='append'?'追加':'写入';
   const emptyScope = filter?.totalRows === 0;
   const ready = !!mapping && !loading && !refreshing && !stale && !emptyScope &&
     (scope === 'table' || !!matching);
@@ -115,7 +118,7 @@ export function TransferDialog({ source, revision, columns, matching, remembered
         throw new Error('目标表结构与选择不一致或缺少字段，请刷新对象树。');
       setDefinition({ columns: result.columns, session, config });
       setChoices(matchingFields(columns, result.columns));
-    }).catch(err => { if (!ignored) setError(formatError(err)); })
+    }).catch(() => { if (!ignored) setError('目标表结构读取失败，请重试。'); })
       .finally(() => { if (!ignored) setLoading(false); });
     return () => { ignored = true; };
   }, [target, columns]);
@@ -125,8 +128,13 @@ export function TransferDialog({ source, revision, columns, matching, remembered
     setNotice('');
     setPreview(undefined);
     setConfirmation('');
-    setSampleIndex(0);
   }
+
+  usePreviewExpiry(preview?.token,()=>{
+    if (job.current) return;
+    reset();
+    setNotice('预览已失效，请重新预览。');
+  });
 
   function select(next: TransferTable) {
     reset();
@@ -145,31 +153,29 @@ export function TransferDialog({ source, revision, columns, matching, remembered
     try {
       const result = await getApi().io.transferData(preview
         ? { action: 'apply', requestId, token: preview.token, confirmTable: confirmation }
-        : { action: 'preview', requestId, source, target, mapping, filter });
+        : { action: 'preview', requestId, source, target, mapping, mode, filter });
       if (job.current !== requestId) return;
       reset();
       if (result.canceled) return setNotice('已取消传输。');
-      if (!result.success) throw new Error(result.error || '传输未完成，请核对目标表。');
+      if (!result.success) return setError(result.error || '传输未完成，请核对目标表。');
       if (preview) {
-        if (result.rowCount !== preview.total) throw new Error('写入行数与预览不符，请检查目标表后再操作。');
-        setCompleted(result.rowCount);
+        if (result.rowCount !== writes) return setError('写入行数与预览不符，请先回查目标表，勿重复提交。');
+        setCompleted(preview.counts);
         setReportToken(result.reportToken ?? '');
-        void refresh(connectionId);
+        if (writes) void refresh(connectionId);
       } else {
         const plan = result.preview;
         if (plan && filter && plan.total !== filter.totalRows)
-          throw new Error('匹配行数已变化，请刷新源表后重新预览。');
-        if (!plan || !Number.isSafeInteger(plan.total) || plan.total < 0 ||
-          (plan.total > 0 && (!plan.token || !plan.sample.length || plan.sample.some(row =>
-            mapping.some(m => m.target !== null && !Object.hasOwn(row, m.target))))))
-          throw new Error('预览结果不完整，请重新核对。');
+          return setError('匹配行数已变化，请刷新源表后重新预览。');
+        if (!plan?.token || !validPreview(plan,{mode,mapping,filter}))
+          return setError('预览策略、行数或样本不完整，请重新核对。');
         if (!plan.total) return setNotice('此范围没有可传输的记录。');
         setPreview(plan);
       }
-    } catch (err) {
+    } catch {
       if (job.current !== requestId) return;
       reset();
-      setError(formatError(err));
+      setError(preview?'无法确认写入结果，请先回查目标表，勿重复提交。':'无法完成预览，请核对两端连接和读取权限。');
     } finally {
       if (job.current === requestId) {
         job.current = '';
@@ -184,16 +190,16 @@ export function TransferDialog({ source, revision, columns, matching, remembered
     if (!active || stopping || progress?.phase === 'commit') return;
     setStopping(true);
     try { await getApi().io.cancelJob(active); }
-    catch (err) {
+    catch {
       if (active !== job.current) return;
       setStopping(false);
-      setError('停止请求失败，传输可能仍在进行。' + formatError(err));
+      setError('停止请求失败，传输可能仍在进行。');
     }
   }
 
   const close = () => { if (!job.current) onClose(); };
   const targetPath = path(definition?.config ?? connection, target);
-  if (batch) return <TransferBatchDialog initial={{source,target,mapping:mapping ?? [],filter}}
+  if (batch) return <TransferBatchDialog initial={{item:{source,target,mapping:mapping ?? [],mode,filter},columns,targets:definition?.columns ?? []}}
     sourcePath={path(sourceConnection,{...source,table:''})}
     targetPath={path(definition?.config ?? connection,{...target,table:''})} production={production}
     stale={!!stale || !mapping} onBack={()=>setBatch(false)} onClose={close} />;
@@ -203,11 +209,17 @@ export function TransferDialog({ source, revision, columns, matching, remembered
         <div className="cbui-stack text-[13px]">
           <p className="break-all">源表　{path(sourceConnection, source)}</p>
           {completed !== undefined ? (
-            <Alert tone="success">已追加 {completed} 行至 {targetPath}</Alert>
+            <Alert tone="success">
+              <p className="break-all">{writeRows(completed)?'已'+verb+' '+writeRows(completed)+' 行至 ':'复核完成，未写入 '}{targetPath}</p>
+              <p>{modes[mode]} · {countsText(completed)}</p>
+            </Alert>
           ) : <>
             {preview ? (
               <Alert ref={review} tabIndex={-1} tone={production ? 'danger' : 'warning'}>
-                {production && '生产环境 · '}向 {targetPath} 追加 {preview.total} 行。仅新增，主键冲突时整批回滚。
+                <p className="break-all">{production && '生产环境 · '}{targetPath} · {modes[mode]}</p>
+                <p>源数据 {preview.total} 行 · {countsText(preview.counts)}</p>
+                <strong>{writes?'预计写入 '+writes+' 行':'无需写入，仅复核并生成报告'}</strong>
+                <p>样本含实际行值，请核对后再确认。</p>
               </Alert>
             ) : <>
               <fieldset disabled={!!progress} className="grid grid-cols-2 md:grid-cols-4 gap-3 min-w-0">
@@ -246,7 +258,7 @@ export function TransferDialog({ source, revision, columns, matching, remembered
               {!options.length && <Alert>请先连接另一个可写的 MySQL、PostgreSQL 或 SQLite 数据库。</Alert>}
               {connection && <div className="cbui-row">
                 <span className="text-xs text-[var(--cb-secondary)]">
-                  {catalog.error || (database && !catalog.tables.length ? '该库未找到已有表。' : '仅追加到已有表。主键冲突时整批回滚。')}
+                  {catalog.error || (database && !catalog.tables.length ? '该库未找到已有表。' : '请选择带完整主键的已有表。')}
                 </span>
                 <Button className="ml-auto" variant="ghost" size="sm" disabled={!!progress} busy={refreshing}
                   onClick={() => { select({ ...target, table: '' }); void refresh(connectionId); }}>
@@ -254,6 +266,10 @@ export function TransferDialog({ source, revision, columns, matching, remembered
                 </Button>
               </div>}
             </>}
+            <TransferModeField value={mode} disabled={!!progress || !!stale} onChange={next=>{
+              reset();setMode(next);
+              if (preview) setNotice('策略已更改，请重新预览。');
+            }}/>
             {matching && !preview ? (
               <Field label="数据范围" className="max-w-xs">
                 <Select disabled={!!progress} value={scope} onChange={e => { reset(); setScope(e.target.value); }}>
@@ -268,12 +284,7 @@ export function TransferDialog({ source, revision, columns, matching, remembered
             {definition && <>
               <div className="cbui-row">
                 <strong className="mr-auto">字段映射</strong>
-                {preview ? (
-                  <Select size="sm" aria-label="预览记录" className="max-w-48" value={sampleIndex}
-                    onChange={e => setSampleIndex(Number(e.target.value))}>
-                    {preview.sample.map((_, index) => <option key={index} value={index}>预览第 {index + 1} 行</option>)}
-                  </Select>
-                ) : <>
+                {!preview && <>
                   {remembered && <Button size="sm" disabled={!!progress} onClick={() => {
                     reset();
                     setChoices(matchingFields(columns, definition.columns, remembered));
@@ -286,12 +297,13 @@ export function TransferDialog({ source, revision, columns, matching, remembered
                 </>}
               </div>
               <fieldset disabled={!!progress} className="cbui-stack">
-                <TransferMappingPanel columns={columns} targets={definition.columns} choices={choices}
-                  change={next => { reset(); setChoices(next); }} sample={preview?.sample[sampleIndex]} />
+                {preview && mapping ? <TransferSamples columns={columns} mapping={mapping} plan={preview}/> :
+                  <TransferMappingPanel columns={columns} targets={definition.columns} choices={choices}
+                    change={next => { reset(); setChoices(next); }}/>}
               </fieldset>
               {issue && <Alert tone="warning">{issue}</Alert>}
               {preview && (production ? (
-                <Field label="确认目标表名" hint={'请完整输入「' + table + '」以确认向生产环境追加。'}>
+                <Field label="确认目标表名" hint={'请完整输入「' + table + '」以确认生产环境目标。'}>
                   <Input value={confirmation} disabled={!!progress} autoComplete="off" mono
                     onChange={e => setConfirmation(e.target.value)} />
                 </Field>
@@ -299,7 +311,7 @@ export function TransferDialog({ source, revision, columns, matching, remembered
                 <label className="cbui-row">
                   <input type="checkbox" checked={confirmation === table} disabled={!!progress}
                     onChange={e => setConfirmation(e.target.checked ? table : '')} />
-                  确认向目标表追加
+                  {writes?'确认向目标表'+verb:'确认复核目标表'}
                 </label>
               ))}
             </>}
@@ -321,7 +333,7 @@ export function TransferDialog({ source, revision, columns, matching, remembered
         </>
           : progress ? <>
             <span role="status" className="mr-auto text-xs tabular-nums">
-              {stopping ? '等待停止' : phaseLabel[progress.phase]} · {progress.rows}
+              {stopping ? '等待停止' : phaseLabel[progress.phase]} · 已处理 {progress.rows}
               {progress.total !== undefined && ' / ' + progress.total} 行
             </span>
             <Button disabled={progress.phase === 'commit'} busy={stopping} onClick={stop}>停止传输</Button>
@@ -332,7 +344,7 @@ export function TransferDialog({ source, revision, columns, matching, remembered
             {preview && <Button onClick={reset}>调整映射</Button>}
             <Button variant={preview && production ? 'danger' : 'primary'}
               disabled={!ready || (!!preview && confirmation !== table)} onClick={submit}>
-              {preview ? '确认追加 ' + preview.total + ' 行' : '预览传输'}
+              {preview ? writes ? '确认'+verb+' ' + writes + ' 行' : '复核并生成报告' : '预览传输'}
             </Button>
           </>}
       </DialogFooter>

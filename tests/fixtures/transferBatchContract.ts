@@ -29,10 +29,13 @@ export async function checkTransferBatch(registry:ConnectionRegistry,source:Tran
   };
   const rows=(t:TransferTable)=>query(t,'SELECT * FROM '+t.table+' ORDER BY id');
   const items:TransferItem[]=['a','b','c'].map((name,i)=>({
+    mode:'append',
     source:{...source,table:'batch_from_'+name},target:{...target,table:'batch_to_'+name},mapping,
     ...(i?{}:{filter:{whereClause:'id = 1',totalRows:1,sortDirection:'ASC'}}),
   }));
-  const reverse=items.map(({source:from,target:to})=>({source:to,target:{...from,table:from.table+'_copy'},mapping}));
+  const reverse:TransferItem[]=items.map(({source:from,target:to})=>({
+    mode:'append',source:to,target:{...from,table:from.table+'_copy'},mapping,
+  }));
   const create=(t:TransferTable)=>query(t,'CREATE TABLE '+t.table+' (id INT PRIMARY KEY, label VARCHAR(60))');
   const all=items.map(item=>item.target.table);
   try {
@@ -53,6 +56,11 @@ export async function checkTransferBatch(registry:ConnectionRegistry,source:Tran
     if (result.kind!=='preview') throw Error('Expected preview');
     const {token,tables}=result.preview;
     expect(tables.map(t=>t.total)).toEqual([1,2,2]);
+    for (const t of tables) {
+      expect(t.mode).toBe('append');
+      expect(t.counts).toEqual({insert:t.total,update:0,skip:0,unchanged:0});
+      expect(t.decisions).toEqual(t.sample.map(()=>({action:'insert',before:null})));
+    }
     await expect(apply(token,[...all].reverse())).rejects.toThrow(/确认/);
     expect(()=>transfer.exportJson(owner,token)).toThrow(/失效/);
     await conflict();
@@ -69,7 +77,7 @@ export async function checkTransferBatch(registry:ConnectionRegistry,source:Tran
     expect(()=>transfer.exportJson({} as WebContents,reportToken)).toThrow(/失效/);
     await publishFile(file,transfer.exportJson(owner,reportToken));
     const json=await readFile(file,'utf8');
-    expect(JSON.parse(json).checks).toEqual(checks);
+    expect(JSON.parse(json)).toMatchObject({version:2,checks});
     expect(json).not.toMatch(/-private|not-filtered|id = 1|\.sqlite|127\.0\.0\.1|password|digest|token/i);
     const recovered=await retry(reportToken);
     if (recovered.kind!=='preview') throw Error('Expected retry preview');
@@ -92,6 +100,67 @@ export async function checkTransferBatch(registry:ConnectionRegistry,source:Tran
     expect(await rows(reverse[2].target)).toEqual([]);
     owner.emit('did-navigate');
     await expect(retry(partial.report.reportToken)).rejects.toThrow(/失效/);
+    expect(owner.listenerCount('destroyed')).toBe(0);
+
+    // Reuse the signed reverse endpoints. Each table has its own policy and
+    // transaction. Only the unstarted table may be previewed again on retry.
+    stopAtCommit=false;
+    const mixed:TransferItem[]=[
+      {...reverse[0],mode:'skip'}, {...reverse[1],mode:'update'}, {...reverse[2],mode:'upsert'},
+    ];
+    const [a,b,c]=mixed;
+    const names=mixed.map(item=>item.target.table);
+    await query(a.source,"INSERT INTO "+a.source.table+" VALUES (3,'new-private')");
+    await query(a.target,"UPDATE "+a.target.table+" SET label='kept-private' WHERE id=1");
+    await query(b.source,"INSERT INTO "+b.source.table+" VALUES (1,'replacement-private')");
+    await query(b.target,"INSERT INTO "+b.target.table+" VALUES (1,'old-private')");
+    await query(c.target,"INSERT INTO "+c.target.table+" VALUES (1,'prior-private')");
+    const plan=await preview(mixed);
+    if (plan.kind!=='preview') throw Error('Expected mixed preview');
+    const summaries=[
+      {mode:'skip',counts:{insert:1,update:0,skip:1,unchanged:0}},
+      {mode:'update',counts:{insert:0,update:1,skip:1,unchanged:0}},
+      {mode:'upsert',counts:{insert:1,update:1,skip:0,unchanged:0}},
+    ];
+    const decisions=[
+      [{action:'skip',before:{id:1,label:'kept-private'}},{action:'insert',before:null}],
+      [{action:'update',before:{id:1,label:'old-private'}},{action:'skip',before:null}],
+      [{action:'update',before:{id:1,label:'prior-private'}},{action:'insert',before:null}],
+    ];
+    expect(plan.preview.tables).toHaveLength(3);
+    for (const [i,t] of plan.preview.tables.entries()) {
+      expect(t).toMatchObject({...summaries[i],targetTable:names[i],total:2});
+      expect(t.sample).toEqual(await rows(mixed[i].source));
+      expect(t.decisions).toEqual(decisions[i]);
+    }
+    await query(b.target,"UPDATE "+b.target.table+" SET label='concurrent-private' WHERE id=1");
+    const failed=await apply(plan.preview.token,names);
+    if (failed.kind!=='report') throw Error('Expected mixed report');
+    expect(failed.report.checks).toMatchObject([
+      {...summaries[0],status:'committed',expectedRows:1,verifiedRows:1},
+      {...summaries[1],status:'failed',expectedRows:1,verifiedRows:null},
+      {...summaries[2],status:'not-run',expectedRows:2,verifiedRows:null},
+    ]);
+    const summary=transfer.exportJson(owner,failed.report.reportToken);
+    expect(JSON.parse(summary)).toMatchObject({version:2,checks:failed.report.checks});
+    expect(summary).not.toMatch(/private|before|decisions|sample|not-filtered/i);
+    expect(await rows(a.target)).toEqual([{id:1,label:'kept-private'},{id:3,label:'new-private'}]);
+    expect(await rows(b.target)).toEqual([{id:1,label:'concurrent-private'}]);
+    expect(await rows(c.target)).toEqual([{id:1,label:'prior-private'}]);
+    await query(c.target,"UPDATE "+c.target.table+" SET label='row-private' WHERE id=1");
+    const again=await retry(failed.report.reportToken);
+    if (again.kind!=='preview') throw Error('Expected refreshed upsert preview');
+    const revised={mode:'upsert',counts:{insert:1,update:0,skip:0,unchanged:1}};
+    expect(again.preview.tables).toMatchObject([{...revised,targetTable:names[2],total:2,
+      decisions:[{action:'unchanged',before:{id:1,label:'row-private'}},{action:'insert',before:null}]}]);
+    await expect(retry(failed.report.reportToken)).rejects.toThrow(/失效/);
+    const finished=await apply(again.preview.token,[names[2]]);
+    expect(finished).toMatchObject({kind:'report',report:{checks:[
+      {...revised,status:'committed',expectedRows:1,verifiedRows:1},
+    ]}});
+    expect(await rows(c.target)).toEqual(await rows(c.source));
+    expect(await rows(b.target)).toEqual([{id:1,label:'concurrent-private'}]);
+    owner.emit('did-navigate');
     expect(owner.listenerCount('destroyed')).toBe(0);
     for (const t of [...items.flatMap(item=>[item.source,item.target]),...reverse.map(item=>item.target)]) {
       await query(t,'DROP TABLE '+t.table);

@@ -181,10 +181,10 @@ export class ConnectionRegistry {
       }
       task.adapter = candidate;
       if (task.adapter.kind !== plugin.profile.kind) throw new Error('连接器类型与签名清单不符');
-      for (const name of ['sql.safe-mutations','sql.cancel-query','sql.manual-transaction','sql.stream-rows','sql.verified-append','sql.bound-query']) {
+      for (const name of ['sql.safe-mutations','sql.cancel-query','sql.manual-transaction','sql.stream-rows','sql.committed-stream','sql.verified-append','sql.verified-merge','sql.bound-query']) {
         const declared = plugin.profile.capabilities.includes(name);
         const capability = task.adapter.capabilities?.[name];
-        const sessionOnly = name === 'sql.manual-transaction' || name === 'sql.verified-append';
+        const sessionOnly = name === 'sql.manual-transaction' || name === 'sql.verified-append' || name === 'sql.verified-merge';
         const available = sessionOnly || name === 'sql.stream-rows' || name === 'sql.bound-query' ? typeof capability === 'function' : capability === true;
         if ((declared && plugin.profile.kind !== 'sql') ||
             (available && !declared) || (declared && !available && !(sessionOnly && settings.readOnly))) {

@@ -32,6 +32,8 @@ export function capabilityLabel({ driver, profile }: DriverDescriptor) {
     if (cap === 'sql.manual-transaction') return '手动事务';
     if (cap === 'sql.stream-rows') return '流式读取表数据';
     if (cap === 'sql.verified-append') return '事务追加与回读校验';
+    if (cap === 'sql.verified-merge') return '按主键跳过或更新，提交前核对原值';
+    if (cap === 'sql.committed-stream') return '传输前核对文件和未结束的事务';
     return cap;
   });
   const labels = capabilities.length ? ['提供 ' + capabilities.join('、')] : [];

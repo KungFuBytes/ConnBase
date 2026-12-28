@@ -30,6 +30,20 @@ const bundle = await build({
     const log = window.transferTest = { calls: [], stopped: [], listeners: () => handlers.size,
       reconnect: () => useAppStore.setState({statuses:{...statuses,b:{status:'connected'}}}),
     };
+    function preview({mode}) {
+      const sample=[{id:'001',nickname:'陈',note:null},{id:'002',nickname:'文'.repeat(400),note:''}];
+      const actions=log.same?['unchanged','unchanged']:{
+        append:['insert','insert'],skip:['skip','skip'],update:['update','skip'],upsert:['insert','update']
+      }[mode];
+      const counts={insert:0,update:0,skip:0,unchanged:0};
+      const decisions=actions.map((action,i)=>{
+        counts[action]++;
+        const before=action==='insert'||(action==='skip' && mode==='update')?null:
+          action==='unchanged'?sample[i]:{...sample[i],nickname:'原值-'+(i+1)};
+        return {action,before};
+      });
+      return {mode,counts,decisions,total:2,sample};
+    }
     window.nexusApi = {
       sql: {
         getTableData: async req => ({columns: cols(['id','name','note']),rows:req.whereClause==='0'?[]:[{id:'001',name:'陈',note:null}],
@@ -47,12 +61,15 @@ const bundle = await build({
           if (req.action==='preview' && log.batchCalls.length===1) return {kind:'error',message:'第 2 张表存在主键冲突'};
           if (req.action==='preview') log.batch=req.items;
           if (req.action==='retry') log.batch=log.batch.slice(2);
-          const tables=log.batch.map(item=>({sourceTable:item.source.table,targetTable:item.target.table,total:2,
-            sample:[{id:'001',nickname:'temporary',note:null}]}));
+          const tables=log.batch.map(item=>({sourceTable:item.source.table,targetTable:item.target.table,...preview(item)}));
           if (req.action!=='apply') return {kind:'preview',preview:{token:'batch-'+tables.length,tables}};
           return {kind:'report',report:{completedAt:new Date().toISOString(),reportToken:'report-'+tables.length,
-            checks:tables.map((t,i)=>({sourceTable:t.sourceTable,targetTable:t.targetTable,expectedRows:t.total,
-              verifiedRows:i?null:t.total,status:['committed','failed','not-run'][i]}))}};
+            checks:tables.map((t,i)=>{
+              const expectedRows=t.counts.insert+t.counts.update;
+              return {sourceTable:t.sourceTable,targetTable:t.targetTable,mode:t.mode,counts:t.counts,
+                scope:log.batch[i].filter?'matching':'table',expectedRows,verifiedRows:i?null:expectedRows,
+                status:['committed','failed','not-run'][i]};
+            })}};
         },
         onProgress: handler => { handlers.add(handler); return () => handlers.delete(handler); },
         cancelJob: async requestId => { log.stopped.push(requestId); log.resume?.({canceled:true,success:false}); },
@@ -65,10 +82,18 @@ const bundle = await build({
             log.committing = () => handlers.forEach(fn => fn({requestId:req.requestId,phase:'commit',rows:2,total:2}));
             return await new Promise(resolve => { log.resume = resolve; });
           }
-          if (req.action==='preview') return {success:true,preview:{token:'preview-'+log.calls.length,total:2,
-            sample:[{id:'001',nickname:'陈',note:null},{id:'002',nickname:'文'.repeat(400),note:''}]}};
+          if (req.action==='preview') {
+            if (log.unsupported) return {success:false,error:'请升级目标连接器以支持按主键跳过或更新。'};
+            if (log.rawError) throw Error('private-driver-payload');
+            const plan={token:'preview-'+log.calls.length,...preview(req)};
+            if (log.omit) delete plan[log.omit];
+            if (log.wrongMode) plan.mode='append';
+            log.plan=plan;
+            return {success:true,preview:plan};
+          }
           if (log.conflict) return {success:false,error:'主键冲突，已回滚。'};
-          return {success:true,rowCount:2,reportToken:'single'};
+          if (log.drift) return {success:false,error:'目标数据已变化，请重新预览。'};
+          return {success:true,rowCount:log.plan.counts.insert+log.plan.counts.update,reportToken:'single'};
         },
       }
     };
@@ -118,6 +143,7 @@ try {
   assert.ok(await field('目标连接').evaluate(n => document.activeElement===n));
   assert.deepEqual(await field('目标连接').locator('option').evaluateAll(list => list.map(x=>x.value)),['','b','c']);
   await choose('b');
+  assert.equal(await field('写入策略').inputValue(),'append');
   assert.ok(await button('预览传输').isDisabled());
   await field('name 的目标字段').selectOption('note');
   assert.ok(await button('预览传输').isDisabled());
@@ -133,6 +159,7 @@ try {
   assert.deepEqual(await page.evaluate(() => transferTest.calls[0].mapping), [
     {source:'id',target:'id'},{source:'name',target:'nickname'},{source:'note',target:'note'},
   ]);
+  assert.equal(await page.evaluate(()=>transferTest.calls[0].mode),'append');
   await field('确认目标表名').fill('orders');
   assert.ok(await button('确认追加 2 行').isDisabled());
   await field('确认目标表名').fill('orders_copy');
@@ -194,6 +221,7 @@ try {
     await field('新增源表').selectOption(name);
     assert.equal(await field('新增目标表').inputValue(),name);
     await click('读取字段');
+    await field('新增表写入策略').selectOption(name==='items'?'skip':'update');
     await click('加入批次');
   }
   await assertFits();
@@ -201,11 +229,22 @@ try {
   await dialog.getByText(/第 2 张表存在主键冲突/).waitFor();
   await click('预检批次');
   await field('确认第 1 张目标表名').fill('orders_copy');
+  await dialog.getByText(/跳过 2 · 相同 0 · 预计写入 0 行/).waitFor();
+  await field('第 2 张表写入策略').selectOption('upsert');
+  assert.equal(await field('确认第 1 张目标表名').count(),0);
+  await click('预检批次');
+  assert.equal(await field('确认第 1 张目标表名').inputValue(),'');
+  await dialog.getByText(/预计写入 5 行/).waitFor();
+  await dialog.getByText('字段映射与预览样本',{exact:true}).nth(2).click();
+  await dialog.getByText('"原值-1"',{exact:true}).waitFor();
+  await field('第 3 张表预览记录').selectOption('1');
+  await dialog.getByText('目标无此主键 · 跳过，不写入').waitFor();
+  await field('确认第 1 张目标表名').fill('orders_copy');
   await field('确认第 2 张目标表名').fill('items');
-  assert.ok(await button('确认追加 3 张表').isDisabled());
+  assert.ok(await button('确认写入 3 张表').isDisabled());
   await field('确认第 3 张目标表名').fill('messages');
   await assertFits();
-  await click('确认追加 3 张表');
+  await click('确认写入 3 张表');
   await dialog.getByText('未执行',{exact:true}).waitFor();
   await dialog.getByText('失败',{exact:true}).waitFor();
   await dialog.getByText('已提交',{exact:true}).waitFor();
@@ -213,16 +252,21 @@ try {
   await click('导出校验记录');
   assert.equal(await page.evaluate(()=>transferTest.saved),'report-3');
   await click('重新预检 1 张未执行表');
-  assert.ok(await button('确认追加 1 张表').isDisabled());
+  assert.equal(await field('第 1 张表写入策略').inputValue(),'update');
+  assert.ok(await field('第 1 张表写入策略').isDisabled());
+  assert.ok(await button('确认写入 1 张表').isDisabled());
   await field('确认第 1 张目标表名').fill('messages');
-  await click('确认追加 1 张表');
-  await dialog.getByText('本次各表已回读校验并提交。').waitFor();
+  await click('确认写入 1 张表');
+  await dialog.getByText('本次各表已完成校验，写入 1 行。').waitFor();
+  await dialog.getByRole('cell',{name:'1 / 1',exact:true}).waitFor();
   const batch=await page.evaluate(()=>transferTest.batchCalls);
   assert.deepEqual(batch[0].items.map(item=>item.filter?.totalRows),[2,undefined,undefined]);
-  assert.deepEqual(batch[2].confirmTables,['orders_copy','items','messages']);
-  assert.deepEqual(batch[3].reportToken,'report-3');
-  assert.deepEqual(batch[4].confirmTables,['messages']);
-  assert.equal(batch[4].items,undefined);
+  assert.deepEqual(batch[0].items.map(item=>item.mode),['append','skip','update']);
+  assert.deepEqual(batch[2].items.map(item=>item.mode),['append','upsert','update']);
+  assert.deepEqual(batch[3].confirmTables,['orders_copy','items','messages']);
+  assert.equal(batch[4].reportToken,'report-3');
+  assert.deepEqual(batch[5].confirmTables,['messages']);
+  assert.equal(batch[5].items,undefined);
   await click('关闭批次');
   await field('WHERE').fill('0');
   await click('筛选');
@@ -256,8 +300,90 @@ try {
   await click('返回表格');
   assert.equal(await page.evaluate(() => transferTest.listeners()),0);
   assert.equal(await page.evaluate(() => new Set(transferTest.calls.map(req => req.requestId)).size),11);
+  const setup=async id=>{
+    await page.evaluate(()=>{transferTest.hold=false;});
+    await click('跨库传输');
+    await choose(id);
+    await click('套用映射');
+    await field('数据范围').selectOption('table');
+    assert.equal(await field('写入策略').inputValue(),'append');
+  };
+  await setup('b');
+  await field('写入策略').selectOption('update');
+  await click('预览传输');
+  await dialog.getByText(/新增 0 · 更新 1 · 跳过 1 · 相同 0/).waitFor();
+  await dialog.getByText('"原值-1"',{exact:true}).waitFor();
+  await dialog.getByText('"陈"',{exact:true}).waitFor();
+  await field('确认目标表名').fill('orders_copy');
+  assert.ok(await button('确认写入 1 行').isEnabled());
+  await field('写入策略').selectOption('upsert');
+  assert.equal(await button('确认写入 1 行').count(),0);
+  await click('预览传输');
+  await dialog.getByText(/新增 1 · 更新 1 · 跳过 0 · 相同 0/).waitFor();
+  assert.equal(await field('确认目标表名').inputValue(),'');
+  assert.ok(await button('确认写入 2 行').isDisabled());
+  await field('预览记录').selectOption('1');
+  await dialog.getByText('"原值-2"',{exact:true}).waitFor();
+  await assertFits();
+  await field('确认目标表名').fill('orders_copy');
+  await page.evaluate(()=>{transferTest.drift=true;});
+  await click('确认写入 2 行');
+  await dialog.getByText(/目标数据已变化，请重新预览/).waitFor();
+  assert.equal(await field('确认目标表名').count(),0);
+  await page.evaluate(()=>{transferTest.drift=false;transferTest.unsupported=true;});
+  await click('预览传输');
+  await dialog.getByText(/请升级目标连接器/).waitFor();
+  await page.evaluate(()=>{transferTest.unsupported=false;transferTest.rawError=true;});
+  await click('预览传输');
+  await dialog.getByText(/无法完成预览/).waitFor();
+  assert.doesNotMatch(await dialog.innerText(),/private-driver-payload/);
+  await page.evaluate(()=>{transferTest.rawError=false;});
+  for (const key of ['mode','counts','decisions','wrongMode']) {
+    await page.evaluate(k=>{transferTest.omit=k;transferTest.wrongMode=k==='wrongMode';},key);
+    await click('预览传输');
+    await dialog.getByText(/预览策略、行数或样本不完整/).waitFor();
+    assert.equal(await field('确认目标表名').count(),0);
+  }
+  await page.evaluate(()=>{transferTest.omit='';transferTest.wrongMode=false;});
+  await field('写入策略').selectOption('skip');
+  await click('预览传输');
+  await dialog.getByText(/跳过 2 · 相同 0/).waitFor();
+  await dialog.getByText('目标已有主键 · 跳过，不写入').waitFor();
+  assert.ok(await button('复核并生成报告').isDisabled());
+  await field('确认目标表名').fill('orders_copy');
+  await click('复核并生成报告');
+  await dialog.getByText(/复核完成，未写入/).waitFor();
+  await click('返回表格');
+  await setup('c');
+  await page.evaluate(()=>{transferTest.same=true;});
+  await field('写入策略').selectOption('update');
+  await click('预览传输');
+  await dialog.getByText(/相同 2/).waitFor();
+  await field('确认复核目标表').check();
+  await click('复核并生成报告');
+  await dialog.getByText(/复核完成，未写入/).waitFor();
+  await click('返回表格');
+  await page.evaluate(()=>{transferTest.same=false;document.documentElement.dataset.cbTheme='light';});
+  await setup('c');
+  await page.clock.install();
+  await field('写入策略').selectOption('update');
+  await click('预览传输');
+  await field('确认向目标表写入').check();
+  await page.clock.fastForward(301000);
+  await dialog.getByText(/预览已失效/).waitFor();
+  assert.equal(await button('确认写入 1 行').count(),0);
+  await click('预览传输');
+  assert.equal(await field('确认向目标表写入').isChecked(),false);
+  await field('确认向目标表写入').check();
+  await click('确认写入 1 行');
+  await dialog.getByText(/已写入 1 行至/).waitFor();
+  const applied=await page.evaluate(()=>transferTest.calls.slice(-2));
+  assert.equal(applied[0].mode,'update');
+  assert.deepEqual(Object.keys(applied[1]).sort(),['action','confirmTable','requestId','token']);
+  await click('返回表格');
+  assert.equal(await page.evaluate(()=>transferTest.listeners()),0);
   assert.deepEqual(errors,[]);
-  console.log('PASS — transfer scope, mapping, confirmation, cancellation, conflict, session changes, focus and dark narrow layout');
+  console.log('PASS transfer strategies, row decisions, counts, expiration, retry, confirmation, cancellation and narrow layout');
 } finally {
   await browser.close();
 }

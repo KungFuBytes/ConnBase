@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import type { ColumnMeta } from '../../../shared/types/database';
-import type { TransferMapping } from '../../../shared/types/transfer';
+import type { TransferItem, TransferMapping, TransferMode } from '../../../shared/types/transfer';
 import { Button, Select } from '../../design-system';
 
 // A missing choice must never silently turn into an instruction to omit the field.
 export type Choices = (string | null | undefined)[];
+export interface TransferDraft { item:TransferItem; columns:ColumnMeta[]; targets:ColumnMeta[] }
 
 export function matchingFields(columns: ColumnMeta[], targets: ColumnMeta[], saved?: TransferMapping[]): Choices {
   const known = new Map(targets.map(c => [c.name, c]));
@@ -16,7 +17,8 @@ export function matchingFields(columns: ColumnMeta[], targets: ColumnMeta[], sav
   });
 }
 
-export function inspectMapping(columns: ColumnMeta[], targets: ColumnMeta[], choices: Choices) {
+export function inspectMapping(mode:TransferMode, columns: ColumnMeta[], targets: ColumnMeta[], choices: Choices) {
+  if (!['append','skip','update','upsert'].includes(mode)) return {issue:'请选择有效的写入策略。'};
   const mapping: TransferMapping[] = [];
   const known = new Map(targets.map(c => [c.name, c]));
   const used = new Set<string>();
@@ -38,8 +40,10 @@ export function inspectMapping(columns: ColumnMeta[], targets: ColumnMeta[], cho
     }
     mapping.push({ source: field.name, target });
   }
+  if ((mode==='update' || mode==='upsert') && !targets.some(c=>!c.primaryKey && used.has(c.name)))
+    return { issue:'更新需要至少映射一个非主键字段。' };
   const missing = targets.filter(c => !used.has(c.name) &&
-    (c.primaryKey || (!c.nullable && !c.autoIncrement && c.defaultValue === null)));
+    (c.primaryKey || (mode!=='update' && !c.nullable && !c.autoIncrement && c.defaultValue === null)));
   if (missing.length) return { issue: '目标表还需要字段「' + missing.map(c => c.name).join('、') + '」。' };
   return { mapping };
 }
@@ -49,13 +53,12 @@ interface Props {
   targets: ColumnMeta[];
   choices: Choices;
   change: (next: Choices) => void;
-  sample?: Record<string, unknown>;
 }
 
 const pageSize = 32;
 const skip = '\0'; // SQL identifiers cannot contain a NUL.
 
-export function TransferMappingPanel({ columns, targets, choices, change, sample }: Props) {
+export function TransferMappingPanel({ columns, targets, choices, change }: Props) {
   const [page, setPage] = useState(0);
   const start = page * pageSize;
   return (
@@ -63,12 +66,11 @@ export function TransferMappingPanel({ columns, targets, choices, change, sample
       <div className="overflow-auto max-h-[36vh]">
         <table className="cbui-table table-fixed min-w-[400px]">
           <thead className="sticky top-0 z-10"><tr>
-            <th>源字段</th><th>目标字段</th>{sample && <th>拟写值</th>}
+            <th>源字段</th><th>目标字段</th>
           </tr></thead>
           <tbody>
             {columns.slice(start, start + pageSize).map((column, i) => {
               const target = choices[start + i];
-              const value = sample && target != null && Object.hasOwn(sample, target) ? sample[target] : undefined;
               return (
                 <tr key={column.name}>
                   <td className="break-all">
@@ -76,7 +78,6 @@ export function TransferMappingPanel({ columns, targets, choices, change, sample
                     <span className="ml-2 text-[var(--cb-secondary)]">{column.type}{column.primaryKey && ' · 主键'}</span>
                   </td>
                   <td>
-                    {sample ? <span className="font-mono-code break-all">{target ?? '跳过'}</span> : (
                       <Select size="sm" aria-label={column.name + ' 的目标字段'} title={target ?? undefined}
                         value={target === null ? skip : target ?? ''}
                         onChange={e => {
@@ -90,11 +91,7 @@ export function TransferMappingPanel({ columns, targets, choices, change, sample
                           <option key={c.name} value={c.name}>{c.name} · {c.type}{c.primaryKey && ' · 主键'}</option>
                         ))}
                       </Select>
-                    )}
                   </td>
-                  {sample && <td><pre className="font-mono-code whitespace-pre-wrap break-all max-h-28 overflow-auto">
-                    {target === null ? '—' : value === null ? 'NULL' : JSON.stringify(value)}
-                  </pre></td>}
                 </tr>
               );
             })}

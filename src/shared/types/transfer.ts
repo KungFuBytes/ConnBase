@@ -1,4 +1,18 @@
 import type { ExportFilter } from './workspace';
+import type { SqlMergeMode, SqlMergeObservation } from '../../../sdk/adapter';
+
+export type TransferMode = 'append' | SqlMergeMode;
+export type TransferDecision = SqlMergeObservation;
+export type TransferCounts = Record<TransferDecision['action'], number>;
+export interface TransferSummary {
+  mode: TransferMode;
+  counts: TransferCounts;
+}
+export interface TransferPreview extends TransferSummary {
+  total: number;
+  sample: Record<string, unknown>[];
+  decisions: TransferDecision[];
+}
 
 export interface TransferTable {
   connectionId: string;
@@ -13,6 +27,7 @@ export interface TransferMapping {
 }
 
 export interface TransferItem {
+  mode: TransferMode;
   source: TransferTable;
   target: TransferTable;
   mapping: TransferMapping[];
@@ -28,7 +43,7 @@ export interface TransferResult {
   success: boolean;
   canceled?: boolean;
   error?: string;
-  preview?: { token: string; total: number; sample: Record<string, unknown>[] };
+  preview?: TransferPreview & { token: string };
   rowCount?: number;
   reportToken?: string;
 }
@@ -39,7 +54,7 @@ export type TransferBatchRequest = {requestId:string} & (
   | {action:'apply'; token:string; confirmTables:string[]}
   | {action:'retry'; reportToken:string}
 );
-export interface TransferCheck {
+export interface TransferCheck extends TransferSummary {
   sourceTable:string;
   targetTable:string;
   scope:'matching'|'table';
@@ -54,7 +69,7 @@ export interface TransferReport {
 }
 export interface TransferBatchPreview {
   token:string;
-  tables:Array<{ sourceTable:string; targetTable:string; total:number; sample:Record<string,unknown>[] }>;
+  tables:Array<TransferPreview & { sourceTable:string; targetTable:string }>;
 }
 export type TransferBatchResult =
   | {kind:'preview'; preview:TransferBatchPreview}

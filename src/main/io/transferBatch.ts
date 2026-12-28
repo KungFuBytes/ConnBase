@@ -6,7 +6,8 @@ import {
 } from '../../shared/types/transfer';
 import type { ConnectionRegistry } from '../drivers/registry';
 import type { IoJob } from './jobs';
-import { processTransfer, TransferConflict, type TransferProof } from './transfer';
+import { processTransfer, type ApproveTransfer, type TransferProof } from './transfer';
+import { TransferConflict, transferMode, written } from './transferReview';
 import { ProductionDeclined } from '../ipc/production';
 
 type Saved = {owner:WebContents; release:()=>void; expires:number} & (
@@ -21,9 +22,10 @@ const address = (t:TransferTable)=>JSON.stringify([t.connectionId,t.database,t.s
 function validate(items:TransferItem[]) {
   if (!Array.isArray(items) || items.length<2 || items.length>transferBatchLimit) throw Error(invalid);
   for (const [index,item] of items.entries()) {
-    if (!item || !fields(item,['source','target','mapping','filter']) || !Array.isArray(item.mapping) ||
+    if (!item || !fields(item,['source','target','mapping','filter','mode']) || !Array.isArray(item.mapping) ||
         (item.filter!==undefined && (index!==0 || !item.filter ||
           !fields(item.filter,['whereClause','sortColumn','sortDirection','totalRows'])))) throw Error(invalid);
+    transferMode(item.mode);
     for (const side of ['source','target'] as const) {
       const table=item[side];
       if (!table || !fields(table,['connectionId','database','schema','table']) ||
@@ -40,13 +42,14 @@ function validate(items:TransferItem[]) {
 
 function record(proof:TransferProof):TransferCheck {
   return {sourceTable:proof.req.source.table,targetTable:proof.req.target.table,
-    scope:proof.req.filter?'matching':'table',expectedRows:proof.total,verifiedRows:null,status:'not-run'};
+    scope:proof.req.filter?'matching':'table',mode:proof.req.mode,counts:{...proof.counts},
+    expectedRows:written(proof.counts),verifiedRows:null,status:'not-run'};
 }
 
 /** Only main-owned plans are executable. The renderer cannot turn a report into a new list of writes. */
 export class TransferBatches {
   private saved = new Map<string,Saved>();
-  constructor(private registry:ConnectionRegistry,private approve?:(target:TransferTable)=>Promise<void>) {}
+  constructor(private registry:ConnectionRegistry,private approve?:ApproveTransfer) {}
 
   private remember(owner:WebContents, data:Pick<Extract<Saved,{kind:'preview'}>,'kind'|'proofs'> |
     Pick<Extract<Saved,{kind:'report'}>,'kind'|'report'|'pending'>) {
@@ -83,7 +86,7 @@ export class TransferBatches {
   }
 
   recordSingle(owner:WebContents,proof:TransferProof) {
-    return this.report(owner,[{...record(proof),status:'committed',verifiedRows:proof.total}],[]).reportToken;
+    return this.report(owner,[{...record(proof),status:'committed',verifiedRows:written(proof.counts)}],[]).reportToken;
   }
 
   exportJson(owner:WebContents,token:string) {
@@ -91,7 +94,7 @@ export class TransferBatches {
     if (entry.kind!=='report') throw Error(expired);
     const {completedAt,checks}=entry.report;
     // Never serialize a request, connector error, sample, account, filter, digest or authorization token.
-    return JSON.stringify({format:'connbase-transfer-checks',version:1,completedAt,checks},null,2)+'\n';
+    return JSON.stringify({format:'connbase-transfer-checks',version:2,completedAt,checks},null,2)+'\n';
   }
 
   async run(owner:WebContents,input:TransferBatchRequest,job:IoJob,check:()=>void):Promise<TransferBatchResult> {
@@ -124,7 +127,7 @@ export class TransferBatches {
       let committing=false;
       try {
         check();
-        if (this.approve) await this.approve(proof.req.target);
+        if (this.approve) await this.approve(proof.req.target,proof.req.mode,proof.counts);
         job.signal.throwIfAborted();
         check();
         await processTransfer(this.registry,owner,proof.req,{signal:job.signal,progress(phase,rows,total){
@@ -133,7 +136,7 @@ export class TransferBatches {
           if (phase==='commit') committing=true;
         }},proof);
         checks[i].status='committed';
-        checks[i].verifiedRows=proof.total;
+        checks[i].verifiedRows=written(proof.counts);
       } catch (error) {
         if (error instanceof ProductionDeclined) break;
         checks[i].status=committing || (error instanceof Error && error.message.startsWith('提交结果未知'))
@@ -155,14 +158,15 @@ export class TransferBatches {
         const old=previous?.[i];
         if (old && (this.registry.getSqlAdapter(item.source.connectionId)!==old.source ||
           this.registry.getSqlAdapter(item.target.connectionId)!==old.target)) throw Error(expired);
-        const {proof,sample}=await processTransfer(this.registry,owner,{...item,action:'preview',requestId},
+        const {proof,sample,decisions}=await processTransfer(this.registry,owner,{...item,action:'preview',requestId},
           {signal:job.signal,progress(phase,rows,total){ check(); job.progress(phase,rows,total,i); }},undefined,true);
         if ((old && (proof.signature!==old.signature || proof.source!==old.source || proof.target!==old.target)) ||
             (i && (proof.source!==proofs[0].source || proof.target!==proofs[0].target))) throw Error(expired);
-        sampleBytes+=Buffer.byteLength(JSON.stringify(sample),'utf8');
+        sampleBytes+=Buffer.byteLength(JSON.stringify([sample,decisions]),'utf8');
         if (sampleBytes>4*1024*1024) throw new TransferConflict('预览样本超过 4 MiB，请缩小范围或使用单表传输。');
         proofs.push(proof);
-        tables.push({sourceTable:item.source.table,targetTable:item.target.table,total:proof.total,sample});
+        tables.push({sourceTable:item.source.table,targetTable:item.target.table,total:proof.total,sample,
+          decisions,mode:proof.req.mode,counts:{...proof.counts}});
       } catch (error) {
         job.signal.throwIfAborted();
         const detail=error instanceof TransferConflict ? error.message : '请核对连接、主键、映射、非空数据范围和读取权限。';

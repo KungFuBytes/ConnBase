@@ -53,11 +53,21 @@ export type SqlBoundValue = string | number | boolean | null;
 export type SqlBoundQuery = (sql:string, values:SqlBoundValue[], database?:string, signal?:AbortSignal) => Promise<QueryExecutionResponse>;
 export type SqlBatch = Record<string, unknown>[];
 export type SqlPush = (rows: SqlBatch) => Promise<void>;
-export interface SqlStreamRequest { database: string; sql: string; fields: string[] }
+export interface SqlStreamRequest { database: string; sql: string; fields: string[]; requireCommitted?: true }
 export interface SqlAppendRequest { database: string; schema?: string; table: string; fields: string[]; keys: string[] }
 export type SqlRowStream = (req: SqlStreamRequest, push: SqlPush, signal: AbortSignal) => Promise<void>;
 export type SqlVerifiedAppend = (
   req: SqlAppendRequest, produce: (push: SqlPush) => Promise<void>, signal: AbortSignal
+) => Promise<void>;
+export type SqlMergeMode = 'skip' | 'update' | 'upsert';
+export type SqlMergeObservation = {
+  action: 'insert' | 'update' | 'skip' | 'unchanged';
+  before: Record<string,unknown> | null;
+};
+/** Observe each complete batch in source order before mutation. A rejected producer aborts the whole transaction. */
+export type SqlVerifiedMerge = (
+  req: SqlAppendRequest & {mode:SqlMergeMode;preview:boolean}, produce: (push: SqlPush) => Promise<void>,
+  observe: (entries: SqlMergeObservation[]) => Promise<void>, signal: AbortSignal
 ) => Promise<void>;
 
 export interface SqlAdapter extends BaseAdapter {
@@ -67,7 +77,9 @@ export interface SqlAdapter extends BaseAdapter {
     'sql.cancel-query'?: boolean;
     'sql.manual-transaction'?: (database?: string) => Promise<SqlTransaction>;
     'sql.stream-rows'?: SqlRowStream;
+    'sql.committed-stream'?: boolean;
     'sql.verified-append'?: SqlVerifiedAppend;
+    'sql.verified-merge'?: SqlVerifiedMerge;
   }>;
   readonly kind: 'sql';
   getSchemaTree(): Promise<DatabaseTree>;

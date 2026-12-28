@@ -1,17 +1,18 @@
 import React, {useMemo, useRef, useState} from 'react';
 import type { ColumnMeta } from '../../../shared/types/database';
-import type { TransferItem, TransferTable } from '../../../shared/types/transfer';
+import type { TransferItem, TransferMode, TransferTable } from '../../../shared/types/transfer';
 import { Alert, Button, Field, Select } from '../../design-system';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { erCatalog } from './erDiagram';
-import { inspectMapping, matchingFields, TransferMappingPanel, type Choices } from './TransferMappingPanel';
+import { inspectMapping, matchingFields, TransferMappingPanel, type Choices, type TransferDraft } from './TransferMappingPanel';
+import { TransferModeField } from './TransferReview';
 
 interface Entry { item:TransferTable; columns:ColumnMeta[] }
 
 export function TransferBatchAdd({items,onAdd,onDraft,disabled}:{
   onDraft:(draft:boolean)=>void;
-  items:TransferItem[]; onAdd:(item:TransferItem)=>void; disabled:boolean;
+  items:TransferItem[]; onAdd:(draft:TransferDraft)=>void; disabled:boolean;
 }) {
   const trees=useAppStore(s=>s.sqlTrees);
   const refresh=useAppStore(s=>s.refreshSchema);
@@ -32,11 +33,12 @@ export function TransferBatchAdd({items,onAdd,onDraft,disabled}:{
   const [to,setTo]=useState('');
   const [pair,setPair]=useState<{from:Entry;to:Entry}>();
   const [choices,setChoices]=useState<Choices>([]);
+  const [mode,setMode]=useState<TransferMode>('append');
   const [loading,setLoading]=useState(false);
   const [error,setError]=useState('');
   const request=useRef(0);
   const valid=!!catalog?.sources.some(t=>t.table===from) && !!catalog.targets.some(t=>t.table===to);
-  const {mapping,issue}=pair ? inspectMapping(pair.from.columns,pair.to.columns,choices) : {};
+  const {mapping,issue}=pair ? inspectMapping(mode,pair.from.columns,pair.to.columns,choices) : {};
   const load=async()=>{
     const id=++request.current;
     const read=async(item:TransferTable):Promise<Entry>=>{
@@ -55,9 +57,9 @@ export function TransferBatchAdd({items,onAdd,onDraft,disabled}:{
     } catch { if (request.current===id) setError('无法核对两端结构，请刷新对象树并重试。'); }
     finally { if (request.current===id) setLoading(false); }
   };
-  const reset=()=>{setError('');setPair(undefined);};
+  const reset=()=>{setError('');setPair(undefined);setMode('append');};
   return <fieldset className="min-w-0 space-y-3" disabled={disabled || loading}>
-    <p>新增表按整表追加，仅首表可沿用已应用的筛选。</p>
+    <p>新增表按整表传输，仅首表可沿用已应用的筛选。</p>
     <div className="grid grid-cols-2 gap-3">
       <Field label="新增源表">
         <Select value={from} onChange={e=>{
@@ -77,6 +79,7 @@ export function TransferBatchAdd({items,onAdd,onDraft,disabled}:{
     </div>
     {(!catalog || !catalog.sources.length || !catalog.targets.length) && <Alert>未找到更多可用表，请刷新两端目录。</Alert>}
     {pair && valid && <>
+      <TransferModeField label="新增表写入策略" value={mode} onChange={setMode} disabled={disabled}/>
       <TransferMappingPanel columns={pair.from.columns} targets={pair.to.columns} choices={choices} change={setChoices}/>
       {issue && <Alert tone="warning">{issue}</Alert>}
     </>}
@@ -87,7 +90,7 @@ export function TransferBatchAdd({items,onAdd,onDraft,disabled}:{
       {!pair ? <Button size="sm" busy={loading} disabled={!valid} onClick={load}>读取字段</Button> :
         <Button size="sm" disabled={!valid || !mapping} onClick={()=>{
           if (!valid || !mapping) return;
-          onAdd({source:pair.from.item,target:pair.to.item,mapping});
+          onAdd({item:{source:pair.from.item,target:pair.to.item,mapping,mode},columns:pair.from.columns,targets:pair.to.columns});
           reset();setFrom('');setTo('');
         }}>加入批次</Button>}
     </div>

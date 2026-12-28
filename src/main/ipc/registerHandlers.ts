@@ -873,8 +873,11 @@ export function registerIpcHandlers(params: {
         '全表对比或导出未完成，请核对连接、读取权限和临时磁盘空间。' };
     }
   });
-  const approveTransfer=async (target:import('../../shared/types/transfer').TransferTable)=>{
-    await reviewWrite(target.connectionId,{database:target.database,table:target.table,action:'传输并写入目标表'});
+  const approveTransfer:import('../io/transfer').ApproveTransfer=async (target,mode,counts)=>{
+    const method={append:'严格追加',skip:'跳过已有主键',update:'仅更新已有行',upsert:'新增或更新'}[mode];
+    const table=target.schema ? target.schema+'.'+target.table : target.table;
+    await reviewWrite(target.connectionId,{database:target.database,table,
+      action:'传输并写入目标表 · '+method+' · 新增 '+counts.insert+' 行，更新 '+counts.update+' 行'});
   };
   const batches=new TransferBatches(registry,approveTransfer);
   const transfers=new TableTransfers(registry,(owner,proof)=>batches.recordSingle(owner,proof),approveTransfer);
@@ -906,8 +909,15 @@ export function registerIpcHandlers(params: {
   });
   handle('io:cancelJob',(event,id:string)=>jobs.cancel(event.sender,id));
   handle('io:transferData',async (event,req:TransferRequest):Promise<TransferResult>=>{
+    const epoch=params.access.epoch;
     try {
-      return await jobs.run(event.sender,req.requestId,job=>transfers.run(event.sender,req,job));
+      return await jobs.run(event.sender,req.requestId,job=>transfers.run(event.sender,req,{
+        signal:job.signal,progress(phase,rows,total) {
+          params.access.requireOpen(epoch);
+          params.access.requireOwner(event);
+          job.progress(phase,rows,total);
+        }
+      }));
     } catch (error) {
       if (error instanceof Error && error.name==='AbortError') return {success:false,canceled:true};
       return {success:false,error:error instanceof Error ? error.message : '传输失败。'};
