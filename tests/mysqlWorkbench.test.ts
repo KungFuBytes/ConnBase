@@ -1,4 +1,5 @@
 import mysql from 'mysql2/promise';
+import { checkTransfers } from './fixtures/transferContract';
 import {checkWorkbench} from './fixtures/workbenchContract';
 import {join} from 'node:path';
 import {readFile, writeFile} from 'node:fs/promises';
@@ -27,6 +28,7 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台'
       expect((await registry.connect(writer)).status).toBe('connected');
       const adapter=registry.getSqlAdapter('writer');
       if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkWorkbench(registry,writer.id,'shop');
+      if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkTransfers(writer,db.dataDir);
       const table={connectionId:writer.id,database:'shop',table:'items'};
       const ddl={...table,isNewTable:true,columns:[
         {name:'id',type:'INT',primaryKey:true,nullable:false,defaultValue:null},

@@ -42,7 +42,7 @@ try {
         import '../src/renderer/index.css';
         import { ExportModal } from '../src/renderer/components/modals/ExportModal';
         import { ImportModal } from '../src/renderer/components/modals/ImportModal';
-        window.nexusApi = { io: { exportData: window.doExport, importData: window.doImport } };
+        window.nexusApi = { io: { exportData: window.doExport, importData: window.doImport, onProgress: () => () => {} } };
         function App() {
           const [mode, setMode] = useState(null);
           const target = { connectionId: 'test', database: 'main', tableOrCollection: 'codes', dbType: 'sqlite', onClose: () => setMode(null) };
@@ -74,7 +74,8 @@ try {
     try { return await handleImportRequest(req, registry, async () => input); }
     catch (error) { return { success: false, error: error.message }; }
   });
-  await page.setContent('<!doctype html><html lang="zh-CN"><body><div id="root"></div></body></html>');
+  await page.route('http://localhost/', r => r.fulfill({contentType:'text/html',body:'<!doctype html><html lang="zh-CN"><body><div id="root"></div></body></html>'}));
+  await page.goto('http://localhost/');
   await page.addStyleTag({ content: assets.find(a => a.type === 'asset' && a.fileName.endsWith('.css')).source });
   await page.addScriptTag({ type: 'module', content: assets.find(a => a.isEntry).code });
   const button = name => page.getByRole('button', { name, exact: true });

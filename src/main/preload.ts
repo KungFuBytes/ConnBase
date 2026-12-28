@@ -88,6 +88,8 @@ const api: NexusApi = {
       return () => { ipcRenderer.removeListener('binlog:progress',handler); };
     },
     exportBinlogReport: report => ipcRenderer.invoke('binlog:export', report),
+    openLocalBinlog: id => ipcRenderer.invoke('binlog:local', id),
+    cancelLocalBinlog: id => ipcRenderer.invoke('binlog:localCancel', id),
   },
   window: {
     minimize: () => ipcRenderer.invoke('window:minimize'),
@@ -131,6 +133,10 @@ const api: NexusApi = {
     importConfigs: () => ipcRenderer.invoke('conn:importConfigs'),
   },
   sql: {
+    previewDml: req => ipcRenderer.invoke('sql:previewDml',req),
+    openScript: () => ipcRenderer.invoke('sql:openScript'),
+    saveScript: (id,text) => ipcRenderer.invoke('sql:saveScript',id,text),
+    releaseScript: id => ipcRenderer.invoke('sql:releaseScript',id),
     getSchemaTree: (connectionId) => ipcRenderer.invoke('sql:getSchemaTree', connectionId),
     getTableStructure: (connectionId, database, table, schema) =>
       ipcRenderer.invoke('sql:getTableStructure', connectionId, database, table, schema),
@@ -246,7 +252,14 @@ const api: NexusApi = {
     saveSettings: (settings) => ipcRenderer.invoke('workspace:saveSettings', settings),
   },
   io: {
-    exportData: (req) => ipcRenderer.invoke('io:exportData', req),
+    exportData: (req, id) => ipcRenderer.invoke('io:exportData', req, id),
+    transferData: (req) => ipcRenderer.invoke('io:transferData',req),
+    cancelJob: id => ipcRenderer.invoke('io:cancelJob',id),
+    onProgress: listener => {
+      const receive = (_: IpcRendererEvent, event: import('../shared/types/transfer').IoProgress) => listener(event);
+      ipcRenderer.on('io:progress',receive);
+      return () => { ipcRenderer.removeListener('io:progress',receive); };
+    },
     importData: (req) => ipcRenderer.invoke('io:importData', req),
   },
   agent: {

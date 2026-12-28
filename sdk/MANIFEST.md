@@ -101,6 +101,8 @@
 | `sql.safe-mutations` | 值为 `true`。修改必须带完整主键和 `originalValues`，更新含每个变更字段的旧值，删除含全部非主键列的旧值。缺失原值要拒绝。原值条件和写入在同一条参数化语句内执行，每条影响行数必须为 1，否则回滚整批。缺少此能力时表格禁止写入。 |
 | `sql.cancel-query` | 值为 `true`。处理 `executeQuery` 的第三个参数 `AbortSignal`，取消后不得继续执行脚本，结果标记 `cancelled`。 |
 | `sql.manual-transaction` | 函数 `(database?: string) => Promise<SqlTransaction>`，只读连接不开放。独占事务会话提供 `active()`、`execute(sql, signal?)` 和 `finish(commit)`。执行失败、取消或失联时禁止继续提交，关闭会话不得带着事务回池。提交未获确认必须报错。 |
+| `sql.stream-rows` | 函数 `SqlRowStream`。以一次只读查询读取宿主指定的字段，按列顺序校验，分批调用并等待 `push`，每批最多 128 行。取消、连接关闭、批处理或读取失败时停止并释放游标。 |
+| `sql.verified-append` | 函数 `SqlVerifiedAppend`。仅可写会话使用，独占目标事务，校验主键和目标基表，等待 `produce(push)`。每批通过绑定参数追加并按主键回读比较。生产数据、写入、核验失败或在提交前取消均放弃整笔写入。提交失联时明确报告结果未知。 |
 
 例如更新一行可传入 `{ "type":"update", "primaryKeys":{"id":7}, "originalValues":{"city":null}, "changes":{"city":"苏州"} }`。不要把真实数据、密码或会话标识写入清单和日志。
 

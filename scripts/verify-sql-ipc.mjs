@@ -1,7 +1,7 @@
 // Run after pnpm build with a signed candidate and a disposable MySQL test server.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {_electron} from 'playwright';
 import offlineProfile from '../dist-fixtures/offline-profile.cjs';
 import {startIsolatedMysql} from '../tests/fixtures/isolatedMysql.mjs';
+import mysql from 'mysql2/promise';
 
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
 assert(process.env.CONNBASE_TEST_DEV_CBP_DIR && process.env.CONNBASE_TEST_MYSQL_HOME,
@@ -33,10 +34,14 @@ try {
     dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
   },candidate);
   const page=await desktop.firstWindow({timeout:20000});
+  const exportFile=join(profile,'ipc-export.json');
+  await desktop.evaluate(({dialog},file)=>{
+    dialog.showSaveDialog=async()=>({canceled:false,filePath:file});
+  },exportFile);
   await page.context().setOffline(true);
   await page.getByText('连接工作台',{exact:true}).waitFor({timeout:25000});
   const results=await page.evaluate(async ({id,options})=>{
-    const {tools,connections,sql}=window.nexusApi;
+    const {tools,connections,sql,io}=window.nexusApi;
     const preview=await tools.preview();
     await tools.install(preview.token);
     const now=new Date().toISOString();
@@ -58,6 +63,14 @@ try {
     const read='SELECT id, label FROM ipc_data ORDER BY id';
     try {
       await run("CREATE TABLE ipc_data (id INT PRIMARY KEY, label VARCHAR(40)); INSERT INTO ipc_data VALUES(1,'before')");
+      const impact = sqlText=>sql.previewDml({connectionId,database:'shop',requestId:crypto.randomUUID(),sql:sqlText,params:[]});
+      const sample = await impact("UPDATE ipc_data SET label='future' WHERE id=1");
+      const refused = await impact('DELETE FROM ipc_data; DELETE FROM ipc_data').then(()=>false,()=>true);
+      const unchanged = await run(read);
+      const last = (await window.nexusApi.workspace.getHistory())[0];
+      if (sample.matched!==1 || sample.rows[0][1]!=='before' || sample.columns[1].proposed!=='future' ||
+          !refused || unchanged[0]?.label!=='before' || last.rowCount!==1 || !last.statement.startsWith('-- ') ||
+          JSON.stringify(last).includes('future')) throw Error('DML impact preview failed');
       const plan=await sql.explainQuery(connectionId,read,'shop',crypto.randomUUID());
       const rejected=await sql.explainQuery(connectionId,read+'; DELETE FROM ipc_data','shop').then(()=>false,()=>true);
       const token=await sql.beginTransaction('tab1',connectionId,'shop');
@@ -71,16 +84,76 @@ try {
       const change={type:'update',primaryKeys:{id:1},originalValues:{label:'before'},changes:{label:'updated'}};
       const savedGrid=await sql.applyMutations({...grid,mutations:[change]});
       const conflict=await sql.applyMutations({...grid,mutations:[{type:'insert',values:{id:2,label:'rollback'}},change]});
+      const phases=[];
+      const detach=io.onProgress(event=>phases.push(event.phase));
+      const copy=await connections.save({...saved,id:crypto.randomUUID(),name:'Transfer target',password:options.password});
+      try {
+        const status=await connections.connect(copy.id);
+        if(status.status!=='connected')throw Error('Cannot open second isolated connection');
+        await run('CREATE TABLE ipc_copy (id INT PRIMARY KEY, name VARCHAR(40))');
+        const target={...grid,connectionId:copy.id,table:'ipc_copy'};
+        const preview=await io.transferData({action:'preview',requestId:crypto.randomUUID(),source:grid,target,
+          mapping:[{source:'id',target:'id'},{source:'label',target:'name'}]});
+        if (preview.preview?.total!==1) throw Error('Invalid transfer preview');
+        const result=await io.transferData({action:'apply',requestId:crypto.randomUUID(),
+          token:preview.preview.token,confirmTable:target.table});
+        if (result.rowCount!==1) throw Error('Unexpected transfer count');
+        const output=await io.exportData({scope:'table',connectionId:copy.id,database:'shop',dbType:'mysql',
+          tableOrCollection:target.table,format:'json'},crypto.randomUUID());
+        if (output.rowCount!==1) throw Error('Unexpected export count');
+      } finally {detach();await connections.disconnect(copy.id);}
+      if (phases.join(',')!=='preview,write,commit,export') throw Error('Missing job progress: '+phases.join(','));
       return {opts,hasPlan:!!plan.results[0]?.rows.length,rejected,isolated,pending,
         snapshot:snapshot.rows,affected:savedGrid.affectedRows,conflict:conflict.success,after:await run(read)};
     } finally {await connections.disconnect(connectionId);}
   },{id:randomUUID(),options:db.options});
+  assert.deepEqual(JSON.parse(await readFile(exportFile,'utf8')),[{id:1,name:'updated'}]);
   assert.deepEqual(results,{
     opts:{cancel:true,manual:true},hasPlan:true,rejected:true,
     isolated:[{id:1,label:'before'}],pending:[{id:1,label:'pending'}],snapshot:[{id:1,label:'before'}],
     affected:1,conflict:false,after:[{id:1,label:'updated'}],
   });
-  console.log('PASS Electron → signed MySQL → protected plan, transaction isolation and optimistic updates');
+  const fixtureScript = join(profile,'test.sql');
+  await desktop.evaluate(({dialog},file)=>{
+    dialog.showSaveDialog=async()=>({canceled:false,filePath:file});
+    dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+  },fixtureScript);
+  const opened = await page.evaluate(async ()=>{
+    const {sql}=window.nexusApi;
+    const saved = await sql.saveScript(null,'SELECT :id');
+    await sql.releaseScript(saved.id);
+    return sql.openScript();
+  });
+  assert.equal(opened.file.name,'test.sql');
+  assert.equal(opened.text,'SELECT :id');
+  assert.deepEqual(Object.keys(opened.file).sort(),['id','name']);
+  await page.evaluate(id=>window.nexusApi.sql.saveScript(id,'SELECT :name'),opened.file.id);
+  assert.equal(await readFile(fixtureScript,'utf8'),'SELECT :name');
+  await writeFile(fixtureScript,'other editor');
+  await assert.rejects(page.evaluate(id=>window.nexusApi.sql.saveScript(id,'conflict'),opened.file.id),/变化/);
+  await page.evaluate(id=>window.nexusApi.sql.releaseScript(id),opened.file.id);
+  await assert.rejects(page.evaluate(id=>window.nexusApi.sql.saveScript(id,'expired'),opened.file.id),/失效/);
+  assert.equal(await readFile(fixtureScript,'utf8'),'other editor');
+  const writer=await mysql.createConnection({...db.options,database:'shop'});
+  try {
+    await writer.query('FLUSH BINARY LOGS');
+    const [logs]=await writer.query('SHOW BINARY LOGS');
+    const file=logs.at(-1).Log_name;
+    await writer.query("UPDATE ipc_copy SET name='after' WHERE id=1");
+    await writer.query('FLUSH BINARY LOGS');
+    await desktop.evaluate(({dialog},path)=>{
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]});
+    },join(db.dataDir,file));
+    const preview=await page.evaluate(()=>window.nexusApi.tools.openLocalBinlog(crypto.randomUUID()));
+    assert.equal(preview.file,file);
+    assert.equal(preview.rows.length,1);
+    assert.equal(preview.rows[0].table,'ipc_copy');
+    assert.equal(preview.rows[0].operation,'UPDATE');
+    assert.match(preview.rows[0].before[1],/updated/);
+    assert.match(preview.rows[0].after[1],/after/);
+    console.log('PASS Electron native picker → rotated MySQL binlog → before/after row images');
+  } finally {await writer.end();}
+  console.log('PASS Electron → signed MySQL → protected plan, read-only impact, transactions, optimistic updates, transfer, export and script file grants');
 } finally {
   try { await desktop?.close(); }
   finally {

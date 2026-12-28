@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
 import { BinlogPlugin } from '../src/main/plugins/binlogPlugin';
 import { listBinlogs, readBinlog } from '../src/main/tools/binlog';
+import { readLocalBinlog } from '../src/main/tools/localBinlog';
 import { redactedBinlogReport } from '../src/main/tools/binlogRange';
 import type { BinlogEvent } from '../src/shared/types/binlog';
 import type { ConnectionConfig } from '../src/shared/types/connection';
@@ -48,6 +49,14 @@ describe.skipIf(!home)('Binlog • isolated MySQL 8',()=>{
       expect(/### WHERE[\s\S]*?@1=1[\s\S]*?### SET[\s\S]*?@2='after-image'/.test(stdout)).toBe(true);
       expect(stdout.includes('before-image')).toBe(false);
       expect(stdout.includes('@3=')).toBe(false);
+      const preview=await readLocalBinlog(join(fixture.dataDir,file));
+      expect(preview.file).toBe(file);
+      expect(preview.rows).toHaveLength(1);
+      expect(preview.rows[0]).toMatchObject({
+        database:'shop',table:'orders',operation:'UPDATE',ordinal:1,
+        before:['1',undefined,undefined],after:[undefined,'"after-image"',undefined],
+      });
+      expect(preview.missing).toBe(4);
       console.log('MySQL ROW MINIMAL identifies record by primary key; previous name and unchanged count absent');
     } finally {
       await writer?.end().catch(()=>{});
@@ -175,6 +184,32 @@ describe.skipIf(!home)('Binlog • isolated MySQL 8',()=>{
       const replay=await readBinlog(registry,request);
       expect(replay.events.filter(e=>e.position<end.size)).toEqual(whole);
       expect(changes.some(e=>/apple|apricot/.test(e.info))).toBe(false);
+      const preview=await readLocalBinlog(join(fixture.dataDir,file));
+      expect(preview).toMatchObject({file,events:whole.length+3,rowEvents:7,missing:0});
+      expect(preview.rows.map(row=>row.position)).toEqual(
+        [0,0,0,1,2,3,4,5,6,6].map(index=>changes[index].position));
+      expect(preview.rows[2]).toMatchObject({
+        database:'shop',table:'orders',operation:'INSERT',ordinal:3,after:['3','"plum"'],
+      });
+      expect(preview.rows[4]).toMatchObject({
+        endPosition:changes[2].endPosition,before:['1','"apple"'],after:['1','"apricot"'],
+      });
+      expect(preview.rows.at(-1)).toMatchObject({operation:'DELETE',before:['3','"cherry"']});
+      expect(new Set(preview.rows.map(row=>row.xid)).size).toBe(1);
+      expect(preview.rows[0].xid).toMatch(/^\d+$/);
+      await writer.query('CREATE TABLE typed (id BIGINT UNSIGNED PRIMARY KEY, label VARCHAR(30), qty MEDIUMINT, amount DECIMAL(9,2), memo TEXT, bytes BLOB, dt DATETIME(3), recorded TIMESTAMP(6), dayValue DATE, y YEAR, tags SET("a","b"), statusValue ENUM("a","b"), flag BIT(5), ratio DOUBLE, payload JSON) ENGINE=InnoDB');
+      await writer.query("SET time_zone='+00:00'");
+      await writer.query('FLUSH BINARY LOGS');
+      const types=(await host.files(connectionId,analyzer)).at(-1)!;
+      await writer.query("INSERT INTO typed VALUES (18446744073709551615,'桃子',-17,-123.45,NULL,0x00ff,'2025-03-24 01:02:03.456','2025-03-24 01:02:03.456789','2025-03-24',2025,'b','a',b'10010',5.25,JSON_OBJECT('a',1))");
+      await writer.query("UPDATE typed SET label='',memo='NULL',amount=12.30");
+      await writer.query('FLUSH BINARY LOGS');
+      const typed=await readLocalBinlog(join(fixture.dataDir,types.name));
+      expect(typed.rows[0].after).toEqual([
+        '18446744073709551615','"桃子"','-17','-123.45',null,'0x00ff',
+        '2025-03-24 01:02:03.456','2025-03-24 01:02:03.456789 UTC','2025-03-24','2025','0x02','1','0x12','5.25',expect.stringMatching(/^0x/),
+      ]);
+      expect(typed.rows[1].after?.slice(1,5)).toEqual(['""','-17','12.30','"NULL"']);
       const binary=join(home!,'bin',process.platform==='win32'?'mysqlbinlog.exe':'mysqlbinlog');
       const {stdout}=await promisify(execFile)(binary,[
         '--no-defaults','--base64-output=DECODE-ROWS','-vv',join(fixture.dataDir,file),

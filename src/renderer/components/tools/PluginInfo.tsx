@@ -29,6 +29,8 @@ export function capabilityLabel({ driver, profile }: DriverDescriptor) {
     if (cap === 'sql.safe-mutations') return '表格写入冲突校验';
     if (cap === 'sql.cancel-query') return '取消查询';
     if (cap === 'sql.manual-transaction') return '手动事务';
+    if (cap === 'sql.stream-rows') return '流式读取表数据';
+    if (cap === 'sql.verified-append') return '事务追加与回读校验';
     return cap;
   });
   const labels = capabilities.length ? ['提供 ' + capabilities.join('、')] : [];

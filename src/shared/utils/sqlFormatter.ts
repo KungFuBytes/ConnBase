@@ -21,6 +21,7 @@ export function formatSqlPro(sqlText: string, dialect: SqlDialect): string {
   try {
     return format(trimmed, {
       language: DIALECT_TO_FORMATTER[dialect] || 'sql',
+      paramTypes: /:[a-z_]/i.test(trimmed) ? { named: [':'] } : undefined,
       tabWidth: 2,
       keywordCase: 'upper',
       linesBetweenQueries: 2,
@@ -28,6 +29,7 @@ export function formatSqlPro(sqlText: string, dialect: SqlDialect): string {
   } catch {
     return format(trimmed, {
       language: 'sql',
+      paramTypes: /:[a-z_]/i.test(trimmed) ? { named: [':'] } : undefined,
       tabWidth: 2,
       keywordCase: 'upper',
       linesBetweenQueries: 2,

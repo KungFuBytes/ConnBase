@@ -118,7 +118,7 @@ ui 为 true 时必须包含 panel.html。由独立窗口中的隔离 iframe 承�
 
 内置 AI 无需桥接，下一轮请求重新获取工具。传回模型的结果上限为 32 KiB。客户端应将插件说明和输出视为不受信任的数据。
 
-MCP 与 CLI 必须经运行中的本机桥接访问，两者共用令牌。持有令牌的客户端可以访问两个入口，入口授权不隔离客户端身份。
+通过 MCP 与 CLI 调用桌面插件需经运行中的本机桥接，两者共用令牌。持有令牌的客户端可以访问两个入口，入口授权不隔离客户端身份。另有[独立只读模式](独立只读工作台.md)，使用单独配置的签名连接器和表字段授权，不会加载桌面插件授权或调用脚本。
 
 - MCP 每次 `tools/list` 重新列出可用工具，不推送列表变更。`tools/call` 的 `params.name` 使用列表中实际的 `cb_` 开头的名称，`params.arguments` 遵循对应 `inputSchema`。成功时 `result.content[0].text` 为 `ScriptResult` 序列化后的 JSON。
 - 桌面构建后，在仓库根目录运行 `node dist-electron/cli.cjs plugin list --json` 返回包含 `id`、`name`、`version`、`description`、`kind`、`inputSchema` 的对象数组。`node dist-electron/cli.cjs plugin run <id> --stdin --json` 从标准输入读取文本，输出 `ScriptResult`。也可用 `--text <文本>` 代替 `--stdin`。

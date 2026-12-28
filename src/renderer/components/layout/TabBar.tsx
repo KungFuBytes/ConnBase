@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import type { TabKind } from '../../../shared/types/workspace';
 import { isSqlDb } from '../../../shared/utils/sqlUtils';
-import { useAppStore } from '../../store/useAppStore';
+import { continueWorkspaceClose, pendingSqlDraft, useAppStore } from '../../store/useAppStore';
 import { DbIcon } from '../common/DbIcon';
 
 function TabKindIcon({ kind }: { kind: TabKind }) {
@@ -58,21 +58,11 @@ export const TabBar: React.FC = () => {
   const statuses = useAppStore((s) => s.statuses);
   const sqlTrees = useAppStore((s) => s.sqlTrees);
 
-  const pending = tabs.some(t => t.transactionOpen || (t.kind === 'sql-table' && t.dirty));
+  const pending = tabs.some(t => t.transactionOpen || pendingSqlDraft(t));
   React.useLayoutEffect(() => {
     window.nexusApi?.window.reportGridDrafts(pending);
   }, [pending]);
-  React.useLayoutEffect(() => window.nexusApi?.window.onReviewGridDrafts(target => {
-    const state = useAppStore.getState();
-    const tx = state.tabs.find(t=>t.transactionOpen);
-    if (tx) {
-      state.setActiveTab(tx.id);
-      state.pushToast({level:'warning',title:'请先提交或回滚手动事务。'});
-      return;
-    }
-    const dirty = state.tabs.find(t => t.kind === 'sql-table' && t.dirty);
-    if (dirty) state.requestGridClose(dirty.id, target);
-  }), []);
+  React.useLayoutEffect(() => window.nexusApi?.window.onReviewGridDrafts(continueWorkspaceClose), []);
 
   if (tabs.length === 0) return null;
 
@@ -162,7 +152,8 @@ export const TabBar: React.FC = () => {
               <span className="text-xs font-medium truncate">{tab.title}</span>
               {tab.transactionOpen && <span className="text-[10px] text-[var(--cb-warning)]">事务中</span>}
               {tab.dirty && (
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" title="有未提交变更" />
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+                  title={tab.kind === 'sql-query' ? '脚本尚未保存' : '有未提交变更'} />
               )}
               <button
                 onClick={(e) => {

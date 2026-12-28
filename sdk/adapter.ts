@@ -48,11 +48,22 @@ export interface SqlTransaction {
   finish(commit: boolean): Promise<void>;
 }
 
+export type SqlBatch = Record<string, unknown>[];
+export type SqlPush = (rows: SqlBatch) => Promise<void>;
+export interface SqlStreamRequest { database: string; sql: string; fields: string[] }
+export interface SqlAppendRequest { database: string; schema?: string; table: string; fields: string[]; keys: string[] }
+export type SqlRowStream = (req: SqlStreamRequest, push: SqlPush, signal: AbortSignal) => Promise<void>;
+export type SqlVerifiedAppend = (
+  req: SqlAppendRequest, produce: (push: SqlPush) => Promise<void>, signal: AbortSignal
+) => Promise<void>;
+
 export interface SqlAdapter extends BaseAdapter {
   readonly capabilities?: Readonly<Record<string, unknown> & {
     'sql.safe-mutations'?: boolean;
     'sql.cancel-query'?: boolean;
     'sql.manual-transaction'?: (database?: string) => Promise<SqlTransaction>;
+    'sql.stream-rows'?: SqlRowStream;
+    'sql.verified-append'?: SqlVerifiedAppend;
   }>;
   readonly kind: 'sql';
   getSchemaTree(): Promise<DatabaseTree>;

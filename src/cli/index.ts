@@ -256,7 +256,15 @@ function toCsv(columns: string[], rows: Array<Record<string, unknown>>): string 
 
 function printHelp(): void {
   console.log(`ConnBase CLI (connbase) v${version}
-零外部服务器，直连本机运行中的 ConnBase 桌面端安全桥接服务。
+默认连接本机桌面端。使用 --profile 明确选择独立只读模式。
+
+无需桌面端的命令（授权配置与桌面完全分开，输出 JSON）：
+  connbase --profile <file> doctor          检查签名包、连接与授权列
+  connbase --profile <file> ls              列出允许的连接和表别名
+  connbase --profile <file> schema <conn> <table>
+  connbase --profile <file> rows <conn> <table> [--page 1] [--limit 50]
+  connbase --profile <file> mcp             启动独立只读 MCP stdio
+  connbase --profile <file> web [--port 7357] 启动本机只读 Web 工作台
 
 用法:
   connbase <command> [options]
@@ -482,6 +490,11 @@ async function main(): Promise<void> {
   if (!cmd || cmd === 'help' || flags.help || flags.h) {
     printHelp();
     return;
+  }
+
+  if ('profile' in flags) {
+    const {standalone}=await import('./standalone');
+    return standalone(positionals,flags);
   }
 
   if (cmd === 'mcp') {

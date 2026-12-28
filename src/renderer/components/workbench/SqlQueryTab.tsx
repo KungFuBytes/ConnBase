@@ -6,6 +6,9 @@ import {
   Bot,
   CheckCircle2,
   Copy,
+  FolderOpen,
+  Save,
+  SaveAll,
   Gauge,
   Loader2,
   Minimize2,
@@ -17,16 +20,51 @@ import type { WorkspaceTab } from '../../../shared/types/workspace';
 import { formatDuration, formatError } from '../../../shared/utils/formatters';
 import { formatSqlPro, minifySql } from '../../../shared/utils/sqlFormatter';
 import { hasSql } from '../../../shared/utils/sqlExecution';
+import { sqlParameters, hideParameterDetails, type SqlParameter } from '../../../shared/utils/sqlParameters';
+import type { DmlPreview } from '../../../shared/types/dmlPreview';
+import { DmlPreviewDialog } from './DmlPreviewDialog';
 import { isDestructiveSql, isSqlDb, splitSqlStatements, type SqlDialect } from '../../../shared/utils/sqlUtils';
 import { getApi } from '../../services/api';
 import { structureCacheKey, useAppStore } from '../../store/useAppStore';
 import { CodeEditor, type CodeEditorHandle } from '../common/CodeEditor';
+import { createCatalog, inspectLimit, inspectSql, type CatalogTable, type SqlCatalog, type SqlIssue } from '../common/sqlSemantics';
 import { QueryResults } from './QueryResults';
 import { useSqlTransaction } from './useSqlTransaction';
+import { useSqlScript } from './useSqlScript';
+import { SqlParameterDialog, type ParameterPrompt } from './SqlParameterDialog';
 import { SaveSnippetModal } from '../modals/SaveSnippetModal';
 
 interface SqlQueryTabProps {
   tab: WorkspaceTab;
+}
+
+function LocalSqlChecks({text,dialect,catalog,onLocate}: {
+  text:string; dialect:SqlDialect; catalog:SqlCatalog; onLocate:(offset:number)=>void;
+}) {
+  const [check,setCheck] = useState<{source:string; catalog:SqlCatalog; issues:SqlIssue[]}>();
+  const [index,setIndex] = useState(0);
+  useEffect(()=>{
+    if (text.length > inspectLimit) return;
+    const timer = setTimeout(()=>{
+      setCheck({source:text,catalog,issues:inspectSql(text,dialect,catalog)});
+      setIndex(0);
+    },350);
+    return ()=>clearTimeout(timer);
+  },[text,dialect,catalog]);
+  if (text.length>inspectLimit) return <p className="px-3 py-1 text-xs text-[var(--cb-secondary)]">长脚本已暂停本地列检查。</p>;
+  if (!check || check.catalog!==catalog || check.source!==text || !check.issues[index]) return null;
+  const issue=check.issues[index];
+  return <div className="shrink-0 flex gap-2 items-center px-3 py-1 border-b border-[var(--cb-border)] bg-[var(--cb-panel)] text-xs">
+    <AlertCircle size={14} className="shrink-0 text-[var(--cb-warning)]" aria-hidden="true"/>
+    <button type="button" className="min-w-0 truncate text-left text-[var(--cb-text)] hover:underline"
+      title={issue.message+'，点击定位'} onClick={()=>onLocate(issue.from)}>
+      本地检查 · 第 {issue.line} 行 · {issue.message}
+    </button>
+    {check.issues.length>1 && <Button size="sm" variant="ghost" className="shrink-0"
+      onClick={()=>{const next=(index+1)%check.issues.length;setIndex(next);onLocate(check.issues[next].from);}}>
+      下一项 ({index+1}/{check.issues.length})
+    </Button>}
+  </div>;
 }
 
 export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
@@ -43,12 +81,15 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
   const dialect: SqlDialect = isSqlDb(tab.dbType) ? tab.dbType : 'sqlite';
 
   const editorRef = useRef<CodeEditorHandle | null>(null);
-  const [sqlText, setSqlText] = useState(tab.initialSql ?? '');
+  const [sqlText, setSqlText] = useState(() => (tab.initialSql ?? '').replace(/\r\n?/g,'\n'));
   const [database, setDatabase] = useState(tab.database || sqlTree?.databases[0]?.name || '');
   const [running, setRunning] = useState(false);
   const queryId=useRef<string | undefined>(undefined);
   const tx = useSqlTransaction(tab, database, running);
-  const busy = running || tx.changing || !!tx.notice;
+  const script = useSqlScript(tab, database, sqlText);
+  const [prompt, setPrompt] = useState<ParameterPrompt>();
+  const [impact,setImpact] = useState<{preview:DmlPreview;sql:string}>();
+  const busy = running || tx.changing || !!tx.notice || !!prompt || script.busy;
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     if (!running) return;
@@ -71,34 +112,64 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Build CodeMirror SQL schema completion map from known tables & cached columns
-  const completionSchema = useMemo(() => {
-    const map: Record<string, string[]> = Object.create(null);
-    if (!sqlTree) return map;
-    for (const db of sqlTree.databases) {
-      if (database && db.name !== database) continue;
+  const catalog = useMemo(() => {
+    const entries:CatalogTable[]=[];
+    const db=sqlTree?.databases.find(item=>item.name===database);
+    if (db) {
       const allTables = [
         ...(db.tables || []),
         ...(db.views || []),
-        ...(db.schemas || []).flatMap((s) => [...s.tables, ...s.views]),
+        ...(db.schemas || []).flatMap(s => [...s.tables,...s.views].map(t=>({...t,schema:t.schema || s.name}))),
       ];
       for (const tbl of allTables) {
         const st = tableStructures[structureCacheKey(tab.connectionId, db.name, tbl.name, tbl.schema)];
-        const columns = st ? st.columns.map((c) => c.name) : [];
-        if (tbl.schema) map[`${tbl.schema}.${tbl.name}`] = columns;
-        if (!(tbl.name in map) || tbl.schema === 'public') map[tbl.name] = columns;
+        entries.push({name:tbl.name,schema:tbl.schema,columns:st?.columns});
       }
     }
-    return map;
+    return createCatalog(entries,database);
   }, [sqlTree, tableStructures, tab.connectionId, database]);
 
-  const runSql = async (targetSql?: string, plan = false) => {
-    if (queryId.current || busy || (plan && tx.token)) return;
+  async function previewImpact(sql:string,params:SqlParameter[]) {
+    if (queryId.current || running || tx.token || tx.notice || tx.changing || script.busy) return;
+    const requestId=queryId.current=crypto.randomUUID();
+    setRunning(true);
+    setElapsed(0);
+    try {
+      const result=await getApi().sql.previewDml({connectionId:tab.connectionId,database,requestId,sql,params});
+      setImpact({preview:result,sql});
+    } catch (error) {
+      pushToast({level:'warning',title:'未完成只读影响预览',detail:formatError(error)});
+    } finally {
+      queryId.current=undefined;
+      setRunning(false);
+      void getApi().workspace.getHistory().then(history=>useAppStore.setState({history})).catch(()=>{});
+    }
+  }
+
+  const runSql = async (targetSql?: string, plan = false, preview = false) => {
+    if (queryId.current || busy || ((plan || preview) && tx.token)) return;
     const toRun = (targetSql ?? editorRef.current?.getSelectedOrCurrentSql() ?? '').trim();
     if (!hasSql(toRun)) {
       pushToast({ level: 'info', title: '请选中 SQL 或将光标放在要运行的语句中' });
       return;
     }
 
+    try {
+      const names = sqlParameters(toRun,dialect);
+      if (names.length) {
+        setPrompt({names,sql:toRun,dialect,database,transaction:tx.token,plan,preview});
+        return;
+      }
+    } catch (e) {
+      pushToast({level:'warning',title:'请检查参数模板',detail:formatError(e)});
+      return;
+    }
+    if (preview) await previewImpact(toRun,[]);
+    else await executeSql(toRun,plan);
+  };
+
+  const executeSql = async (toRun: string, plan: boolean, template?: string) => {
+    if (queryId.current || running || tx.changing || tx.notice || script.busy || (plan && tx.token)) return;
     if (tx.token && splitSqlStatements(toRun).length !== 1) {
       pushToast({ level: 'warning', title: '手动事务中请一次执行一条语句' });
       return;
@@ -118,8 +189,9 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
     try {
       const api = getApi().sql;
       const execute = plan ? api.explainQuery : api.executeQuery;
-      const res = tx.token ? await tx.execute(toRun,queryId.current)
+      const response = tx.token ? await tx.execute(toRun,queryId.current)
         : await execute(tab.connectionId, toRun, database || undefined, queryId.current);
+      const res = template ? hideParameterDetails(response,template) : response;
       if (!res.results.length) throw Error('未收到语句执行结果。');
       for (const result of res.results) {
         if (new Set(result.columns.map(c => c.name)).size !== result.columns.length) {
@@ -140,7 +212,7 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
         connectionName: conn?.name || tab.connectionId,
         dbType: tab.dbType,
         database,
-        statement: plan ? res.results[0].sql : toRun,
+        statement: template ?? (plan ? res.results[0].sql : toRun),
         durationMs: res.totalDurationMs,
         status: stopped>=0 ? 'cancelled' : res.hasError ? 'error' : 'success',
         rowCount: res.results.reduce((acc, r) => acc + r.rowCount, 0),
@@ -148,10 +220,11 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
       });
 
       if (!plan && res.results.some(r => !r.error && /\b(CREATE|ALTER|DROP)\b/i.test(r.sql))) {
-        refreshSchema(tab.connectionId);
+        refreshSchema(tab.connectionId,true);
       }
     } catch (err) {
-      pushToast({ level: 'error', title: plan ? '未能获取执行计划' : '执行 SQL 异常', detail: formatError(err) });
+      pushToast({ level: 'error', title: plan ? '未能获取执行计划' : '执行 SQL 异常',
+        detail: template ? '数据库消息可能包含参数值，已隐藏详情。请核对目标、参数和执行结果。' : formatError(err) });
     } finally {
       queryId.current=undefined;
       setRunning(false);
@@ -159,8 +232,8 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
   };
 
   const handleQuickFormat = () => {
-    const formatted = formatSqlPro(sqlText, dialect);
-    setSqlText(formatted);
+    try { setSqlText(formatSqlPro(sqlText, dialect)); }
+    catch { pushToast({level:'warning',title:'无法按当前方言格式化，已保留原文。'}); }
   };
 
   const handleMinify = () => {
@@ -236,6 +309,9 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
           </button>
 
           {conn?.env === 'prod' && <strong className="text-xs text-[var(--cb-danger)]">生产环境</strong>}
+          {['mysql','sqlite','postgresql'].includes(dialect) &&
+            <Button size="sm" disabled={busy || !!tx.token || !sqlText.trim()} onClick={()=>runSql(undefined,false,true)}
+              title="仅统计单表 UPDATE 或 DELETE 的匹配行并读取样本，不执行写入">影响预览</Button>}
           {sqlTree && sqlTree.databases.length > 0 && (
             <select
               disabled={busy || !!tx.token}
@@ -259,6 +335,12 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
         </div>
 
         <div className="flex items-center gap-1.5">
+          <Button size="sm" variant="ghost" aria-label="打开脚本" title="打开本地 SQL 脚本到新标签 (Ctrl+O)"
+            disabled={busy} onClick={script.open}><FolderOpen size={15}/></Button>
+          <Button size="sm" variant="ghost" aria-label="保存脚本" title="保存脚本 (Ctrl+S)"
+            disabled={script.busy || !!prompt} onClick={()=>script.save()}><Save size={15}/></Button>
+          {tab.scriptFile && <Button size="sm" variant="ghost" aria-label="另存为" title="另存为新脚本 (Ctrl+Shift+S)"
+            disabled={script.busy || !!prompt} onClick={()=>script.save(true)}><SaveAll size={15}/></Button>}
           <button
             onClick={() => {
               const target = editorRef.current?.getSelectedOrCurrentSql() ?? '';
@@ -295,6 +377,7 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
 
           <button
             onClick={handleQuickFormat}
+            disabled={script.busy}
             className="flex items-center gap-1 px-2.5 py-1 rounded-md text-xs text-[var(--cb-secondary)] hover:text-[var(--cb-text)] hover:bg-[var(--cb-hover)]"
             title="按当前方言专业格式化 SQL"
           >
@@ -304,6 +387,7 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
 
           <button
             onClick={handleMinify}
+            disabled={script.busy}
             className="flex items-center gap-1 px-2 py-1 rounded-md text-xs text-[var(--cb-secondary)] hover:text-[var(--cb-text)] hover:bg-[var(--cb-hover)]"
             title="压缩为单行 SQL"
           >
@@ -344,15 +428,22 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
             onChange={setSqlText}
             language="sql"
             dialect={dialect}
-            schema={completionSchema}
+            catalog={catalog}
             theme={settings.theme}
-            placeholder="-- Ctrl+Enter 运行选区或当前语句，Ctrl+Shift+Enter 运行全部"
+            placeholder="-- Ctrl+Enter 运行当前语句，Ctrl+Shift+Enter 运行全部，:name 输入参数"
+            readOnly={script.busy}
+            onScript={action=>{
+              if (action === 'open') { if (!busy) void script.open(); }
+              else if (!prompt) void script.save(action === 'saveAs');
+            }}
             onExecute={(txt) => runSql(txt)}
             onExecuteAll={(txt) => { if (!tx.token) void runSql(txt); }}
           />
         </div>
 
         {/* Splitter */}
+        <LocalSqlChecks text={sqlText} dialect={dialect} catalog={catalog}
+          onLocate={offset=>editorRef.current?.jumpTo(offset)} />
         <div
           onMouseDown={startResize}
           className="h-1.5 shrink-0 cursor-row-resize bg-[var(--cb-border)] hover:bg-brand-500/60 transition-colors"
@@ -459,6 +550,17 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
         </div>
       </div>
 
+      {impact && <DmlPreviewDialog preview={impact.preview} sql={impact.sql} onClose={()=>setImpact(undefined)}/>}
+      {prompt && <SqlParameterDialog prompt={prompt} onClose={()=>setPrompt(undefined)} onRun={(sql,params)=>{
+        setPrompt(undefined);
+        if (prompt.transaction !== tx.token || prompt.database !== database || prompt.dialect !== dialect || tx.notice) {
+          pushToast({level:'warning',title:'事务或目标已变化，请核对后重新运行。'});
+          return;
+        }
+        if (prompt.preview) void previewImpact(sql,params);
+        else void executeSql(sql,prompt.plan,prompt.sql);
+      }}/>}
+      {script.dialog}
       <SaveSnippetModal
         open={saveSnippetOpen}
         dbType={tab.dbType}

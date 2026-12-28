@@ -17,6 +17,7 @@ import {
   ListTree,
   Loader2,
   Network,
+  Pin,
   Plus,
   SearchCode,
   Table2,
@@ -25,11 +26,14 @@ import {
 } from 'lucide-react';
 import type { ConnectionConfig } from '../../../shared/types/connection';
 import type { TableMeta } from '../../../shared/types/database';
-import { isSqlDb } from '../../../shared/utils/sqlUtils';
+import { isSqlDb, qualifyTable } from '../../../shared/utils/sqlUtils';
 import { connectorFor, providesBinlog } from '../../../shared/plugins/catalog';
 import { structureCacheKey, useAppStore } from '../../store/useAppStore';
 import { TableStructureDiffDialog } from '../workbench/TableStructureDiffDialog';
 import type { DiffTable } from '../workbench/tableStructureDiff';
+import { ObjectBrowser, useObjectCatalog } from './ObjectBrowser';
+import { filterObjects, objectId, type CatalogEntry } from './sqlObjects';
+import { Button } from '../../design-system';
 
 interface ObjectTreeProps {
   connection: ConnectionConfig;
@@ -50,21 +54,29 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
 
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loadingTable, setLoadingTable] = useState<Record<string, boolean>>({});
+  const [failed, setFailed] = useState<Record<string,boolean>>({});
   const [compareTable, setCompareTable] = useState<DiffTable>();
+  const [browser, setBrowser] = useState<{item?: CatalogEntry; query?: string; pinned?: boolean}>();
+  const [limits, setLimits] = useState<Record<string,number>>({});
+  const catalog = useObjectCatalog(connection.id,sqlTree);
+  const {directory,pins,toggle} = catalog;
+  React.useEffect(()=>{ setBrowser(undefined); },[catalog.session,sqlTree]);
 
   const q = filter.trim().toLowerCase();
+  const matches = React.useMemo(()=>q ? filterObjects(directory.items,{query:q}) : [],[directory,q]);
+  const pinned = React.useMemo(()=>filterObjects(directory.items,{pinned:pins}),[directory,pins]);
 
-  const toggleNode = (key: string) => {
-    setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
+  const toggleNode = (key: string, defaultOpen=false) => {
+    setExpanded((prev) => ({ ...prev, [key]: !(prev[key] ?? defaultOpen) }));
   };
 
-  const handleToggleTableMeta = async (db: string, table: string, schema?: string) => {
-    const nodeKey = `tbl::${db}::${schema || ''}::${table}`;
+  const handleToggleTableMeta = async ({id:nodeKey, database, name, schema}: CatalogEntry) => {
     const nextOpen = !expanded[nodeKey];
     setExpanded((prev) => ({ ...prev, [nodeKey]: nextOpen }));
     if (nextOpen) {
       setLoadingTable((prev) => ({ ...prev, [nodeKey]: true }));
-      await loadTableStructure(connection.id, db, table, schema);
+      const data = await loadTableStructure(connection.id, database, name, schema, true);
+      setFailed(prev=>({...prev,[nodeKey]:!data}));
       setLoadingTable((prev) => ({ ...prev, [nodeKey]: false }));
     }
   };
@@ -86,10 +98,21 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
       );
     }
 
-    const renderTableRow = (dbName: string, tbl: TableMeta, schemaName?: string) => {
-      const nodeKey = `tbl::${dbName}::${schemaName || ''}::${tbl.name}`;
+    const dialect = connection.type;
+    const openTable = (item: CatalogEntry) => {
+      if (catalog.session !== useAppStore.getState().statuses[connection.id]) return;
+      setBrowser(undefined);
+      openTab({kind:'sql-table',title:item.name,connectionId:connection.id,dbType:dialect,
+        database:item.database,schema:item.schema,table:item.name}, true);
+    };
+    const renderTableRow = (dbName: string, tbl: TableMeta, schemaName=tbl.schema) => {
+      const nodeKey = objectId(dbName,schemaName,tbl.name,tbl.type);
+      const item = directory.byId.get(nodeKey);
+      if (!item) return null;
       const isOpen = Boolean(expanded[nodeKey]);
-      const struct = tableStructures[structureCacheKey(connection.id, dbName, tbl.name, schemaName)];
+      const data = tableStructures[structureCacheKey(connection.id, dbName, tbl.name, schemaName)];
+      const struct = !failed[nodeKey] && data?.database===dbName && data.schema===schemaName &&
+        data.table===tbl.name ? data : undefined;
       const isView = tbl.type === 'view';
       const compare = () => setCompareTable({
         connectionId: connection.id, database: dbName, schema: schemaName ?? tbl.schema, table: tbl.name,
@@ -100,44 +123,36 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
           <div className="group flex items-center gap-1 pl-9 pr-2 py-1 text-xs rounded hover:bg-[var(--cb-hover)] cursor-pointer"
             onContextMenu={isView ? undefined : e => { e.preventDefault(); e.stopPropagation(); compare(); }}>
             <button
+              disabled={loadingTable[nodeKey]} aria-expanded={isOpen} aria-label={'切换字段 '+item.label}
               onClick={(e) => {
                 e.stopPropagation();
-                handleToggleTableMeta(dbName, tbl.name, schemaName);
+                void handleToggleTableMeta(item);
               }}
               className="p-0.5 text-[var(--cb-muted)] hover:text-[var(--cb-text)]"
             >
               {isOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
             </button>
-            <div
-              className="flex items-center gap-1.5 flex-1 min-w-0"
-              onClick={() =>
-                openTab(
-                  {
-                    kind: 'sql-table',
-                    title: tbl.name,
-                    connectionId: connection.id,
-                    dbType: connection.type,
-                    database: dbName,
-                    schema: schemaName,
-                    table: tbl.name,
-                  },
-                  true
-                )
-              }
-            >
+            <button className="shrink-0 p-0.5 hover:bg-[var(--cb-active)]" title="查看 DDL、依赖和固定选项"
+              aria-label={'对象详情 '+item.label} onClick={()=>setBrowser({item})}>
               {isView ? (
                 <Eye className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
               ) : (
                 <Table2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               )}
-              <span className="truncate text-[var(--cb-text)]">{tbl.name}</span>
+            </button>
+            <button className="flex items-center gap-1.5 flex-1 min-w-0" aria-label={'打开 '+item.label}
+              title={item.label} onClick={()=>openTable(item)}>
+              <span className="truncate text-[var(--cb-text)]">{q ? item.label : tbl.name}</span>
               {tbl.rowCount !== undefined && (
                 <span className="text-[10px] text-[var(--cb-muted)] ml-auto shrink-0 group-hover:hidden">
                   {tbl.rowCount}
                 </span>
               )}
-            </div>
-
+            </button>
+            <button className={'p-0.5 rounded shrink-0 '+(pins.has(item.id)?'text-[var(--cb-accent)]':
+              'hidden group-hover:flex group-focus-within:flex text-[var(--cb-secondary)]')}
+              title="只在当前连接会话中固定" aria-label={(pins.has(item.id)?'取消固定 ':'固定 ')+item.label}
+              onClick={()=>toggle(item)}><Pin size={12}/></button>
             <div className="hidden group-hover:flex group-focus-within:flex items-center gap-0.5 shrink-0">
               {!isView && binlog && <button title="查看此表的 Binlog 事件" aria-label={'查看 Binlog ' + dbName + '.' + tbl.name}
                 onClick={() => openBinlog(connection.id, 'tools.binlog', undefined, { database: dbName, table: tbl.name })}
@@ -175,7 +190,10 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
                 title="新建 SELECT 查询"
                 onClick={(e) => {
                   e.stopPropagation();
-                  const qualified = schemaName ? `"${schemaName}"."${tbl.name}"` : tbl.name;
+                  const qualified = qualifyTable(tbl.name,dialect,dbName,schemaName);
+                  const initialSql = dialect==='mssql' ? `SELECT TOP (100) * FROM ${qualified};\n`
+                    : dialect==='dameng' ? `SELECT * FROM ${qualified} WHERE ROWNUM <= 100;\n`
+                    : `SELECT * FROM ${qualified} LIMIT 100;\n`;
                   openTab(
                     {
                       kind: 'sql-query',
@@ -183,7 +201,7 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
                       connectionId: connection.id,
                       dbType: connection.type,
                       database: dbName,
-                      initialSql: `SELECT * FROM ${qualified} LIMIT 100;\n`,
+                      initialSql,
                     },
                     false
                   );
@@ -266,32 +284,55 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
                     </div>
                   )}
                 </>
-              ) : null}
+              ) : <div className="text-xs text-[var(--cb-muted)]">字段未知，请重新展开。</div>}
             </div>
           )}
         </div>
       );
     };
 
+    const groupRows = (key: string, db: string, tables: TableMeta[] = [], views: TableMeta[] = [], schema?: string) => {
+      const limit = limits[key] ?? 100;
+      const size = tables.length + views.length;
+      const visible = tables.slice(0,limit).concat(views.slice(0,Math.max(0,limit-tables.length)));
+      return <>
+        {visible.map(t=>renderTableRow(db,t,schema))}
+        {size>limit && <button className="pl-9 text-xs text-[var(--cb-accent)]" onClick={()=>
+          setLimits(old=>({...old,[key]:limit+100}))}>再显示 {Math.min(100,size-limit)} 个（共 {size} 个）</button>}
+        {!size && <div className="pl-9 text-xs text-[var(--cb-muted)]">暂无可见表或视图</div>}
+      </>;
+    };
     return (
       <div className="py-0.5 space-y-0.5">
         {compareTable && <TableStructureDiffDialog dialect={connection.type} initial={compareTable}
           close={() => setCompareTable(undefined)} />}
-        {sqlTree.databases.map((db) => {
-          const dbKey = `db::${db.name}`;
+        {browser && (!browser.item || directory.byId.get(browser.item.id)===browser.item) &&
+          <ObjectBrowser {...catalog} initial={browser} connection={connection}
+          close={()=>setBrowser(undefined)} openTable={openTable}/>}
+        <div className="cb-object-tools">
+          <Button size="sm" variant="ghost" onClick={()=>setBrowser({query:filter})}>
+            <SearchCode size={13}/>浏览对象 · {q ? matches.length : directory.items.length}
+          </Button>
+          {!!pinned.length && <Button size="sm" variant="ghost" title="仅当前连接会话"
+            onClick={()=>setBrowser({pinned:true})}><Pin size={12}/>{pinned.length} 已固定</Button>}
+        </div>
+        {!q && pinned.slice(0,5).map(t=><button key={t.id} className="cb-object-shortcut"
+          title={t.label} aria-label={'打开固定项 '+t.label} onClick={()=>openTable(t)}>
+          <Pin size={12}/><span className="truncate">{t.label}</span>
+        </button>)}
+        {q ? <>
+          {matches.slice(0,100).map(t=>renderTableRow(t.database,t))}
+          {matches.length>100 && <button className="pl-7 text-xs text-[var(--cb-accent)]"
+            onClick={()=>setBrowser({query:filter})}>查看全部 {matches.length} 个匹配对象</button>}
+          {!matches.length && <div className="pl-7 text-xs text-[var(--cb-muted)]">已加载目录中无匹配对象</div>}
+        </> : sqlTree.databases.map((db) => {
+          const dbKey = JSON.stringify(['db',db.name]);
           const dbOpen = expanded[dbKey] ?? sqlTree.databases.length === 1;
-
-          const directTables = (db.tables || []).filter(
-            (t) => !q || t.name.toLowerCase().includes(q)
-          );
-          const directViews = (db.views || []).filter(
-            (v) => !q || v.name.toLowerCase().includes(q)
-          );
 
           return (
             <div key={dbKey}>
               <div
-                onClick={() => toggleNode(dbKey)}
+                onClick={() => toggleNode(dbKey, sqlTree.databases.length===1)}
                 className="group flex items-center gap-1.5 pl-5 pr-2 py-1 text-xs rounded hover:bg-[var(--cb-hover)] cursor-pointer"
               >
                 {dbOpen ? (
@@ -367,21 +408,15 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
 
               {dbOpen && (
                 <div>
-                  {db.schemas ? (
+                  {db.schemas?.length ? (
                     db.schemas.map((sc) => {
-                      const scKey = `sc::${db.name}::${sc.name}`;
+                      const scKey = JSON.stringify(['sc',db.name,sc.name]);
                       const scOpen = expanded[scKey] ?? sc.name === 'public';
-                      const scTables = sc.tables.filter(
-                        (t) => !q || t.name.toLowerCase().includes(q)
-                      );
-                      const scViews = sc.views.filter(
-                        (v) => !q || v.name.toLowerCase().includes(q)
-                      );
 
                       return (
                         <div key={scKey}>
                           <div
-                            onClick={() => toggleNode(scKey)}
+                            onClick={() => toggleNode(scKey,sc.name==='public')}
                             className="flex items-center gap-1.5 pl-7 pr-2 py-1 text-xs rounded hover:bg-[var(--cb-hover)] cursor-pointer text-[var(--cb-secondary)]"
                           >
                             {scOpen ? (
@@ -392,29 +427,19 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
                             <FolderTree className="w-3.5 h-3.5 text-violet-400 shrink-0" />
                             <span className="truncate">{sc.name}</span>
                             <span className="ml-auto text-[10px] text-[var(--cb-muted)]">
-                              {scTables.length + scViews.length}
+                              {sc.tables.length + sc.views.length}
                             </span>
                           </div>
                           {scOpen && (
                             <div>
-                              {scTables.map((t) => renderTableRow(db.name, t, sc.name))}
-                              {scViews.map((v) => renderTableRow(db.name, v, sc.name))}
+                              {groupRows(scKey,db.name,sc.tables,sc.views,sc.name)}
                             </div>
                           )}
                         </div>
                       );
                     })
-                  ) : (
-                    <>
-                      {directTables.map((t) => renderTableRow(db.name, t))}
-                      {directViews.map((v) => renderTableRow(db.name, v))}
-                      {directTables.length === 0 && directViews.length === 0 && (
-                        <div className="pl-11 py-1 text-[11px] text-[var(--cb-muted)]">
-                          无匹配表或视图
-                        </div>
-                      )}
-                    </>
-                  )}
+                  ) : db.tables || db.views ? groupRows(dbKey,db.name,db.tables,db.views) :
+                    <div className="pl-9 text-xs text-[var(--cb-muted)]">对象范围未知，请刷新或检查权限。</div>}
                 </div>
               )}
             </div>

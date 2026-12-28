@@ -7,8 +7,10 @@ import { assertGridFilter } from '../../shared/utils/gridFilters';
 import type { DatasetExportRequest, ExportFormat, ExportRequest } from '../../shared/types/workspace';
 import { reviewForExport } from './importDataset';
 import { reviewWorkbook } from './reviewWorkbook';
+import { tableReader } from './tableReader';
+import type { IoJob } from './jobs';
 import {
-  buildInsertSqlExport, isSqlDb, qualifyTable, quoteIdent, type SqlDialect,
+  buildInsertSqlExport, escapeSqlLiteral, isSqlDb, qualifyTable, quoteIdent, type SqlDialect,
 } from '../../shared/utils/sqlUtils';
 import type { ConnectionRegistry } from '../drivers/registry';
 
@@ -91,17 +93,35 @@ async function readExportRows(req: DatasetExportRequest, registry: ConnectionReg
   throw new Error('该连接不支持整表导出。');
 }
 
-async function publishFile(filePath: string, content: string | Uint8Array) {
+type WriteFile = (file: fs.promises.FileHandle) => Promise<void>;
+
+async function destinationVersion(filePath:string) {
+  try {
+    const file=await fs.promises.lstat(filePath,{bigint:true});
+    if (!file.isFile() || file.nlink!==1n) throw Error('请选择普通文件，不能替换链接或目录。');
+    return [file.dev,file.ino,file.size,file.mtimeNs,file.ctimeNs].join('/');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code==='ENOENT') return null;
+    throw error;
+  }
+}
+
+async function publishFile(filePath: string, content: string | Uint8Array | WriteFile, signal?: AbortSignal) {
   // Same-directory rename only. Never unlink the destination or fall back to copying.
+  const version=await destinationVersion(filePath);
   const temp = path.join(path.dirname(filePath), `.connbase-${randomUUID()}.tmp`);
   const handle = await fs.promises.open(temp, 'wx', 0o600);
   try {
     try {
-      await handle.writeFile(content);
+      signal?.throwIfAborted();
+      if (typeof content==='function') await content(handle);
+      else await handle.writeFile(content);
       await handle.sync();
     } finally {
       await handle.close();
     }
+    if (await destinationVersion(filePath)!==version) throw Error('导出期间目标文件已变化，未替换原文件。');
+    signal?.throwIfAborted();
     await fs.promises.rename(temp, filePath);
   } catch (error) {
     await fs.promises.rm(temp, { force: true });
@@ -109,10 +129,49 @@ async function publishFile(filePath: string, content: string | Uint8Array) {
   }
 }
 
+async function streamExport(filePath:string, req:Extract<DatasetExportRequest,{scope:'matching'|'table'}>,
+  registry:ConnectionRegistry, job?:IoJob) {
+  const {connectionId,tableOrCollection:table,dbType,database,schema,format}=req;
+  const filter=req.scope==='matching'?req.filter:undefined;
+  if (!isSqlDb(dbType) || 'rows' in req || 'exportWholeTable' in req ||
+      (req.scope==='matching' ? !filter : 'filter' in req)) throw Error('请明确选择导出范围。');
+  const adapter=registry.getSqlAdapter(connectionId);
+  const {columns}=await adapter.getTableStructure(database,table,schema);
+  if (adapter!==registry.getSqlAdapter(connectionId)) throw Error('来源连接已变化。');
+  const read=tableReader(registry,{connectionId,database,schema,table},columns,filter);
+  const fields=columns.map(c=>c.name);
+  const insert='INSERT INTO '+qualifyTable(table,dbType,database,schema)+' ('+
+    fields.map(f=>quoteIdent(f,dbType)).join(', ')+') VALUES ';
+  const signal=job?.signal??new AbortController().signal;
+  let count=0;
+  await publishFile(filePath,async handle=>{
+    if (format==='json') await handle.writeFile('[');
+    if (format==='csv') await handle.writeFile('\uFEFF');
+    await read(async rows=>{
+      if (!rows.length) return;
+      let content: string;
+      if (format==='json') content=(count?',':'')+rows.map(row=>JSON.stringify(row)).join(',\n');
+      else if (format==='sql') content=rows.map(row=>insert+'('+
+        fields.map(f=>escapeSqlLiteral(row[f],dbType)).join(', ')+');\n').join('');
+      else {
+        const data=rows.map(row=>fields.map(f=>row[f]!==null && typeof row[f]==='object'?JSON.stringify(row[f]):row[f]));
+        content=Papa.unparse({fields,data},{header:count===0})+'\r\n';
+      }
+      await handle.writeFile(content);
+      count+=rows.length;
+      job?.progress('export',count,filter?.totalRows);
+    },signal);
+    if (format==='json') await handle.writeFile(']\n');
+    if (format==='sql' && count===0) await handle.writeFile('-- No rows exported\n');
+  },signal);
+  return {rowCount:count};
+}
+
 export async function exportDatasetToFile(
   filePath: string,
   req: ExportRequest,
-  registry: ConnectionRegistry
+  registry: ConnectionRegistry,
+  job?: IoJob
 ): Promise<{ rowCount: number }> {
   if (req.scope === 'review') {
     if (req.format !== 'xlsx' || !Array.isArray(req.selection) || 'rows' in req || 'exportWholeTable' in req) {
@@ -126,15 +185,26 @@ export async function exportDatasetToFile(
     if (destination.toLowerCase() === (await fs.promises.realpath(source)).toLowerCase()) {
       throw new Error('差异报告不能覆盖源文件，请另选路径。');
     }
-    await publishFile(filePath, reviewWorkbook(review, req.selection));
+    await publishFile(filePath, reviewWorkbook(review, req.selection),job?.signal);
     return { rowCount: review.rows.length };
   }
   if (!['csv', 'json', 'sql'].includes(req.format) || (req.format === 'sql' && !isSqlDb(req.dbType))) {
     throw new Error('不支持的导出格式。');
   }
+  if ((req.scope==='table'||req.scope==='matching') && isSqlDb(req.dbType)) {
+    if ('rows' in req || 'exportWholeTable' in req || (req.scope==='table' ? 'filter' in req : !req.filter)) {
+      throw Error('请明确选择导出范围。');
+    }
+    const {config}=registry.getSession(req.connectionId);
+    if (config.type!==req.dbType) throw Error('连接类型已变化，请重新选择。');
+    if (typeof registry.getSqlAdapter(req.connectionId).capabilities?.['sql.stream-rows']==='function') {
+      return streamExport(filePath,req,registry,job);
+    }
+  }
   const rows = await readExportRows(req, registry);
+  job?.signal.throwIfAborted();
   const dialect: SqlDialect = isSqlDb(req.dbType) ? req.dbType : 'sqlite';
   const content = serializeExportContent({ ...req, rows, dialect });
-  await publishFile(filePath, content);
+  await publishFile(filePath, content, job?.signal);
   return { rowCount: rows.length };
 }

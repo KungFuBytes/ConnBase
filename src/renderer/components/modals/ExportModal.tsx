@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import type { DbType } from '../../../shared/types/connection';
 import type { DatasetExportRequest, ExportFilter, ExportFormat } from '../../../shared/types/workspace';
@@ -33,6 +33,12 @@ function ExportDialog({
   const [format, setFormat] = useState<ExportFormat>(isSqlDb(dbType) ? 'csv' : 'json');
   const [scope, setScope] = useState<DatasetExportRequest['scope']>(selectedRows?.length ? 'selected' : 'page');
   const [busy, setBusy] = useState(false);
+  const current = useRef<string|undefined>(undefined);
+  const [written,setWritten] = useState(0);
+  const [stopping,setStopping] = useState(false);
+  useEffect(() => () => {
+    if (current.current) void getApi().io.cancelJob(current.current).catch(()=>{});
+  },[]);
   const [error, setError] = useState('');
   const name = useId();
   const choices: { scope: DatasetExportRequest['scope']; label: string; count?: number }[] = [
@@ -54,8 +60,15 @@ function ExportDialog({
       : { ...base, scope, rows: (scope === 'selected' ? selectedRows : currentRows)! };
     setBusy(true);
     setError('');
+    setWritten(0);
+    setStopping(false);
+    const id = crypto.randomUUID();
+    current.current = id;
+    const unsubscribe = getApi().io.onProgress(event=>{
+      if (event.requestId===id && event.phase==='export') setWritten(event.rows);
+    });
     try {
-      const res = await getApi().io.exportData(request);
+      const res = await getApi().io.exportData(request,id);
       if (res.canceled) return;
       if (!res.success) throw new Error(res.error || '导出失败，请检查文件路径。');
       pushToast({ level: 'success', title: `已导出${choice.label} · ${res.rowCount} 行`, detail: res.filePath });
@@ -63,6 +76,8 @@ function ExportDialog({
     } catch (err) {
       setError(formatError(err));
     } finally {
+      unsubscribe();
+      current.current=undefined;
       setBusy(false);
     }
   }
@@ -90,13 +105,19 @@ function ExportDialog({
             ))}
           </fieldset>
           {scope === 'matching' && matching && <pre className="cbui-code">WHERE {matching.whereClause}</pre>}
-          {(scope === 'matching' || scope === 'table') && <Alert>将重新查询并在内存中加载全部结果。数据量大时请缩小筛选范围。</Alert>}
+          {(scope === 'matching' || scope === 'table') && <Alert>将重新查询。支持流式读取的连接器会分批写入临时文件，其他连接器会在内存中加载全部结果。</Alert>}
+          {busy && <div role="status">{stopping ? '正在停止导出…' : written
+            ? '已写入临时文件 '+written.toLocaleString()+' 行' : '正在准备导出…'}</div>}
           {choice?.count === 0 && <Alert>此范围没有数据，请调整筛选或选择其他范围。</Alert>}
           {error && <Alert tone="danger">{error}</Alert>}
         </div>
       </DialogBody>
       <DialogFooter>
-        <Button onClick={onClose} disabled={busy}>取消</Button>
+        {busy ? <Button disabled={stopping} onClick={()=>{
+          if (!current.current) return;
+          setStopping(true);
+          void getApi().io.cancelJob(current.current).catch(error=>{setStopping(false);setError(formatError(error));});
+        }}>停止导出</Button> : <Button onClick={onClose}>取消</Button>}
         <Button variant="primary" onClick={handleExport} busy={busy} disabled={!choice || choice.count === 0}>
           {busy ? '正在导出…' : '选择路径并导出'}
         </Button>

@@ -1,0 +1,4 @@
+**
+!dist-electron/
+dist-electron/**
+!dist-electron/cli.cjs

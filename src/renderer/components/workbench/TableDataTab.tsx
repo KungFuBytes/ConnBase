@@ -1,21 +1,24 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowLeftRight, ArrowUp, Check, ChevronLeft, ChevronRight, Code2, Copy, Download, Filter,
-  KeyRound, ListFilter, Loader2, Plus, Redo2, RefreshCw, RotateCcw, Trash2, Undo2, Upload, Wrench,
+  ArrowDown, ArrowLeftRight, ArrowUp, Check, ChevronLeft, ChevronRight, Code2, Copy, DatabaseZap, Download, Filter,
+  KeyRound, ListFilter, Loader2, Plus, Redo2, RefreshCw, Replace, RotateCcw, Trash2, Undo2, Upload, Wrench,
 } from 'lucide-react';
 import type { TableDataResponse } from '../../../shared/types/database';
+import type { TransferMapping } from '../../../shared/types/transfer';
 import type { WorkspaceTab } from '../../../shared/types/workspace';
 import { formatCellValue, formatDuration, formatError } from '../../../shared/utils/formatters';
 import { buildMutationSql, isSqlDb } from '../../../shared/utils/sqlUtils';
 import type { FilterGroup } from '../../../shared/utils/gridFilters';
 import { Alert, Button, Dialog, DialogBody, DialogFooter } from '../../design-system';
 import { getApi } from '../../services/api';
-import { useAppStore } from '../../store/useAppStore';
+import { continueWorkspaceClose, useAppStore } from '../../store/useAppStore';
 import { ExportModal } from '../modals/ExportModal';
 import { ImportModal } from '../modals/ImportModal';
 import { GridChangeDialog } from './GridChangeDialog';
+import { GridBatchDialog } from './GridBatchDialog';
 import { GridFilterDialog } from './GridFilterDialog';
 import { RowComparisonDialog } from './RowComparisonDialog';
+import { TransferDialog, transferEngine } from './TransferDialog';
 import {
   applyCellEdit, editDraft, emptyDraftHistory, gridChanges, hasCellEdit, redoDraft, revertChange, undoDraft,
   type CellEditor, type GridDraft,
@@ -64,6 +67,9 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [transferMapping, setTransferMapping] = useState<TransferMapping[]>();
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -141,6 +147,11 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
   const stagedMutations = useMemo(() => changes.map(c => c.mutation), [changes]);
   const hasPending = stagedMutations.length > 0;
   const dirty = hasPending || Boolean(editingCell && hasCellEdit(editingCell));
+  const transferIssue = !connected || changedConnection || loadError || !data ? '请刷新源表后再传输'
+    : dirty ? '请先提交或放弃暂存的修改'
+    : whereInput.trim() !== appliedWhere ? '请先应用或清除未生效的筛选条件'
+    : selectedRowIdxs.size ? '传输整表或全部匹配行，请先取消勾选'
+    : !data.columns.some(c => c.primaryKey) ? '跨库传输需要完整主键' : '';
   useLayoutEffect(() => {
     updateTab(tab.id, { dirty });
     if (!dirty && useAppStore.getState().gridCloseRequest?.id === tab.id) cancelGridClose();
@@ -176,20 +187,7 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
     if (target.kind === 'import') setImportOpen(true);
     if (target.kind === 'tab') useAppStore.getState().closeTab(tab.id);
     if (target.kind === 'window' || target.kind === 'reload') {
-      const state = useAppStore.getState();
-      const transaction = state.tabs.find(t => t.transactionOpen);
-      if (transaction) {
-        state.setActiveTab(transaction.id);
-        state.pushToast({level:'warning',title:'请先提交或回滚手动事务。'});
-        return;
-      }
-      const remaining = state.tabs.find(t => t.kind === 'sql-table' && t.dirty);
-      if (remaining) state.requestGridClose(remaining.id, target.kind);
-      else {
-        getApi().window.reportGridDrafts(false);
-        if (target.kind === 'window') void getApi().window.close();
-        else window.location.reload();
-      }
+      continueWorkspaceClose(target.kind);
     }
   }
 
@@ -322,6 +320,14 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
           aria-label="组合筛选" title="组合筛选">
           <ListFilter size={14} />{view.filters?.rules.length}
         </Button>
+        {appliedWhere && (
+          <Button size="sm" disabled={!editable || dirty || !!selectedRowIdxs.size || whereInput.trim() !== appliedWhere}
+            title={dirty ? '请先处理暂存的修改' : selectedRowIdxs.size ? '请先取消勾选，批改范围包含全部匹配行'
+              : whereInput.trim() !== appliedWhere ? '请先应用当前条件' : '按完整主键核对全部匹配行'}
+            onClick={() => setBatchOpen(true)}>
+            <Replace size={14} />按条件批改
+          </Button>
+        )}
         <Button size="sm" disabled={!editable} onClick={handleAddRow}><Plus size={14} />新增行</Button>
         <Button size="sm" disabled={!editable || !selectedRowIdxs.size} onClick={handleMarkDeleteSelected}>
           <Trash2 size={14} />
@@ -354,7 +360,7 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
             </Button>
           </>
         )}
-        <div className="flex items-center ml-auto">
+        <div className="flex flex-wrap items-center ml-auto">
           <Button variant="ghost" size="sm" onClick={() => openTab({
             kind: 'sql-designer', title: `设计 · ${table}`, connectionId: tab.connectionId,
             dbType: tab.dbType, database, schema: tab.schema, table,
@@ -365,6 +371,12 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
             onClick={() => setCompareOpen(true)}>
             <ArrowLeftRight size={14} />对比表数据
           </Button>
+          {transferEngine(tab.dbType) && (
+            <Button size="sm" variant="ghost" disabled={busy || !!transferIssue} title={transferIssue || '复制到其他连接中的已有表'}
+              onClick={() => setTransferOpen(true)}>
+              <DatabaseZap size={14} />跨库传输
+            </Button>
+          )}
           <Button variant="ghost" size="sm" disabled={busy || !connected || Boolean(changedConnection)}
             onClick={() => navigate({ kind: 'import', label: '导入数据' })}>
             <Upload size={14} />{connection?.readOnly ? '核对' : '导入'}
@@ -548,6 +560,24 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
           connectionId: tab.connectionId, connectionName: connection.name,
           database, schema: tab.schema, table, dialect: tab.dbType,
         }} onClose={() => setCompareOpen(false)} />
+      )}
+      {batchOpen && data && (
+        <GridBatchDialog target={{ connectionId: tab.connectionId, database, schema: tab.schema, table }}
+          revision={snapshot?.revision} columns={data.columns} where={appliedWhere} total={data.totalRows}
+          onClose={() => setBatchOpen(false)} onApplied={count => {
+            setBatchOpen(false);
+            setSnapshot(undefined);
+            pushToast({ level: 'success', title: '已批改 ' + count + ' 行' });
+            void loadData(view);
+          }} />
+      )}
+      {transferOpen && data && (
+        <TransferDialog source={{ connectionId: tab.connectionId, database, schema: tab.schema, table }}
+          columns={data.columns} revision={snapshot?.revision}
+          matching={appliedWhere ? {
+            whereClause: appliedWhere, sortColumn: sortCol, sortDirection: sortDir, totalRows: data.totalRows,
+          } : undefined}
+          remembered={transferMapping} onRemember={setTransferMapping} onClose={() => setTransferOpen(false)} />
       )}
       <ExportModal open={exportOpen} connectionId={tab.connectionId} dbType={tab.dbType} database={database}
         schema={tab.schema} tableOrCollection={table} currentRows={data?.rows}

@@ -5,6 +5,8 @@ import {expect} from 'vitest';
 import {applyGridMutations, getGridData} from '../../src/main/ipc/tableGrid';
 import type {ConnectionRegistry} from '../../src/main/drivers/registry';
 import {buildExplainStatement} from '../../src/shared/utils/sqlFormatter';
+import {renderParameters} from '../../src/shared/utils/sqlParameters';
+import {previewDml} from '../../src/main/ipc/dmlPreview';
 import type {RowMutation} from '../../src/shared/types/database';
 
 // Signed development artifacts can be exercised without replacing the release cache.
@@ -27,6 +29,25 @@ export async function checkWorkbench(registry:ConnectionRegistry, connectionId:s
   const table = {connectionId,database,table:'drafts',page:1,pageSize:20,sortColumn:'id'};
   const apply = (mutations:RowMutation[]) => applyGridMutations(registry,{...table,mutations});
   await query("CREATE TABLE drafts(id INT PRIMARY KEY, label VARCHAR(60)); INSERT INTO drafts VALUES (1,'A'),(2,NULL)");
+  const value = "O'Neil\\; DELETE FROM drafts; -- 中文😀";
+  const bound = renderParameters('SELECT :msg AS val, :n AS n, :nil AS missing, :empty AS blank FROM drafts WHERE id=:n',dialect,[
+    {name:'msg',type:'text',value},{name:'n',type:'number',value:'1'},{name:'nil',type:'null',value:''},
+    {name:'empty',type:'text',value:''},
+  ]);
+  expect(await query(bound)).toEqual([{val:value,n:1,missing:null,blank:''}]);
+  expect((await query(buildExplainStatement(bound,dialect))).length).toBeGreaterThan(0);
+  const dmlTarget=dialect==='postgresql'?'public.drafts':'drafts';
+  const guard={check:()=>{},approve:async()=>true,audit:()=>{}};
+  const preview=await previewDml(registry,{connectionId,database,requestId:'sample',
+    sql:'UPDATE '+dmlTarget+' SET label=:label WHERE id>=:id AND label IS NOT NULL',
+    params:[{name:'label',type:'text',value},{name:'id',type:'number',value:'1'}],
+  },guard);
+  expect(preview).toMatchObject({kind:'UPDATE',matched:1,rows:[['1','A']]});
+  expect(preview.columns[1].proposed).toEqual(value);
+  const remove=await previewDml(registry,{connectionId,database,requestId:'remove',
+    sql:'DELETE FROM '+dmlTarget,params:[]},guard);
+  expect(remove).toMatchObject({unfiltered:true,matched:2,rows:[['1','A'],['2',null]]});
+  expect(await query('SELECT * FROM drafts ORDER BY id')).toEqual([{id:1,label:'A'},{id:2,label:null}]);
   expect(() => buildExplainStatement('SELECT id FROM drafts; DELETE FROM drafts', dialect)).toThrow();
   expect((await query(buildExplainStatement("SELECT id FROM drafts WHERE label=';'", dialect))).length).toBeGreaterThan(0);
   expect(await query('SELECT 1 AS id, 2 AS id')).toEqual([{id:1,'id (2)':2}]);

@@ -128,7 +128,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
       const res = await getApi().io.exportData({
         scope: 'review', format: 'xlsx', connectionId, token: review.token, selection,
         tableOrCollection: tableOrCollection + '-差异报告',
-      });
+      },crypto.randomUUID());
       if (res.canceled) return;
       if (!res.success) throw new Error(res.error || '导出差异报告失败。');
       pushToast({ level: 'success', title: '已导出差异报告', detail: res.filePath });

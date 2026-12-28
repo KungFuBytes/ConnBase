@@ -1,4 +1,5 @@
 import type { BinlogCheck, BinlogPage, BinlogRequest, BinlogReport, BinlogScanProgress, BinlogScanRequest } from './binlog';
+import type { LocalBinlogPreview } from './localBinlog';
 import type { LocalTool, ToolPreview } from './localTools';
 import type {
   AgentAuditEntry,
@@ -60,6 +61,7 @@ import type {
   ImportRequest,
   ImportResult,
   SavedSnippet,
+  SqlScriptFile,
 } from './workspace';
 
 import type { ExtensionApi, ScriptRequest, ScriptResponse } from './pluginScript';
@@ -84,6 +86,8 @@ export interface NexusApi {
     cancelBinlogScan: (requestId:string) => Promise<void>;
     onBinlogProgress: (listener:(value:BinlogScanProgress)=>void) => () => void;
     exportBinlogReport: (report:BinlogReport) => Promise<boolean>;
+    openLocalBinlog: (requestId: string) => Promise<LocalBinlogPreview | null>;
+    cancelLocalBinlog: (requestId: string) => Promise<void>;
   };
   // Window & System
   window: {
@@ -125,6 +129,10 @@ export interface NexusApi {
 
   // SQL Operations
   sql: {
+    previewDml: (req:import('./dmlPreview').DmlPreviewRequest) => Promise<import('./dmlPreview').DmlPreview>;
+    openScript: () => Promise<{file: SqlScriptFile; text:string} | null>;
+    saveScript: (id:string|null, text:string) => Promise<SqlScriptFile | null>;
+    releaseScript: (id:string) => Promise<void>;
     getSchemaTree: (connectionId: string) => Promise<DatabaseTree>;
     getTableStructure: (
       connectionId: string,
@@ -296,7 +304,10 @@ export interface NexusApi {
 
   // Data Import / Export
   io: {
-    exportData: (req: ExportRequest) => Promise<ExportResult>;
+    transferData: (req: import('./transfer').TransferRequest) => Promise<import('./transfer').TransferResult>;
+    cancelJob: (requestId: string) => Promise<void>;
+    onProgress: (listener: (event: import('./transfer').IoProgress) => void) => () => void;
+    exportData: (req: ExportRequest, requestId: string) => Promise<ExportResult>;
     importData: (req: ImportRequest) => Promise<ImportResult>;
   };
 

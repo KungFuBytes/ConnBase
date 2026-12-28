@@ -30,6 +30,22 @@ const bundle = await build({
           sourcePosition: 10, firstPosition: 20, lastPosition: 20 };
         window.nexusApi = {
           tools: {
+            openLocalBinlog: async id => {
+              if (!/^[A-Za-z0-9-]+$/.test(id)) throw Error('Unexpected request id');
+              if (window.picked) throw Error('CRC32 校验失败');
+              window.picked = true;
+              const row = {
+                database:'orders', table:'items', position:330, endPosition:390, operation:'UPDATE',
+                timestamp:1700000000, serverId:7, xid:'123', columns:[{type:'INT'}, {type:'VARCHAR'}, {type:'TEXT'}],
+                before:['1',undefined,null], after:[undefined,'""','local-only-marker' + 'x'.repeat(1000)],
+              };
+              return {
+                file:'sample.000001', size:512, version:'8.4.0', events:8, rowEvents:2, otherQueries:0, missing:52,
+                rows: [...Array.from({length:26}, (_,i) => ({...row,ordinal:i+1})),
+                  {...row, database:'other', operation:'INSERT',position:390,ordinal:1}],
+              };
+            },
+            cancelLocalBinlog: async () => {},
             onBinlogProgress: () => () => {},
             checkBinlog: async connectionId => {
               window.checks.push(connectionId);
@@ -90,11 +106,42 @@ try {
   await page.getByText('items', { exact: true }).first().hover();
   await click('查看 Binlog orders.items');
   await page.getByRole('alert').filter({ hasText: '无权读取' }).waitFor();
+  await click('本地行预览');
+  const viewer = page.getByRole('dialog', {name:'本地 Binlog 行预览'});
+  await viewer.getByRole('button',{name:'选择日志文件'}).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.innerText), '选择日志文件');
+  await page.keyboard.press('Enter');
+  await viewer.getByText('1–25 / 26 行').waitFor();
+  const values = viewer.getByRole('table',{name:'行镜像'});
+  assert.match(await values.innerText(), /未记录/);
+  assert.match(await values.innerText(), /NULL/);
+  assert.match(await values.innerText(), /""/);
+  assert.match(await values.innerText(), /local-only-marker/);
+  await viewer.getByRole('button',{name:'下一页'}).click();
+  await viewer.getByText('26–26 / 26 行').waitFor();
+  await page.setViewportSize({width:380,height:620});
+  await page.evaluate(() => document.documentElement.dataset.cbTheme='dark');
+  assert.equal(await viewer.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth), true);
+  await viewer.getByLabel('本地变更类型').selectOption('INSERT');
+  await viewer.getByText(/没有匹配的行/).waitFor();
+  await viewer.getByRole('checkbox').uncheck();
+  await viewer.getByText('INSERT · other.items').waitFor();
+  await viewer.getByLabel('筛选本地行').fill('123');
+  await click('另选文件');
+  await viewer.getByRole('alert').filter({hasText:'CRC32 校验失败'}).waitFor();
+  assert.match(await values.innerText(), /local-only-marker/);
+  await page.keyboard.press('Escape');
+  await viewer.waitFor({state:'detached'});
+  assert.doesNotMatch(await page.locator('body').innerText(), /local-only-marker/);
+  assert.equal(await page.evaluate(() => window.read), undefined);
+  await page.setViewportSize({width:1280,height:720});
+  await page.evaluate(() => document.documentElement.dataset.cbTheme='light');
   await click('重新检测');
   await click('开始扫描');
   await page.getByText(/扫描 5 个事件，匹配 1 个/).waitFor();
   await click('导出脱敏摘要');
   assert.equal(await page.evaluate(() => window.exported.groups.length), 1);
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify(window.exported)), /local-only-marker|sample\.000001/);
   await click('查看首条');
   await click('读取事件');
   await page.getByText('事件详情', { exact: true }).waitFor();

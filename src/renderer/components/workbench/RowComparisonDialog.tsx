@@ -132,7 +132,7 @@ export function RowComparisonDialog({ source, onClose }: Props) {
         connectionId: source.connectionId, dbType: source.dialect, database: source.database,
         schema: source.schema, tableOrCollection: 'row-comparison', format: 'json', scope: 'page',
         rows: comparisonExport(report, differences),
-      });
+      },crypto.randomUUID());
       if (result.canceled) return;
       if (!result.success || result.rowCount !== differences.length) throw new Error(result.error || '导出行数与已筛选的差异数不一致。');
       setNotice(`已导出 ${result.rowCount} 条差异 · ${result.filePath}`);

@@ -17,6 +17,7 @@ import type { LocalTool } from '../../shared/types/localTools';
 import type { AppSettings } from '../../shared/types/workspace';
 import type { BinlogRequest, BinlogReport, BinlogScanRequest } from '../../shared/types/binlog';
 import { redactedBinlogReport } from '../tools/binlogRange';
+import { readLocalBinlog } from '../tools/localBinlog';
 
 export function registerToolHandlers(window: () => BrowserWindow | null, directory: string, registry: ConnectionRegistry,
   theme: AppSettings['theme'], vault: CryptoStore) {
@@ -236,6 +237,28 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     });
   });
   handle('binlog:cancel', (id:string) => binlog.cancel(id));
+  let localRead: { id: string; cancelled: boolean } | undefined;
+  handle('binlog:localCancel', (id: string) => {
+    if (localRead && localRead.id === id) localRead.cancelled = true;
+  });
+  handle('binlog:local', async (id: string, ...args: unknown[]) => {
+    requireValid(typeof id === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(id) && args.length === 0, '无效的本地日志请求');
+    requireValid(!localRead, '请先完成当前的本地日志预览');
+    const epoch = generation;
+    const job = { id, cancelled: false };
+    localRead = job;
+    try {
+      const selected = await dialog.showOpenDialog(window()!, {
+        title: '选择已轮换的 MySQL 8 原始 Binlog · 只读预览', properties: ['openFile', 'dontAddToRecent'],
+      });
+      ensureActive(epoch);
+      if (job.cancelled || selected.canceled || !selected.filePaths[0]) return null;
+      return await readLocalBinlog(selected.filePaths[0], () => {
+        ensureActive(epoch);
+        requireValid(!job.cancelled, '已取消本地日志预览');
+      });
+    } finally { localRead = undefined; }
+  });
   handle('binlog:export', async (report:BinlogReport) => {
     const json = redactedBinlogReport(report);
     const selected = await dialog.showSaveDialog(window()!, {

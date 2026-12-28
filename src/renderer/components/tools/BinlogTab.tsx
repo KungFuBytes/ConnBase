@@ -13,6 +13,7 @@ import { getApi } from '../../services/api';
 import { filterLabel } from './PluginInfo';
 import { ScriptOutput, TEXT_LIMIT, textBytes, useScriptRun } from './ScriptRunner';
 import { BinlogRange, useBinlogScan } from './BinlogRange';
+import { LocalBinlogButton } from './LocalBinlog';
 import { matchesTable } from './binlogScope';
 import { BINLOG_SCAN_MAX_EVENTS } from '../../../shared/types/binlog';
 
@@ -21,7 +22,7 @@ const subject = (e: BinlogEvent) => [e.database, e.table].filter(Boolean).join('
 const message = (err: unknown) => formatError(err).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
 
 export function BinlogTab({tab}: {tab: WorkspaceTab}) {
-  const { connections, statuses, plugins, localTools, navigate, connect, openConnectionModal, newConnection, openBinlog, resolveDependency } = useAppStore();
+  const { connections, statuses, plugins, localTools, navigate, connect, openConnectionModal, newConnection, openBinlog, resolveDependency, activeTabId, page } = useAppStore();
   const conn = connections.find(c => c.type === 'mysql' && c.id === tab.connectionId);
   const status = statuses[tab.connectionId];
   const tool = localTools.find(t => t.id === tab.toolId && !t.connector);
@@ -49,6 +50,9 @@ export function BinlogTab({tab}: {tab: WorkspaceTab}) {
       <FileClock size={20}/><b>{plugin?.name ?? 'Binlog 工具'}</b>
       {tool && <code>{tool.script==='mysql-binlog' ? '只读 · MySQL' : filterLabel(tool)}</code>}
       <span className="cb-fill"/>
+      {!blocked && page === 'workbench' && tab.id === activeTabId && <LocalBinlogButton
+        key={[tab.id, status?.status, status?.connectedAt, tool?.version, tool?.scriptHash].join('/')}
+        target={tab.database && tab.table ? { database: tab.database, table: tab.table } : undefined}/>}
       <select aria-label="切换 MySQL 连接" value={compatible ? conn.id : ''} disabled={!plugin?.available || !options.length}
         onChange={e => tool && openBinlog(e.target.value, tool.id)}>
         {!compatible && <option disabled value="">选择 MySQL 连接</option>}
@@ -300,7 +304,7 @@ function Events({conn,tool,tab,plugin}: {conn: ConnectionConfig; tool: LocalTool
       {busy ? <><Loader2 className="animate-spin"/>{running ? '正在读取并分析当前页…' : '正在读取日志…'}</> : stopped
         ? <p role="status">已停止分析。本次结果已丢弃，连接保持不变。</p> : <>
         <FileClock/><b>只读查看 Binlog 事件</b>
-        <p>选择日志文件并点击「读取事件」。位置 4 为文件开头，也可填写已知事件的起始位置。<br/>这里只展示事件元数据，无法还原每一行的修改前后值。</p>
+        <p>选择日志文件并点击「读取事件」。位置 4 为文件开头，也可填写已知事件的起始位置。<br/>在线读取仅展示事件元数据。已有原始文件时，选择「本地行预览」核对行值。</p>
       </>}
     </div> : <>
       <div className="cb-row bl-search">

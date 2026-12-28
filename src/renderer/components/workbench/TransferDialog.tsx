@@ -1,0 +1,327 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { DatabaseZap, RefreshCw } from 'lucide-react';
+import type { ActiveConnectionState, ConnectionConfig } from '../../../shared/types/connection';
+import type { ColumnMeta } from '../../../shared/types/database';
+import type { IoProgress, TransferMapping, TransferResult, TransferTable } from '../../../shared/types/transfer';
+import type { ExportFilter } from '../../../shared/types/workspace';
+import { formatError } from '../../../shared/utils/formatters';
+import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input, Select } from '../../design-system';
+import { getApi } from '../../services/api';
+import { useAppStore } from '../../store/useAppStore';
+import { erCatalog } from './erDiagram';
+import { inspectMapping, matchingFields, TransferMappingPanel, type Choices } from './TransferMappingPanel';
+
+interface Props {
+  source: TransferTable;
+  revision?: string;
+  columns: ColumnMeta[];
+  matching?: ExportFilter;
+  remembered?: TransferMapping[];
+  onRemember: (mapping: TransferMapping[]) => void;
+  onClose: () => void;
+}
+
+export const transferEngine = (type: string) => ['mysql', 'postgresql', 'sqlite'].includes(type);
+const emptyTarget: TransferTable = { connectionId: '', database: '', table: '' };
+const environment = { local: '本地', dev: '开发', staging: '预发布', prod: '生产' };
+const path = (c: ConnectionConfig | undefined, t: TransferTable) =>
+  [c && environment[c.env], c?.name, c?.type, t.database, t.schema, t.table].filter(Boolean).join(' / ');
+const phaseLabel = { preview: '核对中', write: '写入中', commit: '提交中', export: '导出中' };
+
+export function TransferDialog({ source, revision, columns, matching, remembered, onRemember, onClose }: Props) {
+  const connections = useAppStore(s => s.connections);
+  const sessions = useAppStore(s => s.statuses);
+  const trees = useAppStore(s => s.sqlTrees);
+  const refresh = useAppStore(s => s.refreshSchema);
+  const sourceConnection = connections.find(c => c.id === source.connectionId);
+  const sourceSession = useRef(sessions[source.connectionId]);
+  const options = connections.filter(c => c.id !== source.connectionId && transferEngine(c.type) &&
+    sessions[c.id]?.status === 'connected' && !c.readOnly);
+  const [target, setTarget] = useState(emptyTarget);
+  const { connectionId, database, schema, table } = target;
+  const connection = options.find(c => c.id === connectionId);
+  const tree = trees[connectionId];
+  const refreshing = useAppStore(s => s.loadingSchemas[connectionId]);
+  const catalog = useMemo(() => {
+    if (!tree || !database) return { tables: [] };
+    try { return { tables: erCatalog(tree, database) }; }
+    catch (err) { return { tables: [], error: formatError(err) }; }
+  }, [tree, database]);
+  const schemas = [...new Set(catalog.tables.map(t => t.schema).filter((s): s is string => !!s))];
+  const tables = catalog.tables.filter(t => t.schema === schema);
+  const production = connection?.env === 'prod';
+  const [scope, setScope] = useState(matching ? 'matching' : 'table');
+  const filter = scope === 'matching' ? matching : undefined;
+  const [definition, setDefinition] = useState<{
+    columns: ColumnMeta[]; session: ActiveConnectionState; config: ConnectionConfig;
+  }>();
+  const [choices, setChoices] = useState<Choices>([]);
+  const [preview, setPreview] = useState<TransferResult['preview']>();
+  const [sampleIndex, setSampleIndex] = useState(0);
+  const [confirmation, setConfirmation] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [completed, setCompleted] = useState<number>();
+  const [progress, setProgress] = useState<IoProgress>();
+  const [stopping, setStopping] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const initialFocus = useRef<HTMLSelectElement>(null);
+  const review = useRef<HTMLDivElement>(null);
+  const alert = useRef<HTMLDivElement>(null);
+  const job = useRef('');
+  const stale = !sourceConnection || sourceConnection.updatedAt !== revision ||
+    sourceSession.current?.status !== 'connected' || sourceSession.current !== sessions[source.connectionId] ||
+    (definition && (definition.session !== sessions[connectionId] || definition.config.updatedAt !== connection?.updatedAt ||
+      definition.config.env !== connection?.env || !connection || !tables.some(t => t.table === table)));
+  const { issue, mapping } = definition ? inspectMapping(columns, definition.columns, choices) : {};
+  const emptyScope = filter?.totalRows === 0;
+  const ready = !!mapping && !loading && !refreshing && !stale && !emptyScope &&
+    (scope === 'table' || !!matching);
+
+  useEffect(() => {
+    if (error) alert.current?.focus();
+    else if (preview) review.current?.focus();
+  }, [preview, error]);
+
+  useEffect(() => {
+    const io = getApi().io;
+    const unsubscribe = io.onProgress(event => {
+      if (job.current === event.requestId) setProgress(event);
+    });
+    return () => {
+      unsubscribe();
+      const active = job.current;
+      job.current = '';
+      if (active) void io.cancelJob(active).catch(() => {});
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!table) return;
+    const current = useAppStore.getState();
+    const session = current.statuses[connectionId];
+    const config = current.connections.find(c => c.id === connectionId);
+    if (!config || session?.status !== 'connected') return;
+    let ignored = false;
+    setLoading(true);
+    getApi().sql.getTableStructure(connectionId, database, table, schema).then(result => {
+      if (ignored) return;
+      if (result.database !== database || result.table !== table || result.schema !== schema ||
+          !result.columns.length || new Set(result.columns.map(c => c.name)).size !== result.columns.length)
+        throw new Error('目标表结构与选择不一致或缺少字段，请刷新对象树。');
+      setDefinition({ columns: result.columns, session, config });
+      setChoices(matchingFields(columns, result.columns));
+    }).catch(err => { if (!ignored) setError(formatError(err)); })
+      .finally(() => { if (!ignored) setLoading(false); });
+    return () => { ignored = true; };
+  }, [target, columns]);
+
+  function reset() {
+    setError('');
+    setNotice('');
+    setPreview(undefined);
+    setConfirmation('');
+    setSampleIndex(0);
+  }
+
+  function select(next: TransferTable) {
+    reset();
+    setDefinition(undefined);
+    setLoading(false);
+    setTarget(next);
+  }
+
+  async function submit() {
+    if (!ready || !mapping || job.current || (preview && (!preview.total || confirmation !== table))) return;
+    const requestId = crypto.randomUUID();
+    job.current = requestId;
+    setProgress({ requestId, phase: preview ? 'write' : 'preview', rows: 0 });
+    setError('');
+    setNotice('');
+    try {
+      const result = await getApi().io.transferData(preview
+        ? { action: 'apply', requestId, token: preview.token, confirmTable: confirmation }
+        : { action: 'preview', requestId, source, target, mapping, filter });
+      if (job.current !== requestId) return;
+      reset();
+      if (result.canceled) return setNotice('已取消传输。');
+      if (!result.success) throw new Error(result.error || '传输未完成，请核对目标表。');
+      if (preview) {
+        if (result.rowCount !== preview.total) throw new Error('写入行数与预览不符，请检查目标表后再操作。');
+        setCompleted(result.rowCount);
+        void refresh(connectionId);
+      } else {
+        const plan = result.preview;
+        if (plan && filter && plan.total !== filter.totalRows)
+          throw new Error('匹配行数已变化，请刷新源表后重新预览。');
+        if (!plan || !Number.isSafeInteger(plan.total) || plan.total < 0 ||
+          (plan.total > 0 && (!plan.token || !plan.sample.length || plan.sample.some(row =>
+            mapping.some(m => m.target !== null && !Object.hasOwn(row, m.target))))))
+          throw new Error('预览结果不完整，请重新核对。');
+        if (!plan.total) return setNotice('此范围没有可传输的记录。');
+        setPreview(plan);
+      }
+    } catch (err) {
+      if (job.current !== requestId) return;
+      reset();
+      setError(formatError(err));
+    } finally {
+      if (job.current === requestId) {
+        job.current = '';
+        setProgress(undefined);
+        setStopping(false);
+      }
+    }
+  }
+
+  async function stop() {
+    const active = job.current;
+    if (!active || stopping || progress?.phase === 'commit') return;
+    setStopping(true);
+    try { await getApi().io.cancelJob(active); }
+    catch (err) {
+      if (active !== job.current) return;
+      setStopping(false);
+      setError('停止请求失败，传输可能仍在进行。' + formatError(err));
+    }
+  }
+
+  const close = () => { if (!job.current) onClose(); };
+  const targetPath = path(definition?.config ?? connection, target);
+  return (
+    <Dialog open title="跨库传输" width={800} initialFocusRef={initialFocus} onClose={close} icon={<DatabaseZap size={16} />}>
+      <DialogBody>
+        <div className="cbui-stack text-[13px]">
+          <p className="break-all">源表　{path(sourceConnection, source)}</p>
+          {completed !== undefined ? (
+            <Alert tone="success">已追加 {completed} 行至 {targetPath}</Alert>
+          ) : <>
+            {preview ? (
+              <Alert ref={review} tabIndex={-1} tone={production ? 'danger' : 'warning'}>
+                {production && '生产环境 · '}向 {targetPath} 追加 {preview.total} 行。仅新增，主键冲突时整批回滚。
+              </Alert>
+            ) : <>
+              <fieldset disabled={!!progress} className="grid grid-cols-2 md:grid-cols-4 gap-3 min-w-0">
+                <Field label="目标连接">
+                  <Select ref={initialFocus} value={connectionId} title={connection?.name} onChange={e => {
+                    const id = e.target.value;
+                    select({ ...emptyTarget, connectionId: id });
+                    if (id && !trees[id]) void refresh(id);
+                  }}>
+                    <option value="">请选择</option>
+                    {options.map(c => <option key={c.id} value={c.id}>{environment[c.env]} · {c.name} ({c.type})</option>)}
+                  </Select>
+                </Field>
+                <Field label="目标库">
+                  <Select disabled={!tree || refreshing} value={database} title={database}
+                    onChange={e => select({ connectionId, database: e.target.value, table: '' })}>
+                    <option value="">请选择</option>
+                    {tree?.databases.map(d => <option key={d.name} value={d.name}>{d.name}</option>)}
+                  </Select>
+                </Field>
+                <Field label="目标 Schema">
+                  <Select disabled={!schemas.length} value={schema ?? ''} title={schema}
+                    onChange={e => select({ connectionId, database, schema: e.target.value || undefined, table: '' })}>
+                    <option value="">{schemas.length ? '请选择' : '默认'}</option>
+                    {schemas.map(name => <option key={name} value={name}>{name}</option>)}
+                  </Select>
+                </Field>
+                <Field label="目标表">
+                  <Select value={table} title={table} disabled={!tables.length}
+                    onChange={e => select({ ...target, table: e.target.value })}>
+                    <option value="">请选择</option>
+                    {tables.map(t => <option key={t.id} value={t.table}>{t.table}</option>)}
+                  </Select>
+                </Field>
+              </fieldset>
+              {!options.length && <Alert>请先连接另一个可写的 MySQL、PostgreSQL 或 SQLite 数据库。</Alert>}
+              {connection && <div className="cbui-row">
+                <span className="text-xs text-[var(--cb-secondary)]">
+                  {catalog.error || (database && !catalog.tables.length ? '该库未找到已有表。' : '仅追加到已有表。主键冲突时整批回滚。')}
+                </span>
+                <Button className="ml-auto" variant="ghost" size="sm" disabled={!!progress} busy={refreshing}
+                  onClick={() => { select({ ...target, table: '' }); void refresh(connectionId); }}>
+                  <RefreshCw size={14} />刷新对象树
+                </Button>
+              </div>}
+            </>}
+            {matching && !preview ? (
+              <Field label="数据范围" className="max-w-xs">
+                <Select disabled={!!progress} value={scope} onChange={e => { reset(); setScope(e.target.value); }}>
+                  <option value="matching">全部匹配行（上次读取 {matching.totalRows} 行）</option>
+                  <option value="table">整表（忽略筛选）</option>
+                </Select>
+              </Field>
+            ) : <p className="text-xs text-[var(--cb-secondary)]">范围 · {filter ? '全部匹配行' : '整表'}</p>}
+            {filter && <pre className="cbui-code max-h-24 overflow-auto">WHERE {filter.whereClause}</pre>}
+            {emptyScope && <Alert>没有匹配行，请先调整筛选。</Alert>}
+            {loading && <div role="status">读取目标表结构中…</div>}
+            {definition && <>
+              <div className="cbui-row">
+                <strong className="mr-auto">字段映射</strong>
+                {preview ? (
+                  <Select size="sm" aria-label="预览记录" className="max-w-48" value={sampleIndex}
+                    onChange={e => setSampleIndex(Number(e.target.value))}>
+                    {preview.sample.map((_, index) => <option key={index} value={index}>预览第 {index + 1} 行</option>)}
+                  </Select>
+                ) : <>
+                  {remembered && <Button size="sm" disabled={!!progress} onClick={() => {
+                    reset();
+                    setChoices(matchingFields(columns, definition.columns, remembered));
+                  }}>套用映射</Button>}
+                  <Button size="sm" disabled={!mapping || !!progress} title="只在当前标签页记住一套字段名"
+                    onClick={() => {
+                      if (mapping) onRemember(mapping);
+                      setNotice('当前标签页已记住字段映射。关闭标签页后清除。');
+                    }}>记住映射</Button>
+                </>}
+              </div>
+              <fieldset disabled={!!progress} className="cbui-stack">
+                <TransferMappingPanel columns={columns} targets={definition.columns} choices={choices}
+                  change={next => { reset(); setChoices(next); }} sample={preview?.sample[sampleIndex]} />
+              </fieldset>
+              {issue && <Alert tone="warning">{issue}</Alert>}
+              {preview && (production ? (
+                <Field label="确认目标表名" hint={'请完整输入「' + table + '」以确认向生产环境追加。'}>
+                  <Input value={confirmation} disabled={!!progress} autoComplete="off" mono
+                    onChange={e => setConfirmation(e.target.value)} />
+                </Field>
+              ) : (
+                <label className="cbui-row">
+                  <input type="checkbox" checked={confirmation === table} disabled={!!progress}
+                    onChange={e => setConfirmation(e.target.checked ? table : '')} />
+                  确认向目标表追加
+                </label>
+              ))}
+            </>}
+            {stale && <Alert tone="danger">连接已变化或目标表不可用，请刷新源表并重新选择目标。</Alert>}
+            {notice && <Alert>{notice}</Alert>}
+            {error && <Alert ref={alert} role="alert" tabIndex={-1} tone="danger">{error}</Alert>}
+            {error && table && !definition && !loading && (
+              <Button className="self-start" size="sm" disabled={!connection} onClick={() => select({ ...target })}>
+                重试读取表结构
+              </Button>
+            )}
+          </>}
+        </div>
+      </DialogBody>
+      <DialogFooter>
+        {completed !== undefined ? <Button variant="primary" autoFocus onClick={close}>返回表格</Button>
+          : progress ? <>
+            <span role="status" className="mr-auto text-xs tabular-nums">
+              {stopping ? '等待停止' : phaseLabel[progress.phase]} · {progress.rows}
+              {progress.total !== undefined && ' / ' + progress.total} 行
+            </span>
+            <Button disabled={progress.phase === 'commit'} busy={stopping} onClick={stop}>停止传输</Button>
+          </> : <>
+            <Button onClick={close}>取消</Button>
+            {preview && <Button onClick={reset}>调整映射</Button>}
+            <Button variant={preview && production ? 'danger' : 'primary'}
+              disabled={!ready || (!!preview && confirmation !== table)} onClick={submit}>
+              {preview ? '确认追加 ' + preview.total + ' 行' : '预览传输'}
+            </Button>
+          </>}
+      </DialogFooter>
+    </Dialog>
+  );
+}

@@ -15,6 +15,9 @@ export type TabKind =
   | 'ssh-sftp'
   | 'terminal';
 
+/** Opaque grant for one user-picked SQL file, valid only in this unlocked window. */
+export interface SqlScriptFile { id: string; name: string }
+
 export interface WorkspaceTab {
   toolId?: string;
   binlog?: BinlogLocation;
@@ -31,6 +34,7 @@ export interface WorkspaceTab {
   redisDb?: number;
   sftpInitialPath?: string;
   initialSql?: string;
+  scriptFile?: SqlScriptFile;
   dirty?: boolean;
   transactionOpen?: boolean;
 }

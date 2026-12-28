@@ -24,10 +24,12 @@ const filePath = join(profile, '示例 数据库.sqlite');
 const name = '本机验收';
 const errors = [];
 let desktop, page;
+let launches = 0;
 const button = (label, root = page) => root.getByRole('button', { name: label, exact: true });
 const row = () => page.locator('.cb-saved > .cb-row').filter({ hasText: name });
 
 async function launch() {
+  const start = performance.now();
   desktop = await _electron.launch({
     executablePath, cwd: profile, env, timeout: 35000,
     args: ['--user-data-dir=' + profile],
@@ -40,6 +42,12 @@ async function launch() {
   await page.context().setOffline(true);
   await page.getByText('连接工作台', { exact: true }).waitFor();
   await page.locator('.cb-engines [data-connector="drivers.sqlite"]').waitFor();
+  const readyMs = Math.round(performance.now()-start);
+  const processes = await desktop.evaluate(({app})=>app.getAppMetrics().map(p=>p.memory.workingSetSize));
+  console.log('MEASURE',JSON.stringify({
+    launch:++launches,readyMs,processes:processes.length,
+    workingSetMiB:Math.round(processes.reduce((a,b)=>a+b,0)/1024*10)/10,
+  }));
   assert.equal(new URL(page.url()).protocol, 'file:');
   assert.ok(new URL(page.url()).pathname.endsWith('/resources/app.asar/dist/index.html'));
   const index = await readFile(join(profile, 'plugins', 'plugins.json'), 'utf8');
@@ -121,7 +129,16 @@ try {
   await page.keyboard.press('Control+a');
   await page.keyboard.insertText(select);
   await button('运行').click();
-  await page.locator('td[title="双击复制值"]').filter({ hasText: '17042' }).waitFor();
+  await page.getByRole('cell', {name:'17042',exact:true}).waitFor();
+  const closeQuery=page.getByRole('button',{name:/关闭标签页 查询/});
+  await closeQuery.click();
+  const review=page.getByRole('dialog').filter({hasText:'脚本尚未保存'});
+  await button('取消',review).click();
+  assert.equal(await editor.innerText(),select);
+  await closeQuery.click();
+  await button('放弃更改',review).click();
+  await closeQuery.waitFor({state:'detached'});
+  console.log('PASS SQL draft prompt, cancel and discard in the temporary profile');
   assert.deepEqual(errors, []);
   console.log('PASS restart, saved connection, persisted data and SQL editor results');
 } finally {

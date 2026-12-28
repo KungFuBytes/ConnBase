@@ -37,9 +37,15 @@ import { testModelProfile } from '../agent/llmClient';
 import type { AgentOrchestrator } from '../agent/orchestrator';
 import { ConnectionRegistry } from '../drivers/registry';
 import { exportDatasetToFile, handleImportRequest } from '../io/importExport';
+import { IoJobs } from '../io/jobs';
+import { TableTransfers } from '../io/transfer';
+import type { TransferRequest, TransferResult } from '../../shared/types/transfer';
 import { getGridData, applyGridMutations } from './tableGrid';
 import { applyVerifiedDdl, prepareDdl } from './tableDdl';
 import { ManualSqlSessions } from './manualSql';
+import { registerSqlScripts } from './sqlScripts';
+import { previewDml } from './dmlPreview';
+import type { DmlPreviewRequest } from '../../shared/types/dmlPreview';
 import { buildExplainStatement } from '../../shared/utils/sqlFormatter';
 import { isSqlDb } from '../../shared/utils/sqlUtils';
 import type { LocalBridgeServer } from '../mcp/localBridgeServer';
@@ -256,6 +262,7 @@ export function registerIpcHandlers(params: {
   });
 
   // ─── SQL Handlers ────────────────────────────────────────────
+  registerSqlScripts(params.access, getMainWindow);
   handle('sql:getSchemaTree', async (_e, connectionId: string) => {
     return registry.getSqlAdapter(connectionId).getSchemaTree();
   });
@@ -298,6 +305,23 @@ export function registerIpcHandlers(params: {
     try {return await run(controller.signal);}
     finally {sender.removeListener('destroyed',stop);runningSql.delete(key);}
   };
+  handle('sql:previewDml', (event,req:DmlPreviewRequest)=>{
+    const epoch=params.access.epoch;
+    return cancellable(event,req.requestId,signal=>previewDml(registry,req,{
+      check:()=>{params.access.requireOpen(epoch);params.access.requireOwner(event);},
+      approve:async target=>{
+        const win=getMainWindow();
+        if (!win || win.isDestroyed()) return false;
+        const result=await dialog.showMessageBox(win,{
+          type:'warning',title:'生产环境 · 影响预览',message:'只读核对匹配范围？',
+          detail:target+'\n将统计匹配行并读取最多 20 行样本，可能扫描整张表。不会执行写入。',
+          buttons:['取消','只读预览'],defaultId:0,cancelId:0,noLink:true,
+        });
+        return result.response===1;
+      },
+      audit:entry=>{store.addHistory(entry);},
+    },signal));
+  });
   handle('sql:executeTransaction', (event,token:string,sql:string,requestId:string) =>
     cancellable(event, requestId, signal => transactions.execute(event.sender,token,sql,signal)));
   handle('sql:executeQuery', (event,connectionId:string,sql:string,database?:string,requestId?:string) =>
@@ -625,34 +649,51 @@ export function registerIpcHandlers(params: {
   });
 
   // ─── Data Import / Export ────────────────────────────────────
-  handle('io:exportData', async (_e, req: ExportRequest): Promise<ExportResult> => {
+  const jobs=new IoJobs();
+  const transfers=new TableTransfers(registry);
+  handle('io:cancelJob',(event,id:string)=>jobs.cancel(event.sender,id));
+  handle('io:transferData',async (event,req:TransferRequest):Promise<TransferResult>=>{
     try {
-      const win = getMainWindow();
-      const ext = req.format;
-      const defaultName = `${req.tableOrCollection}.${ext}`;
-      const filters = [
-        { name: `${ext.toUpperCase()} Files`, extensions: [ext] },
-        { name: 'All Files', extensions: ['*'] },
-      ];
-      const saveRes = win
-        ? await dialog.showSaveDialog(win, {
-            title: `导出 ${req.tableOrCollection} 为 ${ext.toUpperCase()}`,
-            defaultPath: defaultName,
-            filters,
-          })
-        : await dialog.showSaveDialog({
-            title: `导出 ${req.tableOrCollection} 为 ${ext.toUpperCase()}`,
-            defaultPath: defaultName,
-            filters,
-          });
+      return await jobs.run(event.sender,req.requestId,job=>transfers.run(event.sender,req,job));
+    } catch (error) {
+      if (error instanceof Error && error.name==='AbortError') return {success:false,canceled:true};
+      return {success:false,error:error instanceof Error ? error.message : '传输失败。'};
+    }
+  });
+  handle('io:exportData', async (event, req: ExportRequest, requestId:string): Promise<ExportResult> => {
+    try {
+      return await jobs.run<ExportResult>(event.sender,requestId,async job=>{
+        const epoch=params.access.epoch;
+        const win = getMainWindow();
+        const ext = req.format;
+        const defaultName = `${req.tableOrCollection}.${ext}`;
+        const filters = [
+          { name: `${ext.toUpperCase()} Files`, extensions: [ext] },
+          { name: 'All Files', extensions: ['*'] },
+        ];
+        const saveRes = win
+          ? await dialog.showSaveDialog(win, {
+              title: `导出 ${req.tableOrCollection} 为 ${ext.toUpperCase()}`,
+              defaultPath: defaultName,
+              filters,
+            })
+          : await dialog.showSaveDialog({
+              title: `导出 ${req.tableOrCollection} 为 ${ext.toUpperCase()}`,
+              defaultPath: defaultName,
+              filters,
+            });
 
-      if (saveRes.canceled || !saveRes.filePath) {
-        return { success: false, canceled: true };
-      }
+        if (saveRes.canceled || !saveRes.filePath) {
+          return { success: false, canceled: true };
+        }
 
-      const { rowCount } = await exportDatasetToFile(saveRes.filePath, req, registry);
-      return { success: true, filePath: saveRes.filePath, rowCount };
+        params.access.requireOpen(epoch);
+        job.signal.throwIfAborted();
+        const { rowCount } = await exportDatasetToFile(saveRes.filePath, req, registry, job);
+        return { success: true, filePath: saveRes.filePath, rowCount };
+      });
     } catch (err) {
+      if (err instanceof Error && err.name==='AbortError') return {success:false,canceled:true};
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
   });

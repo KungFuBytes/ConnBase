@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { checkTransfers } from './fixtures/transferContract';
 import {checkWorkbench, driverPath} from './fixtures/workbenchContract';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -83,13 +84,15 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
     launching = true;
     cli('pg_ctl','-w','-t','35','-l',join(directory,'server.log'),'-o','-h 127.0.0.1 -p '+port+' -F','start');
     for(const driver of ['postgresql','kingbase','opengauss'] as const) {
-      await exercise(driver,undefined,async(registry,{id})=>{
+      await exercise(driver,undefined,async(registry,config)=>{
+        const {id}=config;
         const db = registry.getSqlAdapter(id);
         expect((await db.ping()).version).toMatch(/^PostgreSQL \d+/);
         const query = await db.executeQuery('SELECT current_database() AS db, 6 * 7 AS n');
         expect(query.results[0].rows).toEqual([{db:'postgres',n:42}]);
         if(driver==='postgresql') {
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkWorkbench(registry,id,'postgres');
+          if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkTransfers(config,directory);
           const schema=await db.getSchemaTree();
           expect(schema.databases[0].name).toBe('postgres');
         }

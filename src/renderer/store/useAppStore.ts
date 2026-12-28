@@ -127,7 +127,7 @@ interface AppStoreState {
   connect: (id: string) => Promise<boolean>;
   disconnect: (id: string) => Promise<void>;
   forgetConnectionSession: (id: string) => void;
-  refreshSchema: (id: string) => Promise<void>;
+  refreshSchema: (id: string, invalidateStructures?: boolean) => Promise<void>;
   loadTableStructure: (
     connectionId: string,
     database: string,
@@ -161,6 +161,32 @@ export function structureCacheKey(
   schema?: string
 ): string {
   return `${connectionId}::${database}::${schema || ''}::${table}`;
+}
+
+function withoutStructures(state: AppStoreState, id:string) {
+  return Object.fromEntries(Object.entries(state.tableStructures).filter(([key])=>!key.startsWith(id+'::')));
+}
+
+export function pendingSqlDraft(tab: WorkspaceTab) {
+  return (tab.kind === 'sql-table' || tab.kind === 'sql-query') && tab.dirty === true;
+}
+
+/** Recheck every tab after each asynchronous save, commit or discard. */
+export function continueWorkspaceClose(target: 'window' | 'reload') {
+  const state = useAppStore.getState();
+  const tx = state.tabs.find(t => t.transactionOpen);
+  if (tx) {
+    state.setActiveTab(tx.id);
+    state.pushToast({level:'warning',title:'请先提交或回滚手动事务。'});
+    return;
+  }
+  const remaining = state.tabs.find(pendingSqlDraft);
+  if (remaining) state.requestGridClose(remaining.id, target);
+  else {
+    getApi().window.reportGridDrafts(false);
+    if (target === 'window') void getApi().window.close();
+    else window.location.reload();
+  }
 }
 
 function pendingGrid(state: AppStoreState, connectionId: string) {
@@ -473,13 +499,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   deleteConnection: async (id) => {
     if (protectConnection(get(), id)) return;
+    const script = get().tabs.find(t => t.connectionId === id && t.kind === 'sql-query' && t.dirty);
+    if (script) {
+      get().setActiveTab(script.id);
+      get().pushToast({level:'warning',title:'删除连接前请先保存或关闭已修改的脚本。'});
+      return;
+    }
     const api = getApi();
     await api.connections.delete(id);
     set((s) => {
       const nextStatuses = { ...s.statuses };
       delete nextStatuses[id];
       // A new edit may have started while deletion was in flight.
-      const remainingTabs = s.tabs.filter(t => t.connectionId !== id || (t.kind === 'sql-table' && t.dirty));
+      const remainingTabs = s.tabs.filter(t => t.connectionId !== id || pendingSqlDraft(t));
       const nextActive =
         s.activeTabId && remainingTabs.some((t) => t.id === s.activeTabId)
           ? s.activeTabId
@@ -629,6 +661,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return {
         statuses: nextStatuses,
         sqlTrees: nextSql,
+        tableStructures: withoutStructures(s,id),
         mongoTrees: nextMongo,
         redisTrees: nextRedis,
         esTrees: nextEs,
@@ -636,7 +669,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
   },
 
-  refreshSchema: async (id) => {
+  refreshSchema: async (id, invalidateStructures=false) => {
     const conn = get().connections.find((c) => c.id === id);
     if (!conn) return;
     const api = getApi();
@@ -647,7 +680,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (isSqlDb(conn.type)) {
         const tree = await api.sql.getSchemaTree(id);
         if (!isCurrent()) return;
-        set((s) => ({ sqlTrees: { ...s.sqlTrees, [id]: tree } }));
+        set((s) => ({ sqlTrees: { ...s.sqlTrees, [id]: tree },
+          tableStructures: invalidateStructures ? withoutStructures(s,id) : s.tableStructures }));
       } else if (conn.type === 'mongodb') {
         const dbs = await api.mongo.getDatabases(id);
         if (!isCurrent()) return;
@@ -678,8 +712,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (!force && get().tableStructures[key]) {
       return get().tableStructures[key];
     }
+    const tree = get().sqlTrees[connectionId];
+    const session = get().statuses[connectionId];
     try {
       const structure = await getApi().sql.getTableStructure(connectionId, database, table, schema);
+      if (get().sqlTrees[connectionId] !== tree || get().statuses[connectionId] !== session) return null;
       set((s) => ({
         tableStructures: { ...s.tableStructures, [key]: structure },
       }));
@@ -726,7 +763,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   requestGridClose: (id, target) => {
-    const tab = get().tabs.find(t => t.id === id && t.kind === 'sql-table' && t.dirty);
+    const tab = get().tabs.find(t => t.id === id && pendingSqlDraft(t));
     if (!tab) return;
     set({ page: 'workbench', agentPanelOpen: false, activeTabId: id, selectedConnectionId: tab.connectionId,
       gridCloseRequest: { id, target } });
@@ -740,7 +777,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().pushToast({level:'warning', title:'关闭前请先提交或回滚手动事务。'});
       return;
     }
-    if (get().tabs.some(t => t.id === id && t.kind === 'sql-table' && t.dirty)) {
+    if (get().tabs.some(t => t.id === id && pendingSqlDraft(t))) {
       get().requestGridClose(id, 'tab');
       return;
     }
@@ -764,10 +801,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().pushToast({level:'warning', title:'请先提交或回滚手动事务。'});
       return;
     }
-    const dirty = get().tabs.find(t => t.id !== id && t.kind === 'sql-table' && t.dirty);
+    const dirty = get().tabs.find(t => t.id !== id && pendingSqlDraft(t));
     if (dirty) {
       get().setActiveTab(dirty.id);
-      get().pushToast({ level: 'warning', title: `请先提交或放弃「${dirty.title}」的表格变更。` });
+      get().pushToast({ level: 'warning', title: dirty.kind === 'sql-query'
+        ? `请先保存或关闭「${dirty.title}」的脚本。` : `请先提交或放弃「${dirty.title}」的表格变更。` });
       return;
     }
     set((s) => ({

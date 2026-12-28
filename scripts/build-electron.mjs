@@ -68,6 +68,7 @@ export async function buildElectron(watch = false) {
 
   const cliOpts = {
     ...common,
+    loader: { '.css': 'text' },
     entryPoints: [path.resolve(root, 'src/cli/index.ts')],
     outfile: path.resolve(root, 'dist-electron/cli.cjs'),
     banner: { js: '#!/usr/bin/env node' },
