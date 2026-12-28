@@ -7,6 +7,7 @@ import { BINLOG_READER } from '../src/shared/types/binlog';
 import type { LocalTool } from '../src/shared/types/localTools';
 
 const item: LocalTool = {
+  minAppVersion:'2.0.0-beta.4',
   id:'demo.example', name:'示例', description:'测试', version:'1.0.0', author:'Demo', enabled:true, filter:{},
 };
 const render = (tool: LocalTool) => renderToStaticMarkup(createElement(PluginSpec, { item:tool }));

@@ -1,8 +1,9 @@
 {
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
+  "minAppVersion": "2.0.0-beta.4",
   "kind": "tool",
   "id": "example.event-stats",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "Binlog 变更统计",
   "description": "按表汇总本页新增、更新和删除事件，可输入表名只看指定表。",
   "targets": [

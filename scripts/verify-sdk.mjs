@@ -46,7 +46,17 @@ try {
   cli('check','author');
   writeFileSync(join(tmp,'author','index.mjs'),"export function run({text}) { return {type:'text', text:[...text].reverse().join('')} }");
   cli('pack','author','test.cbp');
-  cli('check','test.cbp');
+  assert.equal(JSON.parse(cli('check','test.cbp')).minAppVersion,'2.0.0-beta.4');
+  const manifest=join(tmp,'author','manifest.json');
+  const base=JSON.parse(readFileSync(manifest,'utf8'));
+  for (const patch of [{schemaVersion:'1.2'}, {minAppVersion:undefined}, {minAppVersion:'2.0.0-beta.04'}]) {
+    writeFileSync(manifest, JSON.stringify({...base,...patch}));
+    assert.throws(()=>cli('check','author'),/1\.3|minAppVersion/);
+  }
+  writeFileSync(manifest, JSON.stringify({...base,minAppVersion:'999.0.0'}));
+  cli('pack','author','future.cbp');
+  assert.equal(JSON.parse(cli('check','future.cbp')).minAppVersion,'999.0.0');
+  assert.throws(()=>cli('run','future.cbp'),/升级客户端.*999\.0\.0/);
   writeFileSync(join(tmp,'params.json'),JSON.stringify({text:'连接✨'}));
   assert.deepEqual(JSON.parse(cli('run','test.cbp','params.json')),{type:'text',text:'✨接连'});
   cli('init','reader','--binlog');
@@ -59,9 +69,9 @@ try {
   assert.deepEqual(reader.targets,['mysql']);
   assert.deepEqual(reader.permissions,['binlog:read:mysql']);
   assert.ok(readFileSync(join(tmp,'event.cbp')).length>0);
-  assert.ok(existsSync(join(sdk,'PLUGIN_API_1_2.md')));
+  assert.ok(existsSync(join(sdk,'PLUGIN_API_1_3.md')));
   assert.ok(existsSync(join(sdk,'MANIFEST.md')));
-  assert.equal(JSON.parse(readFileSync(join(sdk,'package.json'),'utf8')).version,'1.2.0');
+  assert.equal(JSON.parse(readFileSync(join(sdk,'package.json'),'utf8')).version,'1.3.0');
   assert.equal(readdirSync(sdk,{recursive:true}).some(name=>/\.(exe|cmd|bat|com|dll|so|dylib)$/i.test(name)),false);
   const fixtures = {
     wasm: ['uppercase',['index.wasm','uppercase.wat']],
@@ -117,5 +127,5 @@ try {
   assert.throws(()=>cli('check','pipeline'));
   writeFileSync(join(tmp,'uppercase','index.mjs'),'export function run(){}');
   assert.throws(()=>cli('check','uppercase'));
-  console.log('PASS isolated SDK 1.2 init, check, pack, QuickJS, Binlog, Wasm, panel, protocol and desktop-only extensions');
+  console.log('PASS isolated SDK 1.3 init, check, pack, QuickJS, Binlog, Wasm, panel, protocol and desktop-only extensions');
 } finally {rmSync(tmp,{recursive:true,force:true,maxRetries:5});}

@@ -1,4 +1,4 @@
-# ConnBase SDK 1.2
+# ConnBase SDK 1.3
 
 在 Node.js 22.12 或更高版本的命令行中进入解压后的 SDK 目录。无需 ConnBase 源码、数据库、安装 npm 依赖或登录。推荐使用 Node.js 24。用 UTF-8 保存文件。
 
@@ -30,7 +30,7 @@ node cli.cjs run word-count.cbp input.json
 
 check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动签名，均不执行插件源码。run 才会载入模块并校验返回值。pack 不覆盖同名输出，新版请递增版本并使用新的文件名。
 
-所有插件使用 `schemaVersion: "1.2"`，运行配置写入 `extension.runtime`。只有声明式日志筛选器（binlog-filter）可以直接导入 JSON，筛选条件写在 `runtime.filter`。数据库驱动包（connector）需要独立的 `driver.cjs`、`profile` 声明和受信任的 Ed25519 签名。
+所有插件使用 `schemaVersion: "1.3"`，以 `minAppVersion` 声明最低客户端版本，例如 `2.0.0-beta.4`。校验、打包允许面向更高版本。试跑前请核对客户端版本。运行配置写入 `extension.runtime`。只有声明式日志筛选器（binlog-filter）可以直接导入 JSON，筛选条件写在 `runtime.filter`。数据库驱动包（connector）需要独立的 `driver.cjs`、`profile` 声明和受信任的 Ed25519 签名。
 
 ## 开发连接器
 
@@ -68,7 +68,7 @@ connbase plugin list --json
 connbase plugin run example.uppercase --text "hello" --json
 ```
 
-Binlog 分析脚本可通过 MCP 或 CLI 分析已连接 MySQL 的一页事件元数据。参数和权限限制见[底座调用权限](PLUGIN_API_1_2.md#底座调用权限)。
+Binlog 分析脚本可通过 MCP 或 CLI 分析已连接 MySQL 的一页事件元数据。参数和权限限制见[底座调用权限](PLUGIN_API_1_3.md#底座调用权限)。
 
 ## 让面板跟随桌面主题
 
@@ -83,7 +83,7 @@ Binlog 分析脚本可通过 MCP 或 CLI 分析已连接 MySQL 的一页事件�
 
 面板专用布局可以用 `var(--cb-space-3)` 表示 12 px 间距，正文、次要文字、边框和背景分别用 `--cb-text`、`--cb-secondary`、`--cb-border` 和 `--cb-panel`。为错误提示设置 `role="alert"`，长任务进度用 `role="status"`。保留键盘焦点样式。
 
-运行 `node cli.cjs pack panel panel.cbp` 后从桌面端导入。分别在浅色和深色下打开面板，输入文本并计算，再切换主题，检查输入和结果均保留。直接在浏览器打开 HTML 不会加载宿主样式或运行接口。更多说明见[面板协议](PLUGIN_API_1_2.md#自定义界面)。
+运行 `node cli.cjs pack panel panel.cbp` 后从桌面端导入。分别在浅色和深色下打开面板，输入文本并计算，再切换主题，检查输入和结果均保留。直接在浏览器打开 HTML 不会加载宿主样式或运行接口。更多说明见[面板协议](PLUGIN_API_1_3.md#自定义界面)。
 
 ## 离线测试协议
 
@@ -126,4 +126,4 @@ node cli.cjs pack event-count event-count.cbp
 
 在本地导入经过核对的包。CBP 包含可读的算法源码，请勿打入密钥或真实业务数据。
 
-随包附带 [开发契约与运行接口](../docs/PLUGIN_API_1_2.md)、[清单 Schema](manifest.schema.json)、[TypeScript 声明](index.d.ts) 和七份模板。编辑器可以单独关联 Schema，请勿在 manifest.json 内添加 $schema。类型声明只用于开发期。QuickJS 没有 require、外部依赖加载或原生系统接口。stdio 调用的程序具有本地用户权限，请自行审查并保管。
+随包附带 [开发契约与运行接口](../docs/PLUGIN_API_1_3.md)、[清单 Schema](manifest.schema.json)、[TypeScript 声明](index.d.ts) 和七份模板。编辑器可以单独关联 Schema，请勿在 manifest.json 内添加 $schema。类型声明只用于开发期。QuickJS 没有 require、外部依赖加载或原生系统接口。stdio 调用的程序具有本地用户权限，请自行审查并保管。

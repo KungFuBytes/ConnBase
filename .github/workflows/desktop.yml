@@ -23,6 +23,7 @@ jobs:
       - run: pnpm setup:drivers
       - run: pnpm typecheck
       - run: pnpm build
+      - run: node scripts/verify-update-ui.mjs
       - run: pnpm test
       - run: pnpm test:connectors
       - run: pnpm verify:sdk

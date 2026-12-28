@@ -1,4 +1,4 @@
-import { version } from '../../../../package.json';
+import { UpdateCenter } from './UpdateCenter';
 import React, { useState } from 'react';
 import {
   History, LayoutGrid, Blocks, PanelsTopLeft, MessagesSquare,
@@ -18,7 +18,6 @@ import {
 import { isSqlDb } from '../../../shared/utils/sqlUtils';
 import { getApi, isElectronAvailable } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
-import { ConnBaseLogo } from '../common/DbIcon';
 import './shell.css';
 
 export function WindowControls() {
@@ -126,7 +125,7 @@ export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityO
 
   return (
     <header className="app-drag cb-header">
-      <div className="app-no-drag cb-brand" title={`ConnBase v${version}`}><ConnBaseLogo />ConnBase</div>
+      <UpdateCenter />
       <nav className="app-no-drag cb-navigation" aria-label="工作空间">
         <button aria-pressed={!agentPanelOpen && page === 'workbench' && !(sidebarTab === 'history' && sidebarVisible)}
           onClick={() => navigate('workbench')}>

@@ -91,7 +91,7 @@ export class PluginCapabilities {
         };
         const kind = item.script==='mysql-binlog' ? 'mysql-binlog' : 'text';
         const info: PluginCapabilityInfo = {
-          id:item.id, name:item.name, version:item.version, kind,
+          id:item.id, name:item.name, version:item.version, minAppVersion:item.minAppVersion, kind,
           description:Array.from(item.description).slice(0,256).join(''),
           inputSchema:kind==='text' ? textSchema : binlogSchema,
         };

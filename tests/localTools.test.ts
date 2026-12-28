@@ -10,7 +10,9 @@ import { readCbpBytes } from '../src/main/tools/localToolPackage';
 import { buildToolPackage } from '../src/main/tools/buildPackage';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { matchesFilter } from '../src/shared/types/localTools';
-import { isToolVersion, newer } from '../src/shared/utils/toolVersion';
+import { APP_VERSION } from '../src/shared/utils/pluginCompatibility';
+import { pluginCatalog } from '../src/shared/plugins/catalog';
+import { isToolVersion, newer, supportsAppVersion } from '../src/shared/utils/toolVersion';
 import type { BinlogEvent } from '../src/shared/types/binlog';
 
 let directory: string;
@@ -43,6 +45,59 @@ const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex')
 function filterPackage(patch: Record<string, unknown>) {
   return fixturePackage({ ...manifest, ...patch });
 }
+
+describe('客户端版本与插件版本分开判断', () => {
+  it('最低版本包含自身，忽略构建信息并按数值比较预发布版本', () => {
+    expect(supportsAppVersion('2.0.0-beta.4+abc', '2.0.0-beta.4+xyz')).toBe(true);
+    expect(supportsAppVersion('2.0.0-beta.4', '2.0.0-beta.10')).toBe(true);
+    expect(supportsAppVersion('2.0.0-beta.10', '2.0.0-beta.4')).toBe(false);
+    expect(supportsAppVersion('2.0.0', '2.0.0-beta.4')).toBe(false);
+    expect(supportsAppVersion('2.0.0-beta.4', '2.0.0')).toBe(true);
+    expect(supportsAppVersion('1', '2.0.0')).toBe(false);
+    expect(supportsAppVersion('1.0.0', 'invalid')).toBe(false);
+  });
+
+  it('旧清单和无效最低版本不能打包或导入，旧索引原样保留', async () => {
+    for (const patch of [
+      { schemaVersion:'1.2' }, { minAppVersion:undefined }, { minAppVersion:2 },
+      { minAppVersion:'^2.0.0' }, { minAppVersion:'2.0.0-beta.04' },
+    ]) {
+      await expect(store.preview(custom(patch))).rejects.toThrow(/1\.3|minAppVersion/);
+      expect(() => buildToolPackage(Buffer.from(JSON.stringify({ ...manifest, ...patch })))).toThrow(/1\.3|minAppVersion/);
+    }
+    const { minAppVersion, ...old } = parsePublishManifest(manifest);
+    const legacy = JSON.stringify([old]);
+    const path = write('plugins.json', legacy);
+    expect(() => store.list()).toThrow(/minAppVersion.*原文件已保留/);
+    await expect(store.preview(custom({}))).rejects.toThrow(/原文件已保留/);
+    expect(readFileSync(path, 'utf8')).toBe(legacy);
+  });
+
+  it('允许打包高版本插件，但不能覆盖正在使用的旧版', async () => {
+    const first = await store.preview(custom({ minAppVersion:APP_VERSION, version:'90.0.0' }));
+    const [installed] = store.install(first.token);
+    const file = join(directory, 'plugins.json');
+    const before = readFileSync(file, 'utf8');
+    const future = { ...manifest, minAppVersion:'999.0.0', version:'90.0.1' };
+    const bytes = buildToolPackage(Buffer.from(JSON.stringify(future)));
+    await expect(store.preview(write('future.cbp', bytes))).rejects.toThrow(/升级客户端.*999\.0\.0/);
+    expect(readFileSync(file, 'utf8')).toBe(before);
+    expect(store.list()).toEqual([installed]);
+  });
+
+  it('低版本客户端可查看、停用和卸载，但不能启用或加载插件代码', async () => {
+    const path = write('input.cbp', fixturePackage(scriptManifest, code));
+    const [installed] = store.install((await store.preview(path)).token);
+    const [row] = JSON.parse(readFileSync(join(directory, 'plugins.json'), 'utf8'));
+    write('plugins.json', JSON.stringify([{ ...row, minAppVersion:'999.0.0' }]));
+    const [current] = store.list();
+    expect(pluginCatalog([current])[0]).toMatchObject({ available:false, reason:expect.stringMatching(/升级客户端/) });
+    expect(() => store.scriptSource(current)).toThrow(/升级客户端/);
+    store.setEnabled(installed.id, false);
+    expect(() => store.setEnabled(installed.id, true)).toThrow(/升级客户端/);
+    expect(store.uninstall(installed.id)).toEqual([]);
+  });
+});
 
 describe('Binlog 脚本插件', () => {
   const pack = (patch: Record<string, unknown> = {}, body = code) =>
@@ -170,6 +225,21 @@ describe('签名驱动', () => {
   const raw = readFileSync(join('plugins','connectors','mysql','manifest.json'));
   const bytes = readFileSync(archive);
   const spec = JSON.parse(raw.toString());
+
+  it('签名连接器升级拒绝更改连接类型或移除现有能力', async () => {
+    store.install((await store.preview(archive)).token);
+    const [row] = JSON.parse(readFileSync(join(directory, 'plugins.json'), 'utf8'));
+    for (const [changes, reason] of [
+      [{ capabilities:['mysql.binlog.read','db.custom'] }, /连接器能力/],
+      [{ kind:'redis', capabilities:[] }, /连接器类型/],
+    ] as const) {
+      const connector = { ...row.connector, profile:{ ...row.connector.profile,...changes } };
+      const prior = JSON.stringify([{ ...row, version:'1.0.0', connector }]);
+      const file = write('plugins.json', prior);
+      await expect(store.preview(archive)).rejects.toThrow(reason);
+      expect(readFileSync(file, 'utf8')).toBe(prior);
+    }
+  });
   const {type, ...preset} = spec.extension.runtime;
   const expected = inspectToolPackage(bytes);
   const snapshots = () => readdirSync(directory).filter(name=>name.endsWith('.cbp'));
@@ -361,7 +431,7 @@ describe('local tool installation', () => {
     const update = await store.preview(custom({ version: '1.2.0' }));
     store.setEnabled(manifest.id, false);
     expect(() => store.install(update.token)).toThrow(/失效/);
-    expect(store.list()[0].version).toBe('1.0.0');
+    expect(store.list()[0].version).toBe(manifest.version);
   });
 
   it('supports upgrades, preserves disabled state across restarts, and removes only the selected ID', async () => {

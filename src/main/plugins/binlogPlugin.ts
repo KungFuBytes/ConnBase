@@ -1,3 +1,4 @@
+import { requireAppVersion } from '../../shared/utils/pluginCompatibility';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { checkBinlog, listBinlogs, readBinlog, scanBinlog } from '../tools/binlog';
 import type { LocalToolStore } from '../tools/localTools';
@@ -19,6 +20,7 @@ export class BinlogPlugin {
           (tool.script ? !allowAnalyzer || tool.script!=='mysql-binlog' : !Object.keys(tool.filter).length)) {
         throw new Error('请指定已安装的 Binlog 工具，工具可能已停用、更新或卸载。');
       }
+      requireAppVersion(tool.minAppVersion);
       return tool;
     };
     const initial = resolve();

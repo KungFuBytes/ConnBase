@@ -1,3 +1,4 @@
+import { requireAppVersion } from '../../shared/utils/pluginCompatibility';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -87,6 +88,7 @@ export class ProtocolHost {
   private plugin(id:string) {
     const tool=this.store.list().find(tool=>tool.id===id);
     requireValid(tool?.enabled && tool.extension?.runtime.type==='protocol','协议连接器不可用');
+    requireAppVersion(tool.minAppVersion);
     return tool;
   }
   private endpoint(id:string) {

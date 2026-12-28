@@ -1,3 +1,4 @@
+import { requireAppVersion } from '../../shared/utils/pluginCompatibility';
 import { loadDriver } from './drivers';
 import { connectorFor, enabledConnectors, pluginCatalog, type ConnectorPlugin } from '../../shared/plugins/catalog';
 import type { ConnectionConfig } from '../../shared/types/connection';
@@ -38,6 +39,7 @@ export class PluginHost {
         current.connector.driver !== plugin.driver || !current.enabled) {
       throw new Error('连接器已不可用或版本已变化，请重新连接。');
     }
+    requireAppVersion(current.minAppVersion);
     return current;
   }
 

@@ -52,6 +52,7 @@ export interface LocalTool {
   name: string;
   description: string;
   version: string;
+  minAppVersion: string;
   author: string;
   enabled: boolean;
   /** 经过验签的驱动描述，不包含入口源码。 */

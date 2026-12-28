@@ -41,7 +41,7 @@ export function fixturePackage(spec: Record<string, unknown>, script?: Buffer, r
 }
 
 export const scriptManifest = {
-  schemaVersion: '1.2', kind: 'tool', id: 'demo.script', name: '本机脚本',
+  schemaVersion: '1.3', minAppVersion: '2.0.0-beta.4', kind: 'tool', id: 'demo.script', name: '本机脚本',
   version: '1.0.0', description: '示例脚本',
   extension: { runtime: { type: 'binlog', entry: 'index.mjs' }, ui: false, ai: false },
   targets: ['mysql'], permissions: ['binlog:read:mysql'],
@@ -60,7 +60,7 @@ export const runtimes = {
   stdio: { type: 'stdio', service: 'demo.service' },
 } as const;
 export const extensionBase = {
-  schemaVersion: '1.2', id: 'demo.extension', version: '1.0.0', name: '插件', description: '校验 CBP 1.2', targets: [],
+  schemaVersion: '1.3', minAppVersion: '2.0.0-beta.4', id: 'demo.extension', version: '1.0.0', name: '插件', description: '校验 CBP 1.3', targets: [],
 };
 export const extensionExamples = [
   { ...extensionBase, kind: 'tool', permissions: ['ui:panel', 'ai:tool'], extension: { runtime: runtimes.quickjs, ui: true, ai: true } },

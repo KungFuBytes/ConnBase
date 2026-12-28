@@ -1,6 +1,6 @@
 {
   "name": "connbase",
-  "version": "2.0.0-beta.3",
+  "version": "2.0.0-beta.4",
   "description": "ConnBase desktop workspace for database connections, local tools and AI",
   "author": "ConnBase",
   "private": true,
@@ -11,6 +11,7 @@
     "connbase": "dist-electron/cli.cjs"
   },
   "scripts": {
+    "update:sign": "node scripts/sign-update.mjs",
     "design:build": "node scripts/build-design.mjs",
     "design:verify": "node scripts/build-design.mjs && node scripts/verify-design.mjs",
     "build:icon": "electron scripts/build-icon.cjs",

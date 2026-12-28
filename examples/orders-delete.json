@@ -1,9 +1,10 @@
 {
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
+  "minAppVersion": "2.0.0-beta.4",
   "kind": "tool",
   "id": "demo.orders.delete",
   "name": "订单删除排查",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "ConnBase 示例",
   "description": "从当前页 MySQL Binlog 事件中筛选 orders 表的删除操作。",
   "targets": [

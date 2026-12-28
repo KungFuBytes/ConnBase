@@ -159,7 +159,7 @@ export function parseManifestBytes(bytes: Buffer) {
 
 /** 清单只能选择固定入口，不能提供本地路径。 */
 export function packageEntry(manifest: Record<string, unknown>) {
-  requireValid(manifest.schemaVersion === '1.2', '请使用 1.2 版插件清单');
+  requireValid(manifest.schemaVersion === '1.3', '请使用 1.3 版插件清单');
   const runtime = isRecord(manifest.extension) ? manifest.extension.runtime : undefined;
   if (!isRecord(runtime)) return;
   if (runtime.type === 'connector') return 'driver.cjs';

@@ -44,7 +44,8 @@ export type ExtensionRuntime = ConnectorRuntime | ComputeRuntime | ProtocolRunti
 
 interface Manifest<R extends ExtensionRuntime, P extends string[], UI extends boolean = false, AI extends boolean = false>
   extends Identity {
-  schemaVersion: '1.2';
+  schemaVersion: '1.3';
+  minAppVersion: string;
   kind: R extends ConnectorRuntime | ProtocolRuntime ? 'connector' : 'tool';
   targets: R extends { type: 'binlog' | 'binlog-filter' } ? ['mysql'] : [];
   permissions: P;

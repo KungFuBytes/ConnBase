@@ -1,16 +1,24 @@
-# ConnBase SDK 1.2 开发契约
+# ConnBase SDK 1.3 开发契约
 
-桌面端和 SDK 只接受 `schemaVersion: "1.2"` 的清单。插件自身用 SemVer 独立编号。请按本文定义字段，用当前 SDK 校验和打包。
+桌面端和 SDK 只接受 `schemaVersion: "1.3"` 的清单。插件自身用 SemVer 独立编号。请按本文定义字段，用当前 SDK 校验和打包。
+
+## 客户端与插件版本
+
+- `schemaVersion` 固定为字符串 `"1.3"`。每次发布需递增插件自己的 `version`，只改构建标识不算升级。
+- 必填的 `minAppVersion` 表示最低 ConnBase 客户端版本。两个版本号均使用完整 SemVer，最多 64 个字符。按 SemVer 比较预发布标识，忽略构建标识，例如 `2.0.0-beta.10` 高于 `2.0.0-beta.4`，低于 `2.0.0`。
+- SDK 的 `check` 和 `pack` 可用于面向更高客户端版本的插件。试跑、安装、升级、启用及运行均须达到最低版本，否则先升级客户端。
+- 升级时须保持插件类型、运行配置和权限不变。签名驱动还须保留驱动标识、类型、传输方式和已有能力。先断开正在使用的连接，再核对组合工具绑定的精确版本。更新后按需重新授权。
 
 ## 清单与权限
 
 随 SDK 分发的 `MANIFEST.md` 和 `manifest.schema.json` 提供完整字段规范与示例。驱动标识、传输方式和工具目标以包内声明为准。只有协议连接器可在 `extension.runtime.deviceModels` 声明适配的设备型号。可省略，填写时为 1 至 8 个不重复的型号，每个匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$`。型号只用于展示与搜索，不改变网络权限或连接匹配规则。
 
-清单包括 schemaVersion、kind、id、version、name、description、可选 author、targets、permissions 和 extension。id 使用小写字母、数字、点和短横线，避开保留标识。extension 只含 runtime、布尔字段 ui、ai。connector 和 protocol 的 kind 为 connector，其他类型为 tool。仅 binlog-filter 和 binlog 要求 targets 为 ["mysql"]，其他类型填 []。permissions 按表中顺序列出所有适用项，没有权限时填 []。字段、顺序和入口文件受 SDK 校验。
+清单包括 schemaVersion、minAppVersion、kind、id、version、name、description、可选 author、targets、permissions 和 extension。id 使用小写字母、数字、点和短横线，避开保留标识。extension 只含 runtime、布尔字段 ui、ai。connector 和 protocol 的 kind 为 connector，其他类型为 tool。仅 binlog-filter 和 binlog 要求 targets 为 ["mysql"]，其他类型填 []。permissions 按表中顺序列出所有适用项，没有权限时填 []。字段、顺序和入口文件受 SDK 校验。
 
 ```json
 {
-  "schemaVersion":"1.2",
+  "schemaVersion":"1.3",
+  "minAppVersion":"2.0.0-beta.4",
   "kind":"tool",
   "id":"example.char-count",
   "version":"1.0.0",

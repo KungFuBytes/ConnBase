@@ -1,12 +1,13 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "ConnBase 插件清单",
-  "description": "CBP 1.2 清单。SDK 校验文件、摘要及组合步骤标识的唯一性。",
+  "description": "CBP 1.3 清单。SDK 校验文件、摘要及组合步骤标识的唯一性。",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "kind", "id", "name", "version", "description", "targets", "extension", "permissions"],
+  "required": ["schemaVersion", "minAppVersion", "kind", "id", "name", "version", "description", "targets", "extension", "permissions"],
   "properties": {
-    "schemaVersion": { "const": "1.2" },
+    "schemaVersion": { "const": "1.3" },
+    "minAppVersion": { "$ref": "#/properties/version" },
     "kind": { "enum": ["connector", "tool"] },
     "id": {
       "type": "string",

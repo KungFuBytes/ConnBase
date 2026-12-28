@@ -6,6 +6,7 @@ import { AgentStore } from './agent/agentStore';
 import { AgentOrchestrator } from './agent/orchestrator';
 import { ConnectionRegistry } from './drivers/registry';
 import { registerIpcHandlers } from './ipc/registerHandlers';
+import { registerUpdates } from './updates/register';
 import { registerToolHandlers } from './ipc/toolHandlers';
 import { LocalBridgeServer } from './mcp/localBridgeServer';
 import { CryptoStore } from './security/cryptoStore';
@@ -85,6 +86,7 @@ app.whenReady().then(async () => {
   const userDataDir = app.getPath('userData');
   const vault = new CryptoStore(safeStorage);
   const access = new WorkspaceAccess(vault, () => mainWindow);
+  registerUpdates(access, userDataDir);
   let runtime: ReturnType<typeof openRuntime> | undefined;
 
   function openRuntime() {

@@ -1,3 +1,4 @@
+import { requireAppVersion } from '../../shared/utils/pluginCompatibility';
 import { PluginCapabilities } from './capabilities';
 import { identity, type ExtensionGrants } from './extensionGrants';
 import { asText, compute, resolveMembers } from './extensionProgram';
@@ -37,6 +38,7 @@ export class ScriptHost {
     const current = this.tools.list().find(item=>item.id===request.id);
     requireValid(current?.enabled && current.script &&
       current.version === request.version && current.scriptHash === request.scriptHash, changed);
+    requireAppVersion(current.minAppVersion);
     requireValid(current.extension?.runtime.type!=='protocol','请从协议连接器发送请求');
     if (previous) requireValid(current.script === previous.script, changed);
     if (current.script === 'mysql-binlog') {

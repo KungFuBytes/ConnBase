@@ -26,6 +26,7 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
     expect(valid, JSON.stringify(validate.errors)).toBe(true);
     expect(validate({ ...spec, version: '1.0.0-beta.10+build.001' })).toBe(true);
     for (const patch of [
+      { minAppVersion: undefined }, { minAppVersion: '1.0.0-beta.01' }, { minAppVersion: '1.0' }, { schemaVersion: '1.2' },
       { version: '1.0.0-x.01' }, { version: '01.2.3' }, { id: 'builtin.demo' }, { id: 'demo..test' },
       { author: '' }, { name: 'x'.repeat(65) }, { description: ' spaces ' }, { schemaVersion: '2.0' }, { code: '' },
     ]) expect(validate({ ...spec, ...patch })).toBe(false);

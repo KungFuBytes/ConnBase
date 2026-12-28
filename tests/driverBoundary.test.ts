@@ -58,7 +58,7 @@ describe('独立连接器包', () => {
   });
 
   it('拒绝只有内置驱动名称和端口的旧清单', () => {
-    const legacy = {schemaVersion:'1.2',kind:'connector',id:'drivers.mysql',version:'1.0.0',
+    const legacy = {schemaVersion:'1.3',minAppVersion:'2.0.0-beta.4',kind:'connector',id:'drivers.mysql',version:'1.0.0',
       name:'MySQL',description:'旧清单',author:'ConnBase',targets:[],permissions:[],
       extension:{runtime:{type:'connector',driver:'mysql',defaultPort:3306},ui:false,ai:false}};
     expect(() => buildToolPackage(Buffer.from(JSON.stringify(legacy)))).toThrow(/driver.cjs|签名/);

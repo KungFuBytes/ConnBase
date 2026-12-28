@@ -72,6 +72,7 @@ function Review({preview, remove, busy, error, onClose, onConfirm}: {
     <div className="ct-intro">
       <strong>{item.name}</strong>
       <div>{item.author} · {previous && !remove ? 'v' + previous.version + ' → ' : ''}v{item.version}</div>
+      <div>需要 ConnBase {item.minAppVersion} 或更高版本</div>
       <code>{item.id}</code>
     </div>
     {remove ? <>

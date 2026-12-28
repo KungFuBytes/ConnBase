@@ -13,6 +13,7 @@ import { runtimes } from './fixtures/toolPackage';
 
 const channels:PluginChannel[]=['ai','mcp','cli'];
 const tool:LocalTool={
+  minAppVersion:'2.0.0-beta.4',
   id:'demo.compute',name:'Compute',author:'Test',description:'Demo',version:'1.0.0',
   enabled:true,filter:{},script:'extension',scriptHash:'a'.repeat(64),
   extension:{runtime:runtimes.quickjs,ui:true,ai:true},

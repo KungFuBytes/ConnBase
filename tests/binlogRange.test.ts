@@ -19,6 +19,7 @@ const request: BinlogScanRequest = {
   file, connectionId, position:4, endPosition:606, limit:1, maxEvents:500, requestId:'scan-test',
 };
 const filter: LocalTool = {
+  minAppVersion:'2.0.0-beta.4',
   id:'tools.updates', version:'1.0.0', enabled:true, name:'Updates', author:'Tests',
   description:'Test range filter', filter:{table:'orders',operation:'UPDATE'},
 };

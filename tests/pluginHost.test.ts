@@ -14,6 +14,7 @@ import type { ConnectionConfig } from '../src/shared/types/connection';
 import { signedDriver } from './fixtures/connector';
 const sqlite = signedDriver('sqlite');
 const preset: LocalTool = {
+  minAppVersion:'2.0.0-beta.4',
   id:'example.custom', name:'Custom', description:'Custom', enabled:true, version:'1.0.0', author:'Tester',
   filter:{}, connector:{...signedDriver('mysql').item.connector!,defaultPort:7330},
 };
