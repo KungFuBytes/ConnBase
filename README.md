@@ -4,11 +4,27 @@
 
 **一个面向 AI 时代的开源、跨平台、可扩展的开发与运维工具平台。**
 
+在 ConnBase 的同一个窗口里，你可以管理数据库和 SSH 连接、编写 SQL、查看表关系、分析 MySQL 日志。
+
 **Windows x64 安装包 · v2.0.0-beta.2**　[GitHub 下载](https://github.com/KungFuBytes/ConnBase/releases/download/v2.0.0-beta.2/ConnBase-Setup-2.0.0-beta.2-x64.exe) · [Gitee 下载](https://gitee.com/chaolemen/connbase/releases/download/v2.0.0-beta.2/ConnBase-Setup-2.0.0-beta.2-x64.exe) · [安装与校验](docs/ConnBase-使用指南.md)
 
 直接运行安装包，首次使用无需 Node.js、插件构建环境或数据库服务器。新配置已配好 12 个连接器和 4 个工具，可以直接打开 JSON 格式化面板或连接 SQLite。本测试版未做 Windows 代码签名，安装前请核对发行页上的 SHA-256。
 
-[从源码安装](#从源码安装) · [第一次使用](#第一次使用) · [打包安装](#打包安装) · [开发路线图](#开发路线图) · [开发插件](sdk/README.md) · [参与共建](#参与共建)
+[界面预览](#界面预览) · [从源码安装](#从源码安装) · [第一次使用](#第一次使用) · [打包安装](#打包安装) · [开发路线图](#开发路线图) · [开发插件](sdk/README.md) · [参与共建](#参与共建)
+
+[![ConnBase 深色主题下的 SQL 编辑器、SQLite 表结构与查询结果](docs/screenshots/sql-query.png)](docs/screenshots/sql-query.png)
+
+**SQL 查询**　从 19,721 条模拟骑行记录中，找出 9 月出发次数最多的 10 个站点。左侧可查看字段和索引，右侧同时显示 SQL 和执行结果。
+
+## 界面预览
+
+以下截图来自 Windows 版 ConnBase v2.0.0-beta.2，使用演示数据和模拟日志。点击图片可查看大图。
+
+| **连接工作台** · 按环境和分组管理连接 | **ER 关系图** · 查看表结构与外键关系 |
+| :---: | :---: |
+| [![连接工作台中的分组、标签和 12 个连接器](docs/screenshots/connections.png)](docs/screenshots/connections.png) | [![城市骑行示例库中 6 张表的外键关系](docs/screenshots/er-diagram.png)](docs/screenshots/er-diagram.png) |
+| **MySQL Binlog** · 定位变更并核对事件详情 | **扩展中心** · 管理本地工具和调用权限 |
+| [![按日志位置查看 MySQL 插入、更新和删除事件](docs/screenshots/mysql-binlog.png)](docs/screenshots/mysql-binlog.png) | [![在扩展中心管理 JSON、URL、Binlog 和 Base64 工具](docs/screenshots/extensions.png)](docs/screenshots/extensions.png) |
 
 ## 我们想做什么？
 
