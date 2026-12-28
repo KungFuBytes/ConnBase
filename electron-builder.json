@@ -6,10 +6,15 @@
   },
   "files": [
     "dist/**/*",
-    "dist-electron/**/*",
+    "dist-electron/*.cjs",
+    "dist-electron/QuickJS-LICENSE.txt",
+    "dist-electron/bundled-plugins.json",
+    "!**/*.map",
     "package.json"
   ],
-  "asarUnpack": ["dist-electron/cli.cjs"],
+  "asarUnpack": [
+    "dist-electron/cli.cjs"
+  ],
   "extraMetadata": {
     "main": "dist-electron/main.cjs"
   },
@@ -18,11 +23,41 @@
     "target": [
       "nsis",
       "portable"
+    ],
+    "extraResources": [
+      {
+        "from": "examples/optional",
+        "to": "bundled-plugins",
+        "filter": [
+          "clickhouse.cbp",
+          "elasticsearch.cbp",
+          "kingbase.cbp",
+          "mongodb.cbp",
+          "mssql.cbp",
+          "mysql.cbp",
+          "oceanbase.cbp",
+          "opengauss.cbp",
+          "postgresql.cbp",
+          "redis.cbp",
+          "sqlite.cbp",
+          "ssh.cbp",
+          "base64.cbp",
+          "binlog.cbp",
+          "json.cbp",
+          "url.cbp"
+        ]
+      },
+      {
+        "from": "dist-electron/THIRD-PARTY-NOTICES.txt",
+        "to": "THIRD-PARTY-NOTICES.txt"
+      }
     ]
   },
   "mac": {
     "category": "public.app-category.developer-tools",
-    "target": ["dmg"]
+    "target": [
+      "dmg"
+    ]
   },
   "linux": {
     "icon": "public/connbase.png",
@@ -36,9 +71,39 @@
       }
     },
     "target": [
-      { "target": "deb", "arch": ["x64", "arm64"] },
-      { "target": "rpm", "arch": ["x64", "arm64"] },
-      { "target": "AppImage", "arch": ["x64", "arm64"] }
+      {
+        "target": "deb",
+        "arch": [
+          "x64",
+          "arm64"
+        ]
+      },
+      {
+        "target": "rpm",
+        "arch": [
+          "x64",
+          "arm64"
+        ]
+      },
+      {
+        "target": "AppImage",
+        "arch": [
+          "x64",
+          "arm64"
+        ]
+      }
     ]
+  },
+  "publish": null,
+  "nsis": {
+    "artifactName": "ConnBase-Setup-${version}-${arch}.exe",
+    "oneClick": true,
+    "perMachine": false,
+    "shortcutName": "ConnBase Desktop",
+    "deleteAppDataOnUninstall": false,
+    "differentialPackage": false
+  },
+  "portable": {
+    "artifactName": "ConnBase-Portable-${version}-${arch}.exe"
   }
 }

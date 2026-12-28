@@ -25,3 +25,7 @@ jobs:
       - run: pnpm test
       - run: pnpm test:connectors
       - run: pnpm verify:sdk
+      - run: node scripts/build-notices.mjs
+      - run: node scripts/prepare-windows.mjs
+      - run: pnpm exec electron-builder --win --dir --x64 --publish never --config electron-builder.windows.cjs
+      - run: node scripts/verify-windows-app.mjs release/win-unpacked/ConnBase.exe

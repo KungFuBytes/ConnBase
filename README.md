@@ -4,6 +4,10 @@
 
 **一个面向 AI 时代的开源、跨平台、可扩展的开发与运维工具平台。**
 
+**Windows x64 安装包 · v2.0.0-beta.2**　[GitHub 下载](https://github.com/KungFuBytes/ConnBase/releases/download/v2.0.0-beta.2/ConnBase-Setup-2.0.0-beta.2-x64.exe) · [Gitee 下载](https://gitee.com/chaolemen/connbase/releases/download/v2.0.0-beta.2/ConnBase-Setup-2.0.0-beta.2-x64.exe) · [安装与校验](docs/ConnBase-使用指南.md)
+
+直接运行安装包，首次使用无需 Node.js、插件构建环境或数据库服务器。新配置已配好 12 个连接器和 4 个工具，可以直接打开 JSON 格式化面板或连接 SQLite。本测试版未做 Windows 代码签名，安装前请核对发行页上的 SHA-256。
+
 [从源码安装](#从源码安装) · [第一次使用](#第一次使用) · [打包安装](#打包安装) · [开发路线图](#开发路线图) · [开发插件](sdk/README.md) · [参与共建](#参与共建)
 
 ## 我们想做什么？
@@ -58,7 +62,8 @@
 
 ### 第二阶段 · 完善使用体验
 
-- [ ] 提供开箱即用的桌面安装包
+- [x] 提供开箱即用的 Windows x64 安装包
+- [ ] 提供 macOS 和 Linux 安装包
 - [ ] 完善国产数据库兼容性
 - [ ] 优化大数据量查询与展示性能
 - [ ] 完善数据对比与结构对比
@@ -96,7 +101,7 @@ ConnBase 欢迎每一位开发者、运维工程师、数据库管理员和技�
 
 ConnBase 是基于 Electron、React 和 TypeScript 的桌面数据库工作台。你可以在同一窗口查询关系型数据库与 NoSQL 数据库、使用 SSH / SFTP、核对 MySQL Binlog 事件，或用 SDK 编写本地工具。
 
-本仓库基于 `2.0.0-beta.1` 快照，按 [MIT 许可证](LICENSE) 公开桌面端、插件和 SDK。插件从本地文件安装，项目不提供托管服务。
+本仓库按 [MIT 许可证](LICENSE) 公开桌面端、插件和 SDK。插件从本地文件安装，项目不提供托管服务。
 
 ## 从源码安装
 
@@ -114,23 +119,25 @@ pnpm dev
 
 ## 第一次使用
 
-首次启动时没有预装插件。打开「扩展中心 → 导入本地插件」，选择刚构建的 `.cbp` 文件，核对名称和权限后确认安装。导入插件无需联网。
+**Windows 安装版**首次启动时会为新配置自动安装随包插件。已有配置不会被覆盖。如需补装，请从安装目录下的 `resources/bundled-plugins` 选择文件。
 
-**不连接数据库也可以试用。** 导入 `json.cbp`，点击「打开面板」，输入 `{"a":1}` 并格式化。
+**源码开发模式**需要手动安装插件。打开「扩展中心 → 导入本地插件」，选择刚构建的 `.cbp` 文件，核对名称和权限后确认安装。导入插件无需联网。
+
+**不连接数据库也可以试用。** 在「扩展中心」找到「JSON 格式化」（源码开发模式先导入 `json.cbp`），点击「打开面板」，输入 `{"a":1}` 并格式化。
 
 ### 连接 MySQL 并查询
 
-1. 导入 `examples/optional/mysql.cbp`，按 `Ctrl+N` 新建 MySQL 连接。
+1. 按 `Ctrl+N` 新建 MySQL 连接。源码开发模式请先导入 `examples/optional/mysql.cbp`。
 2. 填写测试实例的主机、端口和只读账号凭据。点击「测试连接」，成功后选择「保存并连接」。
 3. 在连接下打开 SQL 查询，输入 `SELECT 1 AS result` 并按 `Ctrl+Enter` 执行。结果应有一行，`result` 的值为 `1`。
 
-需要 SSH 跳板机时，再导入 `ssh.cbp`，启用 SSH 隧道并核对主机指纹。分析 MySQL Binlog 时，另行导入 `binlog.cbp`，在工具箱选择已开启二进制日志且账号有读取权限的实例。
+需要 SSH 跳板机时，确认 SSH 连接器已启用，启用 SSH 隧道并核对主机指纹。分析 MySQL Binlog 时，确认 Binlog 工具已启用，在工具箱选择已开启二进制日志且账号有读取权限的实例。
 
 **连接器驱动在桌面主进程中运行，可以读取当前连接凭据。** 只安装由可信密钥签名的驱动。工作台使用系统安全存储，应用锁默认关闭。共用设备请先阅读[本地安全说明](docs/本地安全.md)。启用模型服务前，检查允许发送的内容与工具权限。
 
 ## 打包安装
 
-先完成依赖安装和 `pnpm setup:drivers`，再在目标平台执行对应命令。桌面产物写入 `release/`。打包只构建应用，插件包单独保存在 `examples/optional/`，驱动的签名必须与桌面端内置公钥匹配。
+先完成依赖安装和 `pnpm setup:drivers`，再在目标平台执行对应命令。桌面产物写入 `release/`。Windows 打包时会重建插件，并按清单随包分发 12 个连接器和 4 个工具。其他平台的插件包单独保存在 `examples/optional/`，驱动的签名必须与桌面端内置公钥匹配。
 
 | 平台 | 打包命令 | 如何安装或启动 |
 | --- | --- | --- |
@@ -138,7 +145,7 @@ pnpm dev
 | macOS | `pnpm dist:mac` | 打开 DMG，将 ConnBase 拖到「应用程序」再启动。 |
 | Linux | `pnpm dist:linux` | 选择与发行版和架构匹配的 DEB 或 RPM，用系统软件管理器安装。也可给 AppImage 添加执行权限后运行。 |
 
-首次在新设备上运行时，按上面的步骤导入所需插件。请勿把签名私钥复制到安装包或用户设备。第三方依赖遵循各自的许可证，**禁止随项目再分发达梦驱动**。
+macOS 和 Linux 首次使用时，按上面的步骤导入所需插件。请勿把签名私钥复制到安装包或用户设备。第三方依赖遵循各自的许可证，**禁止随项目再分发达梦驱动**。
 
 ## 开发与验证
 
@@ -146,6 +153,7 @@ pnpm dev
 | --- | --- |
 | `pnpm typecheck`、`pnpm test` | 检查类型并运行测试 |
 | `pnpm build` | 构建桌面端 |
+| `pnpm verify:win "安装目录/ConnBase.exe"` | 使用独立的临时配置，验证 Windows 打包版首次启动、JSON 格式化、SQLite 读写和重启后查询 |
 | `pnpm build:sdk`、`pnpm verify:sdk` | 在 `dist-sdk/` 生成 SDK，或重新构建并验证 |
 | `pnpm build:optional --only binlog` | 单独构建 Binlog 分析工具，无需驱动签名私钥 |
 | `pnpm design:verify` | 重新生成并检查离线组件手册 |

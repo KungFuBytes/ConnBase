@@ -12,6 +12,7 @@ import { CryptoStore } from './security/cryptoStore';
 import { WorkspaceAccess } from './security/access';
 import { registerLock } from './security/lock';
 import { AppStore } from './storage/appStore';
+import { installBundledPlugins } from './tools/bundledPlugins';
 
 // Xinchuang Linux (Kylin / UOS / openEuler) optional GPU fallback
 if (process.env.NEXUS_DISABLE_GPU === '1') {
@@ -128,6 +129,10 @@ app.whenReady().then(async () => {
 
   try {
     vault.prepare(userDataDir);
+    if (app.isPackaged && process.platform === 'win32') {
+      await installBundledPlugins(userDataDir, path.join(app.getAppPath(), 'dist-electron', 'bundled-plugins.json'),
+        path.join(process.resourcesPath, 'bundled-plugins'));
+    }
     LocalBridgeServer.removeDiscoveryFile(userDataDir);
     const { lock, activity } = registerLock(access, lifecycle);
     ipcMain.on('security:activity', (event) => {

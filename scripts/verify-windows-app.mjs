@@ -1,0 +1,129 @@
+// node scripts/verify-windows-app.mjs "path/to/installed/ConnBase.exe"
+// Run the actual desktop executable, not its installer. All writes use a fresh profile.
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { _electron } from 'playwright';
+
+const target = process.argv[2] ?? process.env.CONNBASE_TEST_EXE;
+assert.ok(target, 'Pass the installed ConnBase.exe or set CONNBASE_TEST_EXE');
+const executablePath = resolve(target);
+assert.equal(basename(executablePath).toLowerCase(), 'connbase.exe');
+const bundles = await readdir(join(dirname(executablePath), 'resources', 'bundled-plugins'));
+const expected = bundles.filter(file => file.endsWith('.cbp')).sort();
+assert.ok(expected.includes('sqlite.cbp') && expected.includes('json.cbp'));
+assert.ok(!expected.includes('dameng.cbp'), 'Do not distribute the Dameng driver');
+
+const env = { ...process.env };
+for (const key of Object.keys(env)) {
+  if (/^(CONNBASE_|NEXUS_|ELECTRON_RUN_AS_NODE|VITE_DEV_SERVER_URL|NODE_OPTIONS|NODE_PATH)/i.test(key)) delete env[key];
+}
+const profile = await mkdtemp(join(tmpdir(), 'ConnBase 验收 '));
+const filePath = join(profile, '示例 数据库.sqlite');
+const name = '本机验收';
+const errors = [];
+let desktop, page;
+const button = (label, root = page) => root.getByRole('button', { name: label, exact: true });
+const row = () => page.locator('.cb-saved > .cb-row').filter({ hasText: name });
+
+async function launch() {
+  desktop = await _electron.launch({
+    executablePath, cwd: profile, env, timeout: 35000,
+    args: ['--user-data-dir=' + profile],
+  });
+  const appInfo = await desktop.evaluate(({ app }) => ({
+    packaged: app.isPackaged, profile: app.getPath('userData'), version: app.getVersion(),
+  }));
+  assert.equal(resolve(appInfo.profile), profile);
+  assert.ok(appInfo.packaged, 'Expected the packaged application');
+  page = await desktop.firstWindow({ timeout: 20000 });
+  page.setDefaultTimeout(15000);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.context().setOffline(true);
+  await page.getByText('连接工作台', { exact: true }).waitFor();
+  await page.locator('.cb-engines [data-connector="drivers.sqlite"]').waitFor();
+  const enabled = await page.evaluate(async () => (await window.nexusApi.tools.list())
+    .filter(tool => tool.enabled).map(tool => tool.id));
+  assert.deepEqual(enabled.map(id => id.split('.')[1] + '.cbp').sort(), expected);
+  assert.ok(enabled.includes('drivers.sqlite') && enabled.includes('tools.json'));
+  console.log('PASS desktop', appInfo.version, 'and', enabled.length, 'enabled bundled plugins');
+}
+
+async function checkJson() {
+  await button('扩展中心').click();
+  const [panel] = await Promise.all([
+    desktop.waitForEvent('window', { timeout: 15000 }),
+    button('打开面板', page.locator('[data-plugin="tools.json"]')).click(),
+  ]);
+  panel.setDefaultTimeout(15000);
+  panel.on('pageerror', error => errors.push(error.message));
+  const frame = panel.frameLocator('iframe');
+  await frame.getByLabel('输入文本', { exact: true }).fill('{"answer":42}');
+  await button('格式化', frame).click();
+  const output = frame.getByLabel('转换结果', { exact: true });
+  await output.evaluate(node => new Promise((done, reject) => {
+    const end = Date.now() + 10000;
+    function read() {
+      if (node.value) done();
+      else if (Date.now() > end) reject(new Error('JSON formatter produced no output'));
+      else setTimeout(read, 50);
+    }
+    read();
+  }));
+  assert.deepEqual(JSON.parse(await output.inputValue()), { answer: 42 });
+  await panel.close();
+  await button('工作台').click();
+  console.log('PASS offline JSON formatting in plugin panel');
+}
+
+async function query(statement) {
+  return page.evaluate(async ({ name, filePath, statement }) => {
+    const { connections, sql } = window.nexusApi;
+    const saved = (await connections.list()).connections;
+    if (saved.length !== 1 || saved[0].name !== name || saved[0].filePath !== filePath ||
+        saved[0].type !== 'sqlite') throw new Error('Unexpected SQLite connection');
+    const result = await sql.executeQuery(saved[0].id, statement);
+    if (result.hasError) throw new Error('Failed SQLite statement: ' + statement);
+    return result.results[0]?.rows;
+  }, { name, filePath, statement });
+}
+
+try {
+  await launch();
+  assert.equal(await page.evaluate(async () => (await window.nexusApi.connections.list()).connections.length), 0);
+  await checkJson();
+  await page.locator('.cb-engines [data-connector="drivers.sqlite"]').click();
+  const field = text => page.locator('label').filter({ hasText: text }).locator('..').locator('input');
+  await field('连接名称').fill(name);
+  await field('数据库文件').fill(filePath);
+  await button('测试连接').click();
+  await page.getByText(/连接测试通过/).waitFor();
+  await button('保存并连接').click();
+  await button('已连接', row()).waitFor();
+  await query('CREATE TABLE smoke (value INTEGER NOT NULL)');
+  await query('INSERT INTO smoke (value) VALUES (17042)');
+  const select = 'SELECT value FROM smoke';
+  assert.deepEqual(await query(select), [{ value: 17042 }]);
+  await desktop.close();
+  desktop = undefined;
+  assert.equal((await readFile(filePath)).subarray(0, 15).toString(), 'SQLite format 3');
+  console.log('PASS SQLite UI setup, connection test, save, CREATE, INSERT and SELECT');
+
+  await launch();
+  await button('连接', row()).click();
+  await button('已连接', row()).waitFor();
+  assert.deepEqual(await query(select), [{ value: 17042 }]);
+  await page.getByTitle('新建查询 (Ctrl+T)').click();
+  const editor = page.locator('.cm-content[contenteditable="true"]:visible');
+  await editor.click();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.insertText(select);
+  await button('运行').click();
+  await page.locator('td[title="双击复制值"]').filter({ hasText: '17042' }).waitFor();
+  assert.deepEqual(errors, []);
+  console.log('PASS restart, saved connection, persisted data and SQL editor results');
+} finally {
+  await desktop?.close();
+  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 400 });
+}

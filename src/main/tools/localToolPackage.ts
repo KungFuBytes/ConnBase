@@ -210,13 +210,14 @@ export function parseCbpBytes(content: Uint8Array, expectedSha256?: string) {
   return { manifest: spec, code: entry ? files.get(entry) : undefined, panel, archiveHash };
 }
 
-export async function readLocalPackage(filePath: string) {
+export async function readLocalPackage(filePath: string, expectedSha256?: string) {
   const ext = extname(filePath).toLowerCase();
   requireValid(ext === '.json' || ext === '.cbp', '请选择 .cbp 工具包或 .json 清单');
   if (ext === '.json') {
+    requireValid(expectedSha256 === undefined, '预装插件必须为 .cbp 工具包');
     return { manifest: parseJson(await readManifestBytes(filePath), '工具清单'), code: undefined,
       panel: undefined, archiveHash: undefined, content: undefined };
   }
   const content = await readCbpBytes(filePath);
-  return { ...parseCbpBytes(content), content };
+  return { ...parseCbpBytes(content, expectedSha256), content };
 }

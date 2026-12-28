@@ -1,6 +1,6 @@
 # ConnBase 技术架构
 
-ConnBase 在桌面端建立数据库连接、读取日志并运行插件。首次启动时，连接器和工具列表为空。用户选择本地插件文件并确认后，桌面端才会安装插件。
+ConnBase 在桌面端建立数据库连接、读取日志并运行插件。Windows 打包版在全新配置中按应用内清单校验随附插件的 SHA-256 和驱动签名，全部验证通过后一次性安装。已有配置保持原样，源码开发模式使用手动导入。
 
 本文说明工程实现与边界。**编写插件时以[插件开发规范 1.2](PLUGIN_API_1_2.md)为唯一接口依据。** 清单只接受 `schemaVersion` 为 `"1.2"` 的包。SDK 和桌面端分别验证同一份公开清单。内部的存储字段、IPC 消息和主进程类型不属于插件 API。
 
@@ -98,7 +98,7 @@ pnpm build
 
 | 命令 | 覆盖内容 |
 | --- | --- |
-| `node scripts/verify-plugins.mjs` | 首次启动的空列表、手动导入连接器和工具、新建连接、启停和重启后的状态。 |
+| `node scripts/verify-plugins.mjs` | 源码开发模式首次启动的空列表、手动导入连接器和工具、新建连接、启停和重启后的状态。 |
 | `node scripts/verify-script-ui.mjs` | 从 CBP 导入词频工具，输入样本文本并核对表格。 |
 | `node scripts/verify-extensions-ui.mjs` | WebAssembly、组合、AI 授权和撤销、独立面板、本机回环协议测试及绑定程序。找不到示例程序时需安装 Go。 |
 | `pnpm demo:binlog` | 启动本机模拟 MySQL 服务和临时桌面配置，供手动检查文件、分页和筛选。 |

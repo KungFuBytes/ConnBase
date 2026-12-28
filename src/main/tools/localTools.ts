@@ -269,10 +269,10 @@ export class LocalToolStore {
     }
   }
 
-  async preview(filePath: string): Promise<ToolPreview> {
+  async preview(filePath: string, expectedSha256?: string): Promise<ToolPreview> {
     const revision = ++this.revision;
     this.pending = undefined;
-    const { manifest, code, panel, archiveHash, content } = await readLocalPackage(filePath);
+    const { manifest, code, panel, archiveHash, content } = await readLocalPackage(filePath, expectedSha256);
     const tool = parsePublishManifest(manifest, code, panel, archiveHash);
     requireValid(revision === this.revision, '工具列表已变化，请重新选择工具包');
     return this.review(tool, content);
