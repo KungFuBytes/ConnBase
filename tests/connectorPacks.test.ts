@@ -68,7 +68,7 @@ async function exercise(
 }
 
 const pgHome = process.env.CONNBASE_TEST_POSTGRES_HOME;
-it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGauss 只验证共享的 PG 协议路径',async()=>{
+async function withPostgres(run:(directory:string,port:number,password:string)=>Promise<void>) {
   const directory = mkdtempSync(join(tmpdir(),'connbase-pg-'));
   const pwfile = join(directory,'pwfile');
   const password = randomUUID();
@@ -91,6 +91,17 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
     const {port} = address;
     launching = true;
     cli('pg_ctl','-w','-t','35','-l',join(directory,'server.log'),'-o','-h 127.0.0.1 -p '+port+' -F -c log_min_duration_statement=10','start');
+    await run(directory, port, password);
+  } finally {
+    // initdb can create a temporary postmaster.pid before a user server is launched.
+    if (launching && existsSync(join(data,'postmaster.pid'))) cli('pg_ctl','-w','-t','35','-m','fast','stop');
+    // pg_ctl can report shutdown just before Windows releases the final server file handle.
+    await rm(directory,{recursive:true,force:true,maxRetries:10,retryDelay:150});
+  }
+}
+
+it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGauss 只验证共享的 PG 协议路径',async()=>{
+  await withPostgres(async(directory,port,password)=>{
     for(const driver of ['postgresql','kingbase','opengauss'] as const) {
       await exercise(driver,undefined,async(registry,config)=>{
         const {id}=config;
@@ -108,23 +119,26 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkWorkbench(registry,id,'postgres');
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkTemporaryPostgres(registry,config);
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSqlActivity(registry,config);
-          if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkLargeComparison(registry,config);
-          if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkTransfers(config,directory);
-          if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSchemaDeployment(registry,id,'postgres');
-          if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSelectedSync(registry,id,'postgres');
-          if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkCatalog(registry,id,'postgres',config);
-          if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkDesignerScope(registry,id,'postgres');
           const schema=await db.getSchemaTree();
           expect(schema.databases[0].name).toBe('postgres');
         }
       },{port,username:'postgres',password,database:'postgres'});
     }
-  } finally {
-    // initdb can create a temporary postmaster.pid before a user server is launched.
-    if (launching && existsSync(join(data,'postmaster.pid'))) cli('pg_ctl','-w','-t','35','-m','fast','stop');
-    // pg_ctl can report shutdown just before Windows releases the final server file handle.
-    await rm(directory,{recursive:true,force:true,maxRetries:10,retryDelay:150});
-  }
+  });
+},150000);
+
+it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在独立临时库中验证对比、传输、结构部署与对象目录',async()=>{
+  await withPostgres(async(directory,port,password)=>{
+    await exercise('postgresql',undefined,async(registry,config)=>{
+      const {id}=config;
+      await checkLargeComparison(registry,config);
+      await checkTransfers(config,directory);
+      await checkSchemaDeployment(registry,id,'postgres');
+      await checkSelectedSync(registry,id,'postgres');
+      await checkCatalog(registry,id,'postgres',config);
+      await checkDesignerScope(registry,id,'postgres');
+    },{port,username:'postgres',password,database:'postgres'});
+  });
 },150000);
 
 it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('SQLite 包支持在线搜索、取消和重新核对对象',async()=>{

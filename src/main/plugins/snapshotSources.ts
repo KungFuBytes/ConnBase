@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ColumnMeta, QueryExecutionResponse, QueryResultSet, TableDataRequest, TableDataResponse } from '../../shared/types/database';
 import { snapshotLimits as limits, type SnapshotRequest } from '../../shared/types/pluginSnapshot';
+import { splitSqlStatements } from '../../shared/utils/sqlUtils';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { simpleSelection, type QueryTable } from '../ipc/querySelection';
 import { isRecord, requireValid } from '../tools/localToolPackage';
@@ -153,12 +154,14 @@ export class SnapshotSources {
   query(session: Session, database: string | undefined, response: QueryExecutionResponse, active?: () => boolean,
     proof?: {sql:string;stamp:string;boundCount?:number}) {
     requireValid(this.registry.getSession(session.config.id) === session, expired);
+    // Plain queries echo one split statement. Bound queries echo the exact prepared SQL.
+    const statements = proof && (proof.boundCount === undefined ? splitSqlStatements(proof.sql) : [proof.sql]);
     return { ...response, results: response.results.map((result, i) => {
       const target = [session.config.name, session.config.env, database || '默认库', '查询结果 ' + (i + 1)].join(' / ');
       const id = result.cancelled || result.error || !result.rows.length
         ? undefined : this.remember(session, target, result, undefined, active);
       if (id && proof && !active && !response.hasError && response.results.length===1 && !session.config.readOnly &&
-          (proof.boundCount===undefined || result.sql===proof.sql)) {
+          statements?.length===1 && result.sql===statements[0]) {
         const source=this.entries.get(id)!;
         source.editable=simpleSelection(proof.sql,session.config.type,database,source.names,proof.boundCount);
         source.stamp=proof.stamp;
@@ -175,7 +178,7 @@ export class SnapshotSources {
     requireValid(!this.schemaOnly(),'结构保护已开启，请在表格中修改。');
     requireValid(!source.session.config.readOnly,'当前连接为只读。');
     requireValid(source.rows,'查询结果过大，请缩小查询范围后重试。');
-    requireValid(source.editable,'仅可编辑直接选取原始列的单表查询。请包含完整主键，去掉别名、函数和联表，PostgreSQL 请写明 Schema。');
+    requireValid(source.editable,'仅可编辑直接选取原始列的单表查询。可使用表别名，请包含完整主键，去掉列别名、函数和联表，PostgreSQL 请写明 Schema。');
     return {session:source.session,table:source.editable,names:source.names,rows:source.rows,stamp:source.stamp};
   }
 

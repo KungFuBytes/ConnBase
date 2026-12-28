@@ -1014,9 +1014,10 @@ export function registerIpcHandlers(params: {
       return {success:false,error:'无法启动导入，请检查当前任务与连接状态。'};
     }
   });
-  handle('io:importData', async (_e, req: ImportRequest): Promise<ImportResult> => {
+  handle('io:importData', async (event, req: ImportRequest): Promise<ImportResult> => {
+    const epoch = params.access.epoch;
     try {
-      if(req.action==='apply'||req.action==='update') {
+      if(req.action==='apply') {
         await reviewWrite(req.connectionId,{database:req.database,table:req.tableOrCollection,
           action:'导入数据',unscoped:req.format==='sql'});
       }
@@ -1041,6 +1042,16 @@ export function registerIpcHandlers(params: {
               ],
             });
         return openRes.canceled ? undefined : openRes.filePaths[0];
+      }, {
+        check: () => {
+          params.access.requireOpen(epoch);
+          params.access.requireOwner(event);
+        },
+        approve: async (total, cells, match) => {
+          await reviewWrite(req.connectionId, { database: req.database,
+            table: [req.schema, req.tableOrCollection].filter(Boolean).join('.'), unscoped: req.dbType === 'sqlite',
+            action: '按' + (match.kind === 'unique' ? '业务键' : '主键') + '更新 · ' + total + ' 行 · ' + cells + ' 个单元格' });
+        },
       });
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) };

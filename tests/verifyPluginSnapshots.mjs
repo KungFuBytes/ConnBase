@@ -80,7 +80,7 @@ try {
         const tab = { id:'tab',connectionId:'a',database:'memory',dbType:'sqlite',table:'orders',kind:'sql-table' };
         window.mount = (config, tools, data) => {
           useAppStore.setState({ connections:[config],statuses:{a:{status:'connected'}},tabs:[tab],activeTabId:'tab',localTools:tools });
-          root.render(data ? <QueryResults data={data} dialect="sqlite" connectionId="a" database="memory" plan={false}/>
+          root.render(data ? <QueryResults key={data.snapshotSource} data={data} dialect="sqlite" connectionId="a" database="memory" plan={false}/>
             : <TableDataTab tab={tab}/>);
         };
       `,
@@ -92,7 +92,8 @@ try {
   const errors = [];
   page.on('pageerror', err => errors.push(err.message));
   const reviews = [];
-  const edits=new QueryEdits(registry,sources,async()=>false);
+  const approvals = [];
+  const edits = new QueryEdits(registry, sources, async (_id, target) => { approvals.push(target); return false; });
   await page.exposeFunction('editPreview',(id,row)=>edits.prepare(id,row));
   await page.exposeFunction('editResult',req=>edits.apply(req,()=>{}));
   await page.exposeFunction('readPage', async req => sources.grid(req, await getGridData(registry, req)));
@@ -197,6 +198,49 @@ try {
   assert.deepEqual((await db.executeQuery('SELECT title FROM orders ORDER BY id')).results[0].rows,
     [{title:'first'},{title:'edited'}]);
   console.log('PASS — descending result, PK row, discard guard, narrow dark review and actual SQLite readback.');
+
+  // A separate table named like the alias has the same key and original value.
+  // A mistaken update could succeed there too, so check both destinations.
+  assert.equal((await db.executeQuery(`
+    CREATE TABLE p (id INTEGER PRIMARY KEY, title TEXT);
+    INSERT INTO p VALUES (1, 'first');`)).hasError, false);
+  const editResult = async sql => {
+    const origin = await edits.capture('a', sql, 'memory');
+    const response = await db.executeQuery(sql);
+    assert.equal(response.hasError, false);
+    assert.equal(response.results[0].sql, sql);
+    const [result] = sources.query(session, 'memory', response, undefined, origin).results;
+    assert.equal(result.rows.length, 1);
+    await mount(result);
+    await page.getByText(/已提交 1 行/).waitFor({ state: 'hidden' });
+    await field('选择第 1 行').check();
+    await click('编辑此行');
+  };
+  for (const [alias, before, after] of [['AS p', 'first', 'explicit'], ['p', 'explicit', 'implicit']]) {
+    await editResult('SELECT p.id, p.title FROM orders ' + alias + ' WHERE p.id = 1');
+    await dialog.getByText('隔离连接 / memory / orders', { exact: true }).waitFor();
+    assert.equal(await field('title').inputValue(), before);
+    await field('title').fill(after);
+    await click('核对变更');
+    await dialog.getByText('隔离连接 / memory / orders', { exact: true }).waitFor();
+    await dialog.getByText(/主键.*id = 1/).waitFor();
+    await click('提交 1 行');
+    await page.getByText(/已提交 1 行/).waitFor();
+    assert.equal(approvals.at(-1).table, 'orders');
+    assert.deepEqual((await db.executeQuery('SELECT title FROM orders ORDER BY id')).results[0].rows,
+      [{ title: after }, { title: 'edited' }]);
+    assert.deepEqual((await db.executeQuery('SELECT title FROM p')).results[0].rows, [{ title: 'first' }]);
+  }
+  // The projected label is also a real column. It must never be offered as an edit target.
+  await editResult('SELECT p.id, p.title AS password FROM orders AS p WHERE p.id = 1');
+  await page.getByRole('dialog', { name: '结果只读' }).waitFor();
+  assert.equal(await button('核对变更').count(), 0);
+  assert.equal(await button('提交 1 行').count(), 0);
+  await click('取消');
+  assert.deepEqual(approvals.map(item => item.table), ['orders', 'orders', 'orders']);
+  assert.deepEqual((await db.executeQuery('SELECT password FROM orders ORDER BY id')).results[0].rows,
+    [{ password: 'private-1' }, { password: 'private-2' }]);
+  console.log('PASS — explicit and implicit aliases target the base table, column aliases stay read-only.');
   assert.deepEqual(errors, []);
   console.log('Snapshot UI passed: selected result, table row, masked schema, two authors, cancellation and one-use confirmation.');
 } finally {

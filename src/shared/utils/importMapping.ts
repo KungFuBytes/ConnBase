@@ -2,8 +2,8 @@ import type { ColumnMeta } from '../types/database';
 import type { ImportDifference, ImportMapping, ImportPreview } from '../types/workspace';
 
 export const reviewLabels: Record<ImportDifference['status'], string> = {
-  changed: '有差异', unchanged: '无变化', unmatched: '未匹配', duplicate: '重复主键',
-  missing: '缺少主键', conflict: '冲突', invalid: '无效值',
+  changed: '有差异', unchanged: '无变化', unmatched: '未匹配', duplicate: '重复匹配键',
+  missing: '缺少匹配键', conflict: '冲突', invalid: '无效值',
 };
 
 export const importConversions = {
@@ -32,13 +32,19 @@ export function checkMapping(mapping: ImportMapping[], sources: string[], column
   if (remaining.size || !used.size) throw new Error('请核对全部源字段并保留至少一个目标字段。');
 }
 
-export function checkUpdateFields(mapping: ImportMapping[], columns: ColumnMeta[]) {
-  const keys = columns.filter(col => col.primaryKey).map(col => col.name);
-  if (!keys.length) throw new Error('表缺少主键，无法核对已有记录。');
+export function checkUpdateFields(mapping: ImportMapping[], columns: ColumnMeta[], businessColumns?:string[]) {
+  const primary = columns.filter(col => col.primaryKey).map(col => col.name);
+  if (!primary.length) throw new Error('表缺少主键，无法核对已有记录。');
+  const keys=businessColumns??primary;
   const targets = mapping.flatMap(({ target }) => target === null ? [] : [target]);
-  if (!keys.every(key => targets.includes(key))) throw new Error('请映射完整主键 ' + keys.join('、'));
+  if (businessColumns) {
+    if(!keys.length || !keys.every(key=>targets.includes(key))) throw Error('请映射完整业务键 '+keys.join('、'));
+    if(primary.some(k=>!keys.includes(k) && targets.includes(k))) throw Error('按业务键核对时不能修改主键，请明确跳过主键字段。');
+    if(mapping.some(m=>m.target!==null && keys.includes(m.target) && !['preserve','text'].includes(m.conversion)))
+      throw Error('业务键请保留原值或转为文本，避免改变编号。');
+  } else if (!keys.every(key => targets.includes(key))) throw new Error('请映射完整主键 ' + keys.join('、'));
   const fields = targets.filter(name => !keys.includes(name));
-  if (!fields.length) throw new Error('请映射至少一个非主键字段。');
+  if (!fields.length) throw new Error('请映射至少一个可更新的非键字段。');
   return { keys, fields };
 }
 

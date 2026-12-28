@@ -8,6 +8,8 @@ const id = (position: number, field: string) => JSON.stringify([position, field]
 
 interface Props {
   review: ImportReview;
+  matchFields: string[];
+  writeRestriction: string;
   busy: boolean;
   error: string;
   onClose: () => void;
@@ -15,7 +17,7 @@ interface Props {
   onSubmit: (action: 'update' | 'recheck', selection: ImportSelection[]) => void;
 }
 
-export function ImportReviewPanel({ review, busy, error, onClose, onSubmit, onExport }: Props) {
+export function ImportReviewPanel({ review, matchFields, writeRestriction, busy, error, onClose, onSubmit, onExport }: Props) {
   const [checked, setChecked] = useState(new Set<string>());
   const [page, setPage] = useState(0);
   const count = new Map<string, number>();
@@ -44,11 +46,15 @@ export function ImportReviewPanel({ review, busy, error, onClose, onSubmit, onEx
   return <>
     <DialogBody>
       <div className="cbui-stack text-[13px]">
+        <div className="cbui-row break-all">
+          <strong>{review.match.kind === 'primary' ? '完整主键' : '唯一索引 · ' + review.match.index}</strong>
+          <span>匹配列 · {matchFields.join('、')}</span>
+        </div>
         <div className="cbui-row" role="status">
           <strong>共 {review.rows.length} 条</strong>
           {Object.entries(labels).map(([key, label]) => count.has(key) && <span key={key}>{label} {count.get(key)}</span>)}
         </div>
-        {review.writeRestriction && <Alert tone="warning">{review.writeRestriction}</Alert>}
+        {writeRestriction && <Alert tone="warning">{writeRestriction}</Alert>}
         {count.has('conflict') && <Alert tone="warning">冲突行已排除，本次未写入。请确认其余行。</Alert>}
         {error && <Alert tone="danger">{error}</Alert>}
         <div className="cbui-row">
@@ -63,12 +69,12 @@ export function ImportReviewPanel({ review, busy, error, onClose, onSubmit, onEx
         </div>
         <div className="max-h-[48vh] overflow-auto">
           <table className="cbui-table min-w-[600px]">
-            <thead className="sticky top-0"><tr><th>行号</th><th>主键</th><th>状态</th><th>字段 · 数据库旧值 → 文件拟写值</th></tr></thead>
+            <thead className="sticky top-0"><tr><th>行号</th><th>匹配键</th><th>状态</th><th>字段 · 数据库旧值 → 文件拟写值</th></tr></thead>
             <tbody>
               {review.rows.slice(page * 50, (page + 1) * 50).map(row => (
                 <tr key={row.position}>
                   <td>{row.position}</td>
-                  <td className="max-w-52 font-mono">{Object.entries(row.primaryKeys).map(([k, v]) => `${k}=${value(v) ?? '缺失'}`).join('、')}</td>
+                  <td className="max-w-52 font-mono break-all whitespace-pre-wrap">{Object.entries(row.matchValues).map(([k, v]) => `${k}=${value(v) ?? '缺失'}`).join('、')}</td>
                   <td>{labels[row.status]}</td>
                   <td className="max-w-80">
                     {row.reason || row.cells.map(({ field, original, proposed }) => {
@@ -92,14 +98,16 @@ export function ImportReviewPanel({ review, busy, error, onClose, onSubmit, onEx
           <span>{page + 1} / {pages}</span>
           <Button size="sm" disabled={page + 1 === pages} onClick={() => setPage(page + 1)}>下一页</Button>
         </div>}
-        <p className="text-xs text-[var(--cb-secondary)]">只更新勾选的差异。未匹配行不新增，未勾选的字段保持原值。</p>
+        <p className="text-xs text-[var(--cb-secondary)]">{writeRestriction
+          ? '勾选结果用于复核与导出，不写入数据库。'
+          : '只更新勾选的差异。未匹配行不新增，未勾选的字段保持原值。'}</p>
       </div>
     </DialogBody>
     <DialogFooter>
       <Button disabled={busy} onClick={() => onExport(selection)}>导出差异报告</Button>
       <Button disabled={busy} onClick={onClose}>关闭</Button>
       <Button disabled={busy || !selection.length} onClick={() => onSubmit('recheck', selection)}>复核已选</Button>
-      <Button variant="primary" busy={busy} disabled={!selection.length || !!review.writeRestriction}
+      <Button variant="primary" busy={busy} disabled={!selection.length || !!writeRestriction}
         onClick={() => onSubmit('update', selection)}>确认更新 {selection.length} 条</Button>
     </DialogFooter>
   </>;

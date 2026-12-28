@@ -1,23 +1,22 @@
 import type { ColumnMeta, RowMutation } from '../../shared/types/database';
 import type {
-  ImportDifference, ImportMapping, ImportPreview, ImportReview, ImportSelection, ImportTarget,
+  ImportDifference, ImportMapping, ImportMatch, ImportPreview, ImportReview, ImportSelection, ImportTarget,
 } from '../../shared/types/workspace';
 import { checkMapping, checkUpdateFields, convertImportValue } from '../../shared/utils/importMapping';
 import { buildWhereFromKeys, isSqlDb, qualifyTable, quoteIdent } from '../../shared/utils/sqlUtils';
 import { assertReadOnlySql } from '../../../sdk/readOnlySql';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { applyGridMutations } from '../ipc/tableGrid';
+import { businessLookup, exactScalar as scalar, keyOf, type BusinessScope, type BusinessUpdate } from './businessImport';
 
 type Values = Record<string, unknown>;
 type Update = Extract<RowMutation, { type: 'update' }>;
-const keyOf = (values: Values, keys: string[]) => JSON.stringify(keys.map(key => String(values[key])));
-const scalar = (v: unknown) => typeof v === 'boolean' || (typeof v === 'string' && !v.includes('\0')) ||
-  (typeof v === 'number' && Number.isFinite(v) && (!Number.isInteger(v) || Number.isSafeInteger(v)));
 const blank = (v: unknown) => v == null || (typeof v === 'string' && !v.trim());
 
-function sessionRestriction(req: ImportTarget, registry: ConnectionRegistry) {
+export function sessionRestriction(req: ImportTarget, registry: ConnectionRegistry, match: ImportMatch) {
   if (registry.getSession(req.connectionId).config.readOnly) return '只读连接仅可核对差异。';
-  if (!registry.getSqlAdapter(req.connectionId).capabilities?.['sql.safe-mutations']) {
+  const capabilities = registry.getSqlAdapter(req.connectionId).capabilities;
+  if (match.kind === 'unique' ? typeof capabilities?.['sql.verified-merge'] !== 'function' : !capabilities?.['sql.safe-mutations']) {
     return '该连接器不能在事务中校验原值和受影响行数，仅可核对差异。';
   }
 }
@@ -60,28 +59,29 @@ async function lookup(req: ImportTarget, registry: ConnectionRegistry, keys: str
 
 export async function compareImport(
   req: ImportTarget, registry: ConnectionRegistry, columns: ColumnMeta[], sample: ImportPreview['sample'],
-  sources: string[], mapping: ImportMapping[],
+  sources: string[], mapping: ImportMapping[], match: ImportMatch, check: () => void, scope?: BusinessScope,
 ): Promise<Omit<ImportReview, 'token'>> {
   if (sample.length > 10000) throw new Error('一次最多核对 10,000 条记录，请拆分文件。');
   checkMapping(mapping, sources, columns);
-  const { keys, fields } = checkUpdateFields(mapping, columns);
+  const { keys, fields } = checkUpdateFields(mapping, columns, scope?.keys);
   const rows: ImportDifference[] = [];
   const candidates = new Map<string, { row: ImportDifference; values: Values }>();
   const keyMappings = mapping.filter(m => m.target !== null && keys.includes(m.target));
   const fieldMappings = mapping.filter(m => m.target !== null && fields.includes(m.target));
   for (const { position, values } of sample) {
-    const row: ImportDifference = { position, primaryKeys: {}, cells: [], status: 'missing' };
+    const row: ImportDifference = { position, matchValues: {}, cells: [], status: 'missing' };
     rows.push(row);
     try {
       // Detect duplicate keys before converting non-key fields. A malformed
       // price on one line must not make a second line for the same key eligible.
-      row.primaryKeys = Object.fromEntries(keyMappings.map(({ target, source, conversion }) => {
+      row.matchValues = Object.fromEntries(keyMappings.map(({ target, source, conversion }) => {
         const raw = Object.hasOwn(values, source) ? values[source] : undefined;
+        if (!blank(raw) && !scalar(raw)) throw Error('匹配键值无法精确表示。');
         return [target, blank(raw) ? undefined : convertImportValue(raw, conversion)];
       }));
-      if (keys.some(k => blank(row.primaryKeys[k]))) continue;
-      if (keys.some(k => !scalar(row.primaryKeys[k]))) throw new Error('主键值无法精确表示。');
-      const id = keyOf(row.primaryKeys, keys);
+      if (keys.some(k => blank(row.matchValues[k]))) continue;
+      if (keys.some(k => !scalar(row.matchValues[k]))) throw new Error('匹配键值无法精确表示。');
+      const id = keyOf(row.matchValues, keys);
       const other = candidates.get(id);
       if (other) {
         other.row.status = row.status = 'duplicate';
@@ -95,12 +95,14 @@ export async function compareImport(
     }
   }
 
-  const wanted = rows.filter(row => row.status === 'unmatched').map(row => row.primaryKeys);
-  const found = await lookup(req, registry, keys, fields, wanted);
+  const wanted = rows.filter(row => row.status === 'unmatched').map(row => row.matchValues);
+  const found = scope ? await businessLookup(req, registry, scope, fields, wanted, check)
+    : await lookup(req, registry, keys, fields, wanted);
   for (const [id, { row, values }] of candidates) {
     const current = found.get(id);
     if (!current || row.status === 'duplicate') continue;
-    row.primaryKeys = Object.fromEntries(keys.map(k => [k, current[k]]));
+    row.matchValues = Object.fromEntries(keys.map(k => [k, current[k]]));
+    if (scope) scope.identities.set(row.position, Object.fromEntries(scope.primary.map(k => [k, current[k]])));
     for (const { source, target: field, conversion } of fieldMappings) {
       if (field === null || !Object.hasOwn(values, source)) continue;
       const raw = values[source];
@@ -125,17 +127,20 @@ export async function compareImport(
     }
     if (row.status !== 'invalid') row.status = row.cells.length ? 'changed' : 'unchanged';
   }
-  return { rows, writeRestriction: sessionRestriction(req, registry) };
+  return { match, rows, writeRestriction: sessionRestriction(req, registry, match) };
 }
 
 export async function verifyUpdates(
   req: ImportTarget, registry: ConnectionRegistry, review: ImportReview, selection: ImportSelection[],
+  check: () => void, scope?: BusinessScope,
 ) {
   if (!Array.isArray(selection) || !selection.length) throw new Error('请先勾选需要更新的字段。');
   const choices = new Map(review.rows.filter(row => row.status === 'changed').map(row => [row.position, row]));
   const mutations: Update[] = [];
   const fields = new Set<string>();
-  const selected = selection.map(({ position, fields: names }) => {
+  const selected = selection.map(item => {
+    if (!item || Object.keys(item).some(k => k !== 'position' && k !== 'fields')) throw Error('选中行无效，请重新核对。');
+    const { position, fields: names } = item;
     const row = choices.get(position);
     if (!row || !Array.isArray(names) || !names.length || new Set(names).size !== names.length) {
       throw new Error('选中行无效，请重新核对。');
@@ -144,25 +149,31 @@ export async function verifyUpdates(
     const cells = row.cells.filter(cell => names.includes(cell.field));
     if (cells.length !== names.length) throw new Error('存在未审核的更新字段。');
     for (const cell of cells) fields.add(cell.field);
+    const primaryKeys = scope ? scope.identities.get(position) : row.matchValues;
+    if (!primaryKeys) throw Error('目标记录身份已失效，请重新核对。');
     mutations.push({
-      type: 'update', primaryKeys: row.primaryKeys,
+      type: 'update', primaryKeys,
       changes: Object.fromEntries(cells.map(c => [c.field, c.proposed])),
       originalValues: Object.fromEntries(cells.map(c => [c.field, c.original])),
     });
     return row;
   });
-  const keys = Object.keys(selected[0].primaryKeys);
-  const found = await lookup(req, registry, keys, [...fields], selected.map(r => r.primaryKeys));
+  const keys = scope?.keys ?? Object.keys(selected[0].matchValues);
+  const wanted = selected.map(r => r.matchValues);
+  const found = scope ? await businessLookup(req, registry, scope, [...fields], wanted, check)
+    : await lookup(req, registry, keys, [...fields], wanted);
   const conflicts = new Set<number>();
+  const business: BusinessUpdate[] = [];
   for (const [i, mutation] of mutations.entries()) {
-    const current = found.get(keyOf(mutation.primaryKeys, keys));
-    if (!current || Object.entries(mutation.originalValues).some(([k, v]) => current[k] !== v)) {
+    const current = found.get(keyOf(wanted[i], keys));
+    const expected = { ...mutation.primaryKeys, ...wanted[i], ...mutation.originalValues };
+    if (!current || Object.entries(expected).some(([k, v]) => current[k] !== v)) {
       conflicts.add(selected[i].position);
-    }
+    } else if (scope) business.push({ before: current, changes: mutation.changes });
   }
   const rows = review.rows.map(row => conflicts.has(row.position)
     ? { ...row, status: 'conflict' as const, reason: '记录已变化或删除' } : row);
-  return { rows, mutations, conflicts: conflicts.size };
+  return { rows, mutations, business, conflicts: conflicts.size };
 }
 
 export async function updateExisting(req: ImportTarget, registry: ConnectionRegistry, mutations: Update[]) {

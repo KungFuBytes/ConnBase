@@ -141,15 +141,18 @@ export interface ImportSelection {
   fields: string[];
 }
 
+export type ImportUniqueKey = {index:string; fields:string[]};
+export type ImportMatch = {kind:'primary'} | {kind:'unique';index:string};
 export type ImportRequest = ImportTarget & (
   | { action: 'preview'; mode: ImportMode }
-  | { action: 'apply' | 'compare'; token: string; mapping: ImportMapping[] }
+  | { action: 'apply'; token: string; mapping: ImportMapping[] }
+  | { action: 'compare'; match: ImportMatch; token: string; mapping: ImportMapping[] }
   | { action: 'recheck' | 'update'; token: string; selection: ImportSelection[] }
 );
 
 export interface ImportDifference {
   position: number;
-  primaryKeys: Record<string, unknown>;
+  matchValues: Record<string, unknown>;
   status: 'changed' | 'unchanged' | 'unmatched' | 'duplicate' | 'missing' | 'conflict' | 'invalid';
   cells: { field: string; original: unknown; proposed: unknown }[];
   reason?: string;
@@ -157,12 +160,15 @@ export interface ImportDifference {
 
 export interface ImportReview {
   token: string;
+  match: ImportMatch;
   rows: ImportDifference[];
   writeRestriction?: string;
 }
 
 export interface ImportPreview {
   token: string;
+  uniqueKeys?: ImportUniqueKey[];
+  uniqueKeyError?: string;
   total: number;
   sample: { position: number; values: Record<string, unknown> }[];
   mapping: ImportMapping[];

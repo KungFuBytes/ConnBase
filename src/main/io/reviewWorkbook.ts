@@ -32,9 +32,10 @@ export function reviewWorkbook(review: ImportReview, selection: ImportSelection[
     if (size > 32 * 1024 * 1024) throw new Error('差异报告超过 32 MiB，请分批核对。');
     lines.push(line);
   }
-  add(['源行号', '状态', '主键', '差异字段', '数据库旧值', '文件拟写值', '勾选更新', '说明']);
+  const title=review.match.kind==='primary'?'主键':'业务键 · '+review.match.index;
+  add(['源行号', '状态', title, '差异字段', '数据库旧值', '文件拟写值', '勾选更新', '说明']);
   for (const row of review.rows) {
-    const keys = Object.entries(row.primaryKeys).map(([key, v]) => key + '=' + (JSON.stringify(v) ?? '缺失')).join('、');
+    const keys = Object.entries(row.matchValues).map(([key, v]) => key + '=' + (JSON.stringify(v) ?? '缺失')).join('、');
     const common = [row.position, reviewLabels[row.status], keys];
     if (!row.cells.length) add([...common, undefined, undefined, undefined, '否', row.reason]);
     for (const cell of row.cells) {

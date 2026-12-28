@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Upload } from 'lucide-react';
 import type { DbType } from '../../../shared/types/connection';
-import type { ImportFormat, ImportMapping, ImportMode, ImportPreview, ImportRequest, ImportReview, ImportSelection } from '../../../shared/types/workspace';
+import type { ImportFormat, ImportMapping, ImportMatch, ImportMode, ImportPreview, ImportRequest, ImportReview, ImportSelection } from '../../../shared/types/workspace';
 import { formatError } from '../../../shared/utils/formatters';
 import { checkCsvMapping, checkMapping, checkUpdateFields, convertImportValue, importConversions, mapCsvRow, mapImportRow } from '../../../shared/utils/importMapping';
 import { isSqlDb } from '../../../shared/utils/sqlUtils';
@@ -29,9 +29,10 @@ function showValue(value: unknown, missing: string) {
   return JSON.stringify(value);
 }
 
-function proposedValue(value: unknown, field: ImportMapping, mode: ImportMode) {
+function proposedValue(value: unknown, field: ImportMapping, mode: ImportMode, matching: boolean) {
   if (field.target === null) return '跳过';
   if (!field.target) return '待选择';
+  if (matching && (value == null || (typeof value === 'string' && !value.trim()))) return '缺少匹配键，跳过此行';
   if (mode === 'update' && (value == null || (typeof value === 'string' && !value.trim()))
     && !(value === '' && field.conversion === 'empty-null')) return '保留数据库原值';
   try {
@@ -41,7 +42,7 @@ function proposedValue(value: unknown, field: ImportMapping, mode: ImportMode) {
   }
 }
 
-function validate(preview: ImportPreview | undefined, mapping: ImportMapping[], mode: ImportChoice) {
+function validate(preview: ImportPreview | undefined, mapping: ImportMapping[], mode: ImportChoice, businessFields?: string[]) {
   if (!preview || preview.script !== undefined) return '';
   try {
     if (!preview.total) return '';
@@ -53,12 +54,21 @@ function validate(preview: ImportPreview | undefined, mapping: ImportMapping[], 
       return '';
     }
     checkMapping(mapping, preview.mapping.map(m => m.source), preview.columns);
-    if (mode === 'update') checkUpdateFields(mapping, preview.columns ?? []);
+    if (mode === 'update') checkUpdateFields(mapping, preview.columns ?? [], businessFields);
     else for (const row of preview.sample) mapImportRow(row, mapping, preview.columns);
     return '';
   } catch (err) {
     return formatError(err);
   }
+}
+
+function reviewMatches(review: ImportReview, requested: ImportMatch, keys: string[], mapping: ImportMapping[]) {
+  if (review.match?.kind !== requested.kind || (requested.kind === 'unique'
+    && (review.match.kind !== 'unique' || review.match.index !== requested.index))) return false;
+  // Mapping validation already excludes unrelated primary keys. Never offer to edit the match itself.
+  const editable = new Set(mapping.flatMap(({ target }) => target && !keys.includes(target) ? [target] : []));
+  return review.rows.every(row => row.matchValues && (row.status !== 'changed' ||
+    (keys.every(key => Object.hasOwn(row.matchValues, key)) && row.cells.every(cell => editable.has(cell.field)))));
 }
 
 export function ImportModal(props: ImportModalProps) {
@@ -80,6 +90,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
   const [preview, setPreview] = useState<ImportPreview>();
   const [filePath, setFilePath] = useState('');
   const [mapping, setMapping] = useState<ImportMapping[]>([]);
+  const [match, setMatch] = useState<ImportMatch>({ kind: 'primary' });
   const [choice, setChoice] = useState<ImportChoice>(readOnly ? 'update' : 'append');
   const mode = choice === 'stream' ? 'append' : choice;
   const streaming = choice === 'stream';
@@ -87,8 +98,13 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
     && opened.current.session === session && opened.current.revision === connection?.updatedAt
     && connection?.type === dbType && !connection.readOnly && ['mysql', 'postgresql', 'sqlite'].includes(dbType);
   const [review, setReview] = useState<ImportReview>();
+  const writeRestriction = review?.writeRestriction || (readOnly || connection?.readOnly ? '只读连接仅可核对差异或导出报告。' : '');
   const [index, setIndex] = useState(0);
-  const issue = useMemo(() => validate(preview, mapping, choice), [preview, mapping, choice]);
+  const uniqueKeys = preview?.uniqueKeys ?? [];
+  const businessKey = match.kind === 'unique' ? uniqueKeys.find(key => key.index === match.index) : undefined;
+  const matchFields = businessKey?.fields ?? preview?.columns?.filter(c => c.primaryKey).map(c => c.name) ?? [];
+  const issue = useMemo(() => match.kind === 'unique' && !businessKey ? '匹配键不可用，请重新选择。'
+    : validate(preview, mapping, choice, businessKey?.fields), [preview, mapping, choice, match, businessKey]);
   const csv = useCsvImport({ connectionId, dbType, database, schema, tableOrCollection }, streaming && canStream);
   const ready = (!streaming || canStream) && (!preview || (!!preview.total && !issue));
   const sample = preview?.sample[index];
@@ -97,6 +113,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
     if (streaming) csv.discard();
     setPreview(undefined);
     setMapping([]);
+    setMatch({ kind: 'primary' });
     setFilePath('');
     setIndex(0);
   }
@@ -108,6 +125,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
 
   async function submit(action: ImportRequest['action'], selection?: ImportSelection[]) {
     if (busy || !ready || (action !== 'preview' && !preview)) return;
+    if (action === 'update' && writeRestriction) return;
     setBusy(true);
     setError('');
     try {
@@ -116,9 +134,9 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
         ? await csv.run(preview, mapping)
         : await getApi().io.importData(action === 'preview'
           ? { ...base, action, mode }
-          : action === 'apply' || action === 'compare'
-            ? { ...base, action, token: preview!.token, mapping }
-            : { ...base, action, token: review!.token, selection: selection! });
+          : action === 'compare' ? { ...base, action, token: preview!.token, mapping, match }
+          : action === 'apply' ? { ...base, action, token: preview!.token, mapping }
+          : { ...base, action, token: review!.token, selection: selection! });
       if (!res) return;
       if (res.canceled) {
         if (streaming && preview) {
@@ -150,6 +168,12 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
         return;
       }
       if (res.review) {
+        if (!reviewMatches(res.review, match, matchFields, mapping)) {
+          setReview(undefined);
+          clearPreview();
+          setError('核对结果与匹配键或字段映射不一致，请重新选择文件。');
+          return;
+        }
         setReview(res.review);
         return;
       }
@@ -202,7 +226,8 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
   if (review) return (
     <Dialog open title={`核对已有记录 · ${tableOrCollection}`} description={filePath} width={860}
       onClose={() => { if (!busy) onClose(); }}>
-      <ImportReviewPanel review={review} busy={busy} error={error} onClose={onClose} onSubmit={submit} onExport={exportReview} />
+      <ImportReviewPanel review={review} matchFields={matchFields} writeRestriction={writeRestriction} busy={busy} error={error}
+        onClose={onClose} onSubmit={submit} onExport={exportReview} />
     </Dialog>
   );
 
@@ -228,7 +253,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
               </Select>
             </Field>
             {isSqlDb(dbType) && format !== 'sql' && (
-              <Field label="导入方式" hint={mode === 'update' ? '按完整主键核对。默认保留空白字段的原值，不新增记录。' : undefined}>
+              <Field label="导入方式" hint={mode === 'update' ? '预览后可选择完整主键或可用的唯一索引。空白字段默认保留原值，不新增记录。' : undefined}>
                 <Select disabled={busy || format === 'xlsx' || readOnly} value={choice}
                   onChange={e => { setChoice(e.target.value as ImportChoice); setError(''); }}>
                   {!readOnly && <option value="append">追加记录</option>}
@@ -250,6 +275,24 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
                 <Button size="sm" disabled={busy} onClick={() => { clearPreview(); setError(''); }}>重新选择</Button>
               </div>
               {!preview.total && <Alert>文件没有可导入的内容，请重新选择。</Alert>}
+              {mode === 'update' && !!preview.total && (
+                <Field label="匹配键" hint={<>
+                  <span className="block break-all">匹配列 · {matchFields.join('、') || '表缺少主键'}</span>
+                  {businessKey
+                    ? '完整映射业务键，只保留原值或转为文本。请明确跳过业务键以外的主键字段。'
+                    : preview.uniqueKeyError || (!uniqueKeys.length && '未找到可用的唯一索引。')}
+                </>}>
+                  <Select title={businessKey?.index} value={match.kind === 'primary' ? 'primary' : 'unique:' + match.index}
+                    disabled={busy || !uniqueKeys.length} onChange={event => {
+                      const value = event.target.value;
+                      setMatch(value === 'primary' ? { kind: 'primary' } : { kind: 'unique', index: value.slice('unique:'.length) });
+                      setError('');
+                    }}>
+                    <option value="primary">完整主键</option>
+                    {uniqueKeys.map(key => <option key={key.index} value={'unique:' + key.index}>唯一索引 · {key.index}</option>)}
+                  </Select>
+                </Field>
+              )}
               {preview.script !== undefined && (
                 <>
                   <Alert tone="warning">预览最多显示前 2,000 个字符。确认后会执行整个文件，可能改动其他表，部分语句无法回滚。</Alert>
@@ -271,10 +314,11 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
                   <div className="overflow-auto max-h-[45vh]">
                     <table className="cbui-table min-w-[660px]">
                       <thead className="sticky top-0">
-                        <tr><th>源字段</th><th>原值</th><th>目标字段</th><th>转换</th><th>拟写值</th></tr>
+                        <tr><th>源字段</th><th>原值</th><th>目标字段</th><th>转换</th><th>{mode === 'update' ? '匹配值 / 拟写值' : '拟写值'}</th></tr>
                       </thead>
                       <tbody>
                         {mapping.map((field, i) => {
+                          const matching = mode === 'update' && field.target !== null && matchFields.includes(field.target);
                           const value = Object.hasOwn(sample.values, field.source) ? sample.values[field.source] : undefined;
                           const options = preview.columns ?? [{ name: field.source, type: '' }];
                           const target = field.target === null ? 'skip' : String(options.findIndex(c => c.name === field.target));
@@ -287,17 +331,21 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
                                   value={target} onChange={e => changeField(i, { target: e.target.value === 'skip' ? null : options[Number(e.target.value)].name })}>
                                   <option value="-1" disabled>请选择</option>
                                   <option value="skip">跳过字段</option>
-                                  {options.map((c, j) => <option key={c.name} value={j}>{c.name} {c.type}{choice !== 'append' && 'primaryKey' in c && c.primaryKey ? ' · 主键' : ''}</option>)}
+                                  {options.map((c, j) => <option key={c.name} value={j}>{c.name} {c.type}
+                                    {choice !== 'append' && 'primaryKey' in c && c.primaryKey ? ' · 主键' : ''}
+                                    {businessKey?.fields.includes(c.name) ? ' · 业务键' : ''}
+                                  </option>)}
                                 </Select>
                               </td>
                               <td className="w-40 min-w-36">
                                 <Select size="sm" aria-label={`${field.source} 的转换方式`} disabled={busy || field.target === null}
                                   value={field.conversion} onChange={e => changeField(i, { conversion: e.target.value as ImportMapping['conversion'] })}>
                                   {Object.entries(importConversions).map(([k, label]) => streaming && k === 'empty-default'
-                                    ? null : <option key={k} value={k}>{label}</option>)}
+                                    ? null : <option key={k} value={k}
+                                      disabled={!!businessKey && matching && k !== 'preserve' && k !== 'text'}>{label}</option>)}
                                 </Select>
                               </td>
-                              <td className="min-w-24 max-w-44 font-mono whitespace-pre-wrap">{proposedValue(value, field, mode)}</td>
+                              <td className="min-w-24 max-w-44 font-mono whitespace-pre-wrap">{proposedValue(value, field, mode, matching)}</td>
                             </tr>
                           );
                         })}

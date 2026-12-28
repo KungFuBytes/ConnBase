@@ -79,19 +79,23 @@ describe('Update existing rows only', () => {
       const { preview } = await handleImportRequest({ ...target, action: 'preview', mode: 'update' }, registry, choose);
       expect(preview?.total).toBe(50);
       const { mapping, token } = preview!;
+      const legacy = { ...target, action:'compare' as const, token, mapping };
+      await expect(handleImportRequest(legacy as never, registry, choose)).rejects.toThrow(/匹配键/);
+      const match = {kind:'primary'} as const;
       await expect(handleImportRequest({ ...target, action: 'apply', token, mapping }, registry, choose)).rejects.toThrow();
-      await expect(handleImportRequest({ ...target, action: 'compare', token, mapping: mapping.map((m, i) => i ? m : { ...m, target: null }) }, registry, choose))
+      await expect(handleImportRequest({ ...target, action: 'compare', match, token, mapping: mapping.map((m, i) => i ? m : { ...m, target: null }) }, registry, choose))
         .rejects.toThrow(/完整主键/);
-      const { review } = await handleImportRequest({ ...target, action: 'compare', token, mapping }, registry, choose);
+      const { review } = await handleImportRequest({ ...target, action: 'compare', match, token, mapping }, registry, choose);
       expect(scan).not.toHaveBeenCalled();
-      expect(queries).toHaveBeenCalledTimes(1);
-      expect(queries.mock.calls[0][0]).toContain('WHERE ("tenant" = \'A\' AND "code" = \'000001\')');
+      const lookups = queries.mock.calls.filter(([sql])=>sql.includes('FROM "products" WHERE'));
+      expect(lookups).toHaveLength(1);
+      expect(lookups[0][0]).toContain('WHERE ("tenant" = \'A\' AND "code" = \'000001\')');
       expect(review?.rows.map(r => r.status)).toEqual([
         ...Array(30).fill('changed'), ...Array(10).fill('unchanged'), ...Array(5).fill('unmatched'),
         ...Array(4).fill('duplicate'), 'missing',
       ]);
       expect(review?.rows[0]).toMatchObject({
-        position: 2, primaryKeys: { tenant: 'A', code: '000001' },
+        position: 2, matchValues: { tenant: 'A', code: '000001' },
         cells: [{ field: 'price', original: 10, proposed: '20' }, { field: 'note', original: 'old', proposed: 'new' }],
       });
       const selection = review!.rows.slice(0, 30).map(r => ({ position: r.position, fields: ['price'] }));

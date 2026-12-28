@@ -24,7 +24,7 @@ function loadHost() {
     "export {ConnectionRegistry} from './src/main/drivers/registry';",
     "export {CsvImports} from './src/main/io/csvImports';",
     "export {IoJobs} from './src/main/io/jobs';",
-    "export {inspectToolPackage} from './src/main/tools/localTools';",
+    "export {parsePublishManifest} from './src/main/tools/localTools';",
     "export {parseCbpBytes} from './src/main/tools/localToolPackage';",
   ].join('\n');
   const code=buildSync({absWorkingDir:root,stdin:{contents,resolveDir:root,loader:'ts'},
@@ -114,9 +114,9 @@ async function sample(run) {
 async function scenarioTest(scenario,plugin) {
   stage='加载主进程和签名 SQLite 连接器';
   const {DatabaseSync}=await import('node:sqlite');
-  const {ConnectionRegistry,CsvImports,IoJobs,inspectToolPackage,parseCbpBytes}=loadHost();
-  const bytes=readFileSync(plugin);
-  const item=inspectToolPackage(bytes), pack=parseCbpBytes(bytes);
+  const {ConnectionRegistry,CsvImports,IoJobs,parsePublishManifest,parseCbpBytes}=loadHost();
+  const pack=parseCbpBytes(readFileSync(plugin));
+  const item=parsePublishManifest(pack.manifest,pack.code,pack.panel,pack.archiveHash);
   assert.equal(item.id,'drivers.sqlite');
   assert.equal(item.connector.driver,'sqlite');
   assert.ok(item.connector.profile.capabilities.includes('sql.verified-append'));

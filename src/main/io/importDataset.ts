@@ -7,7 +7,10 @@ import { isSqlDb, splitSqlStatements } from '../../shared/utils/sqlUtils';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { parseImportRows } from './importRecords';
 import { maxWorkbookBytes, parseExcelRows } from './excelImport';
-import { compareImport, updateExisting, verifyUpdates } from './importReview';
+import { compareImport, sessionRestriction, updateExisting, verifyUpdates } from './importReview';
+import { importKeys } from './importKeys';
+import { updateBusiness, type BusinessScope } from './businessImport';
+import type { ImportMatch } from '../../shared/types/workspace';
 
 interface PreparedImport {
   digest: string;
@@ -21,6 +24,9 @@ interface PreparedImport {
 // A new preview or disconnect invalidates the previous review.
 const pending = new WeakMap<object, {
   token: string; filePath: string; digest: string; mode: ImportMode; review?: ImportReview;
+  candidates?: Awaited<ReturnType<typeof importKeys>>;
+  adapter?: ReturnType<ConnectionRegistry['getSqlAdapter']>;
+  scope?: BusinessScope;
 }>();
 
 export function reviewForExport(registry: ConnectionRegistry, connectionId: string, token: string) {
@@ -149,25 +155,46 @@ export async function handleImportRequest(
   req: ImportRequest,
   registry: ConnectionRegistry,
   chooseFile: () => Promise<string | undefined>,
+  gate?: { check: () => void; approve: (total: number, cells: number, match: ImportMatch) => Promise<void> },
 ): Promise<ImportResult> {
+  req = structuredClone(req);
+  gate?.check();
   if ('filePath' in req || !['preview', 'apply', 'compare', 'recheck', 'update'].includes(req.action)) {
     throw new Error('请先选择文件并预览。');
   }
+  const allowed = ['connectionId','dbType','database','schema','tableOrCollection','format','action',
+    ...(req.action === 'preview' ? ['mode'] : req.action === 'compare' ? ['token','mapping','match'] :
+      req.action === 'apply' ? ['token','mapping'] : ['token','selection'])];
+  if (Object.keys(req).some(name => !allowed.includes(name))) throw Error('导入参数无效，请重新预览。');
   const mode = req.action === 'preview' ? req.mode : req.action === 'apply' ? 'append' : 'update';
   if (mode !== 'append' && mode !== 'update') throw new Error('请选择追加或核对已有记录。');
   const session = importSession(req, registry, mode);
   if (req.action === 'preview') {
     const filePath = await chooseFile();
     if (!filePath) return { success: false, canceled: true };
+    gate?.check();
+    const adapter = mode === 'update' ? registry.getSqlAdapter(req.connectionId) : undefined;
     const data = await prepare(filePath, req, registry);
-    if (session !== importSession(req, registry, mode)) throw new Error('连接已变化，请重新选择文件。');
+    let candidates, uniqueKeyError;
+    if (mode === 'update' && data.columns) {
+      try {
+        candidates = await importKeys(req, registry, data.columns);
+      } catch {
+        uniqueKeyError = '无法核实目标表的唯一键，请检查权限、表结构和当前事务后重试。';
+      }
+    }
+    gate?.check();
+    if (session !== importSession(req, registry, mode) || (adapter && adapter !== registry.getSqlAdapter(req.connectionId))) {
+      throw new Error('连接已变化，请重新选择文件。');
+    }
     const token = randomUUID();
-    pending.set(session, { token, filePath, digest: data.digest, mode });
+    pending.set(session, { token, filePath, digest: data.digest, mode, candidates, adapter });
     return {
       success: true, filePath,
       preview: {
         token, total: data.script ? splitSqlStatements(data.script).length : data.rows.length,
         sample: data.rows.slice(0, 5), mapping: data.mapping, columns: data.columns,
+        uniqueKeys: structuredClone(candidates?.options), uniqueKeyError,
         script: data.script?.slice(0, 2000),
       },
     };
@@ -176,32 +203,75 @@ export async function handleImportRequest(
   const preview = pending.get(session);
   if (!preview || preview.token !== req.token || preview.mode !== mode) throw new Error('预览已失效，请重新选择文件。');
   const data = await prepare(preview.filePath, req, registry);
-  const assertFresh = () => {
-    if (pending.get(session) !== preview || session !== importSession(req, registry, mode) || data.digest !== preview.digest) {
+  const checkSession = () => {
+    gate?.check();
+    if (session !== importSession(req, registry, mode) || (preview.adapter && preview.adapter !== registry.getSqlAdapter(req.connectionId)) ||
+        data.digest !== preview.digest) {
       throw new Error('文件、连接或目标结构已变化，请重新预览。');
     }
+  };
+  const assertFresh = () => {
+    checkSession();
+    if (pending.get(session) !== preview) throw Error('预览已失效，请重新选择文件。');
+  };
+  const checkIndex = async () => {
+    assertFresh();
+    if (!preview.candidates?.stamp || !data.columns ||
+        (await importKeys(req, registry, data.columns)).stamp !== preview.candidates.stamp) {
+      throw Error('目标表或业务唯一键已变化，请重新预览。');
+    }
+    assertFresh();
   };
   assertFresh();
   if (req.action === 'compare') {
     if (preview.review || !data.columns) throw new Error('请重新预览文件。');
-    const diff = await compareImport(req, registry, data.columns, data.rows, data.mapping.map(m => m.source), req.mapping);
+    const { match } = req;
+    let scope: BusinessScope | undefined;
+    if (match?.kind === 'unique' && Object.keys(match).length === 2) {
+      const key = preview.candidates?.options.find(k => k.index === match.index);
+      if (!key) throw Error('业务匹配键无效，请从已核实的唯一索引中选择。');
+      await checkIndex();
+      scope = { keys: key.fields, primary: data.columns.filter(c => c.primaryKey).map(c => c.name), identities: new Map() };
+    } else if (match?.kind !== 'primary' || Object.keys(match).length !== 1) throw Error('请选择有效的匹配键。');
+    const diff = await compareImport(req, registry, data.columns, data.rows, data.mapping.map(m => m.source),
+      req.mapping, match, assertFresh, scope);
+    if (scope) await checkIndex();
     assertFresh();
     const review = { ...diff, token: randomUUID() };
-    pending.set(session, { ...preview, review, token: review.token });
-    return { success: true, review };
+    pending.set(session, { ...preview, scope, review, token: review.token });
+    return { success: true, review: structuredClone(review) };
   }
   if (req.action === 'update' || req.action === 'recheck') {
     if (!preview.review) throw new Error('请先核对差异。');
-    const { conflicts, rows, mutations } = await verifyUpdates(req, registry, preview.review, req.selection);
+    const { scope, review: prior } = preview;
+    if (scope) await checkIndex();
+    const { conflicts, rows, mutations, business } = await verifyUpdates(req, registry, prior, req.selection, assertFresh, scope);
     assertFresh();
     if (req.action === 'recheck' || conflicts) {
+      if (scope) await checkIndex();
       const review = { ...preview.review, rows, token: randomUUID() };
       pending.set(session, { ...preview, review, token: review.token });
-      return { success: true, review };
+      return { success: true, review: structuredClone(review) };
     }
-    if (preview.review.writeRestriction) throw new Error(preview.review.writeRestriction);
+    const writable = () => {
+      checkSession();
+      const reason = prior.writeRestriction || sessionRestriction(req, registry, prior.match);
+      if (reason) throw Error(reason);
+    };
+    writable();
+    if (gate) {
+      await gate.approve(mutations.length, req.selection.reduce((n, row) => n + row.fields.length, 0), prior.match);
+      assertFresh();
+      if ((await prepare(preview.filePath, req, registry)).digest !== preview.digest) {
+        throw Error('文件或目标结构已变化，请重新预览。');
+      }
+    }
+    if (scope) await checkIndex();
+    assertFresh();
+    writable();
     pending.delete(session);
-    const importedCount = await updateExisting(req, registry, mutations);
+    const importedCount = scope ? await updateBusiness(req, registry, scope, business, writable)
+      : await updateExisting(req, registry, mutations);
     return { success: true, filePath: preview.filePath, importedCount };
   }
   if (req.action !== 'apply') throw new Error('不支持的导入操作。');

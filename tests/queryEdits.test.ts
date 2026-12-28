@@ -31,13 +31,14 @@ describe('exact selection provenance',()=>{
     }
   });
   it('accepts direct names, explicit schemas and basic filters only',()=>{
+    expect(simpleSelection('SELECT * FROM items a','mysql','shop',['id','value'])).toEqual({database:'shop',table:'items'});
     expect(simpleSelection('select a, b from shop.items where a>=1 and b is not null order by a desc limit 5 offset 1;', 'mysql','shop',['a','b'])).toEqual({database:'shop',table:'items'});
     expect(simpleSelection('SELECT * FROM "Sales".Orders WHERE note = \'union all\'','postgresql','shop',['id','note'])).toEqual({database:'shop',table:'orders',schema:'Sales'});
     expect(simpleSelection('SELECT * FROM main.orders','sqlite','sample.db',['id'])).toEqual({database:'sample.db',table:'orders'});
   });
   it('refuses misleading projections, qualifiers, hidden statements and ambiguous sources',()=>{
     for(const text of ['SELECT id FROM items','SELECT id,id FROM items','SELECT id, note AS value FROM items',
-      'SELECT * FROM other.items','SELECT * FROM items a','SELECT * FROM items,other','SELECT * FROM items JOIN x ON true',
+      'SELECT * FROM other.items','SELECT * FROM items a WHERE b.id=1','SELECT * FROM items,other','SELECT * FROM items JOIN x ON true',
       'SELECT * FROM items /*! union all select * from x */','select * from items; select * from items',
       'SELECT * FROM items WHERE id IN (SELECT id FROM x)','SELECT * FROM items UNION SELECT * FROM x',
       'SELECT * FROM items WHERE id=1 OR true','SELECT * FROM items WHERE a=1--ok','SELECT * FROM items FOR UPDATE',

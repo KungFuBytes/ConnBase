@@ -4,6 +4,7 @@ import {EventEmitter} from 'node:events';
 import {ManualSqlSessions} from '../../src/main/ipc/manualSql';
 import {QueryEdits} from '../../src/main/ipc/queryEdits';
 import {checkCsvImport} from './csvImportContract';
+import {checkBusinessImport} from './businessImportContract';
 import {SnapshotSources} from '../../src/main/plugins/snapshotSources';
 import {expect} from 'vitest';
 import {applyGridMutations, getGridData} from '../../src/main/ipc/tableGrid';
@@ -26,6 +27,7 @@ export async function checkWorkbench(registry:ConnectionRegistry, connectionId:s
   if (dialect !== 'mysql' && dialect !== 'postgresql' && dialect !== 'sqlite') throw Error('Unexpected test driver');
   const db = registry.getSqlAdapter(connectionId);
   await checkCsvImport(registry,connectionId,database);
+  await checkBusinessImport(registry,connectionId,database);
   const query = async (sql:string) => {
     const res = await db.executeQuery(sql, database);
     expect(res.hasError, res.results.find(r=>r.error)?.error).toBe(false);
@@ -92,6 +94,23 @@ export async function checkWorkbench(registry:ConnectionRegistry, connectionId:s
     await edits.apply(accepted,()=>{});
     await expect(edits.apply(accepted,()=>{})).rejects.toThrow();
     expect(await query(text)).toEqual([{a:1,b:2,note:'bound edit'},{a:1,b:1,note:'ABC'}]);
+
+    const tableName=(dialect==='postgresql'?'public.':'')+'edit_rows';
+    const inspectResult=async(sql:string)=>{
+      const proof=await edits.capture(connectionId,sql,database);
+      const result=await db.executeQuery(sql,database);
+      expect(result.hasError,result.results[0]?.error).toBe(false);
+      const out=sources.query(registry.getSession(connectionId),database,result,undefined,proof).results[0];
+      return out.snapshotSource!;
+    };
+    const source=await inspectResult('SELECT p.a, p.b, p.note FROM '+tableName+' AS p WHERE p.a=1 ORDER BY p.b;');
+    const resolved=await edits.prepare(source,0);
+    expect(resolved.target).toMatch(/ \/ edit_rows$/);
+    expect(resolved.keys).toEqual([{name:'a',value:1},{name:'b',value:1}]);
+    await edits.apply({source,row:0,token:resolved.token,changes:[{name:'note',value:'alias edit'}]},()=>{});
+    expect(await query(text)).toEqual([{a:1,b:2,note:'bound edit'},{a:1,b:1,note:'alias edit'}]);
+    const misleading=await inspectResult('SELECT p.b AS a,p.a AS b,p.note FROM '+tableName+' p ORDER BY p.b DESC');
+    await expect(edits.prepare(misleading,0)).rejects.toThrow();
 
     if(dialect==='postgresql'){
       if(config.env!=='local' || config.host!=='127.0.0.1' || config.database!==database ||

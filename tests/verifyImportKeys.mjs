@@ -1,0 +1,230 @@
+// node tests/verifyImportKeys.mjs — Chromium, with the Electron import/export bridge simulated.
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { chromium } from 'playwright';
+import { build } from 'vite';
+
+const entry = resolve('tests/importKeysHarness.tsx');
+const { output } = await build({
+  logLevel: 'error', build: { write: false, rollupOptions: { input: entry } },
+  plugins: [{
+    name: 'import-keys-harness',
+    resolveId: id => id === entry ? id : undefined,
+    load: id => id !== entry ? undefined : `
+      import { useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+      import '../src/renderer/index.css';
+      import { ImportModal } from '../src/renderer/components/modals/ImportModal';
+      window.nexusApi = { io: { importData: window.doImport, exportData: window.doExport } };
+      function App() {
+        const [target, setTarget] = useState(null);
+        window.show = setTarget;
+        return target && <ImportModal {...target} open onImported={() => window.imported++} onClose={() => setTarget(null)} />;
+      }
+      createRoot(document.getElementById('root')).render(<App />);
+    `,
+  }],
+});
+const target = { dbType: 'sqlite', database: 'main', connectionId: 'local', tableOrCollection: 'items' };
+const primary = { kind: 'primary' };
+const unique = { kind: 'unique', index: 'idx_shop_sku' };
+const keys = [{ index: unique.index, fields: ['shop', 'sku'] }];
+const columns = ['id', 'shop', 'sku', 'qty', 'memo'].map(name => ({
+  name, type: name === 'id' || name === 'qty' ? 'INTEGER' : 'TEXT',
+  primaryKey: name === 'id', nullable: false, defaultValue: null,
+}));
+const mapping = columns.map(({ name }) => ({ source: name, target: name, conversion: 'preserve' }));
+const sample = [{ position: 2, values: { id: '123', shop: 'east', sku: '001', qty: '8', memo: 'new' } }];
+const preview = { token: 'preview', total: 1, uniqueKeys: keys, columns, mapping, sample };
+const changed = {
+  status: 'changed', position: 2, matchValues: { id: 123 },
+  cells: [{ field: 'qty', original: 1, proposed: 8 }, { field: 'memo', original: 'old', proposed: 'new' }],
+};
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage({ offline: true, viewport: { width: 860, height: 640 } });
+  page.setDefaultTimeout(6000);
+  const requests = [], reports = [], errors = [];
+  let response;
+  page.on('pageerror', error => errors.push(error.message));
+  await page.exposeFunction('doImport', req => { requests.push(req); return response; });
+  await page.exposeFunction('doExport', req => { reports.push(req); return { success: true, filePath: 'report.xlsx' }; });
+  await page.route('http://localhost/', route => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><html lang="zh-CN"><body><div id="root"></div></body></html>',
+  }));
+  await page.goto('http://localhost/');
+  await page.evaluate(() => { window.imported = 0; });
+  await page.addStyleTag({ content: output.find(item => item.fileName.endsWith('.css')).source });
+  await page.addScriptTag({ type: 'module', content: output.find(item => item.isEntry).code });
+  await page.waitForFunction(() => typeof window.show === 'function');
+  const dialog = page.getByRole('dialog');
+  const button = name => page.getByRole('button', { name, exact: true });
+  const click = name => button(name).click();
+  const field = name => page.getByLabel(name, { exact: true });
+  const match = field('匹配键');
+  const open = async (format, data = preview, props = {}) => {
+    await page.evaluate(input => window.show(input), { ...target, ...props });
+    await page.getByLabel('源文件格式').selectOption(format);
+    if (props.readOnly) assert.ok(await page.getByLabel('导入方式').isDisabled());
+    if (!props.readOnly && format !== 'xlsx') await page.getByLabel('导入方式').selectOption('update');
+    response = { success: true, preview: data, filePath: 'items.' + format };
+    await click('选择文件并预览');
+    await button('核对差异').waitFor();
+    const request = requests.shift();
+    assert.equal(request.format, format);
+    assert.equal(request.mode, 'update');
+    assert.ok(!Object.hasOwn(request, 'match'));
+  };
+  await open('csv');
+  assert.equal(await match.count(), 1);
+  assert.equal(await match.inputValue(), 'primary');
+  response = { success: true, review: { token: 'primary', rows: [changed], match: primary } };
+  await click('核对差异');
+  await page.getByRole('cell', { name: 'id=123' }).waitFor();
+  assert.deepEqual(requests.shift().match, primary);
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await open('xlsx');
+  const qty = field('qty 的转换方式');
+  const sku = field('sku 的转换方式');
+  const skipId = field('id 的目标字段');
+  const compare = button('核对差异');
+  await sku.selectOption('integer');
+  assert.ok(await match.isEnabled());
+  const chooseUnique = () => match.selectOption({ label: '唯一索引 · ' + unique.index });
+  await chooseUnique();
+  assert.match(await dialog.innerText(), /匹配列.*shop、sku/);
+  assert.equal(await skipId.inputValue(), '0');
+  assert.ok(await compare.isDisabled());
+  await page.getByRole('alert').filter({ hasText: /主键.*跳过|跳过.*主键/ }).waitFor();
+  await skipId.selectOption('skip');
+  assert.ok(await compare.isDisabled());
+  assert.equal(await sku.inputValue(), 'integer');
+  assert.ok(await sku.locator('option[value="integer"]').isDisabled());
+  assert.ok(await sku.locator('option[value="empty-null"]').isDisabled());
+  await sku.selectOption('text');
+  await qty.selectOption('integer');
+  assert.ok(await compare.isEnabled());
+  const shop = field('shop 的目标字段');
+  await shop.selectOption('skip');
+  assert.ok(await compare.isDisabled());
+  await shop.selectOption('1');
+  await match.selectOption('primary');
+  assert.ok(await compare.isDisabled());
+  await chooseUnique();
+  const bySku = { ...changed, matchValues: { shop: 'east', sku: '001' } };
+  const duplicates = [3, 4].map(position => ({
+    position, matchValues: { shop: 'west', sku: '002' }, status: 'duplicate', cells: [],
+  }));
+  const review = { token: 'review', match: unique, rows: [
+    bySku, ...duplicates, { position: 5, matchValues: { shop: 'west', sku: '' }, status: 'missing', cells: [] },
+  ] };
+  response = { success: true, review };
+  await click('核对差异');
+  await page.getByRole('cell', { name: /shop="east".*sku="001"/ }).waitFor();
+  assert.match(await dialog.innerText(), /唯一索引 · idx_shop_sku/);
+  const selected = requests.shift();
+  assert.equal(selected.action, 'compare');
+  assert.deepEqual(selected.match, unique);
+  assert.equal(selected.token, 'preview');
+  assert.deepEqual(selected.mapping, [
+    { ...mapping[0], target: null }, mapping[1], { ...mapping[2], conversion: 'text' },
+    { ...mapping[3], conversion: 'integer' }, mapping[4],
+  ]);
+  assert.equal(await page.getByRole('cell', { name: '重复匹配键', exact: true }).count(), 2);
+  assert.equal(await page.getByRole('cell', { name: '缺少匹配键', exact: true }).count(), 1);
+  assert.equal(await page.getByRole('checkbox', { name: /第 [345] 行/ }).count(), 0);
+  const selection = [{ position: 2, fields: ['qty'] }];
+  await field('第 2 行 qty').check();
+  assert.ok(!await field('第 2 行 memo').isChecked());
+  response = { success: true, review: { ...review, token: 'rechecked' } };
+  await click('复核已选');
+  const idle = () => page.waitForFunction(() => !document.querySelector('dialog button[aria-busy="true"]'));
+  await idle();
+  const recheck = requests.shift();
+  assert.equal(recheck.action, 'recheck');
+  assert.equal(recheck.token, 'review');
+  assert.deepEqual(recheck.selection, selection);
+  assert.ok(!Object.hasOwn(recheck, 'match'));
+  await click('导出差异报告');
+  await idle();
+  const report = reports.shift();
+  assert.equal(report.scope, 'review');
+  assert.equal(report.format, 'xlsx');
+  assert.equal(report.token, 'rechecked');
+  assert.deepEqual(report.selection, selection);
+  response = { success: true, importedCount: 1 };
+  await click('确认更新 1 条');
+  await dialog.waitFor({ state: 'hidden' });
+  const update = requests.shift();
+  assert.equal(update.action, 'update');
+  assert.equal(update.token, 'rechecked');
+  assert.deepEqual(update.selection, selection);
+  assert.ok(!Object.hasOwn(update, 'match'));
+  assert.equal(await page.evaluate(() => window.imported), 1);
+
+  await page.evaluate(() => { document.documentElement.dataset.cbTheme = 'dark'; });
+  await page.setViewportSize({ width: 390, height: 475 });
+  const longTable = 'items_'.repeat(24);
+  const longIndex = 'index_'.repeat(30);
+  const longSku = '001'.repeat(80);
+  await open('json', { ...preview, mapping: mapping.slice(1), uniqueKeys: [{ ...keys[0], index: longIndex }] },
+    { tableOrCollection: longTable, readOnly: true });
+  assert.ok(await compare.isDisabled());
+  await match.selectOption('unique:' + longIndex);
+  assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
+  response = { success: true, review: {
+    token: 'readonly', match: { kind: 'unique', index: longIndex },
+    rows: [{ ...bySku, matchValues: { shop: 'east', sku: longSku } }],
+  } };
+  await click('核对差异');
+  await field('勾选所有 qty').check();
+  assert.equal(requests.shift().match.index, longIndex);
+  assert.ok(await button('确认更新 1 条').isDisabled());
+  const text = await dialog.innerText();
+  for (const value of [longTable, longIndex, longSku, '只读']) assert.ok(text.includes(value));
+  assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
+  await click('导出差异报告');
+  await idle();
+  assert.deepEqual(reports.shift().selection, selection);
+  assert.equal(requests.length, 0);
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await open('csv', { ...preview, uniqueKeys: [], uniqueKeyError: '当前连接无法核验唯一索引。' });
+  assert.equal(await match.inputValue(), 'primary');
+  assert.ok(await match.isDisabled());
+  assert.ok(await compare.isEnabled());
+  assert.match(await dialog.innerText(), /当前连接无法核验唯一索引/);
+  await click('重新选择');
+  response = { success: true, preview };
+  await click('选择文件并预览');
+  await chooseUnique();
+  await skipId.selectOption('skip');
+  await click('重新选择');
+  await click('选择文件并预览');
+  assert.equal(await match.inputValue(), 'primary');
+  assert.equal(await skipId.inputValue(), '0');
+  await click('取消');
+  await dialog.waitFor({ state: 'hidden' });
+  // A response that changed the reviewed identity must not expose an update action.
+  for (const invalid of [
+    { ...review, match: primary },
+    { ...review, rows: [{ ...bySku, cells: [{ field: 'sku', original: '001', proposed: '007' }] }] },
+    { ...review, rows: [{ ...bySku, cells: [{ field: 'id', original: 123, proposed: 124 }] }] },
+  ]) {
+    requests.length = 0;
+    await open('json');
+    await chooseUnique();
+    await skipId.selectOption('skip');
+    response = { success: true, review: invalid };
+    await click('核对差异');
+    await page.getByRole('alert').filter({ hasText: '重新选择文件' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: /确认更新/ }).count(), 0);
+    await click('取消');
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  assert.deepEqual(errors, []);
+  console.log('PASS — CSV, Excel and JSON import keys, mapping validation, field review, update, export, read-only and stale results');
+} finally {
+  await browser.close();
+}

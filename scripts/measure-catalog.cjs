@@ -24,7 +24,7 @@ function loadHost() {
     "export {ConnectionRegistry} from './src/main/drivers/registry';",
     "export {CatalogSearch} from './src/main/ipc/catalogSearch';",
     "export {parseCbpBytes} from './src/main/tools/localToolPackage';",
-    "export {inspectToolPackage} from './src/main/tools/localTools';",
+    "export {parsePublishManifest} from './src/main/tools/localTools';",
   ].join('\n');
   const source = buildSync({
     absWorkingDir:root, stdin:{contents,resolveDir:root,loader:'ts'}, logLevel:'silent',
@@ -104,14 +104,13 @@ async function measure(db,request) {
 }
 
 async function main() {
-  const {ConnectionRegistry,CatalogSearch,inspectToolPackage,parseCbpBytes} = loadHost();
+  const {ConnectionRegistry,CatalogSearch,parsePublishManifest,parseCbpBytes} = loadHost();
   stage = '核对 SQLite 连接器签名与目录能力';
-  const bytes = readFileSync(process.argv[2]);
-  const item = inspectToolPackage(bytes);
+  const pack = parseCbpBytes(readFileSync(process.argv[2]));
+  const item = parsePublishManifest(pack.manifest,pack.code,pack.panel,pack.archiveHash);
   assert.equal(item.id,'drivers.sqlite');
   assert.equal(item.connector.driver,'sqlite');
   assert.ok(item.connector.profile.capabilities.includes('sql.catalog-search'));
-  const pack = parseCbpBytes(bytes);
   const registry = new ConnectionRegistry();
   registry.plugins.attach({list:()=>[item],driverSource:t=>{assert.equal(t.id,item.id);return pack.code;}});
   const owner = Object.assign(new EventEmitter(),{isDestroyed:()=>false});

@@ -281,10 +281,11 @@ try {
     try {
       const reply=await sql.executeQuery(id,'UPDATE ipc_data SET label=label WHERE id=1','shop');
       if(reply.hasError) throw Error('Approved SQL stopped');
-      const page=await sql.executeQuery(id,'SELECT id,label FROM shop.ipc_data WHERE id=:id AND id>=:id LIMIT 1',
+      const page=await sql.executeQuery(id,'SELECT p.id,p.label FROM shop.ipc_data AS p WHERE p.id=:id AND p.id>=:id LIMIT 1',
         'shop',crypto.randomUUID(),[{name:'id',type:'number',value:'1'}]);
       const source=page.results[0].snapshotSource;
       const meta=await sql.prepareQueryEdit(source,0);
+      if(!meta.target.endsWith(' / shop / ipc_data')) throw Error('Unexpected alias target');
       const req={source,row:0,token:meta.token,changes:[{name:'label',value:'approved'}]};
       await sql.applyQueryEdit(req);
       const res=await sql.executeQuery(id,'SELECT label FROM ipc_data WHERE id=1','shop');
@@ -515,6 +516,39 @@ try {
     assert.equal(details.length,2);
     assert.ok(details.every(d=>/CSV 严格追加.*2 行.*shop.*ipc_csv/.test(d) && !/private-csv|导入验收/.test(d)));
     console.log('PASS protected streaming CSV, masked confirmation, denial, single use and independent MySQL readback');
+    await csvDb.query('ALTER TABLE ipc_csv ADD UNIQUE INDEX uq_label(label),ADD price INT NOT NULL DEFAULT 10');
+    await writeFile(path,'label,price\r\nprivate-csv-one,50\r\n"列,二",30');
+    const prior=await desktop.evaluate(()=>globalThis.writePrompts.length);
+    for(const allow of [false,true]){
+      await desktop.evaluate((_,flag)=>{globalThis.allowWrite=flag;},allow);
+      const reply=await page.evaluate(async connectionId=>{
+        const {connections,io}=window.nexusApi;
+        if((await connections.connect(connectionId)).status!=='connected') throw Error('Business connection failed');
+        try {
+          const base={connectionId,dbType:'mysql',database:'shop',tableOrCollection:'ipc_csv',format:'csv'};
+          const start=await io.importData({...base,action:'preview',mode:'update'});
+          if(!start.preview?.uniqueKeys?.some(k=>k.index==='uq_label')) throw Error(start.error || 'Missing unique key');
+          const {token,mapping}=start.preview;
+          const diff=await io.importData({...base,action:'compare',token,mapping,match:{kind:'unique',index:'uq_label'}});
+          if(diff.review?.rows.length!==2) throw Error(diff.error || 'Missing price differences');
+          const selection=diff.review.rows.map(({position})=>({position,fields:['price']}));
+          const recheck=await io.importData({...base,action:'recheck',token:diff.review.token,selection});
+          if(!recheck.review) throw Error(recheck.error || 'Recheck failed');
+          const request={...base,action:'update',token:recheck.review.token,selection};
+          const result=await io.importData(request);
+          if(result.success && (await io.importData(request)).success) throw Error('Repeated business update');
+          return result;
+        } finally {await connections.disconnect(connectionId);}
+      },protectedId);
+      if(allow) assert.equal(reply.importedCount,2,reply.error);
+      else assert.equal(reply.success,false);
+      assert.deepEqual((await csvDb.query('SELECT price FROM ipc_csv ORDER BY id'))[0],
+        allow?[{price:50},{price:30}]:[{price:10},{price:10}]);
+    }
+    const businessDetails=await desktop.evaluate((_,start)=>globalThis.writePrompts.slice(start),prior);
+    assert.equal(businessDetails.length,2);
+    assert.ok(businessDetails.every(d=>/业务键.*2 行.*2 个单元格.*shop.*ipc_csv/.test(d) && !/private-csv|导入验收/.test(d)));
+    console.log('PASS protected business update, masked confirmation, denial, single use and independent MySQL readback');
   } finally {await csvDb.end();}
   // The temporary profile has no workspace password. OS lock must still revoke every grant.
   await desktop.evaluate(({dialog})=>{
