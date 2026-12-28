@@ -32,22 +32,23 @@ async function launch() {
     executablePath, cwd: profile, env, timeout: 35000,
     args: ['--user-data-dir=' + profile],
   });
-  const appInfo = await desktop.evaluate(({ app }) => ({
-    packaged: app.isPackaged, profile: app.getPath('userData'), version: app.getVersion(),
-  }));
-  assert.equal(resolve(appInfo.profile), profile);
-  assert.ok(appInfo.packaged, 'Expected the packaged application');
-  page = await desktop.firstWindow({ timeout: 20000 });
+  // Check the loaded renderer and profile on disk after startup. The inspector
+  // can drop an evaluation sent to the main process before the first window.
+  page = await desktop.firstWindow({ timeout: 35000 });
   page.setDefaultTimeout(15000);
   page.on('pageerror', error => errors.push(error.message));
   await page.context().setOffline(true);
   await page.getByText('连接工作台', { exact: true }).waitFor();
   await page.locator('.cb-engines [data-connector="drivers.sqlite"]').waitFor();
+  assert.equal(new URL(page.url()).protocol, 'file:');
+  assert.ok(new URL(page.url()).pathname.endsWith('/resources/app.asar/dist/index.html'));
+  const index = await readFile(join(profile, 'plugins', 'plugins.json'), 'utf8');
+  assert.ok(index.includes('drivers.sqlite') && index.includes('tools.json'));
   const enabled = await page.evaluate(async () => (await window.nexusApi.tools.list())
     .filter(tool => tool.enabled).map(tool => tool.id));
   assert.deepEqual(enabled.map(id => id.split('.')[1] + '.cbp').sort(), expected);
   assert.ok(enabled.includes('drivers.sqlite') && enabled.includes('tools.json'));
-  console.log('PASS desktop', appInfo.version, 'and', enabled.length, 'enabled bundled plugins');
+  console.log('PASS packaged desktop and', enabled.length, 'enabled bundled plugins');
 }
 
 async function checkJson() {
