@@ -20,6 +20,7 @@ for (const key of Object.keys(env)) {
   if (/^(CONNBASE_|NEXUS_|ELECTRON_RUN_AS_NODE|VITE_DEV_SERVER_URL|NODE_OPTIONS|NODE_PATH)/i.test(key)) delete env[key];
 }
 const profile = await mkdtemp(join(tmpdir(), 'ConnBase 验收 '));
+const candidates = process.env.CONNBASE_TEST_DEV_CBP_DIR;
 const filePath = join(profile, '示例 数据库.sqlite');
 const name = '本机验收';
 const errors = [];
@@ -86,6 +87,53 @@ async function checkJson() {
   console.log('PASS offline JSON formatting in plugin panel');
 }
 
+// Optional second pass for local dev packages. Never touch the stable resource
+// directory. The app must validate the new CBP via its own install flow.
+async function upgradeSqlite() {
+  await desktop.evaluate(({dialog},file)=>{
+    dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+  },resolve(candidates,'sqlite.cbp'));
+  const installed=await page.evaluate(async()=>{
+    const {tools}=window.nexusApi;
+    const preview=await tools.preview();
+    const result=await tools.install(preview.token);
+    const driver=result.find(t=>t.id==='drivers.sqlite');
+    return {version:driver.version,capabilities:driver.connector.profile.capabilities};
+  });
+  assert.ok(installed.capabilities.includes('sql.verified-append'));
+  assert.ok(installed.capabilities.includes('sql.stream-rows'));
+  console.log('PASS signed SQLite update in isolated Windows profile',installed.version);
+}
+
+async function transferInPackage() {
+  const data=await page.evaluate(async targetFile=>{
+    const {connections,io,sql}=window.nexusApi;
+    const [first]=(await connections.list()).connections;
+    const copy=await connections.save({...first,id:crypto.randomUUID(),filePath:targetFile,name:'验收目标'});
+    if ((await connections.connect(copy.id)).status!=='connected') throw Error('Cannot open target');
+    const source={connectionId:first.id,database:'main',table:'source_data'};
+    const target={connectionId:copy.id,database:'main',table:'archived'};
+    const run=async (on,text)=>{
+      const result=await sql.executeQuery(on.connectionId,text,'main');
+      if(result.hasError) throw Error('Unexpected SQL failure in transfer fixture');
+      return result.results.at(-1).rows;
+    };
+    await run(source,'CREATE TABLE source_data (id INTEGER PRIMARY KEY, label TEXT)');
+    await run(source,"INSERT INTO source_data VALUES (1,'001'),(2,NULL)");
+    await run(target,'CREATE TABLE archived (k INTEGER PRIMARY KEY, name TEXT)');
+    const plan=await io.transferData({action:'preview',requestId:crypto.randomUUID(),source,target,
+      mapping:[{source:'id',target:'k'},{source:'label',target:'name'}]});
+    if (plan.preview?.total!==2) throw Error('Transfer preview failed');
+    const result=await io.transferData({requestId:crypto.randomUUID(),action:'apply',token:plan.preview.token,confirmTable:'archived'});
+    if(result.rowCount!==2) throw Error('Transfer failed');
+    await connections.disconnect(copy.id);
+    if ((await connections.connect(copy.id)).status!=='connected') throw Error('Cannot reconnect to target');
+    return run(target,'SELECT * FROM archived ORDER BY k');
+  },join(profile,'归档.sqlite'));
+  assert.deepEqual(data,[{k:1,name:'001'},{k:2,name:null}]);
+  console.log('PASS packaged host → updated SQLite → transfer, reconnect and exact readback');
+}
+
 async function query(statement) {
   return page.evaluate(async ({ name, filePath, statement }) => {
     const { connections, sql } = window.nexusApi;
@@ -120,6 +168,7 @@ try {
   console.log('PASS SQLite UI setup, connection test, save, CREATE, INSERT and SELECT');
 
   await launch();
+  if (candidates) await upgradeSqlite();
   await button('连接', row()).click();
   await button('已连接', row()).waitFor();
   assert.deepEqual(await query(select), [{ value: 17042 }]);
@@ -139,6 +188,7 @@ try {
   await button('放弃更改',review).click();
   await closeQuery.waitFor({state:'detached'});
   console.log('PASS SQL draft prompt, cancel and discard in the temporary profile');
+  if (candidates) await transferInPackage();
   assert.deepEqual(errors, []);
   console.log('PASS restart, saved connection, persisted data and SQL editor results');
 } finally {
