@@ -82,7 +82,8 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
     }
   };
 
-  if (loading) {
+  // A deployment can refresh its own connection while the audit receipt is still open.
+  if (loading && !compareTable) {
     return (
       <div className="flex items-center gap-2 pl-7 py-2 text-xs text-[var(--cb-muted)]">
         <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--cb-accent)]" />

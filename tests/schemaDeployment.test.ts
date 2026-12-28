@@ -10,7 +10,7 @@ const windowOwner=()=>Object.assign(new EventEmitter(),{isDestroyed:()=>false}) 
 function fixture(engine:'postgresql'|'mysql'|'sqlite'='postgresql') {
   const owner=windowOwner();
   const scope={connectionId:'private-id',database:'private_db',schema:engine==='postgresql'?'audit':undefined};
-  const pairs=[{source:{...scope,table:'ref'},target:{...scope,table:'dest'}}];
+  const pairs=[{mode:'alter' as const,source:{...scope,table:'ref'},target:{...scope,table:'dest'}}];
   const config={type:engine,readOnly:false,env:'local'};
   const session={config};
   const col=(name:string)=>({name,type:engine==='mysql'?'int':'integer',primaryKey:false,nullable:true,defaultValue:null});
@@ -86,6 +86,24 @@ it('uses exact ordered dependencies, immutable host operations and one-shot wind
   expect(await h.run({...next.apply,selected:[next.steps[0].id]})).toMatchObject({kind:'report',report:{
     steps:[{name:'x',status:'applied'}]}});
   expect(h.count()).toBe(1);
+});
+
+it('rejects a mixed batch when a new table would occupy a selected index name',async()=>{
+  const h=fixture('sqlite');
+  const {source,target}=h.preview.pairs[0];
+  Object.assign(h.adapter.capabilities,{'sql.schema-create':async(req:{action:string})=>req.action==='source' ?
+    {kind:'source',identity:'c'.repeat(64),revision:'e'.repeat(64),
+      definition:{columns:[{name:'id',type:'INTEGER',nullable:true}],primaryKey:[]}} :
+    {kind:'missing',identity:'d'.repeat(64),sql:'CREATE TABLE main."IX" ("id" INTEGER)'}});
+  const result=await h.run({...h.preview,pairs:[...h.preview.pairs,
+    {mode:'create',source:{...source,table:'second'},target:{...target,table:'IX'}}]});
+  if(result.kind!=='preview')throw Error('missing mixed plan');
+  const {tables,token}=result.plan;
+  const res=await h.run({action:'apply',requestId:'mixed',token,selected:tables.flatMap(t=>t.steps.map(s=>s.id)),
+    confirmTables:['dest','IX']});
+  expect(res).toMatchObject({kind:'error',message:expect.stringContaining('名称冲突')});
+  expect(h.approve).not.toHaveBeenCalled();
+  expect(h.count()).toBe(0);
 });
 
 it('refuses unsupported scopes, read-only targets and incomplete capabilities',async()=>{

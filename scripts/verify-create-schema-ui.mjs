@@ -1,0 +1,247 @@
+// node scripts/verify-create-schema-ui.mjs <win-unpacked/ConnBase.exe> <sqlite.cbp>
+// Real packaged Electron, signed SQLite connector and UI. Never use an existing profile.
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {mkdtemp, readFile, realpath, rm} from 'node:fs/promises';
+import {DatabaseSync} from 'node:sqlite';
+import {tmpdir} from 'node:os';
+import {basename, dirname, join, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {_electron} from 'playwright';
+
+assert.equal(process.platform,'win32');
+assert.equal(process.argv.length,4,'Pass win-unpacked/ConnBase.exe and sqlite.cbp');
+const executablePath=await realpath(resolve(process.argv[2]));
+const plugin=await realpath(resolve(process.argv[3]));
+assert.equal(basename(executablePath).toLowerCase(),'connbase.exe');
+assert.equal(basename(dirname(executablePath)).toLowerCase(),'win-unpacked');
+assert.equal(basename(plugin).toLowerCase(),'sqlite.cbp');
+const digest=createHash('sha256').update(await readFile(plugin)).digest('hex');
+const env={...process.env};
+for (const key of Object.keys(env)) {
+  if (/^(CONNBASE_|NEXUS_|DEEPSEEK_|ELECTRON_RUN_AS_NODE|VITE_DEV_SERVER_URL|NODE_OPTIONS|NODE_PATH)/i.test(key)) delete env[key];
+}
+
+const temporaryRoot=await realpath(tmpdir());
+const profile=await mkdtemp(join(temporaryRoot,'ConnBase-create-schema-'));
+assert.equal(dirname(profile),temporaryRoot);
+assert.equal(await realpath(profile),profile);
+let desktop;
+try {
+  desktop=await _electron.launch({
+    executablePath, cwd:profile, env, timeout:45000,
+    args:['--user-data-dir='+profile,'--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND'],
+  });
+  const page=await desktop.firstWindow({timeout:45000});
+  const paths=await desktop.evaluate(({app})=>({
+    profile:app.getPath('userData'), argument:app.commandLine.getSwitchValue('user-data-dir'),
+    exe:app.getPath('exe'), packaged:app.isPackaged,
+  }));
+  assert.ok(paths.packaged);
+  assert.equal(await realpath(paths.profile),profile);
+  assert.equal(await realpath(paths.argument),profile);
+  assert.equal(await realpath(paths.exe),executablePath);
+  console.log('PASS packaged executable and isolated temporary profile verified');
+  await page.context().setOffline(true);
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  page.setDefaultTimeout(45000);
+  await page.getByText('连接工作台',{exact:true}).waitFor();
+  assert.equal(fileURLToPath(page.url()),join(dirname(executablePath),'resources','app.asar','dist','index.html'));
+  assert.equal(await page.evaluate(async()=> (await window.nexusApi.connections.list()).connections.length),0);
+
+  // Supply one path to the native file picker. Installation, verification and all
+  // deployment steps go through the packaged application's own code.
+  await desktop.evaluate(({dialog},file)=>{
+    const original=dialog.showOpenDialog;
+    dialog.showOpenDialog=async()=>{
+      dialog.showOpenDialog=original;
+      return {canceled:false,filePaths:[file]};
+    };
+  },plugin);
+  const receipt=await page.evaluate(async()=>{
+    const {tools}=window.nexusApi;
+    const preview=await tools.preview();
+    const toolsAfterInstall=await tools.install(preview.token);
+    const driver=toolsAfterInstall.find(t=>t.id==='drivers.sqlite');
+    if (!driver?.enabled || !['sql.schema-session','sql.schema-create'].every(c=>driver.connector.profile.capabilities.includes(c)))
+      throw Error('SQLite schema capability unavailable');
+    const {signed,sha256}=await tools.verifyPackage(driver.id,driver.version);
+    return {version:driver.version,signed,sha256};
+  });
+  assert.equal(receipt.signed,true);
+  assert.equal(receipt.sha256,digest);
+  console.log('PASS SQLite',receipt.version,'verified signature, package digest and schema capability');
+
+  // Independent connections, files and table names. Initialize a real empty file
+  // so a failed driver open cannot masquerade as an empty destination.
+  const pathsDb={source:join(profile,'reference.sqlite'),target:join(profile,'空目标.sqlite')};
+  const seed=new DatabaseSync(pathsDb.source);
+  try {
+    seed.exec(`CREATE TABLE catalog_source(id INTEGER PRIMARY KEY, label TEXT);
+      CREATE TABLE detail_source(tenant INTEGER NOT NULL, seq INTEGER NOT NULL, note TEXT, PRIMARY KEY(seq,tenant));
+      INSERT INTO catalog_source VALUES(17,'private-label');
+      INSERT INTO detail_source VALUES(9,7,'private-note'),(9,8,NULL);`);
+  } finally { seed.close(); }
+  const blank=new DatabaseSync(pathsDb.target);
+  try { blank.exec('PRAGMA user_version=1'); }
+  finally { blank.close(); }
+  const initialSource=await readFile(pathsDb.source);
+  const initialTarget=await readFile(pathsDb.target);
+  assert.ok(initialTarget.length>0);
+  function inspect(file,check) {
+    const db=new DatabaseSync(file,{readOnly:true});
+    try {
+      const rows=sql=>db.prepare(sql).all().map(Object.values);
+      assert.deepEqual(rows('PRAGMA quick_check'),[['ok']]);
+      check(rows);
+    } finally { db.close(); }
+  }
+  const tables='SELECT name FROM main.sqlite_schema WHERE type=\'table\' ORDER BY name';
+  const verifySource=()=>inspect(pathsDb.source,rows=>{
+    assert.deepEqual(rows(tables),[['catalog_source'],['detail_source']]);
+    assert.deepEqual(rows('SELECT * FROM catalog_source'),[[17,'private-label']]);
+    assert.deepEqual(rows('SELECT * FROM detail_source ORDER BY seq'),[[9,7,'private-note'],[9,8,null]]);
+  });
+  verifySource();
+  inspect(pathsDb.target,rows=>assert.deepEqual(rows(tables),[]));
+  const {source,target}=await page.evaluate(async files=>{
+    const {connections,sql}=window.nexusApi;
+    async function create(name,filePath,readOnly) {
+      const now=new Date().toISOString();
+      const cfg=await connections.save({
+        id:crypto.randomUUID(),type:'sqlite',env:'local',name,filePath,
+        connectorId:'drivers.sqlite',connectorSource:'local',host:'localhost',port:0,readOnly,
+        ssh:{enabled:false,host:'',port:22,username:'',authMethod:'password'},
+        ssl:{enabled:false,rejectUnauthorized:true},createdAt:now,updatedAt:now,
+      });
+      if (cfg.filePath!==filePath || cfg.type!=='sqlite') throw Error('Unexpected fixture target');
+      const connected=await connections.connect(cfg.id);
+      if (connected.status!=='connected') throw Error('Unable to open local fixture');
+      const {databases}=await sql.getSchemaTree(cfg.id);
+      if (databases.length!==1) throw Error('Ambiguous SQLite database');
+      return {id:cfg.id,database:databases[0].name,tables:databases[0].tables.map(t=>t.name)};
+    }
+    const source=await create('结构参考',files.source,true);
+    const target=await create('结构目标',files.target,false);
+    return {source,target};
+  },pathsDb);
+  assert.notEqual(source.id,target.id);
+  assert.equal(source.database,basename(pathsDb.source));
+  assert.equal(target.database,basename(pathsDb.target));
+  assert.deepEqual(source.tables,['catalog_source','detail_source']);
+  assert.deepEqual(target.tables,[]);
+  await page.reload();
+  const compare=page.getByRole('dialog',{name:'对比表结构'});
+  const deploy=page.getByRole('dialog',{name:'部署结构'});
+  const field=name=>deploy.getByLabel(name,{exact:true});
+  const button=name=>deploy.getByRole('button',{name,exact:true});
+  await page.getByLabel('搜索数据源',{exact:true}).fill('catalog_source');
+  await page.getByRole('button',{name:/^打开 .*catalog_source/}).click({button:'right'});
+  await compare.getByLabel('目标操作',{exact:true}).selectOption('create');
+  await compare.getByLabel('目标连接 *').selectOption(target.id);
+  await compare.getByLabel('目标数据库 *').selectOption(target.database);
+  const name=compare.getByLabel('新建目标表名 *',{exact:true});
+  assert.equal(await name.inputValue(),'catalog_source');
+  await name.fill('catalog_target');
+  const open=compare.getByRole('button',{name:'部署结构',exact:true});
+  await open.click();
+  const choice=table=>field(table+' · 新建表 '+table);
+  const first=choice('catalog_target'),second=choice('detail_target');
+  await first.waitFor();
+  assert.ok(!await first.isChecked());
+  await first.check();
+  await button('添加表对').click();
+  assert.equal(await first.count(),0);
+  assert.equal(await field('目标操作 2').inputValue(),'create');
+  await field('参考表 2 *').selectOption('detail_source');
+  const secondName=field('新建目标表名 2 *');
+  assert.equal(await secondName.inputValue(),'detail_source');
+  await secondName.fill('catalog_target');
+  assert.ok(await button('重新预览').isDisabled());
+  await secondName.fill('detail_target');
+  await button('重新预览').click();
+  await second.waitFor();
+  assert.ok(!await first.isChecked() && !await second.isChecked());
+  assert.ok(await button('核对部署').isDisabled());
+  await first.check();
+  await second.check();
+  await button('核对部署').click();
+  const confirm=button('确认部署 2 步');
+  await confirm.waitFor();
+  assert.ok(await confirm.isDisabled());
+  assert.match(await deploy.innerText(),/空表.*不复制.*数据/);
+  const expected=['catalog_target','detail_target'].map(targetTable=>({
+    targetTable,kind:'table',name:targetTable,status:'applied',
+  }));
+  const statements=[
+    'CREATE TABLE main."catalog_target" ("id" INTEGER, "label" TEXT, PRIMARY KEY ("id"))',
+    'CREATE TABLE main."detail_target" ("tenant" INTEGER NOT NULL, "seq" INTEGER NOT NULL, "note" TEXT, PRIMARY KEY ("seq", "tenant"))',
+  ];
+  for (const [i,step] of expected.entries()) {
+    const table=deploy.getByRole('table',{name:'变更步骤 '+step.targetTable,exact:true});
+    assert.deepEqual(await table.locator('tbody tr td').allTextContents(),['新建表 '+step.name,statements[i]]);
+  }
+  assert.deepEqual(await readFile(pathsDb.source),initialSource);
+  assert.deepEqual(await readFile(pathsDb.target),initialTarget);
+  console.log('PASS two renamed tables, duplicate rejection, exact CREATE SQL and no pre-confirmation writes');
+  await field('已核对上述目标表和 SQL，确认变更结构').check();
+  await confirm.click();
+  await deploy.getByText(/已生效 2 \/ 2 步/).waitFor();
+  const results=deploy.getByRole('table',{name:'逐步部署结果'});
+  const rows=await results.locator('tbody tr').evaluateAll(list=>list.map(row=>[...row.cells].map(c=>c.textContent)));
+  assert.deepEqual(rows,expected.map(s=>[s.targetTable,'新建表 '+s.name,'已生效']));
+
+  const audit=join(profile,'audit.json');
+  await desktop.evaluate(({dialog},filePath)=>{
+    const original=dialog.showSaveDialog;
+    dialog.showSaveDialog=async(_window,options)=>{
+      dialog.showSaveDialog=original;
+      if (options?.defaultPath!=='schema-deployment.json') throw Error('Unexpected export dialog');
+      return {canceled:false,filePath};
+    };
+  },audit);
+  await button('导出审计记录').click();
+  await deploy.getByText('已导出审计记录。').waitFor();
+  const raw=await readFile(audit,'utf8');
+  const exported=JSON.parse(raw);
+  assert.deepEqual(Object.keys(exported).sort(),['completedAt','engine','message','steps']);
+  assert.equal(exported.engine,'sqlite');
+  assert.ok(Number.isFinite(Date.parse(exported.completedAt)));
+  assert.equal(typeof exported.message,'string');
+  assert.deepEqual(exported.steps,expected);
+  assert.doesNotMatch(raw,/private-(label|note)|\.sqlite|CREATE TABLE|catalog_source|detail_source|reportToken|ConnBase-create-schema-|[a-f0-9]{64}/iu);
+  assert.ok(!raw.includes(source.id) && !raw.includes(target.id));
+  console.log('PASS ordered deployment receipt without source rows, paths, SQL, identities or tokens');
+  await button('返回对比').click();
+  await deploy.waitFor({state:'hidden'});
+  await page.keyboard.press('Escape');
+  await compare.waitFor({state:'hidden'});
+  await page.evaluate(async ids=>{
+    for(const id of ids) await window.nexusApi.connections.disconnect(id);
+  },[target.id,source.id]);
+  assert.deepEqual(await readFile(pathsDb.source),initialSource);
+  verifySource();
+  inspect(pathsDb.target,rows=>{
+    assert.deepEqual(rows(tables),[['catalog_target'],['detail_target']]);
+    assert.deepEqual(rows('PRAGMA user_version'),[[1]]);
+    const columns=table=>rows('PRAGMA main.table_info('+table+')');
+    // cid, name, type, notnull, default and 1-based position within the PK.
+    assert.deepEqual(columns('catalog_target'),[
+      [0,'id','INTEGER',0,null,1],[1,'label','TEXT',0,null,0],
+    ]);
+    assert.deepEqual(columns('detail_target'),[
+      [0,'tenant','INTEGER',1,null,2],[1,'seq','INTEGER',1,null,1],[2,'note','TEXT',0,null,0],
+    ]);
+    for (const {targetTable} of expected) assert.deepEqual(rows('SELECT count(*) FROM main.'+targetTable),[[0]]);
+  });
+  assert.deepEqual(errors,[]);
+  console.log('PASS independently verified both empty tables, exact column and PK order and unchanged source');
+
+} finally {
+  await desktop?.close();
+  assert.equal(await realpath(profile),profile);
+  assert.equal(dirname(profile),temporaryRoot);
+  assert.ok(/^ConnBase-create-schema-[a-zA-Z0-9]+$/.test(basename(profile)));
+  await rm(profile,{recursive:true,maxRetries:5,retryDelay:400});
+}

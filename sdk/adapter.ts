@@ -88,6 +88,22 @@ export type SqlSchemaSession = (
   work:(session:SchemaSession)=>Promise<void>,signal:AbortSignal
 ) => Promise<void>;
 
+export type CreateDefinition = {
+  columns: {name:string;type:string;nullable:boolean}[];
+  primaryKey:string[];
+  mysql?:{charset:string;collation:string};
+};
+export type CreateRequest = {database:string;schema?:string;table:string} & (
+  | {action:'source'}
+  | {action:'probe';definition:CreateDefinition}
+  | {action:'create';definition:CreateDefinition;expected:string;sql:string}
+);
+export type CreateResult =
+  | {kind:'source';identity:string;revision:string;definition:CreateDefinition}
+  | {kind:'missing';identity:string;sql:string}
+  | {kind:'created';identity:string;definition:CreateDefinition;rows:0};
+export type SqlSchemaCreate=(input:CreateRequest,signal:AbortSignal)=>Promise<CreateResult>;
+
 export type SqlCatalogItem = {
   database:string; schema?:string; name:string; type:'table'|'view'; column?:string;
 };
@@ -113,6 +129,7 @@ export interface SqlAdapter extends BaseAdapter {
     'sql.verified-append'?: SqlVerifiedAppend;
     'sql.verified-merge'?: SqlVerifiedMerge;
     'sql.schema-session'?: SqlSchemaSession;
+    'sql.schema-create'?: SqlSchemaCreate;
     'sql.catalog-search'?: SqlCatalogSearch;
   }>;
   readonly kind: 'sql';

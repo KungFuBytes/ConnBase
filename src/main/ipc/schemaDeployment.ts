@@ -1,11 +1,12 @@
 import type {WebContents} from 'electron';
 import type {SchemaSession} from '../../../sdk/adapter';
 import type {ConnectionRegistry} from '../drivers/registry';
-import {isProduction} from '../../shared/utils/production';
+import {isProduction,reviewDatabase} from '../../shared/utils/production';
 import type {TransferTable} from '../../shared/types/transfer';
-import {schemaTableLimit, type DeploymentPlan, type DeploymentResult, type SchemaDeploymentRequest,
+import {schemaTableLimit, type DeploymentPlan, type DeploymentResult, type DeploymentStep, type SchemaDeploymentRequest,
   type SchemaDeploymentResponse, type SchemaPair} from '../../shared/types/schemaDeployment';
-import {inspectTable,planPair,unchanged,verified,type TablePlan,type PlannedStep} from './schemaPlan';
+import {inspectTable,planPair,unchanged,verified,type TablePlan} from './schemaPlan';
+import {CreateRefused,executeCreate,planCreate,sameCreatePlan,type CreatePlan} from './schemaCreate';
 import {ProductionDeclined,type WriteTarget} from './production';
 import {WindowTickets} from './windowTickets';
 
@@ -15,8 +16,9 @@ type Apply=Extract<SchemaDeploymentRequest,{action:'apply'}>;
 type Engine=DeploymentPlan['engine'];
 type Guard=()=>void;
 type Job={owner:WebContents;epoch:number;controller:AbortController;check:Guard;cancelled:boolean};
-type Batch={engine:Engine;production:boolean;tables:TablePlan[];current:Guard};
-type Selection={table:TablePlan;steps:PlannedStep[]};
+type Plan=TablePlan|CreatePlan;
+type Batch={engine:Engine;production:boolean;tables:Plan[];current:Guard};
+type Selection={table:Plan;steps:DeploymentStep[]};
 class Refused extends Error {}
 function insist(condition:unknown,message='结构部署参数无效，请重新预览。'):asserts condition {
   if (!condition) throw new Refused(message);
@@ -32,7 +34,8 @@ function validate(pairs:SchemaPair[]) {
   insist(Array.isArray(pairs) && pairs.length>=1 && pairs.length<=schemaTableLimit);
   const sources=new Set<string>(),targets=new Set<string>();
   for (const pair of pairs) {
-    exact(pair,['source','target']);
+    exact(pair,['source','target','mode']);
+    insist(pair.mode==='alter' || pair.mode==='create','请明确选择修改已有表或创建空表。');
     for (const side of ['source','target'] as const) {
       const t=pair[side], scope=pairs[0][side];
       exact(t,['connectionId','database','schema','table']);
@@ -55,6 +58,21 @@ function select(batch:Batch,req:Apply) {
     '所选步骤缺少依赖或顺序不正确，请重新预览。');
   insist(items.length===confirmTables.length && items.every((x,i)=>x.table.pair.target.table===confirmTables[i]),
     '请逐表确认所选目标。');
+  if(batch.engine!=='mysql'){
+    // Tables and indexes share a namespace. Check only selected operations.
+    const names=new Set<string>();
+    const reserve=(name:string)=>{
+      const key=batch.engine==='sqlite'?name.toLowerCase():name;
+      insist(!names.has(key),'所选建表或索引步骤的名称冲突，请重新核对。');
+      names.add(key);
+    };
+    for(const {table,steps} of items) {
+      for(const step of steps) if(step.kind==='table'||step.kind==='index')reserve(step.name);
+      if (batch.engine==='postgresql' && table.mode==='create' && table.source.definition.primaryKey.length) {
+        reserve(table.pair.target.table+'_pkey');
+      }
+    }
+  }
   return items;
 }
 
@@ -84,6 +102,7 @@ export class SchemaDeployments {
         const job=this.jobs.get(id);
         if (!job || job.owner!==owner || job.epoch!==epoch) return {kind:'cancel',accepted:false};
         job.cancelled=true;
+        job.controller.abort();
         return {kind:'cancel',accepted:true};
       }
       insist(!this.jobs.has(id) && this.jobs.size<4,'已有结构任务在运行，请稍后重试。');
@@ -119,7 +138,7 @@ export class SchemaDeployments {
         stop();
       }
     } catch (error) {
-      const message=error instanceof Refused ? error.message : error instanceof ProductionDeclined ?
+      const message=error instanceof Refused || error instanceof CreateRefused ? error.message : error instanceof ProductionDeclined ?
         '已取消生产环境写入。' : '无法核验结构任务。请检查连接、权限、表定义或重新预览。';
       return {kind:'error',message};
     }
@@ -148,6 +167,17 @@ export class SchemaDeployments {
     return this.borrow(job,t,false,session=>inspectTable(session,t));
   }
 
+  private creator(t:TransferTable) {
+    const fn=this.registry.getSqlAdapter(t.connectionId).capabilities?.['sql.schema-create'];
+    insist(typeof fn==='function','连接器缺少空表创建能力，请先更新两端连接器。');
+    return fn;
+  }
+
+  private missing(job:Job,engine:Engine,pair:SchemaPair,check:Guard) {
+    check();
+    return planCreate(engine,pair,this.creator(pair.source),this.creator(pair.target),job.controller.signal,check);
+  }
+
   private async preview(job:Job,pairs:SchemaPair[]):Promise<SchemaDeploymentResponse> {
     validate(pairs);
     const {source,target}=pairs[0];
@@ -159,15 +189,29 @@ export class SchemaDeployments {
       insist((engine==='postgresql'?!!t.schema:t.schema===undefined) && (engine==='sqlite'||name(t.database)));
     }
     const production=isProduction(to.config,target.database);
+    const adapters=[source,target].map(t=>this.registry.getSqlAdapter(t.connectionId));
+    const targets=new Set<string>();
+    for (const {target:t} of pairs) {
+      const key=engine==='postgresql'?t.table:t.table.toLowerCase();
+      insist(!targets.has(key),'目标表名重复，请重新核对。');
+      targets.add(key);
+    }
+    let expiresAt=Infinity;
     const current=()=>{
+      insist(Date.now()<expiresAt,'结构预览已过期，请重新核对。');
       insist(from===this.registry.getSession(source.connectionId) && to===this.registry.getSession(target.connectionId) &&
+        adapters[0]===this.registry.getSqlAdapter(source.connectionId) && adapters[1]===this.registry.getSqlAdapter(target.connectionId) &&
         from.config.type===engine && to.config.type===engine && production===isProduction(to.config,target.database),
         '连接或环境已变化，请重新预览。');
       insist(!to.config.readOnly,'只读连接不能作为部署目标。');
     };
-    const tables:TablePlan[]=[];
+    const tables:Plan[]=[];
     current();
     for (const pair of pairs) {
+      if (pair.mode==='create') {
+        tables.push(await this.missing(job,engine,pair,()=>{job.check();current();}));
+        continue;
+      }
       const left=await this.read(job,pair.source);
       const plan=await this.borrow(job,pair.target,false,async session=>{
         const right=await inspectTable(session,pair.target);
@@ -183,8 +227,9 @@ export class SchemaDeployments {
     const identities=new Set(tables.flatMap(t=>[t.source.identity,t.target.identity]));
     insist(identities.size===2*tables.length,'多个连接指向同一个表，请移除重复项。');
     const token=this.plans.issue(job.owner,job.epoch,{tables,engine,production,current});
+    expiresAt=token.expiresAt;
     return {kind:'preview',plan:{...token,engine,production,tables:tables.map(({pair,steps,blocked})=>({
-      sourceTable:pair.source.table,targetTable:pair.target.table,blocked,
+      mode:pair.mode,sourceTable:pair.source.table,targetTable:pair.target.table,blocked,
       steps:steps.map(({id,kind,name,sql,dependsOn})=>({id,kind,name,sql,dependsOn:[...dependsOn]})),
     }))}};
   }
@@ -192,20 +237,26 @@ export class SchemaDeployments {
   private async apply(job:Job,batch:Batch,selected:Selection[]):Promise<SchemaDeploymentResponse> {
     const check=()=>{job.check();batch.current();};
     const stale='源表或目标表已变化，请刷新并重新预览。';
-    for (const {table:{pair:{target}},steps} of selected) {
+    for (const {table:{pair:{target,mode}},steps} of selected) {
       check();
-      const approved=await this.review(target.connectionId,{database:target.database,
-        table:[target.schema,target.table].filter(Boolean).join('.'),action:'部署表结构（'+steps.length+' 步）'});
+      const approved=await this.review(target.connectionId,{
+        database:reviewDatabase(this.registry.getSession(target.connectionId).config,target.database),
+        table:[target.schema,target.table].filter(Boolean).join('.'),action:mode==='create'
+          ? '部署表结构（新建空表，1 步）':'部署表结构（'+steps.length+' 步）'});
       insist(!batch.production || approved===true,'生产环境操作未获确认。');
     }
     // Preflight every selected pair after all prompts. A stale last pair must not leave the first half deployed.
     for (const {table} of selected) {
       check();
+      if (table.mode==='create') {
+        insist(sameCreatePlan(table,await this.missing(job,batch.engine,table.pair,check)),stale);
+        continue;
+      }
       insist(unchanged(table.source,await this.read(job,table.pair.source)),stale);
       insist(unchanged(table.target,await this.read(job,table.pair.target)),stale);
     }
     check();
-    const results=new Map<PlannedStep,DeploymentResult>();
+    const results=new Map<DeploymentStep,DeploymentResult>();
     for (const {table,steps} of selected) for (const step of steps) results.set(step,{
       targetTable:table.pair.target.table,kind:step.kind,name:step.name,status:'not-run',
     });
@@ -216,10 +267,19 @@ export class SchemaDeployments {
       let current:DeploymentResult|undefined,submitted=false,readyToCommit=false;
       try {
         check();
+        if (table.mode==='create') {
+          insist(sameCreatePlan(table,await this.missing(job,batch.engine,table.pair,check)),stale);
+          check();
+          const row=results.get(steps[0])!;
+          row.status='unknown';
+          await executeCreate(table,this.creator(target),job.controller.signal);
+          row.status='applied';
+          continue;
+        }
         insist(unchanged(table.source,await this.read(job,source)),stale);
         await this.borrow(job,target,true,async session=>{
           let previous=table.target;
-          for (const step of steps) {
+          for (const step of table.steps.filter(op=>steps.includes(op))) {
             check();
             const before=await inspectTable(session,target);
             insist(unchanged(previous,before),stale);

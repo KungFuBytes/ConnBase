@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ConnectionConfig } from '../../../shared/types/connection';
+import type { DatabaseTree } from '../../../shared/types/database';
+import type { SchemaPair } from '../../../shared/types/schemaDeployment';
 import { formatError } from '../../../shared/utils/formatters';
 import type { SqlDialect } from '../../../shared/utils/sqlUtils';
-import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Select } from '../../design-system';
+import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input, Select } from '../../design-system';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { SchemaDeploymentDialog } from './SchemaDeploymentDialog';
+import { newTableIssue, TargetOperation } from './SchemaDeploymentReview';
 import {
   availableTables, diffStructures, reviewScript, sameTable, validateStructure, type DiffTable, type StructureChange,
 } from './tableStructureDiff';
@@ -15,40 +18,50 @@ interface PickerProps {
   connections: ConnectionConfig[];
   value: DiffTable;
   tables: DiffTable[];
+  creation?: { tree?: DatabaseTree; pg: boolean };
   update: (entry: DiffTable) => void;
 }
-function TablePicker({ label, connections, value, tables, update }: PickerProps) {
-  const dbs = Array.from(new Set(tables.map(t => t.database)));
+function TablePicker({ label, connections, value, tables, update, creation }: PickerProps) {
+  const databases = creation?.tree?.databases ?? [];
+  const dbs = Array.from(new Set(creation ? databases.map(d => d.name) : tables.map(t => t.database)));
   const inDb = tables.filter(t => t.database === value.database);
-  const schemas = Array.from(new Set(inDb.map(t => t.schema)));
+  const schemas = Array.from(new Set(creation
+    ? databases.find(d => d.name === value.database)?.schemas?.map(s => s.name) ?? []
+    : inDb.map(t => t.schema)));
+  const hasSchemas = creation ? creation.pg : schemas.some(Boolean);
+  const table = creation ? value.table : '';
   const inSchema = inDb.filter(t => t.schema === value.schema);
   const schemaValue = schemas.indexOf(value.schema);
   return <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
     <Field label={label + '连接 *'}>
-      <Select size="sm" value={value.connectionId} onChange={e => update({ connectionId: e.target.value, database: '', table: '' })}>
+      <Select size="sm" value={value.connectionId} onChange={e => update({ connectionId: e.target.value, database: '', table })}>
         <option value="">请选择</option>
         {connections.map(c => <option key={c.id} value={c.id}>{c.name} · {c.env}</option>)}
       </Select>
     </Field>
     <Field label={label + '数据库 *'}>
       <Select size="sm" value={value.database} disabled={!dbs.length}
-        onChange={e => update({ connectionId: value.connectionId, database: e.target.value, table: '' })}>
-        <option value="">{value.connectionId && !dbs.length ? '无可见表' : '请选择'}</option>
+        onChange={e => update({ connectionId: value.connectionId, database: e.target.value, table })}>
+        <option value="">{value.connectionId && !dbs.length ? creation ? '无可见库' : '无可见表' : '请选择'}</option>
         {dbs.map(db => <option key={db} value={db}>{db}</option>)}
       </Select>
     </Field>
-    {schemas.some(Boolean) && <Field label={label + ' Schema *'}>
-      <Select size="sm" value={schemaValue} onChange={e => update({ ...value, schema: schemas[Number(e.target.value)], table: '' })}>
+    {hasSchemas && <Field label={label + ' Schema *'}>
+      <Select size="sm" value={schemaValue} disabled={!schemas.length}
+        onChange={e => update({ ...value, schema: schemas[Number(e.target.value)], table })}>
         <option value={-1} disabled>请选择</option>
         {schemas.map((s, i) => <option key={i} value={i}>{s ?? '无 Schema'}</option>)}
       </Select>
     </Field>}
-    <Field label={label + '表 *'} className={schemas.some(Boolean) ? '' : 'sm:col-span-2'}>
+    {creation ? <Field label="新建目标表名 *" className={hasSchemas ? '' : 'sm:col-span-2'}>
+      <Input mono size="sm" required autoComplete="off" spellCheck={false} value={value.table}
+        onChange={e => update({ ...value, table: e.target.value })}/>
+    </Field> : <Field label={label + '表 *'} className={hasSchemas ? '' : 'sm:col-span-2'}>
       <Select size="sm" value={value.table} disabled={!inSchema.length} onChange={e => update({ ...value, table: e.target.value })}>
         <option value="">请选择</option>
         {inSchema.map(t => <option key={t.table} value={t.table}>{t.table}</option>)}
       </Select>
-    </Field>
+    </Field>}
   </div>;
 }
 
@@ -60,6 +73,9 @@ export function TableStructureDiffDialog({ initial, dialect, close }: Props) {
   const active = connections.filter(c => c.type === dialect && statuses[c.id]?.status === 'connected');
   const [source, setSource] = useState(initial);
   const [target, setTarget] = useState<DiffTable>({ ...initial, table: '' });
+  const [mode, setMode] = useState<SchemaPair['mode']>('alter');
+  const creating = mode === 'create';
+  const supported = ['mysql', 'postgresql', 'sqlite'].includes(dialect);
   const [result, setResult] = useState<StructureChange[]>();
   const [deploying, setDeploying] = useState(false);
   const [selected, setSelected] = useState(new Set<number>());
@@ -70,13 +86,15 @@ export function TableStructureDiffDialog({ initial, dialect, close }: Props) {
   const targetTables = useMemo(() => availableTables(trees[target.connectionId], target.connectionId), [trees, target.connectionId]);
   const connected = [source, target].every(t => active.some(c => c.id === t.connectionId));
   const issue = !connected ? '请选择两个已连接的同引擎数据表。'
-    : sourceTables.filter(t => sameTable(t, source)).length !== 1 || targetTables.filter(t => sameTable(t, target)).length !== 1
+    : sourceTables.filter(t => sameTable(t, source)).length !== 1 ? '请选择唯一的参考表。'
+    : creating ? newTableIssue(target, trees[target.connectionId], dialect)
+    : targetTables.filter(t => sameTable(t, target)).length !== 1
       ? '请选齐参考表和目标表。缺少对象或表名重复时请先刷新对象树。'
       : sameTable(source, target) ? '参考表与目标表不能是同一对象。' : '';
-  const unavailable = !['mysql', 'postgresql', 'sqlite'].includes(dialect)
+  const unavailable = !supported
     ? '仅 MySQL、PostgreSQL 和 SQLite 支持部署结构。'
     : active.find(c => c.id === target.connectionId)?.readOnly ? '目标连接为只读，无法部署结构。' : '';
-  const script = reviewScript(result ?? [], selected);
+  const script = creating ? '' : reviewScript(result ?? [], selected);
   const nextColumn = result?.findIndex((row, i) => row.sql && !selected.has(i)) ?? -1;
   const revision = () => {
     const state = useAppStore.getState();
@@ -92,10 +110,10 @@ export function TableStructureDiffDialog({ initial, dialect, close }: Props) {
     setError('');
     setBusy(false);
     return () => { request.current++; };
-  }, [source, target, session, statuses[source.connectionId], statuses[target.connectionId], issue]);
+  }, [source, target, mode, session, statuses[source.connectionId], statuses[target.connectionId], issue]);
 
   const compare = async (open = false) => {
-    if (issue || busy) return;
+    if (creating || issue || busy) return;
     const id = ++request.current;
     setBusy(true);
     setError('');
@@ -127,13 +145,24 @@ export function TableStructureDiffDialog({ initial, dialect, close }: Props) {
       <div className="cbui-stack">
         <p>以参考表为准，检查目标表。仅显示当前已连接的 {dialect} 数据表。</p>
         <fieldset disabled={busy} className="cbui-stack">
-          <TablePicker label="参考" connections={active} value={source} tables={sourceTables} update={setSource}/>
-          <TablePicker label="目标" connections={active} value={target} tables={targetTables} update={setTarget}/>
+          <TablePicker label="参考" connections={active} value={source} tables={sourceTables} update={next => {
+            if (creating && target.table === source.table) setTarget({ ...target, table: next.table });
+            setSource(next);
+          }}/>
+          {supported && <div className="cbui-row">
+            <TargetOperation mode={mode} change={next => {
+              setMode(next);
+              setTarget({ ...target, table: next === 'create' ? source.table : '' });
+            }}/>
+            {creating && <p className="text-xs">仅创建空表，不复制行数据。部署前会核验名称是否可用并预览建表 SQL。</p>}
+          </div>}
+          <TablePicker label="目标" connections={active} value={target} tables={targetTables} update={setTarget}
+            creation={creating ? { tree: trees[target.connectionId], pg: dialect === 'postgresql' } : undefined}/>
         </fieldset>
         {issue && <p className="text-[var(--cb-secondary)]">{issue}</p>}
         {unavailable && <Alert tone="warning">{unavailable}</Alert>}
         {error && <Alert tone="danger">{error}</Alert>}
-        {result && !issue && <>
+        {!creating && result && !issue && <>
           <p role="status">{result.length ? result.length + ' 项差异' : '未发现差异'} · 仅比较连接器返回的列、主键和索引元数据。</p>
           {!!result.length && <>
             <div className="overflow-auto max-h-[32vh]">
@@ -163,14 +192,15 @@ export function TableStructureDiffDialog({ initial, dialect, close }: Props) {
     <DialogFooter>
       <span className="mr-auto text-xs text-[var(--cb-secondary)]">{script ? '审阅 SQL 仅打开查询标签。' : '部署前需核对目标和变更步骤。'}</span>
       <Button variant="ghost" onClick={close}>关闭</Button>
-      <Button disabled={!!issue || !!unavailable || busy} onClick={() => setDeploying(true)}>部署结构</Button>
-      <Button variant={script ? 'secondary' : 'primary'} busy={busy} disabled={!!issue} onClick={() => compare()}>
+      <Button variant={creating ? 'primary' : 'secondary'} disabled={!!issue || !!unavailable || busy}
+        onClick={() => setDeploying(true)}>部署结构</Button>
+      {!creating && <Button variant={script ? 'secondary' : 'primary'} busy={busy} disabled={!!issue} onClick={() => compare()}>
         {result ? '重新对比' : '对比结构'}
-      </Button>
+      </Button>}
       {script && <Button variant="primary" disabled={!!issue || busy} onClick={() => compare(true)}>在目标库审阅 SQL</Button>}
     </DialogFooter>
   </Dialog>
-  {deploying && <SchemaDeploymentDialog source={source} target={target} sourceTables={sourceTables} targetTables={targetTables}
+  {deploying && <SchemaDeploymentDialog mode={mode} source={source} target={target} sourceTables={sourceTables} targetTables={targetTables}
     close={() => setDeploying(false)} invalidate={() => { setResult(undefined); setSelected(new Set()); setError(''); }}/>}
   </>;
 }

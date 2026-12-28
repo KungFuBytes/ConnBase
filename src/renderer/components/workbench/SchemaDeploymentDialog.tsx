@@ -3,7 +3,7 @@ import type { DeploymentPlan, DeploymentReport, DeploymentTable, SchemaPair } fr
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input } from '../../design-system';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
-import { DeploymentChoices, DeploymentPairs, DeploymentResults, statusText } from './SchemaDeploymentReview';
+import { DeploymentChoices, DeploymentPairs, DeploymentResults, newTableIssue, statusText } from './SchemaDeploymentReview';
 import { sameTable, type DiffTable } from './tableStructureDiff';
 
 interface Props extends SchemaPair {
@@ -18,11 +18,14 @@ function validPlan(plan: DeploymentPlan, pairs: SchemaPair[], engine: string) {
       typeof plan.production !== 'boolean' || !Array.isArray(plan.tables) || plan.tables.length !== pairs.length) return false;
   const ids = new Set<string>();
   return plan.tables.every((t, i) => {
-    if (t.sourceTable !== pairs[i].source.table || t.targetTable !== pairs[i].target.table ||
+    if (t.mode !== pairs[i].mode || t.sourceTable !== pairs[i].source.table || t.targetTable !== pairs[i].target.table ||
         !Array.isArray(t.steps) || !Array.isArray(t.blocked) || !t.blocked.every(s => typeof s === 'string')) return false;
+    if (t.mode === 'create' && (t.steps.length !== 1 || t.steps[0].kind !== 'table' ||
+        t.steps[0].name !== t.targetTable)) return false;
     const preceding = new Set<string>();
     for (const step of t.steps) {
-      if (!step.id || ids.has(step.id) || !['column', 'index'].includes(step.kind) || !step.name || !step.sql ||
+      if (!step.id || ids.has(step.id) || (t.mode === 'alter' && !['column', 'index'].includes(step.kind)) ||
+          !step.name || typeof step.sql !== 'string' || !step.sql.trim() ||
           !Array.isArray(step.dependsOn) || !step.dependsOn.every(id => preceding.has(id))) return false;
       preceding.add(step.id);
       ids.add(step.id);
@@ -58,10 +61,10 @@ type Job = { requestId: string; action: 'preview' | 'apply'; stopping: boolean }
 const unknown = '无法确认部署结果，请先回查目标表，勿重复提交。';
 const expired = '预览已过期，请重新预览。';
 
-export function SchemaDeploymentDialog({ source, target, sourceTables, targetTables, close, invalidate }: Props) {
+export function SchemaDeploymentDialog({ mode, source, target, sourceTables, targetTables, close, invalidate }: Props) {
   const [origin] = useState(() => ({ left: endpoint(source), right: endpoint(target) }));
   const { left, right } = origin;
-  const [pairs, setPairs] = useState<SchemaPair[]>([{ source, target }]);
+  const [pairs, setPairs] = useState<SchemaPair[]>([{ mode, source, target }]);
   const [plan, setPlan] = useState<DeploymentPlan>();
   const [selected, setSelected] = useState(new Set<string>());
   const [review, setReview] = useState(false);
@@ -76,17 +79,34 @@ export function SchemaDeploymentDialog({ source, target, sourceTables, targetTab
   const job = useRef<Job | undefined>(undefined);
   const heading = useRef<HTMLHeadingElement>(null);
   const warning = useRef<HTMLDivElement>(null);
+  const pairInputs = useRef<HTMLFieldSetElement>(null);
+  const targetTree = useAppStore(s => s.sqlTrees[target.connectionId]);
   const present = useMemo(() => pairs.every(p =>
     (!p.source.table || sourceTables.filter(t => sameTable(t, p.source)).length === 1) &&
-    (!p.target.table || targetTables.filter(t => sameTable(t, p.target)).length === 1)
+    (p.mode === 'create' || !p.target.table || targetTables.filter(t => sameTable(t, p.target)).length === 1)
   ), [pairs, sourceTables, targetTables]);
-  const current = () => !invalidated && present && sameTable(source, left.table) && sameTable(target, right.table) &&
+  const issue = useMemo(() => {
+    const seen = new Set<string>();
+    for (const [i, p] of pairs.entries()) {
+      if (!p.target.table) continue;
+      const name = right.engine === 'sqlite' ? p.target.table.toLowerCase() : p.target.table;
+      if (seen.has(name)) return '目标表名重复，每张表只能部署一次。';
+      seen.add(name);
+      if (p.mode !== 'create') continue;
+      const reason = newTableIssue(p.target, targetTree, right.engine);
+      if (reason) return '第 ' + (i + 1) + ' 对表 · ' + reason;
+    }
+    return '';
+  }, [pairs, targetTree, right.engine]);
+  const current = () => !invalidated && present && mode === pairs[0].mode &&
+    sameTable(source, left.table) && sameTable(target, right.table) &&
     left.current() && right.current();
-  const stale = !current();
-  const incomplete = pairs.some(p => !p.source.table || !p.target.table);
+  const stale = !report && (!current() || (!!issue && (!!plan || !!busy)));
+  const incomplete = !!issue || pairs.some(p => !p.source.table || !p.target.table);
   const chosen = plan?.tables.map(t => ({ ...t, steps: t.steps.filter(s => selected.has(s.id)) }))
     .filter(t => t.steps.length) ?? [];
   const confirmed = plan?.production ? chosen.every((t, i) => t.targetTable === names[i]) : checked;
+  const shown = review ? chosen : plan?.tables ?? [];
 
   function edit() {
     setReview(false);
@@ -202,7 +222,7 @@ export function SchemaDeploymentDialog({ source, target, sourceTables, targetTab
   }, [busy, plan, report, stale]);
   useLayoutEffect(() => {
     if (error) warning.current?.focus();
-    else heading.current?.focus();
+    else if (!pairInputs.current?.contains(document.activeElement)) heading.current?.focus();
   }, [error, plan, report, review, stale]);
 
   return <Dialog open onClose={() => {
@@ -210,7 +230,7 @@ export function SchemaDeploymentDialog({ source, target, sourceTables, targetTab
     else if (busy !== 'export') close();
   }} title="部署结构" width={860}>
     <DialogBody>
-      <div className="cbui-stack">
+      <div className="cbui-stack break-all">
         <h3 ref={heading} tabIndex={-1} className="font-semibold">
           {report ? '部署结果' : review ? '核对部署' : '选择变更'} · {right.engine}
           {plan?.production && <strong className="ml-2 text-[var(--cb-danger)]">生产环境</strong>}
@@ -222,20 +242,23 @@ export function SchemaDeploymentDialog({ source, target, sourceTables, targetTab
         {stale && <Alert tone="warning">连接或表已变化，原预览已失效。{busy === 'apply' ? '请等待部署结果。' : '请返回对比并重新选择。'}</Alert>}
         {error && <Alert ref={warning} tabIndex={-1} tone="danger">{error}</Alert>}
         {report ? <DeploymentResults report={report}/> : (!stale || busy === 'apply') && <>
-          {!review && <fieldset className="min-w-0" disabled={!!busy}>
+          {!review && <fieldset ref={pairInputs} className="min-w-0" disabled={!!busy}>
             {!plan && <p className="mb-2">首对表 · {source.table} → {target.table}</p>}
             <DeploymentPairs pairs={pairs} sourceTables={sourceTables} targetTables={targetTables}
               update={next => { reset(); setPairs(next); }}/>
+            {issue && <Alert tone="warning">{issue}</Alert>}
           </fieldset>}
           {plan && <>
             <Alert tone="warning">
-              新增可空列和创建普通索引可能锁表。
+              {shown.some(t => t.mode === 'create') && '只创建空表，不复制行数据，不覆盖已有对象。'}
+              {shown.some(t => t.mode === 'alter') && '新增可空列和创建普通索引可能锁表。'}
               {plan.engine === 'mysql' ? 'MySQL 每步独立生效，失败或中止无法回滚已执行的步骤。'
                 : '每表独立提交，中止时放弃尚未提交的当前表，其他已提交的表保持生效。'}
               {plan.production && ' 生产环境每张目标表还需在系统弹窗确认。'}
             </Alert>
-            {!review && <p>仅部署勾选的步骤。请先勾选前置步骤，取消时依赖项会一并移除。</p>}
-            {(review ? chosen : plan.tables).map(t => <DeploymentChoices key={t.targetTable} table={t}
+            {!review && <p>仅部署勾选的步骤。{shown.some(t => t.steps.some(s => s.dependsOn.length)) &&
+              '请先勾选前置步骤，取消时依赖项会一并移除。'}</p>}
+            {shown.map(t => <DeploymentChoices key={t.targetTable} table={t}
               selected={selected} toggle={review ? undefined : toggle}/>)}
             {review && busy !== 'apply' && (plan.production ? chosen.map((t, i) => {
               const value = names[i] ?? '';

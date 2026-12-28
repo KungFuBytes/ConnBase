@@ -35,6 +35,7 @@ export function capabilityLabel({ driver, profile }: DriverDescriptor) {
     if (cap === 'sql.verified-merge') return '按主键跳过或更新，提交前核对原值';
     if (cap === 'sql.committed-stream') return '传输前核对文件和未结束的事务';
     if (cap === 'sql.schema-session') return '表结构部署与逐步回读';
+    if (cap === 'sql.schema-create') return '核实目标缺表并创建空表';
     if (cap === 'sql.catalog-search') return '按库、Schema、对象名或列名在线查找';
     return cap;
   });

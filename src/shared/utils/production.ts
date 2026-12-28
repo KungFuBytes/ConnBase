@@ -1,6 +1,6 @@
 import type {ConnectionConfig} from '../types/connection';
 
-type Scope=Pick<ConnectionConfig,'env'|'productionDatabases'>;
+type Scope=Pick<ConnectionConfig,'env'|'productionDatabases'> & Partial<Pick<ConnectionConfig,'type'|'filePath'|'database'>>;
 const normalize=(s:string)=>s.normalize('NFKC').toLowerCase();
 
 export function validProductionList(value:unknown):value is string[] {
@@ -10,11 +10,25 @@ export function validProductionList(value:unknown):value is string[] {
     new Set(value.map(normalize)).size===value.length;
 }
 
+// SQLite presents one main database as a file label, main, or an in-memory alias.
+// A caller choosing another label must not bypass per-database confirmation.
+export function reviewDatabase(config:Scope,requested:string):string {
+  if (config.type!=='sqlite' || !config.productionDatabases?.length) return requested;
+  const path=config.filePath || config.database || ':memory:';
+  const aliases=path===':memory:'?['memory',':memory:']: [path.split(/[\\/]/).at(-1)!];
+  for(const label of [requested,'main',...aliases]) {
+    if(config.productionDatabases.some(n=>normalize(n)===normalize(label.trim()))) return label;
+  }
+  return requested;
+}
+
 /** When no database can be proven, treat the entire connection as protected. */
 export function isProduction(config?:Scope,database?:string):boolean {
-  if (config?.env==='prod') return true;
-  const protectedNames=config?.productionDatabases;
+  if (!config) return false;
+  if (config.env==='prod') return true;
+  const protectedNames=config.productionDatabases;
   if (!protectedNames?.length) return false;
   if (typeof database!=='string' || !database.trim()) return true;
-  return protectedNames.some(name=>normalize(name)===normalize(database.trim()));
+  const target=normalize(reviewDatabase(config,database).trim());
+  return protectedNames.some(name=>normalize(name)===target);
 }

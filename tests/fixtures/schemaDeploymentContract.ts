@@ -16,6 +16,7 @@ export async function checkSchemaDeployment(registry:ConnectionRegistry,connecti
   const run=(r:SchemaDeploymentRequest)=>host.run(owner,r,1,()=>{});
   const schema=pg?'cb_source':undefined;
   const pairs=['one','two'].map(k=>({
+    mode:'alter' as const,
     source:{connectionId:left,database,schema,table:'ref_'+k},
     target:{connectionId,database,schema:pg?'public':undefined,table:'dest_'+k},
   }));

@@ -10,6 +10,7 @@ import {schemaTypes} from '../../shared/utils/schemaTypes';
 type Engine = DeploymentPlan['engine'];
 export interface PlannedStep extends DeploymentStep { operation:SchemaStep }
 export interface TablePlan {
+  mode:'alter';
   pair:SchemaPair;
   source:SchemaInspection;
   target:SchemaInspection;
@@ -107,7 +108,7 @@ export function planPair(engine:Engine,pair:SchemaPair,source:SchemaInspection,t
     blocked.push('仅目标存在索引 '+idx.name+'，保留原索引');
   }
   if (!equal(from.foreignKeys,to.foreignKeys)) blocked.push('外键差异需手动评审');
-  return {pair,source,target,steps,blocked};
+  return {mode:'alter',pair,source,target,steps,blocked};
 }
 
 export function unchanged(before:SchemaInspection,after:SchemaInspection) {

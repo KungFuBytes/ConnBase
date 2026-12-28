@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { checkTransfers } from './fixtures/transferContract';
 import { checkSchemaDeployment } from './fixtures/schemaDeploymentContract';
+import { checkSchemaCreate } from './fixtures/schemaCreateContract';
 import { checkSelectedSync } from './fixtures/selectedSyncContract';
 import { checkMappedComparison } from './fixtures/mappedComparisonContract';
 import { checkCatalog } from './fixtures/catalogContract';
@@ -163,6 +164,18 @@ it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在�
     },{port,username:'postgres',password,database:'postgres'});
   });
 },150000);
+
+it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 签名包按来源创建空表并阻止名称冲突',async()=>{
+  await withPostgres(async(_directory,port,password)=>{
+    await exercise('postgresql',undefined,async(registry,config)=>{
+      await checkSchemaCreate(registry,config.id,'postgres');
+    },{port,username:'postgres',password,database:'postgres'});
+  });
+},150000);
+
+it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('SQLite 签名包按来源创建空表并阻止名称冲突',async()=>{
+  await exercise('sqlite',undefined,(registry,config)=>checkSchemaCreate(registry,config.id,'main'));
+},60000);
 
 it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('SQLite 包支持在线搜索、取消和重新核对对象',async()=>{
   await exercise('sqlite',undefined,(registry,config)=>checkCatalog(registry,config.id,'isolated.sqlite',config));

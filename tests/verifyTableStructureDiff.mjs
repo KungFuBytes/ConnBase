@@ -23,8 +23,13 @@ const bundle = await build({
         const tree = { databases: [{ name: 'db', schemas: ['public', 'other'].map(name => ({
           name, tables, views: [],
         })) }] };
+        const destination = structuredClone(tree);
+        destination.databases[0].schemas.push({ name: 'empty', tables: [], views: [] });
+        destination.databases[0].schemas[1].views.push({ name: 'occupied', type: 'view' });
+        destination.databases.push({ name: 'blank', schemas: [{ name: 'new_space', tables: [], views: [] }] });
+        let catalogs = { one: tree, two: destination };
         useAppStore.setState({
-          connections: [source, target, mysql], sqlTrees: { one: tree, two: tree },
+          connections: [source, target, mysql], sqlTrees: catalogs,
           statuses: Object.fromEntries([source, target, mysql].map(c => [c.id, { status: 'connected' }])),
         });
         window.tabs = () => useAppStore.getState().tabs;
@@ -39,7 +44,9 @@ const bundle = await build({
           const second = { ...target, type, env: 'dev' };
           const db = type === 'sqlite' ? 'QA 文件.sqlite' : 'db';
           const catalog = { databases: [{ name: db, tables, views: [] }] };
-          useAppStore.setState({ connections: [first, second], sqlTrees: { one: catalog, two: catalog } });
+          catalogs = { one: catalog, two: structuredClone(catalog) };
+          catalogs.two.databases.push({ name: 'empty_db', tables: [], views: [] });
+          useAppStore.setState({ connections: [first, second], sqlTrees: catalogs });
           root.render(<ObjectTree key={type} connection={first} filter="" />);
         };
         window.requests = [];
@@ -47,11 +54,12 @@ const bundle = await build({
         window.cache = () => Object.keys(useAppStore.getState().tableStructures);
         window.seed = () => useAppStore.setState({ tableStructures: { 'one::cache': {}, 'two::cache': {} } });
         window.mode = 'ok';
-        let plan;
+        let plan, proposed;
         window.nexusApi = { sql: {
           getSchemaTree: async id => {
             window.refresh.push(id);
-            return useAppStore.getState().sqlTrees[id];
+            if (window.mode === 'slow-refresh') await new Promise(resolve => { window.finishRefresh = resolve; });
+            return catalogs[id];
           },
           schemaDeployment: async request => {
             window.requests.push(structuredClone(request));
@@ -61,11 +69,17 @@ const bundle = await build({
             if (action === 'export') return { kind: 'export', saved: mode !== 'discard' };
             if (action === 'preview') {
               if (mode === 'denied') return { kind: 'error', message: '目标连接器不支持结构部署。' };
+              if (mode === 'occupied') return { kind: 'error', message: '目标表已存在，无法创建。' };
+              proposed = request.pairs;
               const engine = useAppStore.getState().connections[0].type;
-              const build = ({ source, target }, i) => {
+              const build = ({ source, target, mode: operation }, i) => {
                 const id = 'step-' + i;
                 const name = (engine === 'sqlite' ? 'main' : target.schema || target.database) + '.' + target.table;
-                return { sourceTable: source.table, targetTable: target.table, blocked: ['保留目标主键'],
+                if (operation === 'create') return { mode: operation, sourceTable: source.table,
+                  targetTable: target.table, blocked: [], steps: [
+                    { id, kind: 'table', name: target.table, dependsOn: [], sql: 'CREATE TABLE ' + name + ' (id INTEGER PRIMARY KEY, description TEXT)' },
+                  ] };
+                return { mode: operation, sourceTable: source.table, targetTable: target.table, blocked: ['保留目标主键'],
                   steps: mode === 'empty' ? [] : [
                     { id, kind: 'column', name: 'memo', dependsOn: [], sql: 'ALTER TABLE ' + name + ' ADD COLUMN memo TEXT;' },
                     { id: id + '-2', kind: 'column', name: 'tail', dependsOn: [id], sql: 'ALTER TABLE ' + name + ' ADD COLUMN tail TEXT;' },
@@ -76,6 +90,12 @@ const bundle = await build({
                 expiresAt: Date.now() + (mode === 'expires' ? 1400 : 300000), tables: request.pairs.map(build) };
               if (mode === 'mismatch') current.tables[0].targetTable = 'unexpected';
               if (mode === 'missing') current.tables[0].steps[1].dependsOn = ['absent'];
+              if (mode === 'legacy') delete current.tables[0].mode;
+              if (mode === 'wrong-mode') current.tables[0].mode = 'alter';
+              if (mode === 'wrong-name') current.tables[0].steps[0].name = 'another';
+              if (mode === 'wrong-kind') current.tables[0].steps[0].kind = 'column';
+              if (mode === 'extra-create') current.tables[0].steps.push({ ...current.tables[0].steps[0], id: 'other' });
+              if (mode === 'wrong-alter') current.tables[0].steps[0].kind = 'table';
               if (mode === 'slow') await new Promise(resolve => { window.finish = resolve; });
               plan = current;
               return { kind: 'preview', plan: current };
@@ -87,6 +107,14 @@ const bundle = await build({
               .map(s => ({ name: s.name, kind: s.kind, targetTable: t.targetTable, status: 'applied' })));
             if (mode === 'stop') steps.forEach((s, i) => { s.status = ['rolled-back', 'unknown', 'not-run'][i]; });
             if (mode === 'bad-report') steps.pop();
+            for (const { target, mode: operation } of proposed) {
+              if (operation !== 'create' || !steps.some(s => s.targetTable === target.table && s.status === 'applied')) continue;
+              const next = structuredClone(catalogs[target.connectionId]);
+              const db = next.databases.find(d => d.name === target.database);
+              const scope = target.schema ? db.schemas.find(s => s.name === target.schema) : db;
+              scope.tables.push({ name: target.table, type: 'table' });
+              catalogs = { ...catalogs, [target.connectionId]: next };
+            }
             return { kind: 'report', report: { reportToken: 'host-report', completedAt: new Date().toISOString(),
               steps, message: mode === 'stop' ? '已中止' : '逐步回查完成' } };
           },
@@ -186,6 +214,7 @@ try {
   await open();
   await field(first).waitFor();
   assert.deepEqual((await requests('preview'))[0].pairs, [{
+    mode: 'alter',
     source: { connectionId: 'one', database: 'db', schema: 'public', table: 'items' },
     target: { connectionId: 'two', database: 'db', schema: 'other', table: 'items' },
   }]);
@@ -257,7 +286,7 @@ try {
   await back();
   await open('denied');
   await deploy.getByText('目标连接器不支持结构部署。').waitFor();
-  for (const invalid of ['mismatch', 'missing']) {
+  for (const invalid of ['mismatch', 'missing', 'legacy', 'wrong-alter']) {
     await mode(invalid);
     await press('重新预览');
     await deploy.getByText(/预览中的表或前置步骤与请求不符/).waitFor();
@@ -296,6 +325,88 @@ try {
   await page.evaluate(() => window.readOnly(true));
   await dialog.getByText(/目标连接为只读/).waitFor();
   assert.ok(await dialog.getByRole('button', { name: '部署结构' }).isDisabled());
+  const operation = dialog.getByLabel('目标操作', { exact: true });
+  const createName = dialog.getByLabel('新建目标表名 *', { exact: true });
+  const createButton = dialog.getByRole('button', { name: '部署结构', exact: true });
+  const database = dialog.getByLabel('目标数据库 *');
+  const schema = dialog.getByLabel('目标 Schema *');
+  await operation.selectOption('create');
+  assert.equal(await createName.inputValue(), 'items');
+  assert.equal(await dialog.getByRole('button', { name: '对比结构' }).count(), 0);
+  await schema.selectOption({ label: 'empty' });
+  assert.ok(await createButton.isDisabled());
+  await page.evaluate(() => window.readOnly(false));
+  await createButton.waitFor();
+  assert.ok(await createButton.isEnabled());
+  await schema.selectOption({ label: 'other' });
+  assert.ok(await createButton.isDisabled());
+  await createName.fill('occupied');
+  assert.ok(await createButton.isDisabled());
+  await database.selectOption('blank');
+  assert.ok(await createButton.isDisabled());
+  await schema.selectOption({ label: 'new_space' });
+  for (const badName of [' ', 'a.b', 'a;DROP']) {
+    await createName.fill(badName);
+    assert.ok(await createButton.isDisabled());
+  }
+  await createName.fill('items_copy');
+  await page.setViewportSize({ width: 360, height: 550 });
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+  const countBefore = await page.evaluate(() => window.calls);
+  await open('occupied');
+  await deploy.getByText(/目标表已存在/).waitFor();
+  for (const invalid of ['legacy', 'wrong-mode', 'wrong-name', 'wrong-kind', 'extra-create']) {
+    await mode(invalid);
+    await press('重新预览');
+    await deploy.getByText(/预览中的表或前置步骤与请求不符/).waitFor();
+    assert.equal(await button('核对部署').count(), 0);
+  }
+  const tableName = name => name + ' · 新建表 ' + name;
+  await mode('ok');
+  await press('重新预览');
+  await field(tableName('items_copy')).waitFor();
+  const createSql = deploy.getByText(/CREATE TABLE new_space.items_copy/);
+  await createSql.waitFor();
+  assert.equal(await createSql.evaluate(el => getComputedStyle(el).wordBreak), 'normal');
+  assert.equal(await createSql.evaluate(el => getComputedStyle(el).overflowWrap), 'anywhere');
+  assert.ok(await createSql.evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert.match(await deploy.innerText(), /空表.*不复制.*数据/);
+  await press('添加表对');
+  assert.equal(await field('目标操作 2').inputValue(), 'create');
+  await field('参考表 2 *').selectOption('notes');
+  const moreName = field('新建目标表名 2 *');
+  assert.equal(await moreName.inputValue(), 'notes');
+  await moreName.fill('items_copy');
+  assert.ok(await button('重新预览').isDisabled());
+  await moreName.fill('notes_copy');
+  assert.ok(await fits());
+  await press('重新预览');
+  const creations = (await requests('preview')).at(-1);
+  assert.deepEqual(creations.pairs, ['items','notes'].map(table => ({
+    mode: 'create', source: { connectionId: 'one', database: 'db', schema: 'public', table },
+    target: { connectionId: 'two', database: 'blank', schema: 'new_space', table: table + '_copy' },
+  })));
+  assert.equal(await page.evaluate(() => window.calls), countBefore);
+  assert.equal((await requests('apply')).length, 1);
+  await field(tableName('items_copy')).focus();
+  await page.keyboard.press('Space');
+  await check(tableName('notes_copy'));
+  await press('核对部署');
+  await field('输入完整目标表名 items_copy *').fill('items_copy');
+  assert.ok(await button('确认部署 2 步').isDisabled());
+  await field('输入完整目标表名 notes_copy *').fill('notes_copy');
+  assert.ok(await fits());
+  await button('确认部署 2 步').focus();
+  await page.keyboard.press('Enter');
+  await deploy.getByText(/已生效 2 \/ 2 步/).waitFor();
+  assert.deepEqual((await requests('apply')).at(-1).confirmTables, ['items_copy','notes_copy']);
+  assert.deepEqual((await requests('apply')).at(-1).selected, ['step-0','step-1']);
+  assert.equal(await deploy.getByText(/原预览已失效/).count(), 0);
+  await deploy.getByText('新建表 items_copy', { exact: true }).waitFor();
+  await press('导出审计记录');
+  await deploy.getByText('已导出审计记录。').waitFor();
+  await back();
+  assert.ok(await createButton.isDisabled());
   await page.keyboard.press('Escape');
 
   await page.setViewportSize({ width: 900, height: 640 });
@@ -304,6 +415,31 @@ try {
     window.switchEngine('sqlite');
   });
   await chooseTarget('QA 文件.sqlite');
+  await open();
+  await check(first);
+  await press('添加表对');
+  await field('参考表 2 *').selectOption('notes');
+  await field('目标操作 2').selectOption('create');
+  assert.equal(await moreName.inputValue(), 'notes');
+  assert.ok(await button('重新预览').isDisabled());
+  await moreName.fill('new_notes');
+  await press('重新预览');
+  await deploy.getByText(/CREATE TABLE main.new_notes/).waitFor();
+  assert.deepEqual((await requests('preview')).at(-1).pairs.map(p => [p.mode, p.target.database, p.target.table]),
+    [['alter', 'QA 文件.sqlite', 'items'], ['create', 'QA 文件.sqlite', 'new_notes']]);
+  assert.ok(!await field(first).isChecked());
+  await check(first);
+  await check(tableName('new_notes'));
+  await press('核对部署');
+  await check(approval);
+  await press('调整选择');
+  await moreName.focus();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.type('new_log');
+  assert.equal(await moreName.inputValue(), 'new_log');
+  assert.ok(await moreName.evaluate(el => document.activeElement === el));
+  assert.equal(await button('核对部署').count(), 0);
+  await back();
   await open('stop');
   await deploy.getByText(/QA 文件.sqlite \/ main/).first().waitFor();
   await check(first);
@@ -346,6 +482,26 @@ try {
   await open();
   await deploy.getByText(/MySQL 每步独立生效/).waitFor();
   await back();
+  await operation.selectOption('create');
+  await database.selectOption('empty_db');
+  assert.ok(await createButton.isEnabled());
+  await connection.selectOption('one');
+  await database.selectOption('db');
+  await createName.fill('new_items');
+  await open('slow-refresh');
+  await check(tableName('new_items'));
+  await press('核对部署');
+  await check(approval);
+  await press('确认部署 1 步');
+  await page.waitForFunction(() => !!window.finishRefresh);
+  await deploy.getByText(/已生效 1 \/ 1 步/).waitFor();
+  assert.equal(await deploy.getByText(/原预览已失效/).count(), 0);
+  await page.evaluate(() => window.finishRefresh());
+  await deploy.getByText('新建表 new_items', { exact: true }).waitFor();
+  await press('导出审计记录');
+  await deploy.getByText('已导出审计记录。').waitFor();
+  await back();
+  assert.ok(await createButton.isDisabled());
   assert.deepEqual(errors, []);
-  console.log('Structure review, staged deployment, production checks, cancellation, stale sessions, cache and audit export passed.');
+  console.log('Structure review, empty targets, mixed CREATE/ALTER, production checks, cancellation, stale sessions, cache and audit export passed.');
 } finally { await browser.close(); }

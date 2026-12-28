@@ -106,8 +106,15 @@
 | `sql.verified-append` | 函数 `SqlVerifiedAppend`。仅可写会话使用，独占目标事务，校验主键和目标基表，等待 `produce(push)`。每批通过绑定参数追加并按主键回读比较。生产数据、写入、核验失败或在提交前取消均放弃整笔写入。提交失联时明确报告结果未知。 |
 | `sql.catalog-search` | 函数 `SqlCatalogSearch(req, signal)`，只读和可写会话均需提供。`databases`、`schemas` 返回可见名称。`search` 只查系统目录，按库、可选 Schema、表或视图、对象名或列名筛选，每个命中列单独返回。按确定顺序分页，offset 为 0 到 1,000,000，limit 为 1 到 100，按多读一条计算 hasMore。关键词最多 128 个字符，按字面子串匹配，禁止原始 SQL 和筛选表达式。`resolve` 在打开之前精确复核名称和类型，PostgreSQL 必须指定 Schema。未授权的请求范围、查询失败或取消不得伪装成无匹配。遵循固定库范围和当前账号权限，处理 AbortSignal 并释放查询。 |
 | `sql.schema-session` | 函数 `SqlSchemaSession`。对已限定的单张基表调用并等待一次 `work(session)`，只读连接必须拒绝 `write:true`。范围仅含 database、schema、table 和 write。每次 `inspect()` 返回结构、对象身份和结构修订摘要（各 64 位小写十六进制 SHA-256）、可追加列与普通索引名称。身份在同表变更中稳定，修订覆盖列顺序、索引和约束，不随行值变化。`statement(step)` 与 `execute(step)` 仅接收结构化列或有序非唯一索引，必须生成同一条限定范围的语句。拒绝原始 SQL、跨表操作、并发调用和回调结束后的操作。禁止自动重试。PostgreSQL 和 SQLite 在回调完成后才提交单表，MySQL 逐步生效。 |
+| `sql.schema-create` | 函数 `SqlSchemaCreate`。范围固定为 database、可选 schema、table。只接受 `source`、`probe`、`create` 三种动作，分别返回 `source`、`missing`、`created`。创建空表需独立声明此能力。只读端只用作来源。 |
 | `sql.committed-stream` | SQLite 来源能力，值为 true，需同时提供 `sql.stream-rows`。桌面传输传入 `requireCommitted:true`，读取前后核对文件状态。发现未结束的事务时拒绝传输，不得提交或回滚用户的事务。 |
 | `sql.verified-merge` | 仅可写目标连接器提供函数 `SqlVerifiedMerge`。要求完整主键。策略 `skip` 跳过已有行，`update` 跳过缺失行，`upsert` 新增或更新。除主键外只允许改动明确映射的字段。每次 `push(rows)` 必须按原顺序调用一次并等待 `observe(entries)`，提供每行的决定和全部映射列原值，缺行以 null 表示。预览 `preview:true` 不得写入。执行时在同一事务中锁定并复核原值，观察失败、回读不符、取消或 `produce` 拒绝时回滚整表。提交失联需报告结果未知。 |
+
+建表契约见 [adapter.ts](adapter.ts) 中的 `CreateRequest`、`CreateDefinition` 和 `CreateResult`。
+
+1. `source` 读取可完整重现的基表，返回对象身份、结构修订摘要和定义。定义按原序列出 1 至 512 个列的名称、类型、可空性，`primaryKey` 按键顺序列出列名，无主键时为空数组。仅 MySQL 携带 `mysql.charset` 与 `mysql.collation`。遇额外约束或无法复现的属性必须拒绝。
+2. `probe` 接收定义，核实可写范围、目标权限与名称可用性，返回绑定命名空间的身份和限定表名的单条建表 SQL。不得将目录读取失败解释为目标缺失。身份和修订均为 64 位小写十六进制摘要。宿主应独立重建并逐字核对语句。
+3. `create` 只接受同一范围、定义、预期身份 `expected` 与已审核的 `sql`。驱动须重新探测并独立生成相同 SQL，提交前检查取消信号。禁止覆盖、使用 `IF NOT EXISTS` 或自动重试。创建后回读对象身份、完整定义和行数，只有验证一致且 `rows: 0` 才能确认成功。结果无法核实时禁止自行删除目标。
 
 例如更新一行可传入 `{ "type":"update", "primaryKeys":{"id":7}, "originalValues":{"city":null}, "changes":{"city":"苏州"} }`。不要把真实数据、密码或会话标识写入清单和日志。
 

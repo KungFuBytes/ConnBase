@@ -388,7 +388,7 @@ try {
         try {
           const scope={connectionId,database:'shop'};
           const source={...scope,table:'ipc_schema_source'},target={...scope,table:'ipc_schema_target'};
-          const preview=await sql.schemaDeployment({action:'preview',requestId:crypto.randomUUID(),pairs:[{source,target}]});
+          const preview=await sql.schemaDeployment({action:'preview',requestId:crypto.randomUUID(),pairs:[{mode:'alter',source,target}]});
           if(preview.kind!=='preview' || !preview.plan.production || preview.plan.engine!=='mysql' ||
               preview.plan.tables.length!==1) throw Error('Missing protected schema plan');
           const [table]=preview.plan.tables;
@@ -420,6 +420,41 @@ try {
     assert.equal(details.length,2);
     assert.ok(details.every(d=>/部署表结构.*1 步.*shop.*ipc_schema_target/.test(d) && !d.includes('ALTER TABLE')));
     console.log('PASS — protected schema preview, refusal, one-use approval and independent MySQL readback.');
+    await schemaFixture.query('INSERT INTO ipc_schema_source VALUES (21,83)');
+    const create=async allow=>{
+      await desktop.evaluate((_,value)=>{globalThis.allowWrite=value;},allow);
+      return page.evaluate(async connectionId=>{
+        const {connections,sql}=window.nexusApi;
+        if((await connections.connect(connectionId)).status!=='connected')throw Error('Create login failed');
+        try {
+          const scope={connectionId,database:'shop'};
+          const source={...scope,table:'ipc_schema_source'},target={...scope,table:'ipc_schema_empty'};
+          const run=req=>sql.schemaDeployment({...req,requestId:crypto.randomUUID()});
+          if((await run({action:'preview',pairs:[{source,target}]})).kind!=='error')throw Error('Missing deployment mode accepted');
+          const res=await run({action:'preview',pairs:[{mode:'create',source,target}]});
+          if(res.kind!=='preview'||!res.plan.production)throw Error('Missing protected create plan');
+          const table=res.plan.tables[0],step=table.steps[0];
+          if(table.mode!=='create'||table.steps.length!==1||step.kind!=='table'||step.name!==target.table||
+            !step.sql.startsWith('CREATE TABLE ')||step.sql.includes('SELECT'))throw Error('Unexpected create plan');
+          const apply=()=>run({action:'apply',token:res.plan.token,selected:[step.id],confirmTables:[target.table]});
+          const result=await apply();
+          if((await apply()).kind!=='error')throw Error('Reused table approval');
+          return {kind:result.kind,steps:result.report?.steps};
+        } finally {await connections.disconnect(connectionId);}
+      },protectedId);
+    };
+    assert.equal((await create(false)).kind,'error');
+    assert.equal((await schemaFixture.query("SHOW TABLES LIKE 'ipc_schema_empty'"))[0].length,0);
+    assert.deepEqual(await create(true),{kind:'report',steps:[
+      {targetTable:'ipc_schema_empty',kind:'table',name:'ipc_schema_empty',status:'applied'}]});
+    const [empty,fields]=await schemaFixture.query('SELECT * FROM ipc_schema_empty');
+    assert.deepEqual(empty,[]);
+    assert.deepEqual(fields.map(c=>c.name),['id','note']);
+    assert.deepEqual((await schemaFixture.query('SELECT * FROM ipc_schema_source'))[0].map(r=>[r.id,r.note]),[[21,83]]);
+    const prompts=await desktop.evaluate((_,offset)=>globalThis.writePrompts.slice(offset),start+2);
+    assert.equal(prompts.length,2);
+    assert.ok(prompts.every(t=>/新建空表.*shop.*ipc_schema_empty/.test(t)&&!t.includes('CREATE TABLE')));
+    console.log('PASS protected create refuses missing mode and replay, denial leaves no object, approval creates an empty MySQL table.');
   } finally {await schemaFixture.end();}
   // A comparison token authorizes only the selected differences, never an entire page.
   const pickDb=await mysql.createConnection({...db.options,database:'shop'});

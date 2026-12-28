@@ -1,7 +1,7 @@
 import type { TransferTable } from './transfer';
 
 export const schemaTableLimit = 8;
-export type SchemaPair = {source:TransferTable;target:TransferTable};
+export type SchemaPair = {mode:'alter'|'create';source:TransferTable;target:TransferTable};
 export type SchemaDeploymentRequest =
   | {action:'preview';requestId:string;pairs:SchemaPair[]}
   | {action:'apply';requestId:string;token:string;selected:string[];confirmTables:string[]}
@@ -9,12 +9,13 @@ export type SchemaDeploymentRequest =
   | {action:'export';reportToken:string};
 export interface DeploymentStep {
   id:string;
-  kind:'column'|'index';
+  kind:'column'|'index'|'table';
   name:string;
   sql:string;
   dependsOn:string[];
 }
 export interface DeploymentTable {
+  mode:SchemaPair['mode'];
   sourceTable:string;
   targetTable:string;
   steps:DeploymentStep[];
@@ -30,7 +31,7 @@ export interface DeploymentPlan {
 export type DeploymentStatus = 'applied'|'failed'|'rolled-back'|'unknown'|'not-run';
 export interface DeploymentResult {
   targetTable:string;
-  kind:'column'|'index';
+  kind:'column'|'index'|'table';
   name:string;
   status:DeploymentStatus;
 }

@@ -2,8 +2,37 @@ import { useMemo } from 'react';
 import {
   schemaTableLimit, type DeploymentReport, type DeploymentStatus, type DeploymentTable, type SchemaPair,
 } from '../../../shared/types/schemaDeployment';
-import { Alert, Button, Field, Select } from '../../design-system';
+import type { DatabaseTree, TableMeta } from '../../../shared/types/database';
+import { Alert, Button, Field, Input, Select } from '../../design-system';
 import { sameTable, type DiffTable } from './tableStructureDiff';
+
+// The catalog can rule out a name. Only the host can prove it is available.
+export function newTableIssue(target: DiffTable, tree: DatabaseTree | undefined, engine: string) {
+  const databases = tree?.databases.filter(db => db.name === target.database);
+  if (!target.database || databases?.length !== 1) return '请选择唯一可见的目标数据库，必要时先加载完整目录。';
+  const db = databases[0];
+  const schemas = db.schemas?.filter(s => s.name === target.schema);
+  if (engine === 'postgresql' && (!target.schema || schemas?.length !== 1)) return '请选择唯一可见的目标 Schema。';
+  if (!/^[\p{L}\p{N}_$]{1,255}$/u.test(target.table)) return '新表名仅允许字母、数字、下划线和美元符号，最多 255 个字符。';
+  const fold = (name: string) => engine === 'sqlite' ? name.toLowerCase() : name;
+  const name = fold(target.table);
+  const existing = (t: TableMeta) => fold(t.name) === name;
+  const inScope = (t: TableMeta) => t.schema === target.schema && existing(t);
+  const schema = schemas?.[0];
+  return db.tables?.some(inScope) || db.views?.some(inScope) || schema?.tables.some(existing) || schema?.views.some(existing)
+    ? '目标已有同名表或视图，请更换新表名。' : '';
+}
+
+export function TargetOperation({ mode, index, change }: {
+  mode: SchemaPair['mode']; index?: number; change: (mode: SchemaPair['mode']) => void;
+}) {
+  return <Field label={index ? '目标操作 ' + index : '目标操作'}>
+    <Select size="sm" value={mode} onChange={e => change(e.target.value === 'create' ? 'create' : 'alter')}>
+      <option value="alter">变更已有表</option>
+      <option value="create">创建缺表</option>
+    </Select>
+  </Field>;
+}
 
 interface PairsProps {
   pairs: SchemaPair[];
@@ -25,41 +54,48 @@ export function DeploymentPairs({ pairs, sourceTables, targetTables, update }: P
   const targets = useMemo(() => uniqueNames(target, targetTables), [target, targetTables]);
   const used = pairs.flatMap(p => [p.source, p.target]);
   const available = (base: DiffTable, names: string[], self?: DiffTable) =>
-    names.filter(table => !used.some(t => t !== self && sameTable(t, { ...base, table })));
+    names.filter(table => table === self?.table || !used.some(t => sameTable(t, { ...base, table })));
   const pending = pairs.some(p => !p.source.table || !p.target.table);
-  const sameScope = sameTable(source, { ...target, table: source.table });
-  const canAdd = !pending && pairs.length < schemaTableLimit &&
-    available(source, sources).length > (sameScope ? 1 : 0) && available(target, targets).length > 0;
+  const canAdd = !pending && pairs.length < schemaTableLimit && available(source, sources).length > 0;
   return <div className="space-y-2">
     <div className="cbui-row">
       <strong>部署范围 · {pairs.length} / {schemaTableLimit} 对表</strong>
       <span className="text-xs text-[var(--cb-secondary)]">仅限两侧当前库和 Schema，每张表限选一次。</span>
       {canAdd && <Button size="sm" onClick={() => update([...pairs, {
+        mode: pairs[0].mode,
         source: { ...source, table: '' }, target: { ...target, table: '' },
       }])}>添加表对</Button>}
     </div>
-    {pairs.slice(1).map(({ source: from, target: to }, index) => {
+    {pairs.slice(1).map(({ mode, source: from, target: to }, index) => {
       const position = index + 1;
       const options = available(target, targets, to);
-      const replace = (left: string, right: string) => update(pairs.map((pair, i) => i !== position ? pair : {
+      const replace = (left: string, right: string, operation = mode) => update(pairs.map((pair, i) => i !== position ? pair : {
+        mode: operation,
         source: { ...source, table: left }, target: { ...target, table: right },
       }));
-      return <div key={position} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2 items-end">
+      const suggest = (name: string, operation: SchemaPair['mode']) =>
+        operation === 'create' || (options.includes(name) && !sameTable({ ...source, table: name }, { ...target, table: name })) ? name : '';
+      return <div key={position} className="grid grid-cols-2 sm:grid-cols-[1fr_1fr_1fr_auto] gap-2 items-end">
         <Field label={'参考表 ' + (position + 1) + ' *'}>
           <Select size="sm" value={from.table} onChange={e => {
             const name = e.target.value;
-            replace(name, options.includes(name) && !sameTable({ ...source, table: name }, { ...target, table: name }) ? name : '');
+            replace(name, suggest(name, mode));
           }}>
             <option value="">请选择</option>
             {available(source, sources, from).map(n => <option key={n} value={n}>{n}</option>)}
           </Select>
         </Field>
-        <Field label={'目标表 ' + (position + 1) + ' *'}>
+        <TargetOperation mode={mode} index={position + 1}
+          change={next => replace(from.table, suggest(from.table, next), next)}/>
+        {mode === 'create' ? <Field label={'新建目标表名 ' + (position + 1) + ' *'}>
+          <Input size="sm" mono required autoComplete="off" spellCheck={false} value={to.table} disabled={!from.table}
+            onChange={e => replace(from.table, e.target.value)} />
+        </Field> : <Field label={'目标表 ' + (position + 1) + ' *'}>
           <Select size="sm" value={to.table} disabled={!from.table} onChange={e => replace(from.table, e.target.value)}>
             <option value="">请选择</option>
             {options.map(n => <option key={n} value={n}>{n}</option>)}
           </Select>
-        </Field>
+        </Field>}
         <Button size="sm" aria-label={'移除表对 ' + (position + 1)} onClick={() => update(pairs.filter((_, i) => i !== position))}>移除</Button>
       </div>;
     })}
@@ -67,14 +103,14 @@ export function DeploymentPairs({ pairs, sourceTables, targetTables, update }: P
   </div>;
 }
 
-const stepKind = { column: '新增列', index: '新建索引' };
+const stepKind = { table: '新建表', column: '新增列', index: '新建索引' };
 
 export function DeploymentChoices({ table, selected, toggle }: {
   table: DeploymentTable; selected: Set<string>; toggle?: (id: string) => void;
 }) {
   const names = new Map(table.steps.map(s => [s.id, s.name]));
-  return <section className="space-y-1">
-    <strong>{table.sourceTable} → {table.targetTable}</strong>
+  return <section className="space-y-1 break-all">
+    <strong>{table.mode === 'create' ? '创建缺表' : '变更已有表'} · {table.sourceTable} → {table.targetTable}</strong>
     {toggle && table.blocked.map((reason, i) => <p key={i} className="text-xs text-[var(--cb-warning)]">无法部署 · {reason}</p>)}
     {!table.steps.length && <p className="text-[var(--cb-secondary)]">此表没有可部署的变更。</p>}
     {!!table.steps.length && <table className="cbui-table table-fixed" aria-label={'变更步骤 ' + table.targetTable}>
@@ -93,7 +129,7 @@ export function DeploymentChoices({ table, selected, toggle }: {
               {missing.length ? '请先勾选 ' : '依赖 '}{(missing.length ? missing : s.dependsOn).map(id => names.get(id)).join('、')}
             </p>}
           </td>
-          <td className="select-text whitespace-pre-wrap font-mono-code">{s.sql}</td>
+          <td className="select-text whitespace-pre-wrap font-mono-code [word-break:normal] [overflow-wrap:anywhere]">{s.sql}</td>
         </tr>;
       })}</tbody>
     </table>}
