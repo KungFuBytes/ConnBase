@@ -6,6 +6,8 @@ export function sessionConfig(config: ConnectionConfig): ConnectionConfig {
   const { id, connectorId, connectorSource, name, type, env, host, port, readOnly, createdAt, updatedAt } = config;
   return {
     id, connectorId, connectorSource, name, type, env, host, port, readOnly, createdAt, updatedAt,
+    productionDatabases:config.productionDatabases?.slice(),
+    database:config.database,
     ssh: { enabled: false, host: '', port: 22, username: '', authMethod: 'password' },
     ssl: { enabled: config.ssl.enabled, rejectUnauthorized: config.ssl.rejectUnauthorized },
   };
@@ -28,6 +30,8 @@ export function jumpConfig(ssh: SSHConfig): SSHConfig {
 /** Project the fields for the authorized connector profile, never the entire stored record. */
 export function driverConfig(config: ConnectionConfig, profile: DriverProfile, viaTunnel: boolean): ConnectionConfig {
   const out = sessionConfig(config);
+  delete out.productionDatabases;
+  delete out.database;
   out.connectionTimeoutMs = config.connectionTimeoutMs;
   if (profile.transport === 'file') {
     out.filePath = config.filePath;

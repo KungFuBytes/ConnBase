@@ -1,3 +1,4 @@
+import { isProduction } from '../../../shared/utils/production';
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Replace } from 'lucide-react';
 import type { ColumnMeta } from '../../../shared/types/database';
@@ -34,7 +35,7 @@ export function GridBatchDialog({ target, revision, columns, where, total, onApp
       current.env === initial.current.env && state.statuses[id]?.status === 'connected' &&
       state.statuses[id] === initial.current.session;
   };
-  const production = config?.env === 'prod';
+  const production = isProduction(config,target.database);
   const eligible = columns.filter(c => !c.primaryKey && !c.autoIncrement);
   const [field, setField] = useState(eligible.length === 1 ? eligible[0].name : '');
   const selected = eligible.find(c => c.name === field);

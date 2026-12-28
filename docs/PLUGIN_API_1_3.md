@@ -72,9 +72,13 @@ CBP 是 ZIP 文件。根目录包含 `manifest.json`、声明的固定入口、�
 
 连接器将协议实现、第三方库和所需资源构建成单文件 CommonJS 入口，只允许外部引用 Node.js 内建模块。驱动导出 `createAdapter(config,host,port,tunneled)`。返回对象实现 SDK `driver.d.ts` 中的适配器契约。SSH 隧道服务额外声明 `ssh.tunnel` 并导出 `createSshTunnel`。
 
+需要复用 SSH 认证时，额外声明 `ssh.shared-tunnel` 和 `createSshHub`。主进程核对共享来源、指纹、环境和签名能力。连接器通过 `forward` 独立建立到每个目标的转发，关闭单条转发不得影响其他连接。[共享跳板机](共享跳板机.md)说明了用户授权和断线行为。隔离工具接收查询数据时，主进程提供[一次性数据快照](插件数据快照.md)，不开放连接句柄。
+
 签名是对 `checksums.json` 原始字节生成的 64 字节 Ed25519 签名。桌面使用固定公钥校验并复核归档摘要。驱动在桌面主进程中执行，能使用当前连接凭据和本机文件、网络权限。签名只验证来源和完整性，驱动没有沙箱隔离。具体开发、签名和验证步骤见[独立插件开发](独立插件开发.md)。
 
 ### 脚本与输出
+
+用户可以从 SQL 查询结果或表格页向已安装的 QuickJS、Wasm 或纯计算组合工具传递一次性的[脱敏数据快照](插件数据快照.md)。入口沿用 `text`，内容为用户确认的 JSON。插件没有额外查询、读取文件或访问连接的权限。
 
 QuickJS 使用同步命名导出，例如 `export function run({text}) { return {type:"json",value:{count:[...text].length}} }`。每次运行创建隔离环境，不提供 Node.js、网络、文件或数据库接口。文本上限 64 KiB，含事件的输入上限 512 KiB，内存 16 MiB，脚本执行 2 秒，单次进程最多 5 秒。
 

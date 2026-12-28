@@ -113,6 +113,10 @@ function Report({report,file,connectionId,toolId,resume,target}:Pick<Props,'file
   const notify = useAppStore(s=>s.pushToast);
   const {position,endPosition,coveredUntil,scanned,matched,counts,groups,status} = report;
   const partial = status!=='complete';
+  const confirmed = groups.reduce((sum,g) => sum + g.confirmedEvents, 0);
+  const pending = groups.reduce((sum,g) => sum + g.pendingEvents, 0);
+  const pendingFrom = groups.find(g => g.pendingEvents)?.pendingFrom;
+  const unknown = counts.INSERT + counts.UPDATE + counts.DELETE - confirmed - pending;
   const search = query.trim().toLowerCase();
   const filtered = search ? groups.filter(group=>
     [group.database??'未知',group.table??'未知',group.operation].join('.').toLowerCase().includes(search)) : groups;
@@ -135,6 +139,10 @@ function Report({report,file,connectionId,toolId,resume,target}:Pick<Props,'file
           <button className="ct-link" onClick={()=>resume(coveredUntil)}>从 {coveredUntil} 开始下一段</button>}
       </div>
       <span>扫描 {scanned} 个事件，匹配 {matched} 个。识别到 INSERT {counts.INSERT}、UPDATE {counts.UPDATE}、DELETE {counts.DELETE}。</span>
+      {!!(confirmed || pending || unknown) && <div>
+        变更事件中，已见完整 BEGIN 至 XID {confirmed} 个，边界未知 {unknown} 个。
+        {pending > 0 && <span className="text-[var(--cb-warning)]">起点 {pendingFrom} 的事务有 {pending} 个事件未见完整提交标志，请从该起点扩大范围核对。</span>}
+      </div>}
     </div>
     <div className="cb-row bl-search bl-group-actions">
       <div className="cb-row"><Search size={15}/><input placeholder="查找库、表或操作" value={query}

@@ -68,7 +68,23 @@ export interface LocalTool {
   };
 }
 
+export type OfficialSource = 'offline' | 'github' | 'gitee';
+export interface OfficialEntry {
+  id:string;
+  version:string;
+  sha256:string;
+  tool?:LocalTool;
+  problem?:string;
+}
+export interface PackageReceipt {
+  sha256:string;
+  signed:boolean;
+  source:string;
+}
+
 export interface ToolPreview {
+  packageHash?:string;
+  integrity?:{source:OfficialSource;sha256:string};
   token: string;
   tool: LocalTool;
   warning?: string;

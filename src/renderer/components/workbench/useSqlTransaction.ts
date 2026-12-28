@@ -78,13 +78,16 @@ export function useSqlTransaction(tab: WorkspaceTab, database: string, running: 
 
   async function finish(commit: boolean) {
     if (changing || running || !token) return;
-    if (commit && !window.confirm('提交当前标签页事务中的所有更改？\n目标库：' + (database || '默认库'))) return;
     setChanging(true);
     try {
       await getApi().sql.finishTransaction(token,commit);
       release();
       pushToast({level:'success',title:commit?'事务已提交':'事务已回滚'});
-    } catch (err) { release(formatError(err)); }
+    } catch (err) {
+      if (await getApi().sql.transactionActive(token).catch(()=>false)) {
+        pushToast({level:'warning',title:'事务仍可继续或回滚',detail:formatError(err)});
+      } else release(formatError(err));
+    }
     finally { setChanging(false); }
   }
 
@@ -96,7 +99,9 @@ export function useSqlTransaction(tab: WorkspaceTab, database: string, running: 
       } else renew();
       return response;
     } catch (err) {
-      release('事务不可用，请检查连接和数据。');
+      if (await getApi().sql.transactionActive(token).catch(()=>false)) {
+        pushToast({level:'warning',title:'语句未执行，当前事务仍可继续或回滚。'});
+      } else release('事务不可用，请检查连接和数据。');
       throw err;
     }
   }

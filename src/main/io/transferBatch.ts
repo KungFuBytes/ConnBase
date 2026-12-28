@@ -1,0 +1,177 @@
+import { randomUUID } from 'node:crypto';
+import type { WebContents } from 'electron';
+import {
+  transferBatchLimit, type TransferBatchPreview, type TransferBatchRequest, type TransferBatchResult,
+  type TransferCheck, type TransferItem, type TransferReport, type TransferTable,
+} from '../../shared/types/transfer';
+import type { ConnectionRegistry } from '../drivers/registry';
+import type { IoJob } from './jobs';
+import { processTransfer, TransferConflict, type TransferProof } from './transfer';
+import { ProductionDeclined } from '../ipc/production';
+
+type Saved = {owner:WebContents; release:()=>void; expires:number} & (
+  | {kind:'preview'; proofs:TransferProof[]}
+  | {kind:'report'; report:TransferReport; pending:TransferProof[]; retrying?:boolean}
+);
+const invalid = '请重新选择传输范围和目标表。';
+const expired = '预览或记录已失效，请重新核对。';
+const fields = (item:object, allowed:string[])=>Object.keys(item).every(key=>allowed.includes(key));
+const address = (t:TransferTable)=>JSON.stringify([t.connectionId,t.database,t.schema]);
+
+function validate(items:TransferItem[]) {
+  if (!Array.isArray(items) || items.length<2 || items.length>transferBatchLimit) throw Error(invalid);
+  for (const [index,item] of items.entries()) {
+    if (!item || !fields(item,['source','target','mapping','filter']) || !Array.isArray(item.mapping) ||
+        (item.filter!==undefined && (index!==0 || !item.filter ||
+          !fields(item.filter,['whereClause','sortColumn','sortDirection','totalRows'])))) throw Error(invalid);
+    for (const side of ['source','target'] as const) {
+      const table=item[side];
+      if (!table || !fields(table,['connectionId','database','schema','table']) ||
+          [table.connectionId,table.database,table.table,...(table.schema===undefined?[]:[table.schema])]
+            .some(name=>typeof name!=='string'||!name||name.length>512||name.includes('\0')) ||
+          address(table)!==address(items[0][side])) throw Error(invalid);
+    }
+  }
+  for (const side of ['source','target'] as const) {
+    if (new Set(items.map(item=>item[side].table.toLowerCase())).size!==items.length)
+      throw Error('同一批次不能重复选择源表或目标表。');
+  }
+}
+
+function record(proof:TransferProof):TransferCheck {
+  return {sourceTable:proof.req.source.table,targetTable:proof.req.target.table,
+    scope:proof.req.filter?'matching':'table',expectedRows:proof.total,verifiedRows:null,status:'not-run'};
+}
+
+/** Only main-owned plans are executable. The renderer cannot turn a report into a new list of writes. */
+export class TransferBatches {
+  private saved = new Map<string,Saved>();
+  constructor(private registry:ConnectionRegistry,private approve?:(target:TransferTable)=>Promise<void>) {}
+
+  private remember(owner:WebContents, data:Pick<Extract<Saved,{kind:'preview'}>,'kind'|'proofs'> |
+    Pick<Extract<Saved,{kind:'report'}>,'kind'|'report'|'pending'>) {
+    const token = data.kind==='report' ? data.report.reportToken : randomUUID();
+    if (owner.isDestroyed()) return token;
+    if (this.saved.size>=6) this.saved.values().next().value?.release();
+    const release=()=>{
+      clearTimeout(timer);
+      owner.removeListener('destroyed',release);
+      owner.removeListener('did-navigate',release);
+      owner.removeListener('render-process-gone',release);
+      this.saved.delete(token);
+    };
+    const duration=data.kind==='preview'?300_000:900_000;
+    const timer=setTimeout(release,duration);
+    timer.unref();
+    owner.once('destroyed',release);
+    owner.once('did-navigate',release);
+    owner.once('render-process-gone',release);
+    this.saved.set(token,{...data,owner,release,expires:Date.now()+duration});
+    return token;
+  }
+
+  private find(owner:WebContents, token:string) {
+    const entry=this.saved.get(token);
+    if (!entry || entry.owner!==owner || owner.isDestroyed() || Date.now()>=entry.expires) throw Error(expired);
+    return entry;
+  }
+
+  private report(owner:WebContents,checks:TransferCheck[],pending:TransferProof[]) {
+    const report={checks,completedAt:new Date().toISOString(),reportToken:randomUUID()};
+    this.remember(owner,{kind:'report',report:structuredClone(report),pending});
+    return report;
+  }
+
+  recordSingle(owner:WebContents,proof:TransferProof) {
+    return this.report(owner,[{...record(proof),status:'committed',verifiedRows:proof.total}],[]).reportToken;
+  }
+
+  exportJson(owner:WebContents,token:string) {
+    const entry=this.find(owner,token);
+    if (entry.kind!=='report') throw Error(expired);
+    const {completedAt,checks}=entry.report;
+    // Never serialize a request, connector error, sample, account, filter, digest or authorization token.
+    return JSON.stringify({format:'connbase-transfer-checks',version:1,completedAt,checks},null,2)+'\n';
+  }
+
+  async run(owner:WebContents,input:TransferBatchRequest,job:IoJob,check:()=>void):Promise<TransferBatchResult> {
+    check();
+    if (input.action==='preview' && fields(input,['action','requestId','items'])) {
+      validate(input.items);
+      return this.preview(owner,input.requestId,structuredClone(input.items),job,check);
+    }
+    if (input.action==='retry' && fields(input,['action','requestId','reportToken'])) {
+      const entry=this.find(owner,input.reportToken);
+      if (entry.kind!=='report' || !entry.pending.length || entry.retrying) throw Error(expired);
+      entry.retrying=true;
+      try {
+        const next=await this.preview(owner,input.requestId,entry.pending.map(p=>p.req),job,check,entry.pending);
+        if (next.kind==='preview') entry.pending=[];
+        return next;
+      } finally { entry.retrying=false; }
+    }
+    if (input.action!=='apply' || !fields(input,['action','requestId','token','confirmTables'])) throw Error(invalid);
+    const entry=this.find(owner,input.token);
+    if (entry.kind!=='preview') throw Error(expired);
+    const {proofs}=entry;
+    if (!Array.isArray(input.confirmTables) || input.confirmTables.length!==proofs.length ||
+        proofs.some((p,i)=>p.req.target.table!==input.confirmTables[i])) throw Error('请按顺序确认每张目标表。');
+    entry.release();
+    const checks=proofs.map(record);
+    for (const [i,proof] of proofs.entries()) {
+      if (i) job.nextTable?.();
+      if (job.signal.aborted) break;
+      let committing=false;
+      try {
+        check();
+        if (this.approve) await this.approve(proof.req.target);
+        job.signal.throwIfAborted();
+        check();
+        await processTransfer(this.registry,owner,proof.req,{signal:job.signal,progress(phase,rows,total){
+          check();
+          job.progress(phase,rows,total,i);
+          if (phase==='commit') committing=true;
+        }},proof);
+        checks[i].status='committed';
+        checks[i].verifiedRows=proof.total;
+      } catch (error) {
+        if (error instanceof ProductionDeclined) break;
+        checks[i].status=committing || (error instanceof Error && error.message.startsWith('提交结果未知'))
+          ? 'unknown' : job.signal.aborted ? 'stopped' : 'failed';
+        break;
+      }
+    }
+    return {kind:'report',report:this.report(owner,checks,proofs.filter((_,i)=>checks[i].status==='not-run'))};
+  }
+
+  private async preview(owner:WebContents,requestId:string,items:TransferItem[],job:IoJob,check:()=>void,
+    previous?:TransferProof[]):Promise<TransferBatchResult> {
+    const proofs:TransferProof[]=[];
+    const tables:TransferBatchPreview['tables']=[];
+    let sampleBytes=0;
+    for (const [i,item] of items.entries()) {
+      check();
+      try {
+        const old=previous?.[i];
+        if (old && (this.registry.getSqlAdapter(item.source.connectionId)!==old.source ||
+          this.registry.getSqlAdapter(item.target.connectionId)!==old.target)) throw Error(expired);
+        const {proof,sample}=await processTransfer(this.registry,owner,{...item,action:'preview',requestId},
+          {signal:job.signal,progress(phase,rows,total){ check(); job.progress(phase,rows,total,i); }},undefined,true);
+        if ((old && (proof.signature!==old.signature || proof.source!==old.source || proof.target!==old.target)) ||
+            (i && (proof.source!==proofs[0].source || proof.target!==proofs[0].target))) throw Error(expired);
+        sampleBytes+=Buffer.byteLength(JSON.stringify(sample),'utf8');
+        if (sampleBytes>4*1024*1024) throw new TransferConflict('预览样本超过 4 MiB，请缩小范围或使用单表传输。');
+        proofs.push(proof);
+        tables.push({sourceTable:item.source.table,targetTable:item.target.table,total:proof.total,sample});
+      } catch (error) {
+        job.signal.throwIfAborted();
+        const detail=error instanceof TransferConflict ? error.message : '请核对连接、主键、映射、非空数据范围和读取权限。';
+        return {kind:'error',message:'第 '+(i+1)+' 张表预检失败，未写入任何表。'+detail};
+      }
+    }
+    check();
+    job.signal.throwIfAborted();
+    const token=this.remember(owner,{kind:'preview',proofs});
+    return {kind:'preview',preview:{token,tables}};
+  }
+}

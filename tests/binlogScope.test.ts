@@ -4,7 +4,8 @@ import { matchesTable, tableReport } from '../src/renderer/components/tools/binl
 import { redactedBinlogReport } from '../src/main/tools/binlogRange';
 
 const target = { database: 'orders', table: 'items' };
-const first = { ...target, operation: 'UPDATE' as const, count: 2, firstPosition: 20, lastPosition: 25, sourcePosition: 10 };
+const first = { ...target, operation: 'UPDATE' as const, count: 2, firstPosition: 20, lastPosition: 25, sourcePosition: 10,
+  confirmedEvents: 1, pendingEvents: 1, pendingFrom: 22 };
 const report: BinlogReport = {
   requestId: 'synthetic', position: 4, coveredUntil: 100, endPosition: 200, status: 'limit',
   scanned: 18, matched: 10, counts: { INSERT: 0, UPDATE: 10, DELETE: 0 },

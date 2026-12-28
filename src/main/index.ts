@@ -101,8 +101,8 @@ app.whenReady().then(async () => {
     const store = new AppStore(userDataDir, vault);
     const agentStore = new AgentStore(userDataDir, vault);
     const activeWindow = () => access.ready ? mainWindow : null;
-    const { scripts, panels, shutdown } = registerToolHandlers(
-      activeWindow, userDataDir, registry, store.getSettings().theme, vault);
+    const { scripts, panels, snapshots, shutdown } = registerToolHandlers(
+      activeWindow, userDataDir, registry, store.getSettings().theme, vault, () => agentStore.getConfig().schemaOnlyPrivacy);
     const orchestrator = new AgentOrchestrator(store, registry, agentStore, signal => scripts.capabilities.agentTools(signal));
     const cliScriptPath = app.isPackaged
       ? path.join(process.resourcesPath, 'app.asar.unpacked', 'dist-electron', 'cli.cjs')
@@ -110,7 +110,7 @@ app.whenReady().then(async () => {
     const bridge = new LocalBridgeServer(userDataDir, cliScriptPath, store, registry, agentStore, scripts.capabilities, access);
     mcpBridge = bridge;
     registerIpcHandlers({
-      access, getMainWindow: activeWindow, store, registry, agentStore, orchestrator, mcpBridge: bridge,
+      access, getMainWindow: activeWindow, store, registry, snapshots, agentStore, orchestrator, mcpBridge: bridge,
       onThemeChanged: theme => panels.setTheme(theme),
     });
     return { store, agentStore, bridge, orchestrator, shutdown };

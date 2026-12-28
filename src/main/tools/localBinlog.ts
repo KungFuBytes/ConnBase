@@ -1,11 +1,14 @@
 import { lstat, open } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { crc32 } from 'node:zlib';
-import type { LocalBinlogPreview, LocalBinlogRow, RowImage } from '../../shared/types/localBinlog';
+import type { LocalBinlogPreview, LocalBinlogRow, LocalTransaction } from '../../shared/types/localBinlog';
 import { BinlogError, check, Cursor, readImage, readTable } from './binlogColumns';
 
-const MAX_BYTES = 32 * 1024 * 1024;
+const MiB = 1024 * 1024;
+const MAX_BYTES = 1024 * MiB;
+const MAX_EVENT = 32 * MiB;
 const HEADER = 19;
 const CRC_SIZE = 4;
 const FORMAT = 15;
@@ -37,71 +40,100 @@ function queryType(input: Cursor) {
   return 'OTHER';
 }
 
-/** Decode rotated MySQL 8 files. No driver, network, plugin or external process is involved. */
-export async function decodeBinlog(bytes: Buffer, file: string, ensureActive = () => {}) {
-  check(bytes.length <= MAX_BYTES, '文件超过 32 MiB 预览上限');
-  check(bytes.length > 4 && bytes.readUInt32LE() === 0x6e6962fe, '请选择完整、未加密的 MySQL 原始 Binlog 文件');
+type Read = (position: number, length: number) => Promise<Buffer>;
+
+/** Validate the entire file for every window. A partial transaction never contributes a result. */
+async function scan(length: number, file: string, read: Read, ensureActive: () => void,
+  firstRow: number, verify?: (digest: string) => void) {
+  check(length <= MAX_BYTES, '文件超过 1 GiB 扫描上限');
+  check(Number.isSafeInteger(firstRow) && firstRow >= 0 && firstRow < 1_000_000, '行范围无效');
+  check(length > 4 && (await read(0, 4)).readUInt32LE() === 0x6e6962fe, '请选择完整、未加密的 MySQL 原始 Binlog 文件');
+  const digest = verify ? createHash('sha256') : undefined;
   const preview: LocalBinlogPreview = {
-    file, size: bytes.length, version: '', events: 0, rowEvents: 0, missing: 0, otherQueries: 0, rows: [],
+    file, size: length, version: '', events: 0, rowEvents: 0, missing: 0, otherQueries: 0, rows: [],
+    totalRows: 0, firstRow, transactions: [],
   };
   let position = 4;
-  let cells = 0, textSize = 0, columns = 0;
-  let start: number | undefined;
+  let cells = 0, visibleCells = 0, textSize = 0, columns = 0;
+  let transaction: LocalTransaction | undefined;
+  let full = false;
   let closed = false;
   const tables = new Map<number, ReturnType<typeof readTable>>();
-  function count(image?: RowImage) {
-    if (!image) return;
-    cells += image.length;
-    for (const field of image) {
-      if (field === undefined) preview.missing++;
-      if (field) textSize += field.length;
+  function count(row: LocalBinlogRow, tx: LocalTransaction) {
+    let width = 0, characters = 0;
+    for (const image of [row.before, row.after]) {
+      if (!image) continue;
+      width += image.length;
+      for (const field of image) {
+        if (field === undefined) { preview.missing++; tx.missing++; }
+        else if (field) characters += field.length;
+      }
     }
-    check(cells <= 120000 && textSize <= 8 * 1024 * 1024, '行镜像超出 12 万个单元格或 8 Mi 字符的预览上限');
+    cells += width;
+    check(cells <= 8_000_000, '全文件超过 800 万个镜像单元格');
+    check(characters <= 8 * MiB, '单行超过 8 Mi 字符的预览上限');
+    tx.rows++;
+    tx.counts[row.operation]++;
+    if (preview.totalRows++ < firstRow || full) return;
+    visibleCells += width;
+    textSize += characters;
+    full = preview.rows.length >= 10000 || visibleCells > 120000 || textSize > 8 * MiB;
+    if (!full) preview.rows.push(row);
   }
   try {
-    while (position < bytes.length) {
+    while (position < length) {
       if (preview.events % 128 === 0) {
         await setImmediate();
         ensureActive();
       }
       check(!closed, '日志结束后还有额外数据');
-      check(++preview.events <= 50000, '超过 5 万个事件预览上限');
-      const header = new Cursor(bytes.subarray(position));
+      check(++preview.events <= 500000, '超过 50 万个事件扫描上限');
+      check(position + HEADER <= length, '事件头已截断');
+      const headerBytes = await read(position, HEADER);
+      const header = new Cursor(headerBytes);
       const timestamp = header.uint(4);
       const type = header.uint();
       const serverId = header.uint(4);
       const size = header.uint(4);
       const endPosition = header.uint(4);
       const flags = header.uint(2);
-      check(size >= HEADER + CRC_SIZE && endPosition === position + size && endPosition <= bytes.length,
+      check(size >= HEADER + CRC_SIZE && endPosition === position + size && endPosition <= length,
         '事件长度或位置异常，文件可能已截断');
       check(position === 4 ? type === FORMAT : type !== FORMAT, '缺少开头的格式事件或文件被拼接');
       check(type !== FORMAT || !(flags & 1), '日志仍在写入或未正常关闭，请选择轮换后的文件');
-      check(crc32(bytes.subarray(position, endPosition - CRC_SIZE)) === bytes.readUInt32LE(endPosition - CRC_SIZE),
+      check(size <= MAX_EVENT, '单事件超过 32 MiB 扫描上限');
+      const event = await read(position, size);
+      check(headerBytes.equals(event.subarray(0, HEADER)), '文件在读取时发生变化');
+      check(crc32(event.subarray(0, size - CRC_SIZE)) === event.readUInt32LE(size - CRC_SIZE),
         'CRC32 校验失败');
-      const data = bytes.subarray(position + HEADER, endPosition - CRC_SIZE);
+      digest?.update(event);
+      const data = event.subarray(HEADER, size - CRC_SIZE);
       const input = new Cursor(data);
       switch (type) {
         case FORMAT:
           preview.version = readFormat(data);
           break;
         case 2: // QUERY_EVENT. Never retain SQL text or infer affected rows from statements.
-          check(start === undefined, '暂不支持事务中的语句事件');
-          if (queryType(input) === 'BEGIN') start = preview.rows.length;
+          check(!transaction, '暂不支持事务中的语句事件');
+          if (queryType(input) === 'BEGIN') {
+            check(preview.transactions.length < 20000, '事务数超过 2 万个扫描上限');
+            transaction = { start: position, firstRow: preview.totalRows, rows: 0, rowEvents: 0,
+              counts: { INSERT: 0, UPDATE: 0, DELETE: 0 }, missing: 0, end: 0, xid: '' };
+          }
           else preview.otherQueries++;
           break;
         case TABLE_MAP: {
-          check(start !== undefined, '表映射缺少事务起点');
+          check(transaction, '表映射缺少事务起点');
           const table = readTable(input);
           columns += table.columns.length;
-          check(columns <= 120000 && tables.size < 1024, '表映射超过预览上限');
+          check(columns <= 1_000_000 && tables.size < 1024, '表映射超过扫描上限');
           check(!tables.has(table.id), '语句内表映射重复');
           tables.set(table.id, table);
           break;
         }
         case WRITE: case UPDATE: case DELETE: {
           const table = tables.get(input.uint(6));
-          check(start !== undefined && table, '缺少同一条语句的表映射');
+          check(transaction && table, '缺少同一条语句的表映射');
           const rowFlags = input.uint(2);
           input.take(input.uint(2) - 2);
           const width = input.length();
@@ -113,29 +145,30 @@ export async function decodeBinlog(bytes: Buffer, file: string, ensureActive = (
           let ordinal = 0;
           check(input.left > 0, '行事件为空');
           preview.rowEvents++;
+          transaction.rowEvents++;
           while (input.left) {
-            if (preview.rows.length % 256 === 255) {
+            if (preview.totalRows % 256 === 255) {
               await setImmediate();
               ensureActive();
             }
-            check(preview.rows.length < 10000, '超过 1 万行预览上限');
+            check(preview.totalRows < 1_000_000, '超过 100 万行扫描上限');
             const row: LocalBinlogRow = {
               database, table: name, columns: labels, operation, position, endPosition,
-              timestamp, serverId, ordinal: ++ordinal,
+              timestamp, serverId, ordinal: ++ordinal, transaction: preview.transactions.length,
             };
             if (type !== WRITE) row.before = readImage(input, columns, included);
             if (type !== DELETE) row.after = readImage(input, columns, updated);
-            count(row.before); count(row.after);
-            preview.rows.push(row);
+            count(row, transaction);
           }
           if (rowFlags & 1) tables.clear(); // STMT_END_F
           break;
         }
         case XID: {
-          check(start !== undefined && !tables.size && input.left === 8, '事务或行事件未完整结束');
-          const xid = input.take(8).readBigUInt64LE().toString();
-          for (let i = start; i < preview.rows.length; i++) preview.rows[i].xid = xid;
-          start = undefined;
+          check(transaction && !tables.size && input.left === 8, '事务或行事件未完整结束');
+          transaction.xid = input.take(8).readBigUInt64LE().toString();
+          transaction.end = endPosition;
+          preview.transactions.push(transaction);
+          transaction = undefined;
           break;
         }
         case 3: case 4: // STOP, ROTATE
@@ -144,7 +177,7 @@ export async function decodeBinlog(bytes: Buffer, file: string, ensureActive = (
         case 29: // ROWS_QUERY
           break;
         case 33: case 34: case 35: case 41: // GTID, ANONYMOUS_GTID, PREVIOUS_GTIDS, GTID_TAGGED
-          check(start === undefined, '事务边界不完整');
+          check(!transaction, '事务边界不完整');
           break;
         case 39: throw new BinlogError('暂不支持部分 JSON 行更新');
         case 40: throw new BinlogError('暂不支持压缩事务');
@@ -152,22 +185,32 @@ export async function decodeBinlog(bytes: Buffer, file: string, ensureActive = (
       }
       position = endPosition;
     }
-    check(start === undefined && !tables.size, '事务未结束或日志已截断');
+    check(!transaction && !tables.size, '事务未结束或日志已截断');
     check(closed, '未找到日志轮换或停止标志，请使用已正常关闭的完整文件');
   } catch (error) {
-    if (error instanceof BinlogError) throw new BinlogError('位置 ' + position + ' · ' + error.message);
+    const pending = transaction ? '。未确认事务起点 ' + transaction.start + '，已解析 ' + transaction.rows +
+      ' 行，缺少完整提交证据，不计为已提交。' : '';
+    if (error instanceof BinlogError) throw new BinlogError('位置 ' + position + ' · ' + error.message + pending);
     throw error;
   }
+  check(firstRow === 0 || firstRow < preview.totalRows, '请求的行超出已校验的文件范围');
+  for (const row of preview.rows) row.xid = preview.transactions[row.transaction].xid;
+  if (digest && verify) verify(digest.digest('hex'));
   return preview;
 }
 
+export function decodeBinlog(bytes: Buffer, file: string, ensureActive = () => {}, firstRow = 0) {
+  return scan(bytes.length, file, async (pos, n) => bytes.subarray(pos, pos + n), ensureActive, firstRow);
+}
+
 /** Called with a native picker result only. Keep the path and raw bytes inside the host. */
-export async function readLocalBinlog(path: string, ensureActive = () => {}) {
+export async function readLocalBinlog(path: string, ensureActive = () => {}, firstRow = 0,
+  verify?: (digest: string) => void) {
   check(!/^[\\/]{2}/.test(path), '请选择本地普通文件');
   try {
     const original = await lstat(path,{bigint:true});
     check(original.isFile(), '请选择本地普通文件');
-    check(original.size <= BigInt(MAX_BYTES), '文件超过 32 MiB 预览上限');
+    check(original.size <= BigInt(MAX_BYTES), '文件超过 1 GiB 扫描上限');
     const handle = await open(path, 'r');
     try {
       const stat = await handle.stat({bigint:true});
@@ -177,18 +220,27 @@ export async function readLocalBinlog(path: string, ensureActive = () => {}) {
         info.size===stat.size && info.mtimeNs===stat.mtimeNs && info.birthtimeNs===stat.birthtimeNs;
       check(same(original) && (original.dev===stat.dev || (process.platform==='win32' && original.dev===0n)),
         '文件在打开时发生变化');
-      const bytes = Buffer.alloc(Number(stat.size));
-      let offset = 0;
-      while (offset < bytes.length) {
-        ensureActive();
-        const { bytesRead } = await handle.read(bytes, offset, Math.min(bytes.length - offset, 1024 * 1024));
-        check(bytesRead > 0, '文件读取不完整');
-        offset += bytesRead;
-      }
+      const length = Number(stat.size);
+      let bytes = Buffer.alloc(0), base = 0;
+      const read: Read = async (pos, n) => {
+        if (pos < base || pos + n > base + bytes.length) {
+          base = pos;
+          bytes = Buffer.alloc(Math.min(length - pos, Math.max(n, MiB)));
+          let offset = 0;
+          while (offset < bytes.length) {
+            ensureActive();
+            const { bytesRead } = await handle.read(bytes, offset, Math.min(bytes.length - offset, MiB), base + offset);
+            check(bytesRead > 0, '文件读取不完整');
+            offset += bytesRead;
+          }
+        }
+        return bytes.subarray(pos - base, pos - base + n);
+      };
+      const preview = await scan(length, basename(path), read, ensureActive, firstRow, verify);
       const current = await handle.stat({bigint:true});
       const after = await lstat(path,{bigint:true});
       check(same(current) && current.dev===stat.dev && same(after) && after.dev===original.dev, '文件在读取时发生变化');
-      return await decodeBinlog(bytes, basename(path), ensureActive);
+      return preview;
     } finally { await handle.close(); }
   } catch (error) {
     if (error instanceof BinlogError) throw error;

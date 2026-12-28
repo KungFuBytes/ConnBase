@@ -1,3 +1,4 @@
+import { isProduction } from '../../../shared/utils/production';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DatabaseZap, RefreshCw } from 'lucide-react';
 import type { ActiveConnectionState, ConnectionConfig } from '../../../shared/types/connection';
@@ -10,6 +11,7 @@ import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { erCatalog } from './erDiagram';
 import { inspectMapping, matchingFields, TransferMappingPanel, type Choices } from './TransferMappingPanel';
+import { TransferBatchDialog, TransferReportExport } from './TransferBatchDialog';
 
 interface Props {
   source: TransferTable;
@@ -49,7 +51,7 @@ export function TransferDialog({ source, revision, columns, matching, remembered
   }, [tree, database]);
   const schemas = [...new Set(catalog.tables.map(t => t.schema).filter((s): s is string => !!s))];
   const tables = catalog.tables.filter(t => t.schema === schema);
-  const production = connection?.env === 'prod';
+  const production = isProduction(connection,database);
   const [scope, setScope] = useState(matching ? 'matching' : 'table');
   const filter = scope === 'matching' ? matching : undefined;
   const [definition, setDefinition] = useState<{
@@ -62,6 +64,8 @@ export function TransferDialog({ source, revision, columns, matching, remembered
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [completed, setCompleted] = useState<number>();
+  const [batch,setBatch] = useState(false);
+  const [reportToken,setReportToken] = useState('');
   const [progress, setProgress] = useState<IoProgress>();
   const [stopping, setStopping] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -149,6 +153,7 @@ export function TransferDialog({ source, revision, columns, matching, remembered
       if (preview) {
         if (result.rowCount !== preview.total) throw new Error('写入行数与预览不符，请检查目标表后再操作。');
         setCompleted(result.rowCount);
+        setReportToken(result.reportToken ?? '');
         void refresh(connectionId);
       } else {
         const plan = result.preview;
@@ -188,6 +193,10 @@ export function TransferDialog({ source, revision, columns, matching, remembered
 
   const close = () => { if (!job.current) onClose(); };
   const targetPath = path(definition?.config ?? connection, target);
+  if (batch) return <TransferBatchDialog initial={{source,target,mapping:mapping ?? [],filter}}
+    sourcePath={path(sourceConnection,{...source,table:''})}
+    targetPath={path(definition?.config ?? connection,{...target,table:''})} production={production}
+    stale={!!stale || !mapping} onBack={()=>setBatch(false)} onClose={close} />;
   return (
     <Dialog open title="跨库传输" width={800} initialFocusRef={initialFocus} onClose={close} icon={<DatabaseZap size={16} />}>
       <DialogBody>
@@ -306,7 +315,10 @@ export function TransferDialog({ source, revision, columns, matching, remembered
         </div>
       </DialogBody>
       <DialogFooter>
-        {completed !== undefined ? <Button variant="primary" autoFocus onClick={close}>返回表格</Button>
+        {completed !== undefined ? <>
+          {reportToken && <TransferReportExport token={reportToken}/>}
+          <Button variant="primary" autoFocus onClick={close}>返回表格</Button>
+        </>
           : progress ? <>
             <span role="status" className="mr-auto text-xs tabular-nums">
               {stopping ? '等待停止' : phaseLabel[progress.phase]} · {progress.rows}
@@ -315,6 +327,8 @@ export function TransferDialog({ source, revision, columns, matching, remembered
             <Button disabled={progress.phase === 'commit'} busy={stopping} onClick={stop}>停止传输</Button>
           </> : <>
             <Button onClick={close}>取消</Button>
+            {!preview && <Button disabled={!ready} title="先完成首表映射，再按顺序加入同库的其他表"
+              onClick={()=>setBatch(true)}>添加更多表</Button>}
             {preview && <Button onClick={reset}>调整映射</Button>}
             <Button variant={preview && production ? 'danger' : 'primary'}
               disabled={!ready || (!!preview && confirmation !== table)} onClick={submit}>

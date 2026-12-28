@@ -21,7 +21,7 @@ async function ephemeralPort() {
   return port;
 }
 
-export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls=false}={}){
+export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls=false,activity=false}={}){
   if (!['FULL','MINIMAL'].includes(rowImage)) throw Error('Unsupported test row image.');
   const home=process.env.CONNBASE_TEST_MYSQL_HOME;
   if (!home) throw Error('Set CONNBASE_TEST_MYSQL_HOME to the local MySQL 8 distribution.');
@@ -78,6 +78,11 @@ export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls
       ...provision(options,'ALL'),...provision(reader,'SELECT'),...provision(limited,'SELECT'),...provision(listing,'SELECT'),
       "GRANT REPLICATION CLIENT ON *.* TO 'cb_list'@'127.0.0.1';",
       "GRANT RELOAD, REPLICATION CLIENT, REPLICATION SLAVE ON *.* TO 'cb_test'@'127.0.0.1';",
+      ...(activity ? [
+        "GRANT PROCESS ON *.* TO 'cb_test'@'127.0.0.1';",
+        ...['setup_consumers','events_statements_current','threads','data_lock_waits'].map(table=>
+          "GRANT SELECT ON performance_schema."+table+" TO 'cb_test'@'127.0.0.1';")
+      ] : []),
       "GRANT REPLICATION CLIENT, REPLICATION SLAVE ON *.* TO 'cb_logs'@'127.0.0.1';"
     ].join('\n')+'\n',{mode:0o600});
     start(...certArgs,'--bind-address='+host,'--port='+port,'--mysqlx=0','--skip-name-resolve',

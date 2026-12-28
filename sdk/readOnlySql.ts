@@ -72,6 +72,20 @@ const mysqlCalls=new Set((
 ).split(' '));
 const grouping=new Set('SELECT AS IN EXISTS NOT AND OR WHERE WHEN THEN ELSE HAVING ON FROM JOIN OVER BY UNION DISTINCT ALL CASE WHEN VALUES'.split(' '));
 
+/** Calls inside SELECT may write on a writable session. Do not assume an unrecognized routine is pure. */
+export function needsRoutineReview(sql:string,dialect:SqlDialect) {
+  if (dialect==='mysql' || dialect==='oceanbase') return false; // assertReadOnlySql already checks calls here.
+  try {
+    const tokens=tokensOf(sql,false);
+    return tokens.some((word,i)=>{
+      if (tokens[i+1]!=='(') return false;
+      if (tokens[i-1]==='.') return true;
+      if (word==='COUNT' && tokens[i+2]==='*' && tokens[i+3]===')') return false;
+      return !grouping.has(word) && !['(',',','+','-','*','/','=','<','>','|','&','!','%'].includes(word);
+    });
+  } catch {return true;}
+}
+
 /** Conservative client protection. Server grants remain the authoritative access boundary. */
 export function assertReadOnlySql(sql:string,dialect?:SqlDialect):void {
   const mysql=dialect==='mysql'||dialect==='oceanbase';

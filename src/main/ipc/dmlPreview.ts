@@ -4,6 +4,7 @@ import type { HistoryEntry } from '../../shared/types/workspace';
 import { qualifyTable, quoteIdent } from '../../shared/utils/sqlUtils';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { parseDml } from './dmlStatement';
+import { isProduction } from '../../shared/utils/production';
 
 interface Guard {
   check:()=>void;
@@ -30,7 +31,7 @@ export async function previewDml(registry:ConnectionRegistry, req:DmlPreviewRequ
   if (dialect!=='mysql' && dialect!=='postgresql' && dialect!=='sqlite') throw Error('当前连接器不支持单表影响预览。');
   const adapter=registry.getSqlAdapter(connectionId);
   const {kind,table,schema,conditions,assignments}=parseDml(req,dialect);
-  const production=config.env==='prod';
+  const production=isProduction(config,database);
   const target=[database,schema,table].filter(Boolean).join('.');
   const start=Date.now();
   const validate=()=>{

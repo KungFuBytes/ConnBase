@@ -106,7 +106,7 @@ async function destinationVersion(filePath:string) {
   }
 }
 
-async function publishFile(filePath: string, content: string | Uint8Array | WriteFile, signal?: AbortSignal) {
+export async function publishFile(filePath: string, content: string | Uint8Array | WriteFile, signal?: AbortSignal) {
   // Same-directory rename only. Never unlink the destination or fall back to copying.
   const version=await destinationVersion(filePath);
   const temp = path.join(path.dirname(filePath), `.connbase-${randomUUID()}.tmp`);

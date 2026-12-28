@@ -8,10 +8,12 @@ import type { IoJob } from './jobs';
 import { tableReader } from './tableReader';
 
 type Preview = Extract<TransferRequest,{action:'preview'}>;
-type Plan = {
-  owner: WebContents; req: Preview; source: object; target: object; signature: string;
-  digest: string; total: number; release: () => void;
+export type TransferProof = {
+  req: Preview; source: object; target: object; signature: string;
+  digest: string; total: number;
 };
+type Plan = TransferProof & { owner: WebContents; release: () => void };
+export class TransferConflict extends Error {}
 const changed = '连接、结构或源数据已变化，请重新预览。';
 
 function checkTable(table: TransferTable) {
@@ -58,11 +60,12 @@ function checkMapping(mapping: TransferMapping[], source: ColumnMeta[], target: 
 
 export class TableTransfers {
   private plans = new Map<string,Plan>();
-  constructor(private registry: ConnectionRegistry) {}
+  constructor(private registry: ConnectionRegistry,
+    private record?: (owner:WebContents,proof:TransferProof)=>string,
+    private approve?:(target:TransferTable)=>Promise<void>) {}
 
   async run(owner: WebContents, input: TransferRequest, job: IoJob): Promise<TransferResult> {
     const {registry} = this;
-    const {signal,progress} = job;
     let plan: Plan | undefined;
     let req: Preview;
     if (input.action==='apply') {
@@ -74,9 +77,35 @@ export class TableTransfers {
       }
       plan.release();
       req=plan.req;
+      if (this.approve) await this.approve(req.target);
     } else if (input.action==='preview' && Object.keys(input).every(k=>
       ['requestId','action','source','target','mapping','filter'].includes(k))) req=structuredClone(input);
     else throw Error('传输操作无效。');
+    const {proof,sample}=await processTransfer(registry,owner,req,job,plan);
+    if (plan) return {success:true,rowCount:proof.total,reportToken:this.record?.(owner,proof)};
+    if (this.plans.size>=8) this.plans.values().next().value?.release();
+    const token=randomUUID();
+    const release=()=>{
+      clearTimeout(timer);
+      owner.removeListener('destroyed',release);
+      owner.removeListener('did-navigate',release);
+      owner.removeListener('render-process-gone',release);
+      this.plans.delete(token);
+    };
+    const timer=setTimeout(release,300_000);
+    timer.unref();
+    owner.once('destroyed',release);
+    owner.once('did-navigate',release);
+    owner.once('render-process-gone',release);
+    this.plans.set(token,{...proof,owner,release});
+    return {success:true,preview:{token,total:proof.total,sample}};
+  }
+}
+
+// Both workflows recheck the captured adapter identities, column definitions and mapped stream.
+export async function processTransfer(registry:ConnectionRegistry, owner:WebContents, req:Preview, job:IoJob,
+  plan?:TransferProof, preflightKeys=false): Promise<{proof:TransferProof;sample:SqlBatch}> {
+    const {signal,progress}=job;
     const {source,target,filter,mapping}=req;
     checkTable(source);
     checkTable(target);
@@ -103,18 +132,35 @@ export class TableTransfers {
       dst.getTableStructure(target.database,target.table,target.schema),
     ]);
     check();
+    const matches=(t:TransferTable,actual:typeof a,type:string)=>actual.database===t.database && actual.table===t.table &&
+      actual.schema===(t.schema ?? (type==='postgresql'?'public':undefined));
+    if (!matches(source,a,origin.config.type) || !matches(target,b,dest.config.type)) throw Error(changed);
     const signature=JSON.stringify([a.columns,b.columns,origin.config.env,dest.config.env]);
     if (plan && signature!==plan.signature) throw Error(changed);
     const {keys,fields,map}=checkMapping(mapping,a.columns,b.columns);
+    const keySet=preflightKeys ? new Set<string>() : undefined;
+    const keyOf=(row:Record<string,unknown>)=>createHash('sha256').update(JSON.stringify(keys.map(k=>row[k]))).digest('base64');
     const read=tableReader(registry,source,a.columns,filter);
     const sample:SqlBatch=[];
     const hash=createHash('sha256');
     let count=0;
+    let produced=false;
+    let verified=false;
     const produce=async (push?:SqlPush)=>{
+      if (produced || (plan && typeof push!=='function')) throw Error('连接器未按约定接收写入批次。');
+      produced=true;
       await read(async batch=>{
         check();
         const rows=map(batch,count);
-        for (const row of rows) hash.update(JSON.stringify(row)+'\n');
+        for (const row of rows) {
+          hash.update(JSON.stringify(row)+'\n');
+          if (keySet) {
+            if (keySet.size>=100_000) throw new TransferConflict('单表超过 10 万行，请缩小范围或使用单表传输。');
+            const key=keyOf(row);
+            if (keySet.has(key)) throw new TransferConflict('源表映射后的主键重复。');
+            keySet.add(key);
+          }
+        }
         if (push) await push(rows);
         else if (sample.length<5) sample.push(...rows.slice(0,5-sample.length));
         count+=rows.length;
@@ -125,11 +171,13 @@ export class TableTransfers {
       if (plan) {
         if (count!==plan.total || hash.digest('hex')!==plan.digest) throw Error(changed);
         progress('commit',count,count);
+        verified=true;
       }
     };
     if (plan) {
       try {
         await append({database:target.database,schema:target.schema,table:target.table,fields,keys},produce,signal);
+        if (!verified) throw Error('提交结果未知，请回查目标表。');
       } catch(error) {
         if (signal.aborted) signal.throwIfAborted();
         if (error instanceof Error && error.message===changed) throw error;
@@ -137,24 +185,16 @@ export class TableTransfers {
         // Never forward SQL, key values, or driver connection strings to the renderer.
         throw Error('传输未完成。请检查目标表主键或唯一键冲突、触发器、字段类型、权限和连接状态后重新预览。');
       }
-      return {success:true,rowCount:count};
+      return {proof:plan,sample};
     }
     await produce();
-    if (this.plans.size>=8) this.plans.values().next().value?.release();
-    const token=randomUUID();
-    const release=()=>{
-      clearTimeout(timer);
-      owner.removeListener('destroyed',release);
-      owner.removeListener('did-navigate',release);
-      owner.removeListener('render-process-gone',release);
-      this.plans.delete(token);
-    };
-    const timer=setTimeout(release,300_000);
-    timer.unref();
-    owner.once('destroyed',release);
-    owner.once('did-navigate',release);
-    owner.once('render-process-gone',release);
-    this.plans.set(token,{owner,req,source:src,target:dst,signature,digest:hash.digest('hex'),total:count,release});
-    return {success:true,preview:{token,total:count,sample}};
-  }
+    if (keySet) {
+      // Compare exact mapped keys only. Collation, conversion and unique constraints still belong to the target transaction.
+      await tableReader(registry,target,b.columns,undefined,'keys')(async batch=>{
+        check();
+        if (batch.some(row=>keySet.has(keyOf(row)))) throw new TransferConflict('目标表已有相同主键。');
+      },signal);
+      check();
+    }
+    return {proof:{req,source:src,target:dst,signature,digest:hash.digest('hex'),total:count},sample};
 }

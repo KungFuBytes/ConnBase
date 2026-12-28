@@ -2,6 +2,7 @@ import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { ArrowLeft, Pin, PinOff, Search } from 'lucide-react';
 import type { ActiveConnectionState, ConnectionConfig } from '../../../shared/types/connection';
 import type { DatabaseTree, TableStructure } from '../../../shared/types/database';
+import { sqlObjectKey, uniqueObject, type LocalObjectPin, type ObjectPinAction } from '../../../shared/types/objectPins';
 import { formatError } from '../../../shared/utils/formatters';
 import { isSqlDb, type SqlDialect } from '../../../shared/utils/sqlUtils';
 import { Alert, Button, Dialog, DialogBody, Field, Input, Select } from '../../design-system';
@@ -12,9 +13,10 @@ import { catalogFor, crossDatabaseKeys, filterObjects, incomingFrom, OBJECT_BATC
   type ObjectCatalog } from './sqlObjects';
 import './objectBrowser.css';
 
-// Catalog names may be sensitive. A new session, even on the same connection, gets a new set.
+// Quick pins are deliberately separate from explicitly saved workspace pins.
 const pinsBySession = new WeakMap<ActiveConnectionState, Map<string,Set<string>>>();
-export function useObjectCatalog(connectionId: string, tree?: DatabaseTree) {
+export function useObjectCatalog(connection: ConnectionConfig, tree?: DatabaseTree) {
+  const connectionId = connection.id;
   const session = useAppStore(s=>s.statuses[connectionId]);
   const directory = useMemo(()=>catalogFor(tree),[tree]);
   const [revision, redraw] = useReducer(n=>n+1,0);
@@ -29,23 +31,77 @@ export function useObjectCatalog(connectionId: string, tree?: DatabaseTree) {
     pinsBySession.set(session,sets);
     redraw();
   }
-  return {directory,pins,toggle,session};
+  const local = useLocalPins(connection,session,tree,directory);
+  return {directory,pins,toggle,session,local};
+}
+
+function useLocalPins(connection: ConnectionConfig, session: ActiveConnectionState | undefined,
+  tree: DatabaseTree | undefined, directory: ObjectCatalog) {
+  const {id:connectionId, updatedAt:connectionRevision} = connection;
+  const target = useMemo(() => ({connectionId,connectionRevision,session,tree}),[connectionId,connectionRevision,session,tree]);
+  const [loaded,setLoaded] = useState<{target: typeof target; pins: LocalObjectPin[]}>();
+  const [error,setError] = useState('');
+  const [busy,setBusy] = useState(false);
+  const sequence = useRef(0);
+  const current = () => {
+    const state = useAppStore.getState();
+    return session === state.statuses[connectionId] && tree === state.sqlTrees[connectionId] &&
+      state.connections.find(c=>c.id===connectionId)?.updatedAt === connectionRevision;
+  };
+  const pins = loaded?.target === target ? loaded.pins : [];
+  const byObject = useMemo(()=>new Map(pins.flatMap(pin=>pin.object ? [[sqlObjectKey(pin.object),pin.id] as const] : [])),[pins]);
+  function resolve(pin: LocalObjectPin) {
+    if (!pin.object || !tree || !uniqueObject(tree,pin.object)) return;
+    return directory.byId.get(sqlObjectKey(pin.object));
+  }
+  async function apply(action: ObjectPinAction, open?: (item: CatalogEntry)=>void) {
+    if (!current() || session?.status !== 'connected' || !session.connectedAt || !isSqlDb(connection.type)) return;
+    const call = ++sequence.current;
+    setError(''); setBusy(true);
+    try {
+      const result = await getApi().sql.objectPins({connectionId,connectionRevision,connectedAt:session.connectedAt,action});
+      if (call !== sequence.current || !current()) return;
+      setLoaded({target,pins:result});
+      if (action.kind === 'open' && open) {
+        const found = result.find(p=>p.id===action.id);
+        const entry = found && resolve(found);
+        if (!entry || byObject.get(entry.id)!==action.id) throw Error();
+        open(entry);
+      }
+    } catch {
+      if (call === sequence.current && current()) setError(action.kind === 'list'
+        ? '无法读取本机固定项，请重新加载。' : '操作未完成，请刷新目录，核对连接、对象唯一性和本机存储。');
+    } finally {
+      if (call === sequence.current) setBusy(false);
+    }
+  }
+  useEffect(()=>{
+    setLoaded(undefined);
+    setBusy(false);
+    setError('');
+    void apply({kind:'list'});
+    return ()=>{ ++sequence.current; };
+  },[target]);
+  return { pins, byObject, resolve, apply, error, busy, ready: loaded?.target === target };
 }
 
 type BrowserProps = ReturnType<typeof useObjectCatalog> & {
   connection: ConnectionConfig;
   openTable: (item: CatalogEntry) => void;
-  initial: {item?: CatalogEntry; query?: string; pinned?: boolean};
+  initial: {item?: CatalogEntry; query?: string; pinned?: boolean; saved?: boolean};
   close: () => void;
 };
 
-export function ObjectBrowser({directory,pins,toggle,session,connection,initial,openTable,close}: BrowserProps) {
+export function ObjectBrowser({directory,pins,toggle,session,connection,initial,openTable,close,local}: BrowserProps) {
   const [trail,setTrail] = useState<CatalogEntry[]>(initial.item ? [initial.item] : []);
   const [query,setQuery] = useState(initial.query || '');
   const [schema,setSchema] = useState('');
   const [database,setDatabase] = useState('');
   const [type,setType] = useState('');
   const [onlyPinned,setOnlyPinned] = useState(Boolean(initial.pinned));
+  const [manage,setManage] = useState(Boolean(initial.saved));
+  const mounted = useRef(false);
+  useEffect(()=>{ mounted.current=true; return ()=>{mounted.current=false;}; },[]);
   const [offset,setOffset] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const item = trail.at(-1);
@@ -66,17 +122,43 @@ export function ObjectBrowser({directory,pins,toggle,session,connection,initial,
   function pinButton(entry: CatalogEntry) {
     const pinned = pins.has(entry.id);
     const name = pinned ? '取消固定' : '固定';
-    return <Button size="sm" variant="ghost" aria-label={name+' '+entry.label}
+    const saved = local.byObject.get(entry.id);
+    const localName = saved ? '移除本机固定' : '保存到本机';
+    const { database,schema,name:objectName,type } = entry;
+    return <><Button size="sm" variant="ghost" aria-label={name+' '+entry.label}
       title={name+' · 仅当前连接会话'} onClick={()=>toggle(entry)}>
       {pinned ? <PinOff size={14}/> : <Pin size={14}/>}{name}
-    </Button>;
+    </Button><Button size="sm" variant="ghost" aria-label={localName+' '+entry.label} disabled={local.busy || !local.ready}
+      onClick={()=>void local.apply(saved ? {kind:'remove',id:saved} :
+        {kind:'save',object:{database,schema,name:objectName,type}})}>{localName}</Button></>;
   }
   return <Dialog open width={920} title={'对象浏览器 · '+connection.name} initialFocusRef={input} onClose={close}
-    description="仅搜索当前连接已加载的表和视图。固定项随本次会话保留，断开或锁屏时清除。">
+    description="「固定」仅保留到断开或锁屏。「保存到本机」将对象名称和位置写入加密工作区，重连后可用。">
     <DialogBody>
       <div className="cb-objects">
         {directory.unknown>0 && <Alert tone="warning">{directory.unknown} 处目录为空、重复或与 Schema 不一致，范围未知。</Alert>}
-        {item ? <>
+        {local.error && <Alert tone="warning">{local.error}
+          <Button size="sm" disabled={local.busy} onClick={()=>void local.apply({kind:'list'})}>重新加载固定项</Button>
+        </Alert>}
+        {manage ? <>
+          <div className="cb-objects-actions">
+            <Button size="sm" onClick={()=>setManage(false)} disabled={local.busy}><ArrowLeft size={14}/>返回对象列表</Button>
+            <b>本机固定 · {local.pins.length}</b>
+          </div>
+          {!local.pins.length && <small>{local.busy?'正在读取…':'在对象列表中选择「保存到本机」。'}</small>}
+          {local.pins.map(pin=>{
+            const entry = local.resolve(pin);
+            const label = pin.object ? [pin.object.database,pin.object.schema,pin.object.name].filter(Boolean).join(' / ')
+              + ' · ' + (pin.object.type==='table'?'表':'视图') : '原连接配置已变化 · '+pin.id.slice(0,8);
+            return <div className="cb-objects-actions cb-objects-saved" key={pin.id}>
+              <span>{label}{pin.object && !entry && <small>对象缺失、类型变化或目录不唯一</small>}</span>
+              <Button size="sm" disabled={local.busy || !entry} aria-label={'打开本机固定项 '+label}
+                onClick={()=>void local.apply({kind:'open',id:pin.id},t=>{if(mounted.current) openTable(t);})}>打开</Button>
+              <Button size="sm" disabled={local.busy} aria-label={'移除本机固定 '+label}
+                onClick={()=>void local.apply({kind:'remove',id:pin.id})}>移除</Button>
+            </div>;
+          })}
+        </> : item ? <>
           <div className="cb-objects-actions">
             <Button size="sm" onClick={()=>setTrail(old=>old.slice(0,-1))}>
               <ArrowLeft size={14}/>{trail.length>1?'返回上个对象':'返回对象列表'}
@@ -103,6 +185,7 @@ export function ObjectBrowser({directory,pins,toggle,session,connection,initial,
           </div>
           <div className="cb-objects-actions">
             <label><input type="checkbox" checked={onlyPinned} onChange={e=>{setOnlyPinned(e.target.checked);setOffset(0);}}/> 仅固定项</label>
+            <Button size="sm" disabled={local.busy} onClick={()=>setManage(true)}>本机固定 · {local.pins.length}</Button>
             <span role="status">{results.length? (page+1)+'–'+limit+' / '+results.length+' 个对象':'没有匹配的可见对象'}</span>
             <Button size="sm" disabled={!page} onClick={()=>setOffset(page-OBJECT_BATCH)}>上一页</Button>
             <Button size="sm" disabled={limit>=results.length} onClick={()=>setOffset(limit)}>下一页</Button>

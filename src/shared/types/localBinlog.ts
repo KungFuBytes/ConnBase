@@ -17,6 +17,8 @@ export interface LocalBinlogRow {
   timestamp: number;
   serverId: number;
   ordinal: number;
+  /** Index into transactions, independent of the returned row window. */
+  transaction: number;
   xid?: string;
   before?: RowImage;
   after?: RowImage;
@@ -30,5 +32,21 @@ export interface LocalBinlogPreview {
   rowEvents: number;
   missing: number;
   otherQueries: number;
+  totalRows: number;
+  firstRow: number;
+  transactions: LocalTransaction[];
   rows: LocalBinlogRow[];
 }
+
+export interface LocalTransaction {
+  start: number;
+  end: number;
+  firstRow: number;
+  rows: number;
+  rowEvents: number;
+  missing: number;
+  counts: Record<LocalBinlogRow['operation'], number>;
+  xid: string;
+}
+
+export type LocalBinlogView = LocalBinlogPreview & { token: string };

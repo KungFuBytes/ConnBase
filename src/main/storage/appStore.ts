@@ -6,11 +6,15 @@ import type { AppSettings, HistoryEntry, SavedSnippet } from '../../shared/types
 import { DEFAULT_GROUPS, isLabelName, labelKey, normalizeTagNames } from '../../shared/utils/connectionLabels';
 import { assertLocalSource, isConnection, isConnectionGroup, parseConnectionExport } from './exportConnection';
 import { CryptoStore } from '../security/cryptoStore';
+import { pinRevision, validObjectPins, type StoredObjectPin } from './objectPins';
+import { sqlObjectKey, validObjectIdentity, type LocalObjectPin, type SqlObjectIdentity } from '../../shared/types/objectPins';
 import {
   type StoredConnection, isStoredConnection, openConnection, removeCredentials, sealConnection, viewConnection,
+  jumpOwner, resolveJump,
 } from './connectionVault';
 
 interface PersistedState {
+  objectPins?: StoredObjectPin[];
   version: number;
   connections: StoredConnection[];
   groups: ConnectionGroup[];
@@ -105,9 +109,10 @@ export class AppStore {
       const raw = fs.readFileSync(this.filePath, 'utf8');
       const parsed = JSON.parse(this.crypto.openWorkspace(raw)) as PersistedState;
       if (parsed?.version !== STORE_VERSION ||
-          !Object.keys(parsed).every(key => ['version', 'connections', 'groups', 'tagNames', 'history', 'snippets', 'settings'].includes(key)) ||
+          !Object.keys(parsed).every(key => ['version', 'connections', 'groups', 'tagNames', 'history', 'snippets', 'settings', 'objectPins'].includes(key)) ||
           !Array.isArray(parsed.connections) ||
           !parsed.connections.every(isStoredConnection) ||
+          !validObjectPins(parsed.objectPins, parsed.connections) ||
           new Set(parsed.connections.map(c => c.config.id)).size !== parsed.connections.length ||
           !Array.isArray(parsed.groups) ||
           !parsed.groups.every(validGroup) ||
@@ -149,13 +154,19 @@ export class AppStore {
 
   resolveConnection(config: ConnectionConfig): ConnectionConfig {
     const prior = this.state.connections.find(c => c.config.id === config.id);
-    return openConnection(this.crypto, config, prior);
+    const opened = openConnection(this.crypto, config, prior);
+    const owner = jumpOwner(opened, this.state.connections);
+    return owner ? resolveJump(this.crypto, opened, owner) : opened;
   }
 
   duplicateConnection(id: string): ConnectionConfig {
     const found = this.state.connections.find(c => c.config.id === id);
     if (!found) throw new Error('找不到要复制的连接。');
     const duplicate = structuredClone(found);
+    if (duplicate.config.ssh.share) {
+      delete duplicate.config.ssh.share;
+      delete duplicate.config.ssh.shareId;
+    }
     const now = new Date().toISOString();
     duplicate.config = {
       ...duplicate.config, id: uuidv4(), name: found.config.name + ' (副本)', createdAt: now, updatedAt: now,
@@ -197,6 +208,7 @@ export class AppStore {
     const connections = [...this.state.connections];
     const idx = connections.findIndex(c => c.config.id === record.id);
     const stored = sealConnection(this.crypto, record, connections[idx]);
+    jumpOwner(stored.config, connections);
     if (idx >= 0) connections[idx] = stored;
     else connections.push(stored);
     this.commit({ ...this.state, connections, groups, tagNames: [...tags] });
@@ -225,7 +237,31 @@ export class AppStore {
   }
 
   deleteConnection(id: string): void {
-    this.commit({ ...this.state, connections: this.state.connections.filter(c => c.config.id !== id) });
+    if (this.state.connections.some(c => c.config.ssh.sharedFrom === id)) {
+      throw new Error('请先在其他连接中解除对这台共享跳板机的引用。');
+    }
+    this.commit({ ...this.state, connections: this.state.connections.filter(c => c.config.id !== id),
+      objectPins: this.state.objectPins?.filter(p => p.connectionId !== id) });
+  }
+
+  getObjectPins(connectionId: string): LocalObjectPin[] {
+    const revision = pinRevision(this.state.connections, connectionId);
+    return (this.state.objectPins ?? []).filter(p => p.connectionId === connectionId)
+      .map(p => p.revision === revision ? { id: p.id, object: structuredClone(p.object) } : { id: p.id });
+  }
+
+  saveObjectPin(connectionId: string, object: SqlObjectIdentity) {
+    if (!validObjectIdentity(object)) throw Error('固定对象格式无效。');
+    if (this.getObjectPins(connectionId).some(p => p.object && sqlObjectKey(p.object) === sqlObjectKey(object))) return;
+    const pin = { id: uuidv4(), connectionId, revision: pinRevision(this.state.connections, connectionId),
+      object: structuredClone(object) };
+    this.commit({ ...this.state, objectPins: [...(this.state.objectPins ?? []), pin] });
+  }
+
+  removeObjectPin(connectionId: string, pinId: string) {
+    const pins = this.state.objectPins;
+    if (!pins?.some(p => p.connectionId === connectionId && p.id === pinId)) throw Error('本机固定项不存在。');
+    this.commit({ ...this.state, objectPins: pins.filter(p => p.id !== pinId) });
   }
 
   getGroups(): ConnectionGroup[] {

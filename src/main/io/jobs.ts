@@ -3,7 +3,8 @@ import type { IoProgress } from '../../shared/types/transfer';
 
 export interface IoJob {
   signal: AbortSignal;
-  progress: (phase: IoProgress['phase'], rows: number, total?: number) => void;
+  progress: (phase: IoProgress['phase'], rows: number, total?: number, tableIndex?: number) => void;
+  nextTable?: () => void;
 }
 
 export class IoJobs {
@@ -19,16 +20,23 @@ export class IoJobs {
         owner.isDestroyed() || this.active.size >= 4) throw Error('任务无效或过多，请稍后再试。');
     const controller = new AbortController();
     let committing = false;
-    const stop = () => { if (!committing) controller.abort(); };
+    let stopAfterCommit = false;
+    const stop = () => {
+      if (committing) stopAfterCommit = true;
+      else controller.abort();
+    };
     owner.once('destroyed',stop);
     owner.once('render-process-gone',stop);
     owner.once('did-navigate',stop);
     this.active.set(id,{owner,stop});
     try {
-      return await work({signal: controller.signal,progress(phase,rows,total) {
+      return await work({signal: controller.signal,nextTable() {
+        committing=false;
+        if (stopAfterCommit) controller.abort();
+      },progress(phase,rows,total,tableIndex) {
         controller.signal.throwIfAborted();
         if (phase === 'commit') committing = true;
-        if (!owner.isDestroyed()) owner.send('io:progress',{requestId:id,phase,rows,total});
+        if (!owner.isDestroyed()) owner.send('io:progress',{requestId:id,phase,rows,total,tableIndex});
       }});
     } catch (error) {
       if (controller.signal.aborted) throw new DOMException('操作已取消。','AbortError');

@@ -6,7 +6,7 @@ import type { ConnectionConfig } from '../src/shared/types/connection';
 // Exercise the actual session registry and plugin host without creating any sockets.
 const mock = vi.hoisted(() => ({ driver: vi.fn(), tunnel: vi.fn() }));
 vi.mock('../src/main/plugins/drivers', () => ({
-  loadDriver: () => ({ createAdapter: mock.driver, createSshTunnel: mock.tunnel }),
+  loadDriver: () => ({ createAdapter: mock.driver, createSshTunnel: mock.tunnel, createSshHub:vi.fn() }),
 }));
 
 function config(id = 'a'): ConnectionConfig {

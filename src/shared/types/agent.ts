@@ -92,7 +92,14 @@ export interface AgentToolCallRecord {
   resultData?: unknown;
   error?: string;
   durationMs?: number;
-  // Write approval metadata
+  /** Local coordinates of a completed database read. Never accepted from the model. */
+  evidence?: {
+    number: number;
+    connectionRevision: string;
+    connectedAt: string;
+    database?: string;
+    sql?: string;
+  };
   approvalId?: string;
   connectionId?: string;
   connectionName?: string;
@@ -135,6 +142,7 @@ export interface AgentAuditEntry {
   timestamp: string;
   toolName: string;
   risk: ToolRiskLevel;
+  connectionId?: string;
   connectionName?: string;
   summary: string;
   decision: 'auto' | 'approved' | 'rejected' | 'blocked';
@@ -165,9 +173,20 @@ export interface BinlogSnapshot extends BinlogEvidence {
   toolRevision: string;
 }
 
+/** Explicitly selected live database sessions. Local only, scoped to one conversation. */
+export interface AgentReadScope {
+  targets: Array<{ connectionId: string; connectionRevision: string; connectedAt: string }>;
+  productionConfirmed: boolean;
+  recipient: Pick<ModelProfile, 'id' | 'baseUrl' | 'model' | 'kind'>;
+  schemaOnlyPrivacy: boolean;
+  offlineMode: boolean;
+}
+
 export interface AgentRunRequest {
   runId: string;
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  /** Exclusive with context, overrides, and binlogAnalysis. */
+  readGrant?: string;
   context?: AgentContextHint;
   profileId?: string;
   permissionMode?: AgentPermissionMode;

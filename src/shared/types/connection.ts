@@ -14,6 +14,11 @@ export interface SSHConfig {
   password?: string;
   /** OpenSSH SHA256 fingerprint verified for this jump host by the user. */
   hostFingerprint?: string;
+  /** The owner opts in after host verification. A borrower pins the owner's public jump settings. */
+  share?: boolean;
+  sharedFrom?: string;
+  /** Host-issued sharing grant. Disabling sharing invalidates outstanding references. */
+  shareId?: string;
   privateKeyPath?: string;
   privateKey?: string;
   passphrase?: string;
@@ -55,6 +60,8 @@ export interface ConnectionConfig {
   /** User-defined labels, independent from the environment and its access rules. */
   tags?: string[];
   env: EnvTag;
+  /** Exact database names. PROD protects the entire connection. */
+  productionDatabases?:string[];
   color?: string;
   // Network fields
   host: string;

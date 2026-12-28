@@ -66,6 +66,15 @@
 .cbai-setting select { color: var(--cb-text); min-width: 0; width: 100%; border: 1px solid var(--cb-border-strong); border-radius: 6px; background: var(--cb-input); padding: 8px; }
 .cbai-link { text-align: left; color: var(--cb-accent); font-size: 12px; overflow-wrap: anywhere; }
 .cbai-link:hover { text-decoration: underline; }
+.cbai-targets { display: grid; gap: 10px; overflow-wrap: anywhere; font-size: 13px; }
+.cbai-targets label { display: flex; align-items: flex-start; gap: 10px; padding-block: 6px; border-top: var(--ai-line); }
+.cbai-targets input { margin-top: 3px; accent-color: var(--cb-accent); }
+.cbai-targets input:focus-visible { outline: 2px solid var(--cb-accent); outline-offset: 2px; }
+.cbai-targets label:has(input:disabled) { color: var(--cb-muted); }
+.cbai-targets [role=alert] { color: var(--cb-danger); }
+.cbai-binding, .cbai-evidence { overflow-wrap: anywhere; }
+.cbai-evidence { color: var(--cb-secondary); padding: 0 10px 7px; font-size: 11px; }
+.cbai-evidence button { margin-left: 8px; }
 .cbai-binding, .cbai-privacy { background: var(--cb-canvas); border-radius: 8px; padding: 11px; font-size: 12px; }
 .cbai-binding small { margin-left: auto; font-weight: 600; }
 .cbai-binding p { margin-block: 4px; }

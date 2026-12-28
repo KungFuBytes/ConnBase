@@ -32,14 +32,33 @@ function extractSegments(text: string): Array<{ type: 'text' | 'code'; lang?: st
 interface Props {
   msg: AgentMessage;
   source?: BinlogSnapshot;
-  openSqlInWorkbench: (sql: string) => void;
+  openSqlInWorkbench?: (sql: string) => void;
+  openEvidence: (call: AgentToolCallRecord) => void;
 }
 
-export function AgentTurn({ msg, source, openSqlInWorkbench }: Props) {
+export function AgentTurn({ msg, source, openSqlInWorkbench, openEvidence }: Props) {
   const pushToast = useAppStore(s => s.pushToast);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [editedApprovals, setEditedApprovals] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState<string>();
+  const traceButtons = React.useRef(new Map<string, HTMLButtonElement>());
+
+  function withEvidence(text: string) {
+    if (!msg.toolCalls?.length) return text;
+    return text.split(/(\[证据 [1-9]\d*\])/g).map((part, i) => {
+      if (i % 2 === 0) return part;
+      const trace = msg.toolCalls?.find(c => c.status === 'completed' && c.evidence &&
+        part === '[证据 ' + c.evidence.number + ']');
+      if (!trace) return part;
+      return <button type="button" key={i} className="cbai-link" title={trace.connectionId}
+        onClick={() => {
+          setExpandedTools(prev => ({ ...prev, [trace.id]: true }));
+          const button = traceButtons.current.get(trace.id);
+          button?.focus({ preventScroll: true });
+          button?.scrollIntoView({ block: 'start' });
+        }}>{part}</button>;
+    });
+  }
 
   const handleApproval = async (tc: AgentToolCallRecord, approved: boolean) => {
     if (!tc.approvalId) return;
@@ -107,11 +126,12 @@ export function AgentTurn({ msg, source, openSqlInWorkbench }: Props) {
                         : 'border-[var(--cb-border)] bg-[var(--cb-canvas)]'
                     }`}
                   >
-                    <div
+                    <button type="button" aria-expanded={isExpanded}
+                      ref={node => { if (node) traceButtons.current.set(tc.id, node); else traceButtons.current.delete(tc.id); }}
                       onClick={() =>
                         setExpandedTools((p) => ({ ...p, [tc.id]: !p[tc.id] }))
                       }
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 cursor-pointer select-none"
+                      className="w-full flex items-center gap-1.5 px-2.5 py-1.5 cursor-pointer select-none"
                     >
                       {tc.status === 'running' ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--cb-accent)] shrink-0" />
@@ -124,7 +144,7 @@ export function AgentTurn({ msg, source, openSqlInWorkbench }: Props) {
                       )}
                       <Wrench className="w-3 h-3 text-[var(--cb-muted)] shrink-0" />
                       <span className="font-medium text-[var(--cb-text)] truncate">
-                        {tc.label}
+                        {tc.evidence && '证据 ' + tc.evidence.number + ' · '}{tc.label}
                       </span>
                       {tc.resultSummary && (
                         <span className="text-[10px] text-[var(--cb-muted)] truncate ml-auto">
@@ -136,7 +156,14 @@ export function AgentTurn({ msg, source, openSqlInWorkbench }: Props) {
                       ) : (
                         <ChevronRight className="w-3 h-3 text-[var(--cb-muted)] shrink-0" />
                       )}
-                    </div>
+                    </button>
+                    {tc.connectionId && <div className="cbai-evidence">
+                      {[tc.connectionName, tc.connectionEnv && ENV_META[tc.connectionEnv].label,
+                        tc.evidence?.database, tc.connectionId].filter(Boolean).join(' · ')}
+                      {tc.evidence?.sql && <button className="cbai-link" onClick={() => openEvidence(tc)}>
+                        {tc.name === 'sql_explain' ? '打开计划语句' : '打开实际查询'}
+                      </button>}
+                    </div>}
 
                     {/* Approval Gate Body */}
                     {needsApproval && tc.approvalId && (
@@ -214,6 +241,12 @@ export function AgentTurn({ msg, source, openSqlInWorkbench }: Props) {
                         <pre className="font-mono-code text-[10px] text-[var(--cb-muted)] max-h-36 overflow-auto whitespace-pre-wrap break-all">
                           {JSON.stringify(tc.args, null, 2)}
                         </pre>
+                        {tc.evidence && tc.resultData !== undefined && <>
+                          <strong>本次工具结果</strong>
+                          <pre className="font-mono-code text-[11px] max-h-52 overflow-auto whitespace-pre-wrap break-all">
+                            {JSON.stringify(tc.resultData, null, 2)}
+                          </pre>
+                        </>}
                       </div>
                     )}
                   </div>
@@ -243,7 +276,7 @@ export function AgentTurn({ msg, source, openSqlInWorkbench }: Props) {
                     <div className="flex items-center justify-between px-2.5 py-1 border-b border-slate-800 bg-[#0F141F] text-[10px] text-slate-400">
                       <span className="uppercase font-mono-code">{seg.lang}</span>
                       <div className="flex items-center gap-1.5">
-                        {!source && seg.lang?.toLowerCase() === 'sql' && (
+                        {!source && openSqlInWorkbench && seg.lang?.toLowerCase() === 'sql' && (
                           <button
                             onClick={() => openSqlInWorkbench(seg.content)}
                             className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-brand-600/30 hover:bg-brand-600/50 text-[var(--cb-accent)]"
@@ -270,7 +303,7 @@ export function AgentTurn({ msg, source, openSqlInWorkbench }: Props) {
                   </div>
                 ) : (
                   <div key={idx} className="whitespace-pre-wrap break-words">
-                    {seg.content}
+                    {withEvidence(seg.content)}
                   </div>
                 )
               )}

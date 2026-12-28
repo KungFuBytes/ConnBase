@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { WebSessions } from './webSessions';
 import { createServer, type IncomingMessage } from 'node:http';
 import { once } from 'node:events';
 import css from '../../design-system/connbase.css';
@@ -15,14 +15,13 @@ async function message(req: IncomingMessage) {
     chunks.push(chunk);
   }
   const input:unknown=JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  if (!isRecord(input) || typeof input.name!=='string' || !isRecord(input.args)) throw Error();
+  if (!isRecord(input) || Object.keys(input).length!==2 || typeof input.name!=='string' || !isRecord(input.args)) throw Error();
   return {name:input.name,args:input.args};
 }
 
 export async function serve(profile:Profile,port:number) {
-  const secret=process.env.CONNBASE_WEB_TOKEN;
-  if (!secret || !/^[a-zA-Z0-9_-]{32,256}$/.test(secret)) throw Error('请设置独立的 CONNBASE_WEB_TOKEN（32 至 256 个字母、数字、短横线或下划线）。');
-  const expected=Buffer.from('Bearer '+secret);
+  if (process.env.CONNBASE_WEB_TOKEN!==undefined) throw Error('已停用 CONNBASE_WEB_TOKEN。请移除该变量并使用独立配置中的 webGrants。');
+  const sessions=new WebSessions(profile);
   let origin='',pending=0;
   let tail=Promise.resolve();
   const server=createServer({requestTimeout:10000,headersTimeout:8000},async (req,res)=>{
@@ -41,20 +40,31 @@ export async function serve(profile:Profile,port:number) {
       if (req.url==='/app.js') return send(200,'('+webClient.toString()+')();','text/javascript');
       return send(404);
     }
-    if (req.method!=='POST' || req.url!=='/read' || req.headers.origin!==origin ||
+    if (req.method!=='POST' || !['/login','/logout','/check','/read'].includes(req.url??'') || req.headers.origin!==origin ||
         req.headers['content-type']!=='application/json') return send(403);
-    const sent=Buffer.from(req.headers.authorization??'');
-    if (sent.length!==expected.length || !timingSafeEqual(sent,expected)) return send(401);
+    const key=/^Bearer ([a-zA-Z0-9_-]{32,256})$/.exec(req.headers.authorization??'')?.[1];
+    if (!key) return send(401);
+    if (req.url==='/logout') { sessions.logout(key); return send(204); }
     if (pending>=8) return send(429);
     pending++;
     try {
+      if (req.url==='/login') {
+        const session=await sessions.login(key);
+        return session ? send(200,JSON.stringify(session),'application/json') : send(401);
+      }
+      if (req.url==='/check') return send(await sessions.check(key)?204:401);
       const {name,args}=await message(req);
-      const job=tail.then(()=>res.destroyed ? undefined : profile.call(name,args));
+      // A queued request may lose access both while waiting and while the driver is reading.
+      const job=tail.then(async()=>{
+        if (res.destroyed || res.writableEnded) return;
+        const result=await sessions.read(key,grant=>profile.call(name,args,grant));
+        if (res.destroyed) return;
+        if (result===undefined) return send(401);
+        send(200,JSON.stringify(result),'application/json');
+      });
       tail=job.then(()=>{},()=>{});
-      const result=await job;
-      if (res.destroyed) return;
-      send(200,JSON.stringify(result),'application/json');
-    } catch {send(400);}
+      await job;
+    } catch { if (!res.destroyed && !res.writableEnded) send(400); }
     finally {pending--;}
   });
   server.maxConnections=32;

@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { checkTransfers } from './fixtures/transferContract';
 import {checkWorkbench, driverPath} from './fixtures/workbenchContract';
+import {checkSqlActivity} from './fixtures/sqlActivityContract';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
@@ -92,6 +93,7 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
         expect(query.results[0].rows).toEqual([{db:'postgres',n:42}]);
         if(driver==='postgresql') {
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkWorkbench(registry,id,'postgres');
+          if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSqlActivity(registry,config);
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkTransfers(config,directory);
           const schema=await db.getSchemaTree();
           expect(schema.databases[0].name).toBe('postgres');

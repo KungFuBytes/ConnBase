@@ -27,6 +27,7 @@ const bundle = await build({
         window.checks = [];
         let denied = true;
         const group = { database: 'orders', table: 'items', count: 1, operation: 'UPDATE',
+          confirmedEvents: 0, pendingEvents: 1, pendingFrom: 5,
           sourcePosition: 10, firstPosition: 20, lastPosition: 20 };
         window.nexusApi = {
           tools: {
@@ -35,17 +36,31 @@ const bundle = await build({
               if (window.picked) throw Error('CRC32 校验失败');
               window.picked = true;
               const row = {
+                transaction:0,
                 database:'orders', table:'items', position:330, endPosition:390, operation:'UPDATE',
                 timestamp:1700000000, serverId:7, xid:'123', columns:[{type:'INT'}, {type:'VARCHAR'}, {type:'TEXT'}],
                 before:['1',undefined,null], after:[undefined,'""','local-only-marker' + 'x'.repeat(1000)],
               };
-              return {
+              return window.localData = {
+                token:'opaque', firstRow:0, totalRows:28,
+                transactions:[{start:100,end:400,rows:27,firstRow:0,rowEvents:2,counts:{INSERT:1,UPDATE:26,DELETE:0}},
+                  {start:401,end:490,rows:1,firstRow:27,rowEvents:1,counts:{INSERT:0,UPDATE:0,DELETE:1}}],
                 file:'sample.000001', size:512, version:'8.4.0', events:8, rowEvents:2, otherQueries:0, missing:52,
                 rows: [...Array.from({length:26}, (_,i) => ({...row,ordinal:i+1})),
                   {...row, database:'other', operation:'INSERT',position:390,ordinal:1}],
               };
             },
             cancelLocalBinlog: async () => {},
+            closeLocalBinlog: async token => { window.closedToken = token; },
+            pageLocalBinlog: async (id, token, firstRow) => {
+              if (token !== 'opaque') throw Error('Unexpected source');
+              if (firstRow === 0) return window.localData;
+              if (firstRow !== 27) throw Error('Unexpected offset');
+              return {...window.localData, firstRow, rows:[{
+                ...window.localData.rows[0], transaction:1, position:430, endPosition:460, operation:'DELETE', ordinal:1,
+              }]};
+            },
+            exportLocalBinlog: async token => { window.summaryToken = token; return true; },
             onBinlogProgress: () => () => {},
             checkBinlog: async connectionId => {
               window.checks.push(connectionId);
@@ -119,6 +134,20 @@ try {
   assert.match(await values.innerText(), /local-only-marker/);
   await viewer.getByRole('button',{name:'下一页'}).click();
   await viewer.getByText('26–26 / 26 行').waitFor();
+  await viewer.getByText(/全文件 2 个已提交事务/).click();
+  await viewer.getByLabel('事务最少变更行数').fill('10');
+  assert.equal(await viewer.getByRole('button',{name:'定位首行'}).count(),1);
+  await viewer.getByLabel('事务最少变更行数').fill('');
+  await viewer.getByRole('button',{name:'定位首行'}).last().click();
+  await viewer.getByText('DELETE · orders.items').waitFor();
+  await viewer.getByText(/事务 #2 · 位置/).waitFor();
+  await click('导出全文件脱敏事务摘要');
+  await viewer.getByText(/已导出全文件事务/).waitFor();
+  assert.equal(await page.evaluate(() => window.summaryToken),'opaque');
+  await click('返回上一段');
+  await viewer.getByText('UPDATE · orders.items').waitFor();
+  await viewer.getByText(/全文件 2 个已提交事务/).click();
+  await viewer.getByRole('checkbox').check();
   await page.setViewportSize({width:380,height:620});
   await page.evaluate(() => document.documentElement.dataset.cbTheme='dark');
   assert.equal(await viewer.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth), true);
@@ -132,6 +161,7 @@ try {
   assert.match(await values.innerText(), /local-only-marker/);
   await page.keyboard.press('Escape');
   await viewer.waitFor({state:'detached'});
+  assert.equal(await page.evaluate(() => window.closedToken),'opaque');
   assert.doesNotMatch(await page.locator('body').innerText(), /local-only-marker/);
   assert.equal(await page.evaluate(() => window.read), undefined);
   await page.setViewportSize({width:1280,height:720});
@@ -139,6 +169,7 @@ try {
   await click('重新检测');
   await click('开始扫描');
   await page.getByText(/扫描 5 个事件，匹配 1 个/).waitFor();
+  await page.getByText(/起点 5 的事务有 1 个事件未见完整提交标志/).waitFor();
   await click('导出脱敏摘要');
   assert.equal(await page.evaluate(() => window.exported.groups.length), 1);
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(window.exported)), /local-only-marker|sample\.000001/);

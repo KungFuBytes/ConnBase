@@ -2,6 +2,9 @@ import { join } from 'node:path';
 import type { CryptoStore } from '../security/cryptoStore';
 import { writeFile } from 'node:fs/promises';
 import { ScriptHost } from '../plugins/scriptHost';
+import { PluginSnapshots } from '../plugins/pluginSnapshots';
+import { SnapshotSources } from '../plugins/snapshotSources';
+import type { SnapshotRequest } from '../../shared/types/pluginSnapshot';
 import { ExtensionGrants, identity, fingerprint } from '../plugins/extensionGrants';
 import { PluginPanels } from '../plugins/panels';
 import { ProtocolHost } from '../plugins/protocolHost';
@@ -13,19 +16,29 @@ import { app, dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } fro
 import type { ConnectionRegistry } from '../drivers/registry';
 import { BinlogPlugin } from '../plugins/binlogPlugin';
 import { LocalToolStore } from '../tools/localTools';
+import { OfficialCatalog } from '../tools/officialCatalog';
 import type { LocalTool } from '../../shared/types/localTools';
 import type { AppSettings } from '../../shared/types/workspace';
 import type { BinlogRequest, BinlogReport, BinlogScanRequest } from '../../shared/types/binlog';
 import { redactedBinlogReport } from '../tools/binlogRange';
-import { readLocalBinlog } from '../tools/localBinlog';
+import { LocalBinlogFiles } from '../tools/localBinlogFiles';
 
 export function registerToolHandlers(window: () => BrowserWindow | null, directory: string, registry: ConnectionRegistry,
-  theme: AppSettings['theme'], vault: CryptoStore) {
+  theme: AppSettings['theme'], vault: CryptoStore, schemaOnly: () => boolean = () => true) {
   let generation = 0;
   function ensureActive(epoch: number) {
     requireValid(epoch === generation && !!window(), '工作空间已锁定或已切换，请重试');
   }
   const tools = new LocalToolStore(join(directory, 'plugins'));
+  let official:OfficialCatalog|undefined;
+  function catalog() {
+    return official ??= new OfficialCatalog(tools, app.isPackaged
+      ? join(process.resourcesPath,'bundled-plugins') : join(app.getAppPath(),'examples','optional'));
+  }
+  function resetPreview() {
+    if(official) official.reset();
+    else tools.cancelPreview();
+  }
   function handle<A extends unknown[]>(channel: string, fn: (...args: A) => unknown) {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: A) => {
       const owner = window();
@@ -77,9 +90,17 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     requireValid(identity(available(tool.id))===identity(tool),'插件已更换，请重新确认');
     return tools.extensionFiles(tool);
   }
+  const snapshots = new PluginSnapshots(new SnapshotSources(registry, schemaOnly), scripts,
+    () => tools.list(), tool => tools.extensionFiles(tool), () => window()?.webContents.mainFrame,
+    detail => confirm(window()!, '仅本次允许工具处理此快照？', detail, '授权并运行'));
+  registry.onSessionClosed = id => {
+    snapshots.sources.clear(id);
+    snapshots.invalidate();
+  };
   const panels=new PluginPanels(scripts,available,theme,(owner,tool)=>
     confirm(owner,'允许面板启动本机程序？',tool.name+'\n'+grants.executable(tool)+'\n该程序以当前用户权限运行。','运行'));
   function invalidate() {
+    snapshots.revoke();
     scripts.invalidate();
     protocols.invalidate();
     panels.invalidate();
@@ -102,7 +123,15 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     invalidate();
   }
   const binlog = new BinlogPlugin(registry,tools);
-  function shutdown() { generation++; pendingAccess.clear(); panels.closeAll(); scripts.cancelAll(); protocols.close(); binlog.cancelAll(); }
+  const localFiles = new LocalBinlogFiles(() => window()?.webContents.mainFrame);
+  function shutdown() {
+    generation++;
+    localFiles.close();
+    resetPreview();
+    snapshots.revoke();
+    snapshots.sources.clear();
+    pendingAccess.clear(); panels.closeAll(); scripts.cancelAll(); protocols.close(); binlog.cancelAll();
+  }
   app.on('before-quit',shutdown);
   app.on('window-all-closed',shutdown);
   handle('extensions:access',(id:string)=>grants.state(accessTarget(id)));
@@ -113,6 +142,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     if (!enabled) {
       pendingAccess.delete(id);
       grants.grant(tool,channel,false);
+      snapshots.revoke();
       scripts.invalidate();
       return;
     }
@@ -146,6 +176,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
         tool.name+' · '+tool.id+' v'+tool.version+'\n'+detail+scope,'确认授权')) return;
       verify();
       grants.grant(tool,channel,true);
+      snapshots.revoke();
     } finally {
       if (pendingAccess.get(id)===pending) pendingAccess.delete(id);
     }
@@ -189,17 +220,27 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   handle('protocol:disconnect',(id:string)=>protocols.disconnect(id));
   handle('protocol:delete',(id:string)=>protocols.remove(id));
   handle('protocol:send',(id:string,text:string,requestId:string)=>protocols.send(id,text,requestId));
+  handle('plugins:previewSnapshot', (request: SnapshotRequest) => snapshots.preview(request));
+  handle('plugins:runSnapshot', (token: string) => snapshots.run(token));
+  handle('plugins:revokeSnapshot', (token: string) => snapshots.revoke(token));
   handle('plugins:run',(request: ScriptRequest)=>scripts.run(request));
   handle('plugins:cancel',(id: string)=>{ scripts.cancel(id); protocols.cancel(id); });
   registry.plugins.attach(tools);
   handle('tools:list', () => tools.list());
+  handle('tools:official', () => catalog().list());
+  handle('tools:previewOfficial', (id:string,source:string) => catalog().preview(id,source));
+  handle('tools:cancelPreview', resetPreview);
+  handle('tools:verifyPackage',(id:string,version:string)=>tools.verifyPackage(id,version));
   handle('tools:preview', async () => {
+    resetPreview();
+    const epoch=generation;
     // Keep the path in the main process. Installation can only consume the reviewed snapshot.
     const result = await dialog.showOpenDialog(window()!, {
       title: '导入本地插件',
       properties: ['openFile'],
       filters: [{ name: 'ConnBase 插件包或清单', extensions: ['cbp', 'json'] }],
     });
+    ensureActive(epoch);
     return result.canceled || !result.filePaths[0] ? null : tools.preview(result.filePaths[0]);
   });
   handle('tools:install', (token: string) => {
@@ -237,38 +278,37 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     });
   });
   handle('binlog:cancel', (id:string) => binlog.cancel(id));
-  let localRead: { id: string; cancelled: boolean } | undefined;
-  handle('binlog:localCancel', (id: string) => {
-    if (localRead && localRead.id === id) localRead.cancelled = true;
-  });
+  handle('binlog:localCancel', (id: string) => localFiles.cancel(id));
+  handle('binlog:localClose', (token: string) => localFiles.close(token));
+  handle('binlog:localPage', (id: string, token: string, firstRow: number) => localFiles.page(id, token, firstRow));
+  handle('binlog:localExport', (token: string) => localFiles.export(token, async () => {
+    const selected = await dialog.showSaveDialog(window()!, {
+      title: '导出全文件脱敏事务摘要', defaultPath: 'binlog-transactions.json',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    return selected.canceled ? undefined : selected.filePath;
+  }));
   handle('binlog:local', async (id: string, ...args: unknown[]) => {
-    requireValid(typeof id === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(id) && args.length === 0, '无效的本地日志请求');
-    requireValid(!localRead, '请先完成当前的本地日志预览');
-    const epoch = generation;
-    const job = { id, cancelled: false };
-    localRead = job;
-    try {
+    requireValid(args.length === 0, '无效的本地日志请求');
+    return localFiles.open(id, async () => {
       const selected = await dialog.showOpenDialog(window()!, {
         title: '选择已轮换的 MySQL 8 原始 Binlog · 只读预览', properties: ['openFile', 'dontAddToRecent'],
       });
-      ensureActive(epoch);
-      if (job.cancelled || selected.canceled || !selected.filePaths[0]) return null;
-      return await readLocalBinlog(selected.filePaths[0], () => {
-        ensureActive(epoch);
-        requireValid(!job.cancelled, '已取消本地日志预览');
-      });
-    } finally { localRead = undefined; }
+      return selected.canceled ? undefined : selected.filePaths[0];
+    });
   });
   handle('binlog:export', async (report:BinlogReport) => {
+    const epoch = generation;
     const json = redactedBinlogReport(report);
     const selected = await dialog.showSaveDialog(window()!, {
       title:'导出脱敏 Binlog 摘要', defaultPath:'binlog-summary.json',
       filters:[{name:'JSON',extensions:['json']}],
     });
     if (selected.canceled || !selected.filePath) return false;
+    ensureActive(epoch);
     if (!/\.json$/i.test(selected.filePath)) throw new Error('请将摘要保存为 JSON 文件。');
     await writeFile(selected.filePath,json,{encoding:'utf8',mode:0o600});
     return true;
   });
-  return { scripts, panels, shutdown };
+  return { scripts, panels, snapshots, shutdown };
 }

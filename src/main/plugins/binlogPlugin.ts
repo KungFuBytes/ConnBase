@@ -5,6 +5,7 @@ import type { LocalToolStore } from '../tools/localTools';
 import { matchesFilter, type LocalTool } from '../../shared/types/localTools';
 import type { BinlogCheck, BinlogRequest, BinlogScanProgress, BinlogScanRequest } from '../../shared/types/binlog';
 import { identity } from './extensionGrants';
+import { BinlogEvidence } from '../tools/binlogEvidence';
 
 type ToolRef = Pick<LocalTool,'id'|'version'>;
 
@@ -68,10 +69,16 @@ export class BinlogPlugin {
     this.scans.set(id,controller);
     try {
       // The connector scans its own session. No guest script receives a range or raw Info text.
-      return await scanBinlog(this.registry,request,check,{
+      const evidence = new BinlogEvidence(request.position, request.endPosition);
+      const report = await scanBinlog(this.registry,request,check,{
         signal:controller.signal, progress,
-        matches:event=>tool.script === 'mysql-binlog' || matchesFilter(event,tool.filter),
+        matches:event=>{
+          const matched = tool.script === 'mysql-binlog' || matchesFilter(event,tool.filter);
+          evidence.observe(event, matched);
+          return matched;
+        },
       });
+      return evidence.finish(report);
     } finally { this.scans.delete(id); }
   }
 

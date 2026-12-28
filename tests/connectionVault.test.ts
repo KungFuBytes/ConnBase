@@ -34,6 +34,38 @@ afterEach(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 
+it('shares a pinned jump by reference only, without opening the owner database credentials', () => {
+  const owner = store.saveConnection({ ...sample, ssh: { ...sample.ssh, share: true, hostFingerprint: 'SHA256:'+'A'.repeat(43) } });
+  const config = { ...sample, id:'second', host:'second.invalid', password: 'independent',
+    ssh: { ...owner.ssh, share:undefined, sharedFrom:owner.id } };
+  const child = store.saveConnection(config);
+  expect(child.savedSecrets).toEqual(['password']);
+  const spy = vi.spyOn(crypto,'decrypt');
+  expect(store.resolveConnection(child)).toMatchObject({password:'independent',ssh:{password:sample.ssh.password}});
+  expect(spy).toHaveBeenCalledTimes(2);
+  const exported = JSON.stringify(exportConnections(store.getConnections(),[]));
+  expect(exported).not.toMatch(/share|Fingerprint|independent/);
+  for (const invalid of [
+    {...child, env:'dev' as const}, {...child, ssh:{...child.ssh,host:'other.invalid'}},
+    {...child, ssh:{...child.ssh,sharedFrom:child.id}}, {...child,ssh:{...child.ssh,share:true}},
+    {...child, ssh:{...child.ssh,password:'extra'}}, {...child, ssh:{...child.ssh,enabled:false}},
+    {...child, ssh:{...child.ssh,hostFingerprint:undefined}},
+  ]) {
+    expect(()=>store.saveConnection(invalid)).toThrow();
+    expect(()=>store.resolveConnection(invalid)).toThrow();
+  }
+  store.saveConnection({...owner,ssh:{...owner.ssh,share:undefined}});
+  expect(()=>store.resolveConnection(child)).toThrow(/共享/);
+  const renewed=store.saveConnection(owner);
+  expect(renewed.ssh.shareId).not.toBe(owner.ssh.shareId);
+  expect(()=>store.resolveConnection(child)).toThrow(/共享/);
+  const restored=store.saveConnection({...child,ssh:{...child.ssh,shareId:renewed.ssh.shareId}});
+  expect(store.resolveConnection(restored).ssh.password).toBe(sample.ssh.password);
+  expect(()=>store.deleteConnection(owner.id)).toThrow(/共享/);
+  store.deleteConnection(child.id);
+  store.deleteConnection(owner.id);
+});
+
 it('encrypts the entire workspace and opens individual credentials only for use', () => {
   const saved = store.saveConnection({
     ...sample, uri: 'mongo-uri', apiKey: 'db-token', sshPrivateKey: 'key-body', sshPassphrase: 'key-pass',

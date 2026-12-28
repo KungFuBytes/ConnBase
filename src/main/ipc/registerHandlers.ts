@@ -4,6 +4,7 @@ import { BrowserWindow, dialog } from 'electron';
 import type { WorkspaceAccess } from '../security/access';
 import type {
   AgentConfig,
+  AgentReadScope,
   AgentRunRequest,
   McpBridgeConfig,
   ModelProfile,
@@ -36,23 +37,32 @@ import type { AgentStore } from '../agent/agentStore';
 import { testModelProfile } from '../agent/llmClient';
 import type { AgentOrchestrator } from '../agent/orchestrator';
 import { ConnectionRegistry } from '../drivers/registry';
-import { exportDatasetToFile, handleImportRequest } from '../io/importExport';
+import { exportDatasetToFile, handleImportRequest, publishFile } from '../io/importExport';
 import { IoJobs } from '../io/jobs';
 import { TableTransfers } from '../io/transfer';
+import { TransferBatches } from '../io/transferBatch';
+import type { TransferBatchRequest, TransferBatchResult } from '../../shared/types/transfer';
 import type { TransferRequest, TransferResult } from '../../shared/types/transfer';
 import { getGridData, applyGridMutations } from './tableGrid';
 import { applyVerifiedDdl, prepareDdl } from './tableDdl';
 import { ManualSqlSessions } from './manualSql';
+import type { PluginSnapshots } from '../plugins/pluginSnapshots';
 import { registerSqlScripts } from './sqlScripts';
 import { previewDml } from './dmlPreview';
+import { approveSqlWrite, type WriteTarget } from './production';
+import { isProduction } from '../../shared/utils/production';
+import { readSqlActivity, validateActivityRequest } from './sqlActivity';
 import type { DmlPreviewRequest } from '../../shared/types/dmlPreview';
 import { buildExplainStatement } from '../../shared/utils/sqlFormatter';
 import { isSqlDb } from '../../shared/utils/sqlUtils';
 import type { LocalBridgeServer } from '../mcp/localBridgeServer';
 import { exportConnections } from '../storage/exportConnection';
 import { AppStore } from '../storage/appStore';
+import { manageObjectPins } from './objectPins';
+import type { ObjectPinRequest } from '../../shared/types/objectPins';
 
 export function registerIpcHandlers(params: {
+  snapshots: PluginSnapshots;
   access: WorkspaceAccess;
   getMainWindow: () => BrowserWindow | null;
   store: AppStore;
@@ -65,6 +75,23 @@ export function registerIpcHandlers(params: {
   const { getMainWindow, store, registry, agentStore, orchestrator, mcpBridge } = params;
 
   const { handle } = params.access;
+
+  async function reviewWrite(id:string,target:WriteTarget) {
+    const epoch=params.access.epoch;
+    const owner=getMainWindow();
+    const current=()=>{
+      params.access.requireOpen(epoch);
+      if (!owner || owner.isDestroyed() || owner!==getMainWindow()) throw Error('窗口已更换，请重新确认。');
+      return registry.getSession(id);
+    };
+    return approveSqlWrite(current,target,async detail=>{
+      const reply=await dialog.showMessageBox(owner!,{
+        type:'warning',title:'生产环境保护',message:'允许本次生产环境操作？',detail,
+        buttons:['取消','确认执行'],defaultId:0,cancelId:0,noLink:true,
+      });
+      return reply.response===1;
+    });
+  }
 
   handle(
     'window:pickFile',
@@ -162,16 +189,17 @@ export function registerIpcHandlers(params: {
   handle('conn:save', async (_e, config: ConnectionConfig, groupName?: string) => {
     // A changed endpoint must never inherit the old authenticated session.
     registry.plugins.connector(config);
+    if (config.id) registry.requireTunnelSourceIdle(config.id);
     const saved = store.saveConnection(config, groupName);
-    if (config.id) await registry.disconnect(config.id);
+    if (config.id) await registry.invalidateTunnelSource(config.id);
     return saved;
   });
 
   handle('conn:duplicate', (_e, id: string) => store.duplicateConnection(id));
 
   handle('conn:delete', async (_e, id: string) => {
-    await registry.disconnect(id);
     store.deleteConnection(id);
+    await registry.invalidateTunnelSource(id);
   });
 
   handle('conn:saveGroup', (_e, group: ConnectionGroup) => {
@@ -191,7 +219,7 @@ export function registerIpcHandlers(params: {
   });
   handle('conn:test', async (event, config: ConnectionConfig, requestId?:string) => {
     const prior = store.getConnectionById(config.id);
-    await params.access.confirm(config, config.env === 'prod' || prior?.env === 'prod', true);
+    await params.access.confirm(config, isProduction(config) || isProduction(prior), true);
     if (prior?.updatedAt !== store.getConnectionById(config.id)?.updatedAt) throw new Error('原连接已变化，请重新测试。');
     const resolved = store.resolveConnection(config);
     if(!requestId) return registry.testConnection(resolved);
@@ -211,7 +239,7 @@ export function registerIpcHandlers(params: {
     if (!config) {
       throw new Error('Connection configuration not found.');
     }
-    await params.access.confirm(config, config.env === 'prod', false);
+    await params.access.confirm(config, isProduction(config), false);
     if (store.getConnectionById(id)?.updatedAt !== config.updatedAt) throw new Error('连接已变化，请重新连接。');
     return registry.connect(store.resolveConnection(config));
   });
@@ -263,6 +291,11 @@ export function registerIpcHandlers(params: {
 
   // ─── SQL Handlers ────────────────────────────────────────────
   registerSqlScripts(params.access, getMainWindow);
+  handle('sql:objectPins', (_e, request: ObjectPinRequest) => {
+    const epoch = params.access.epoch;
+    return manageObjectPins(store, registry, request, () => params.access.requireOpen(epoch));
+  });
+
   handle('sql:getSchemaTree', async (_e, connectionId: string) => {
     return registry.getSqlAdapter(connectionId).getSchemaTree();
   });
@@ -275,7 +308,10 @@ export function registerIpcHandlers(params: {
   );
 
   handle('sql:getTableData', async (_e, req: TableDataRequest) => {
-    return getGridData(registry, req);
+    const session = registry.getSession(req.connectionId);
+    const data = await getGridData(registry, req);
+    if (registry.getSession(req.connectionId) !== session) throw Error('连接已更换，请重新加载。');
+    return params.snapshots.sources.grid(req, data);
   });
 
   const runningSql=new Map<string,AbortController>();
@@ -289,7 +325,28 @@ export function registerIpcHandlers(params: {
   });
   handle('sql:beginTransaction', (event, tab: string, id: string, db?: string) => transactions.open(event.sender,tab,id,db));
   handle('sql:transactionActive', (event, token: string) => transactions.active(event.sender,token));
-  handle('sql:finishTransaction', (event, token: string, commit: boolean) => transactions.finish(event.sender,token,commit));
+  handle('sql:finishTransaction', async (event, token: string, commit: boolean) => {
+    if (commit) {
+      const source=transactions.source(event.sender,token);
+      const epoch=params.access.epoch;
+      if (source.protectedWrite) {
+        await reviewWrite(source.session.config.id,{database:source.database,action:'提交手动事务',
+          unscoped:!isProduction(source.session.config,source.database)});
+      } else {
+        const owner=getMainWindow();
+        if(!owner || owner.isDestroyed()) throw Error('窗口已更换，请重新确认。');
+        const result=await dialog.showMessageBox(owner,{type:'warning',title:'提交手动事务',
+          message:'提交当前标签页事务中的所有更改？',
+          detail:source.session.config.name+' / '+(source.database||'默认库'),
+          buttons:['取消','提交'],defaultId:0,cancelId:0,noLink:true});
+        if (result.response!==1) throw Error('已取消提交，事务尚未结束。');
+      }
+      params.access.requireOpen(epoch);
+      params.access.requireOwner(event);
+      if(!source.unchanged()) throw Error('事务已变化，请重新核对。');
+    }
+    return transactions.finish(event.sender,token,commit);
+  });
   handle('sql:cancelQuery', (event,requestId:string)=>{
     runningSql.get(event.sender.id+'/'+requestId)?.abort();
   });
@@ -305,6 +362,14 @@ export function registerIpcHandlers(params: {
     try {return await run(controller.signal);}
     finally {sender.removeListener('destroyed',stop);runningSql.delete(key);}
   };
+  handle('sql:activity', (event, request:unknown)=>{
+    validateActivityRequest(request);
+    const epoch=params.access.epoch;
+    return cancellable(event,request.requestId,signal=>readSqlActivity(registry,request,()=>{
+      params.access.requireOpen(epoch);
+      params.access.requireOwner(event);
+    },signal));
+  });
   handle('sql:previewDml', (event,req:DmlPreviewRequest)=>{
     const epoch=params.access.epoch;
     return cancellable(event,req.requestId,signal=>previewDml(registry,req,{
@@ -323,17 +388,33 @@ export function registerIpcHandlers(params: {
     },signal));
   });
   handle('sql:executeTransaction', (event,token:string,sql:string,requestId:string) =>
-    cancellable(event, requestId, signal => transactions.execute(event.sender,token,sql,signal)));
+    cancellable(event, requestId, async signal => {
+      const source = transactions.source(event.sender, token);
+      const protectedWrite=await reviewWrite(source.session.config.id,{database:source.database,action:'执行事务语句',sql});
+      signal?.throwIfAborted();
+      if(!source.unchanged()) throw Error('事务已变化，请重新核对。');
+      const result = await transactions.execute(event.sender, token, sql, signal,protectedWrite);
+      return params.snapshots.sources.query(source.session, source.database, result, source.active);
+    }));
+  async function runQuery(connectionId: string, sql: string, database?: string, signal?: AbortSignal) {
+    const session = registry.getSession(connectionId);
+    await reviewWrite(connectionId,{database,action:'执行 SQL',sql});
+    signal?.throwIfAborted();
+    if (registry.getSession(connectionId)!==session) throw Error('连接已更换。');
+    const result = await registry.getSqlAdapter(connectionId).executeQuery(sql, database, signal);
+    return params.snapshots.sources.query(session, database, result);
+  }
   handle('sql:executeQuery', (event,connectionId:string,sql:string,database?:string,requestId?:string) =>
-    cancellable(event,requestId,signal=>registry.getSqlAdapter(connectionId).executeQuery(sql,database,signal)));
+    cancellable(event,requestId,signal=>runQuery(connectionId,sql,database,signal)));
   handle('sql:explainQuery', (event, connectionId:string, sql:string, database?:string,requestId?:string)=>{
     const dialect = registry.getSession(connectionId).config.type;
     if (!isSqlDb(dialect)) throw new Error('请选择 SQL 连接。');
     const statement = buildExplainStatement(sql, dialect);
-    return cancellable(event,requestId,signal=>registry.getSqlAdapter(connectionId).executeQuery(statement,database,signal));
+    return cancellable(event,requestId,signal=>runQuery(connectionId,statement,database,signal));
   });
 
   handle('sql:applyMutations', async (_e, req: ApplyMutationsRequest) => {
+    await reviewWrite(req.connectionId,{database:req.database,table:req.table,action:'提交表格变更'});
     return applyGridMutations(registry, req);
   });
 
@@ -342,6 +423,7 @@ export function registerIpcHandlers(params: {
   });
 
   handle('sql:applyDDL', async (_e, req: DDLChangeRequest) => {
+    await reviewWrite(req.connectionId,{database:req.database,table:req.table,action:'修改表结构'});
     return applyVerifiedDdl(registry, req);
   });
 
@@ -650,7 +732,37 @@ export function registerIpcHandlers(params: {
 
   // ─── Data Import / Export ────────────────────────────────────
   const jobs=new IoJobs();
-  const transfers=new TableTransfers(registry);
+  const approveTransfer=async (target:import('../../shared/types/transfer').TransferTable)=>{
+    await reviewWrite(target.connectionId,{database:target.database,table:target.table,action:'传输并写入目标表'});
+  };
+  const batches=new TransferBatches(registry,approveTransfer);
+  const transfers=new TableTransfers(registry,(owner,proof)=>batches.recordSingle(owner,proof),approveTransfer);
+  handle('io:transferBatch',async (event,req:TransferBatchRequest):Promise<TransferBatchResult>=>{
+    const epoch=params.access.epoch;
+    try {
+      return await jobs.run(event.sender,req.requestId,job=>batches.run(event.sender,req,job,()=>{
+        params.access.requireOpen(epoch);
+        params.access.requireOwner(event);
+      }));
+    } catch (error) {
+      return {kind:'error',message:error instanceof Error && error.name==='AbortError'
+        ? '已停止预检。' : error instanceof Error ? error.message : '批次未完成，请核对目标表。'};
+    }
+  });
+  handle('io:exportTransferReport',async (event,token:string)=>{
+    const epoch=params.access.epoch;
+    const win=getMainWindow();
+    if (!win || win.isDestroyed()) throw Error('请返回主窗口导出。');
+    batches.exportJson(event.sender,token);
+    const result=await dialog.showSaveDialog(win,{title:'导出传输校验记录',defaultPath:'transfer-checks.json',
+      filters:[{name:'JSON',extensions:['json']}]});
+    if (result.canceled || !result.filePath) return false;
+    if (!/\.json$/i.test(result.filePath)) throw Error('请选择 JSON 文件。');
+    params.access.requireOpen(epoch);
+    params.access.requireOwner(event);
+    await publishFile(result.filePath,batches.exportJson(event.sender,token));
+    return true;
+  });
   handle('io:cancelJob',(event,id:string)=>jobs.cancel(event.sender,id));
   handle('io:transferData',async (event,req:TransferRequest):Promise<TransferResult>=>{
     try {
@@ -700,6 +812,10 @@ export function registerIpcHandlers(params: {
 
   handle('io:importData', async (_e, req: ImportRequest): Promise<ImportResult> => {
     try {
+      if(req.action==='apply'||req.action==='update') {
+        await reviewWrite(req.connectionId,{database:req.database,table:req.tableOrCollection,
+          action:'导入数据',unscoped:req.format==='sql'});
+      }
       return await handleImportRequest(req, registry, async () => {
         const win = getMainWindow();
         const ext = req.format;
@@ -730,7 +846,12 @@ export function registerIpcHandlers(params: {
   // ─── AI Agent & Model Hub Handlers ───────────────────────────
   handle('agent:getConfig', () => agentStore.publicConfig());
   handle('agent:saveConfig', (_e, patch: Partial<AgentConfig>) => {
+    const previous = agentStore.getConfig().schemaOnlyPrivacy;
     agentStore.saveConfig(patch);
+    if ('schemaOnlyPrivacy' in patch && previous !== patch.schemaOnlyPrivacy) {
+      params.snapshots.revoke();
+      params.snapshots.sources.clear();
+    }
     return agentStore.publicConfig();
   });
   handle('agent:saveProfile', (_e, profile: ModelProfile) => {
@@ -747,6 +868,8 @@ export function registerIpcHandlers(params: {
     return testModelProfile(agentStore.resolveProfile(profile), cfg.offlineMode);
   });
 
+  handle('agent:authorizeTargets', (_e, scope: AgentReadScope) => orchestrator.authorizeTargets(scope));
+  handle('agent:releaseTargets', (_e, grant: string) => orchestrator.releaseTargets(grant));
   handle('agent:run', async (_e, req: AgentRunRequest) => {
     const revision = params.access.epoch;
     void orchestrator.run(req, (ev) => {

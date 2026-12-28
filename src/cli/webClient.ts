@@ -1,25 +1,38 @@
 // This function is served as a standalone script. No dynamic HTML, remote assets or browser storage.
 export function webClient() {
-  type Table = {id:string;rows:boolean};
+  type Table = {id:string;operations:string[]};
   type Entry = {id:string;driver:string;tables:Table[]};
   const el=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
   const login=el<HTMLFormElement>('login'), password=el<HTMLInputElement>('key');
+  const submit=login.querySelector('button')!;
   const db=el<HTMLSelectElement>('db'), table=el<HTMLSelectElement>('table');
   const status=el('status'), browser=el('browser'), grid=el('grid');
   const previous=el<HTMLButtonElement>('previous'), next=el<HTMLButtonElement>('next');
-  const schema=el<HTMLButtonElement>('schema'), rows=el<HTMLButtonElement>('rows');
+  const schema=el<HTMLButtonElement>('schema'), rows=el<HTMLButtonElement>('rows'), summary=el<HTMLButtonElement>('summary');
   let token='',entries:Entry[]=[],page=1,revision=0,mode='schema',idle=0;
+  let poll=0;
   let active: AbortController | undefined;
   const theme=window.matchMedia('(prefers-color-scheme: dark)');
   const paint=()=>document.documentElement.dataset.cbTheme=theme.matches?'dark':'light';
   paint();
   theme.addEventListener('change',paint);
+  const post=(url:string,key:string,body?:object,signal?:AbortSignal)=>fetch(url,{
+    method:'POST',cache:'no-store',credentials:'omit',redirect:'error',signal,keepalive:url==='/logout',
+    headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},
+    body:body===undefined?undefined:JSON.stringify(body),
+  });
   function end() {
+    if (token) void post('/logout',token).catch(()=>{});
     active?.abort();
     revision++; entries=[]; token=''; password.value='';
+    clearInterval(poll); el('expiry').textContent='';
     db.replaceChildren(); table.replaceChildren(); grid.replaceChildren();
     login.hidden=false; browser.hidden=true; el('logout').hidden=true;
     status.textContent=''; password.focus(); clearTimeout(idle);
+  }
+  function expired() {
+    end();
+    status.textContent='会话已失效，请重新登录并核对授权。';
   }
   function activity() {
     clearTimeout(idle);
@@ -30,10 +43,9 @@ export function webClient() {
   async function call(name:string,args:object) {
     active?.abort();
     active=new AbortController();
-    const result=await fetch('/read',{method:'POST',cache:'no-store',credentials:'omit',redirect:'error',
-      signal:active.signal,
-      headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
-      body:JSON.stringify({name,args})});
+    const key=token;
+    const result=await post('/read',key,{name,args},active.signal);
+    if (result.status===401 && key===token) expired();
     if (!result.ok) throw Error();
     return result.json();
   }
@@ -61,22 +73,30 @@ export function webClient() {
     const request=++revision;
     const t=entries[db.selectedIndex].tables[table.selectedIndex];
     const args={connection:db.value,table:t.id};
+    if (!t.operations.includes(view)) return;
     mode=view; page=n;
     const data=view==='rows';
-    rows.disabled=!t.rows;
-    rows.setAttribute('aria-pressed',String(data));
-    schema.setAttribute('aria-pressed',String(!data));
+    for (const button of [schema,rows,summary]) {
+      button.disabled=!t.operations.includes(button.id);
+      button.setAttribute('aria-pressed',String(view===button.id));
+    }
     grid.replaceChildren();
     el('pager').hidden=!data;
     previous.disabled=true; next.disabled=true;
     status.textContent='读取中…';
     try {
-      if (!data) {
+      if (view==='summary') {
+        const res=await call('summarize_table',args);
+        if (request!==revision) return;
+        render(['字段','非空值','空值'],res.columns.map((c:{name:string;nonNull:string;nulls:string})=>
+          [c.name,c.nonNull,c.nulls]));
+        status.textContent='共 '+res.total+' 行 · '+res.columns.length+' 个字段';
+      } else if (!data) {
         const res=await call('describe_table',args);
         if (request!==revision) return;
         render(['字段','类型','主键','允许空值'],res.columns.map((c:{name:string;type:string;primaryKey:boolean;nullable:boolean})=>
           [c.name,c.type,c.primaryKey?'是':'—',c.nullable?'是':'否']));
-        status.textContent=res.columns.length+' 个字段'+(t.rows?'':' · 仅获准查看结构');
+        status.textContent=res.columns.length+' 个字段'+(t.operations.length===1?' · 仅获准查看结构':'');
       } else {
         const res=await call('read_rows',{...args,limit:50,page:n});
         if (request!==revision) return;
@@ -91,33 +111,53 @@ export function webClient() {
       }
     }
   }
+  function selectTable() {
+    const allowed=entries[db.selectedIndex].tables[table.selectedIndex].operations;
+    void show(['schema','summary','rows'].find(op=>allowed.includes(op))!);
+  }
   function selectDatabase() {
     table.replaceChildren(...entries[db.selectedIndex].tables.map(t=>new Option(t.id,t.id)));
-    void show('schema');
+    selectTable();
   }
   login.onsubmit=async e=>{
     e.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled=true;
     const request=++revision;
-    token=password.value;
+    const secret=password.value;
     password.value='';
     status.textContent='正在验证…';
     try {
+      const loginResult=await post('/login',secret);
+      if (!loginResult.ok) throw Error();
+      const {session,expiresAt}=await loginResult.json();
+      if (request!==revision) { void post('/logout',session).catch(()=>{}); return; }
+      token=session;
       const list=await call('list_connections',{});
       if (revision!==request) return;
       entries=list; activity();
+      el('expiry').textContent='授权到期 · '+new Date(expiresAt).toLocaleString();
+      poll=window.setInterval(async()=>{
+        if (session!==token) return;
+        try {
+          const result=await post('/check',session);
+          if (result.status===401 && session===token) expired();
+        } catch { if (session===token) expired(); }
+      },15000);
       db.replaceChildren(...entries.map(e=>new Option(e.id+' · '+e.driver,e.id)));
       login.hidden=true; browser.hidden=false; el('logout').hidden=false;
       selectDatabase(); db.focus();
     } catch {
       if (revision===request) {end();status.textContent='登录失败，请检查访问令牌或服务状态。';}
-    }
+    } finally {submit.disabled=false;}
   };
   db.onchange=selectDatabase;
-  table.onchange=()=>void show('schema');
+  table.onchange=selectTable;
   previous.onclick=()=>void show('rows',page-1);
   next.onclick=()=>void show('rows',page+1);
   schema.onclick=()=>void show('schema');
   rows.onclick=()=>void show('rows');
+  summary.onclick=()=>void show('summary');
   el('reload').onclick=()=>void show(mode,page);
   el('logout').onclick=end;
   end();
@@ -139,12 +179,13 @@ export const html=`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"
 <label class="cbui-label">表 <select class="cbui-input" id="table"></select></label>
 <button class="cbui-button" id="schema">结构</button>
 <button class="cbui-button" id="rows">数据</button>
+<button class="cbui-button" id="summary">统计</button>
 <button class="cbui-button" id="reload">刷新</button>
 </div>
 <div id="grid" tabindex="0" role="region" aria-label="查询结果"></div>
 <div class="cbui-row" id="pager" hidden><button class="cbui-button" id="previous">上一页</button><button class="cbui-button" id="next">下一页</button></div>
 </section>
-<p role="status" id="status"></p></main></body></html>`;
+<p role="status" id="status"></p><small id="expiry"></small></main></body></html>`;
 
 export const style=`
 *{box-sizing:border-box}
@@ -152,7 +193,7 @@ export const style=`
 body{margin:0;background:var(--cb-canvas);color:var(--cb-text);font:var(--cb-font-body)/1.5 var(--cb-font)}
 header{height:var(--cb-header-height);background:var(--cb-panel);padding:0 18px;border-bottom:1px solid var(--cb-border)}
 strong{font-size:var(--cb-font-title);letter-spacing:-.5px}
-header span,#status,.null{color:var(--cb-muted)}
+header span,#status,#expiry,.null{color:var(--cb-muted)}
 #logout{margin-left:auto}
 main{padding:16px;max-width:1480px;margin:auto}
 #login{max-width:360px;margin:15vh auto 20px}

@@ -7,6 +7,7 @@ import type { BrowserWindow } from 'electron';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
 import { testCrypto } from './fixtures/testCrypto';
 import { decodeBinlog, readLocalBinlog } from '../src/main/tools/localBinlog';
+import { LocalBinlogFiles, localBinlogSummary } from '../src/main/tools/localBinlogFiles';
 
 const frame = (type: number, data: Buffer = Buffer.alloc(0)) => ({type,data});
 const magic = Buffer.from([0xfe,0x62,0x69,0x6e]);
@@ -110,7 +111,59 @@ describe('host-only MySQL ROW file preview', () => {
     const bytes = log(frame(15,format),begin,table,many,commit,stop);
     let polls = 0;
     await expect(decodeBinlog(bytes,'sample',() => { if (++polls === 2) throw new Error('stop'); })).rejects.toThrow('stop');
-    await expect(decodeBinlog(bytes,'sample')).rejects.toThrow(/1 万行/);
+    const first = await decodeBinlog(bytes,'sample');
+    expect(first.totalRows).toBe(10001);
+    expect(first.rows).toHaveLength(10000);
+    expect(first.transactions[0]).toMatchObject({rows:10001,firstRow:0,missing:10001,rowEvents:1});
+    const tail = await decodeBinlog(bytes,'sample',undefined,10000);
+    expect(tail.rows).toHaveLength(1);
+    expect(tail.rows[0]).toMatchObject({ordinal:10001,transaction:0,xid:first.transactions[0].xid});
+    expect(tail.transactions).toEqual(first.transactions);
+    await expect(decodeBinlog(bytes,'sample',undefined,10001)).rejects.toThrow(/范围/);
+    await expect(read(begin,table,many,stop)).rejects.toThrow(/未确认事务起点 \d+，已解析 10001 行/);
+  });
+
+  it('keeps transaction evidence across pages and emits only numerical coordinates, counts and fixed keys',async () => {
+    const preview = await read(begin,table,rows,table,update,commit,begin,table,rows,commit,stop);
+    expect(preview.totalRows).toBe(5);
+    expect(preview.transactions).toHaveLength(2);
+    expect(preview.transactions[0]).toMatchObject({rows:3, rowEvents:2, missing:2, counts:{INSERT:2,UPDATE:1,DELETE:0}});
+    expect(preview.transactions[1]).toMatchObject({firstRow:3, rows:2, rowEvents:1});
+    expect(preview.transactions[0].end).toBe(preview.transactions[1].start);
+    expect(preview.rows.map(r=>r.transaction)).toEqual([0,0,0,1,1]);
+    const summary = localBinlogSummary(preview);
+    expect(summary).not.toMatch(/sample|18446744073709551615|database|table|serverId|xid|before|after|4294967295/);
+    expect(JSON.parse(summary)).toMatchObject({rows:5, rowEvents:3, transactions:[{rows:3},{rows:2}]});
+    preview.transactions[1].counts.UPDATE = 'private' as unknown as number;
+    expect(() => localBinlogSummary(preview)).toThrow();
+  });
+
+  it('binds a re-read to the original file contents, protects existing exports and revokes stale selections', async () => {
+    const dir = await mkdtemp(join(tmpdir(),'cb-rows-window-'));
+    const file = join(dir,'private.000001');
+    const output = join(dir,'summary.json');
+    let owner = {};
+    const files = new LocalBinlogFiles(() => owner);
+    try {
+      await writeFile(file, log(frame(15,format),begin,table,rows,commit,stop));
+      const result = (await files.open('job', async () => file))!;
+      expect((await files.page('next', result.token, 1))!.rows[0].ordinal).toBe(2);
+      await expect(files.page('bad', 'forged', 1)).rejects.toThrow(/失效/);
+      await expect(files.page('bad', result.token, -1)).rejects.toThrow(/无效/);
+      await writeFile(file, log(frame(15,format),begin,table,update,commit,stop));
+      await expect(files.page('next', result.token, 0)).rejects.toThrow(/已变更/);
+      expect(await files.export(result.token, async () => output)).toBe(true);
+      const report = await readFile(output,'utf8');
+      expect(report).not.toMatch(/private|18446744073709551615|4294967295/);
+      expect(JSON.parse(report).rows).toBe(2);
+      await expect(files.export(result.token,async () => output)).rejects.toThrow(/不存在/);
+      expect(await readFile(output,'utf8')).toBe(report);
+      owner = {};
+      await expect(files.page('next',result.token,0)).rejects.toThrow(/失效/);
+      const next = (await files.open('job2', async () => file))!;
+      files.close(next.token);
+      await expect(files.export(next.token, async () => output)).rejects.toThrow(/失效/);
+    } finally { await rm(dir,{recursive:true,force:true}); }
   });
 
   it('only accepts a user-selected native file from the main frame and discards stale results', async () => {

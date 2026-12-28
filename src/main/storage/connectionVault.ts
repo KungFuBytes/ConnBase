@@ -4,6 +4,7 @@ import {
 import { blockedSecrets, retainedKeyFiles } from '../../shared/utils/connectionSecrets';
 import type { CryptoStore } from '../security/cryptoStore';
 import { assertLocalSource, isConnection } from './exportConnection';
+import {v4 as uuid,validate as validUuid} from 'uuid';
 
 type Fields = Partial<Record<ConnectionSecret, string>>;
 
@@ -29,18 +30,27 @@ function validShape(config: ConnectionConfig): boolean {
   const keep = config.savedSecrets;
   if (keep !== undefined && (!Array.isArray(keep) || !keep.every(key => fields.has(key)) ||
       new Set(keep).size !== keep.length)) return false;
+  const ssh = config.ssh;
+  if (ssh.share !== undefined && typeof ssh.share !== 'boolean') return false;
+  if (ssh.shareId !== undefined && (typeof ssh.shareId!=='string' || !validUuid(ssh.shareId))) return false;
+  if (ssh.sharedFrom && !ssh.shareId) return false;
+  if (ssh.sharedFrom !== undefined && (typeof ssh.sharedFrom !== 'string' || !ssh.sharedFrom ||
+      ssh.sharedFrom === config.id || ssh.share || ssh.password || ssh.passphrase || ssh.privateKey ||
+      ssh.privateKeyPath || keep?.some(key => key.startsWith('ssh.')))) return false;
+  if ((ssh.share || ssh.sharedFrom) && (!ssh.enabled || !ssh.host.trim() || !ssh.username.trim() ||
+      ssh.port < 1 || ssh.port > 65535 || !/^SHA256:[\w+/]{43}$/.test(ssh.hostFingerprint || ''))) return false;
   // Drop neither unknown fields nor embedded objects silently. E.g. a private key must not
   // be smuggled into list()/export() under ssl, a username or an extra driver field.
   return Object.entries(config).every(([key, value]) => {
     if (rootStrings.has(key)) return value === undefined || typeof value === 'string';
     switch (key) {
-      case 'tags': case 'savedSecrets': return true;
+      case 'tags': case 'savedSecrets': case 'productionDatabases': return true;
       case 'readOnly': return value === undefined || typeof value === 'boolean';
       case 'port': case 'redisDb': case 'connectionTimeoutMs':
         return value === undefined || Number.isFinite(value);
       case 'ssh':
         return Object.entries(config.ssh).every(([name, item]) =>
-          name === 'enabled' || name === 'port' ||
+          name === 'enabled' || name === 'port' || name === 'share' || name === 'sharedFrom' || name === 'shareId' ||
           (jumpStrings.has(name) && (item === undefined || typeof item === 'string')));
       case 'ssl':
         return Object.entries(config.ssl).every(([name, item]) =>
@@ -67,9 +77,11 @@ export function isStoredConnection(record: StoredConnection): boolean {
     typeof record.credentials !== 'object' || Array.isArray(record.credentials) ||
     Object.keys(record).some(k => k !== 'config' && k !== 'credentials')) return false;
   const { values } = split(record.config);
+  if (Boolean(record.config.ssh.shareId)!==Boolean(record.config.ssh.share || record.config.ssh.sharedFrom)) return false;
   return record.config.savedSecrets === undefined && Object.values(values).every(v => v === undefined) &&
     Object.entries(record.credentials).every(([name, ciphertext]) =>
-      fields.has(name) && typeof ciphertext === 'string' && /^enc:safe:[a-zA-Z0-9+/]+={0,2}$/.test(ciphertext));
+      fields.has(name) && !(record.config.ssh.sharedFrom && name.startsWith('ssh.')) &&
+      typeof ciphertext === 'string' && /^enc:safe:[a-zA-Z0-9+/]+={0,2}$/.test(ciphertext));
 }
 
 export function viewConnection({ config, credentials }: StoredConnection): ConnectionConfig {
@@ -82,6 +94,7 @@ function prepare(input: ConnectionConfig, prior?: StoredConnection) {
   assertLocalSource(input);
   if (!validShape(input)) throw new Error('连接字段无效，请核对主机、凭据及连接参数。');
   const { config, values, savedSecrets } = split(input);
+  if (config.ssh.sharedFrom) delete config.ssh.privateKeyPath;
   if (!config.ssh.enabled) delete config.ssh.privateKeyPath;
   if (!config.ssl.enabled) {
     delete config.ssl.certPath;
@@ -105,6 +118,14 @@ function prepare(input: ConnectionConfig, prior?: StoredConnection) {
 
 export function sealConnection(crypto: CryptoStore, input: ConnectionConfig, prior?: StoredConnection): StoredConnection {
   const { config, values, keep } = prepare(input, prior);
+  const jump=config.ssh;
+  if (jump.share) {
+    const old=prior?.config.ssh;
+    const same=old?.share && prior?.config.env===config.env && old.host===jump.host &&
+      old.port===jump.port && old.username===jump.username && old.authMethod===jump.authMethod &&
+      old.hostFingerprint===jump.hostFingerprint;
+    jump.shareId=same ? old.shareId : uuid();
+  } else if(!jump.sharedFrom) delete jump.shareId;
   const credentials: Fields = {};
   for (const key of CONNECTION_SECRETS) {
     if (values[key]) {
@@ -130,8 +151,37 @@ export function openConnection(crypto: CryptoStore, input: ConnectionConfig, pri
   return { ...config, ...main, ssh: { ...config.ssh, password, privateKey, passphrase } };
 }
 
+export function jumpOwner(input: ConnectionConfig, records: StoredConnection[]) {
+  const target = input.ssh;
+  if (!target.sharedFrom) return;
+  const owner = records.find(c => c.config.id === target.sharedFrom);
+  const source = owner?.config.ssh;
+  if (!owner || !source?.enabled || !source.share || source.sharedFrom || owner.config.id === input.id ||
+      !source.shareId || target.shareId!==source.shareId ||
+      input.env !== owner.config.env || target.host !== source.host || target.port !== source.port ||
+      target.username !== source.username || target.authMethod !== source.authMethod ||
+      target.hostFingerprint !== source.hostFingerprint) {
+    throw new Error('共享跳板机已变更、停用或不在同一环境，请重新选择并核对指纹。');
+  }
+  return owner;
+}
+
+/** Decrypt only the selected jump credentials, never the owner's database password or TLS settings. */
+export function resolveJump(crypto: CryptoStore, opened: ConnectionConfig, owner: StoredConnection) {
+  const source = viewConnection(owner);
+  const secrets = source.savedSecrets?.filter(name => source.ssh.authMethod === 'password'
+    ? name === 'ssh.password' : name === 'ssh.privateKey' || name === 'ssh.passphrase');
+  const {privateKeyPath, privateKey, passphrase, password} =
+    openConnection(crypto, {...source, savedSecrets:secrets}, owner).ssh;
+  return {...opened, ssh:{...opened.ssh, privateKeyPath, privateKey, passphrase, password}};
+}
+
 export function removeCredentials(record: StoredConnection): StoredConnection {
   const config = structuredClone(record.config);
+  if (config.ssh.share) {
+    delete config.ssh.share;
+    delete config.ssh.shareId;
+  }
   delete config.ssh.privateKeyPath;
   delete config.sshPrivateKeyPath;
   delete config.ssl.keyPath;

@@ -1,9 +1,11 @@
 import type { BinlogCheck, BinlogPage, BinlogRequest, BinlogReport, BinlogScanProgress, BinlogScanRequest } from './binlog';
-import type { LocalBinlogPreview } from './localBinlog';
+import type { LocalBinlogView } from './localBinlog';
+import type { LocalObjectPin, ObjectPinRequest } from './objectPins';
 import type { LocalTool, ToolPreview } from './localTools';
 import type {
   AgentAuditEntry,
   AgentConfig,
+  AgentReadScope,
   AgentRunRequest,
   AgentStreamEvent,
   McpBridgeConfig,
@@ -70,13 +72,17 @@ export interface NexusApi {
   updates: import('./updates').UpdateApi;
   diagnostics: import('./diagnostics').DiagnosticApi;
   security: import('./security').SecurityApi;
-  plugins: ExtensionApi & {
+  plugins: ExtensionApi & import('./pluginSnapshot').SnapshotApi & {
     run(request: ScriptRequest): Promise<ScriptResponse>;
     cancel(requestId: string): Promise<void>;
   };
   tools: {
     list: () => Promise<LocalTool[]>;
     preview: () => Promise<ToolPreview | null>;
+    verifyPackage: (id:string,version:string) => Promise<import('./localTools').PackageReceipt>;
+    official: () => Promise<import('./localTools').OfficialEntry[]>;
+    previewOfficial: (id:string,source:import('./localTools').OfficialSource) => Promise<ToolPreview>;
+    cancelPreview: () => Promise<void>;
     install: (token: string) => Promise<LocalTool[]>;
     setEnabled: (id: string, enabled: boolean) => Promise<LocalTool[]>;
     uninstall: (id: string) => Promise<LocalTool[]>;
@@ -86,7 +92,10 @@ export interface NexusApi {
     cancelBinlogScan: (requestId:string) => Promise<void>;
     onBinlogProgress: (listener:(value:BinlogScanProgress)=>void) => () => void;
     exportBinlogReport: (report:BinlogReport) => Promise<boolean>;
-    openLocalBinlog: (requestId: string) => Promise<LocalBinlogPreview | null>;
+    openLocalBinlog: (requestId: string) => Promise<LocalBinlogView | null>;
+    pageLocalBinlog: (requestId: string, token: string, firstRow: number) => Promise<LocalBinlogView | null>;
+    closeLocalBinlog: (token: string) => Promise<void>;
+    exportLocalBinlog: (token: string) => Promise<boolean>;
     cancelLocalBinlog: (requestId: string) => Promise<void>;
   };
   // Window & System
@@ -129,10 +138,12 @@ export interface NexusApi {
 
   // SQL Operations
   sql: {
+    activity: (req:import('./sqlActivity').SqlActivityRequest) => Promise<import('./sqlActivity').SqlActivitySnapshot>;
     previewDml: (req:import('./dmlPreview').DmlPreviewRequest) => Promise<import('./dmlPreview').DmlPreview>;
     openScript: () => Promise<{file: SqlScriptFile; text:string} | null>;
     saveScript: (id:string|null, text:string) => Promise<SqlScriptFile | null>;
     releaseScript: (id:string) => Promise<void>;
+    objectPins: (request: ObjectPinRequest) => Promise<LocalObjectPin[]>;
     getSchemaTree: (connectionId: string) => Promise<DatabaseTree>;
     getTableStructure: (
       connectionId: string,
@@ -305,6 +316,8 @@ export interface NexusApi {
   // Data Import / Export
   io: {
     transferData: (req: import('./transfer').TransferRequest) => Promise<import('./transfer').TransferResult>;
+    transferBatch: (req: import('./transfer').TransferBatchRequest) => Promise<import('./transfer').TransferBatchResult>;
+    exportTransferReport: (token:string) => Promise<boolean>;
     cancelJob: (requestId: string) => Promise<void>;
     onProgress: (listener: (event: import('./transfer').IoProgress) => void) => () => void;
     exportData: (req: ExportRequest, requestId: string) => Promise<ExportResult>;
@@ -320,6 +333,8 @@ export interface NexusApi {
     testProfile: (
       profile: ModelProfile
     ) => Promise<{ success: boolean; latencyMs: number; message: string }>;
+    authorizeTargets: (scope: AgentReadScope) => Promise<string>;
+    releaseTargets: (grant: string) => Promise<void>;
     run: (req: AgentRunRequest) => Promise<void>;
     abort: (runId: string) => Promise<void>;
     resolveApproval: (

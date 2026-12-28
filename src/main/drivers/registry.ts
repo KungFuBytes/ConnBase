@@ -7,6 +7,7 @@ import type {
 import { connectionFailure, safeServerVersion } from './connectionDiagnosis';
 import { driverConfig, jumpConfig, sessionConfig } from './driverCredentials';
 import { PluginHost } from '../plugins/pluginHost';
+import { SshPool } from './sshPool';
 import { reportPluginFailure } from '../diagnostics/capture';
 import type { ActiveSshTunnel } from '../../../sdk/driver';
 import type { ConnectorPlugin } from '../../shared/plugins/catalog';
@@ -20,6 +21,7 @@ import type {
 } from '../../../sdk/driver';
 
 interface Providers {
+  tunnelSource?: string;
   driver?: ConnectorPlugin;
   jump?: ConnectorPlugin;
 }
@@ -57,8 +59,10 @@ export class ConnectionRegistry {
   private readonly sessions = new Map<string, ManagedSession>();
   // Keep cancelled attempts until their own resources are closed. A retry may reuse the same ID.
   private readonly opening = new Set<Opening>();
+  private readonly tunnels = new SshPool();
 
   onTunnelLost?: (id: string, connectedAt?:string) => void;
+  onSessionClosed?: (id: string) => void;
 
   constructor(readonly plugins = new PluginHost()) {}
 
@@ -100,6 +104,7 @@ export class ConnectionRegistry {
   private begin(config: ConnectionConfig, options?:TestOptions) {
     if ([...this.opening].some(task => !task.cancelled && task.config.id === config.id)) return;
     const task: Opening = { config: sessionConfig(config), cancelled:false, controller:new AbortController(), step:'plugin', ...options };
+    task.tunnelSource = config.ssh.sharedFrom || (config.ssh.share ? config.id : undefined);
     this.opening.add(task);
     return task;
   }
@@ -133,19 +138,21 @@ export class ConnectionRegistry {
     let effectiveHost = config.host || '127.0.0.1';
     let effectivePort = config.port || plugin.defaultPort;
 
+    if (task.tunnelSource && (plugin.profile.transport === 'file' || !config.ssh.enabled)) {
+      throw Error('当前连接不能使用共享跳板机。');
+    }
     if (plugin.profile.transport !== 'file' && config.ssh?.enabled) {
       task.jump = this.plugins.tunnelProvider();
-      const createSshTunnel = await this.plugins.authorizeTunnel(task.jump);
+      const {createSshTunnel,createSshHub} = await this.plugins.authorizeTunnel(task.jump);
       this.assertActive(task);
+      if (task.tunnelSource && !createSshHub) throw Error('请安装支持共享跳板机的 SSH 连接器。');
       progress('ssh');
-      task.tunnel = await createSshTunnel(
-        jumpConfig(config.ssh),
-        effectiveHost,
-        effectivePort,
-        config.connectionTimeoutMs || 15000,
-        task.controller.signal,
-        this.tunnelLost(task)
-      );
+      const jump = jumpConfig(config.ssh);
+      const args = [effectiveHost,effectivePort,config.connectionTimeoutMs || 15000,
+        task.controller.signal,this.tunnelLost(task)] as const;
+      task.tunnel = task.tunnelSource
+        ? await this.tunnels.open(createSshHub!,task.jump,task.tunnelSource,config.env,jump,...args)
+        : await createSshTunnel(jump,...args);
       this.assertActive(task);
       effectiveHost = task.tunnel.localHost;
       effectivePort = task.tunnel.localPort;
@@ -227,7 +234,8 @@ export class ConnectionRegistry {
         sslActive: Boolean(config.ssl?.enabled),
         connectedAt: new Date().toISOString(),
       };
-      this.sessions.set(config.id, { config:task.config, driver:task.driver, jump:task.jump, adapter, tunnel: task.tunnel, state });
+      this.sessions.set(config.id, { config:task.config, driver:task.driver, jump:task.jump, adapter,
+        tunnelSource:task.tunnelSource, tunnel:task.tunnel, state });
       return state;
     } catch (err) {
       await closeResources(task);
@@ -247,6 +255,7 @@ export class ConnectionRegistry {
     const session = this.sessions.get(id);
     if (!session) return;
     this.sessions.delete(id);
+    this.onSessionClosed?.(id);
     await closeResources(session);
   }
 
@@ -255,6 +264,25 @@ export class ConnectionRegistry {
       if (task.config.id === id) this.abort(task);
     }
     await this.closeSession(id);
+  }
+
+  requireTunnelSourceIdle(source:string) {
+    const dependent = (entry:Opening|ManagedSession)=> entry.config.id !== source && entry.tunnelSource === source;
+    if ([...this.sessions.values()].some(dependent) || [...this.opening].some(dependent)) {
+      throw Error('其他连接正在使用此共享跳板机，请先断开相关连接或等待测试完成。');
+    }
+  }
+
+  async invalidateTunnelSource(source: string): Promise<void> {
+    for (const task of this.opening) {
+      if (task.config.id === source || task.tunnelSource === source) this.abort(task);
+    }
+    await Promise.all([...this.sessions].map(async ([id, session]) => {
+      if (id !== source && session.tunnelSource !== source) return;
+      const closing = this.closeSession(id);
+      if (id !== source) this.onTunnelLost?.(id,session.state.connectedAt);
+      await closing;
+    }));
   }
 
   async disconnectAll(): Promise<void> {

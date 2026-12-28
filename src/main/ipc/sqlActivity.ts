@@ -1,0 +1,129 @@
+import { assertReadOnlySql } from '../../../sdk/readOnlySql';
+import type { ActivityKind, ActivityRow, ActivitySample, SqlActivityRequest, SqlActivitySnapshot } from '../../shared/types/sqlActivity';
+import type { ConnectionRegistry } from '../drivers/registry';
+import { activityQueries } from './sqlActivityQueries';
+
+const operations = new Map([
+  ['statement/sql/select','SELECT'], ['statement/sql/update','UPDATE'],
+  ['statement/sql/insert','INSERT'], ['statement/sql/delete','DELETE'],
+  ['SELECT','SELECT'], ['UPDATE','UPDATE'], ['INSERT','INSERT'], ['DELETE','DELETE'],
+]);
+const states = new Map([
+  ['active','执行中'], ['RUNNING','运行中'], ['LOCK WAIT','等待锁'], ['Lock','等待锁'],
+  ['COMMITTING','提交中'], ['ROLLING BACK','回滚中'], ['idle in transaction','事务内空闲'],
+  ['idle in transaction (aborted)','事务已中止，尚未结束'], ['Client','等待客户端'],
+  ['IO','等待 I/O'], ['IPC','等待进程通信'], ['LWLock','等待轻量锁'], ['Timeout','等待计时器'],
+  ['data lock','InnoDB 数据锁'], ['transactionid','事务 ID 锁'], ['relation','关系锁'],
+  ['tuple','元组锁'], ['page','页锁'], ['virtualxid','虚拟事务锁'], ['advisory','咨询锁'],
+]);
+const unavailable = {
+  mysql: {
+    queries: '无法读取语句计时。请核对 Performance Schema 的 setup_consumers、threads 和 events_statements_current 读取权限。',
+    transactions: '无法读取 InnoDB 事务。请核对 PROCESS 和 performance_schema.threads 读取权限。',
+    locks: '无法读取 InnoDB 锁。请核对 PROCESS 和 performance_schema 中 threads、data_lock_waits 的读取权限。',
+  },
+  postgresql: {
+    queries: '无法读取活动语句。请核对 pg_stat_activity 的读取权限。',
+    transactions: '无法读取事务。请核对 pg_stat_activity 的读取权限。',
+    locks: '无法读取锁等待。请核对 pg_locks、pg_stat_activity 和 pg_blocking_pids 的权限。',
+  },
+};
+
+export function validateActivityRequest(value: unknown): asserts value is SqlActivityRequest {
+  const req = value as Partial<SqlActivityRequest> | null;
+  const valid = (s: unknown) => typeof s === 'string' && s.length > 0 && s.length <= 256 && !s.includes('\0');
+  if (!req || typeof req !== 'object' || Object.keys(req).length !== 3 ||
+      !valid(req.requestId) || !valid(req.connectionId) || !valid(req.database)) {
+    throw Error('会话诊断只接受当前连接、数据库和请求编号。');
+  }
+}
+
+function integer(value: unknown) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^-?\d+$/.test(value))) throw Error();
+  const n = Number(value);
+  if (!Number.isSafeInteger(n)) throw Error();
+  return n;
+}
+
+function project(kind: ActivityKind, row: Record<string,unknown>): ActivityRow {
+  const session = integer(row.sid);
+  const seconds = row.elapsed === null ? null : Math.max(0, integer(row.elapsed));
+  if (session <= 0 || typeof row.status !== 'string') throw Error();
+  const state = states.get(row.status) ?? '其他';
+  const operation = kind === 'queries' ? operations.get(String(row.op)) ?? '其他' : '';
+  if (kind !== 'locks' || row.blocker === null) return {session, seconds, operation, state};
+  const blocker = integer(row.blocker);
+  if (blocker < 0) throw Error();
+  return {session, seconds, operation, state, blocker};
+}
+
+export async function readSqlActivity(
+  registry: Pick<ConnectionRegistry,'getSession'|'getSqlAdapter'>,
+  request: SqlActivityRequest,
+  check: () => void,
+  signal?: AbortSignal,
+): Promise<SqlActivitySnapshot> {
+  validateActivityRequest(request);
+  const {connectionId, database} = request;
+  const {config} = registry.getSession(connectionId);
+  const engine = config.type;
+  if (engine !== 'mysql' && engine !== 'postgresql') throw Error('会话诊断仅支持 MySQL 8 和 PostgreSQL。');
+  if (config.database && config.database !== database) throw Error('请选择连接指定的数据库。');
+  const adapter = registry.getSqlAdapter(connectionId);
+  const statements = activityQueries[engine];
+  const validate = () => {
+    check();
+    if (signal?.aborted || registry.getSqlAdapter(connectionId) !== adapter) throw Error('会话诊断已取消或连接已更换。');
+  };
+
+  // Each section is independent. A missing grant must not turn into an empty result.
+  const read = async (sql: string) => {
+    validate();
+    assertReadOnlySql(sql, engine);
+    try {
+      const response = await adapter.executeQuery(sql, database, signal);
+      const result = response.results[0];
+      if (response.hasError || response.results.length !== 1 || result.error || result.cancelled ||
+          !Array.isArray(result.rows) || result.rows.length > 101) return;
+      return result.rows;
+    } catch {
+      // Connector errors can include raw queries or credentials.
+      return;
+    } finally {
+      validate();
+    }
+  };
+
+  const context = await read(statements.context);
+  const info = context?.[0];
+  if (context?.length !== 1 || info?.db !== database) throw Error('无法确认诊断目标库，请核对连接、库名和访问权限。');
+  if (engine === 'mysql' && !/^8\./.test(String(info.server_version))) throw Error('MySQL 会话诊断需要 MySQL 8。');
+  const notice = engine === 'postgresql' && info.broad !== true
+    ? '当前账号可能只能查看自己的会话。请向管理员核对 pg_read_all_stats 权限。' : undefined;
+  const sample = async (kind: ActivityKind): Promise<ActivitySample> => {
+    const fail = (error: string): ActivitySample => ({sampledAt:Date.now(), rows:[], truncated:false, error});
+    if (engine === 'mysql') {
+      if (Number(info.monitoring) !== 1) return fail('Performance Schema 未启用，无法采样。');
+      if (kind === 'queries') {
+        const consumers = await read(activityQueries.mysql.consumers);
+        if (!consumers?.[0]) return fail(unavailable.mysql.queries);
+        if (Number(consumers[0].enabled_count) !== 3) return fail('Performance Schema 未启用当前语句采集，请核对 setup_consumers。');
+      }
+    } else {
+      if (info.monitoring !== 'on') return fail('活动跟踪未启用，请核对 track_activities。');
+      if (kind === 'locks' && Number(info.server_version) < 140000) return fail('锁等待计时需要 PostgreSQL 14 或以上版本。');
+    }
+    const rows = await read(statements[kind]);
+    if (!rows) return fail(unavailable[engine][kind]);
+    try {
+      return {sampledAt:Date.now(), rows:rows.slice(0,100).map(row=>project(kind,row)), truncated:rows.length > 100};
+    } catch {
+      return fail('诊断结果格式无效，请核对服务端与连接器版本。');
+    }
+  };
+  const queries = await sample('queries');
+  const transactions = await sample('transactions');
+  const locks = await sample('locks');
+  validate();
+  return {engine, database, notice, queries, transactions, locks};
+}

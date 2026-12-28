@@ -1,4 +1,5 @@
-import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input, Select } from '../../design-system';
+import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input, Select, Textarea } from '../../design-system';
+import { validProductionList } from '../../../shared/utils/production';
 import './connection.css';
 import { ConnectionFeedback } from './ConnectionFeedback';
 import { SqlAddressDialog } from './SqlAddressDialog';
@@ -93,6 +94,7 @@ function ConnectionForm() {
   const editing = useAppStore((s) => s.editingConnection);
   const close = useAppStore((s) => s.closeConnectionModal);
   const groups = useAppStore((s) => s.groups);
+  const connections = useAppStore(s => s.connections);
   const tagNames = useAppStore(s => s.tagNames);
   const [labels, setLabels] = useState<LabelDraft>({ group: '', tags: [], pending: '' });
   const saveConnection = useAppStore((s) => s.saveConnection);
@@ -193,6 +195,7 @@ function ConnectionForm() {
 
   const { draft, retained, blocked, removed, files, discard } = credentialPlan(form, editing, useMongoUri, kind);
   const unsafe = blocked.length > 0 || files.length > 0;
+  const invalidProtection = form.productionDatabases!==undefined && !validProductionList(form.productionDatabases);
   const updateCredential = (field: ConnectionSecret, value: string) =>
     setForm(prev => replaceCredential(prev, field, value));
   const credential = (field: ConnectionSecret, placeholder?: string) => (
@@ -213,13 +216,31 @@ function ConnectionForm() {
   });
 
   const tunnels = enabledConnectors(plugins).filter(p => p.profile.kind === 'ssh' && p.profile.capabilities.includes('ssh.tunnel'));
+  const shareSupported = tunnels.length === 1 && tunnels[0].profile.capabilities.includes('ssh.shared-tunnel');
+  const sources = connections.filter(c => c.id !== form.id && c.env === form.env &&
+    c.ssh.enabled && c.ssh.share && c.ssh.hostFingerprint && !c.ssh.sharedFrom);
+  const source = sources.find(c => c.id === form.ssh.sharedFrom);
+  const expired = !!form.ssh.sharedFrom && (!source || source.ssh.host !== form.ssh.host ||
+    source.ssh.shareId!==form.ssh.shareId ||
+    source.ssh.port !== form.ssh.port || source.ssh.hostFingerprint !== form.ssh.hostFingerprint ||
+    source.ssh.username !== form.ssh.username || source.ssh.authMethod !== form.ssh.authMethod);
+  const chooseJump = (id:string) => {
+    const selected = sources.find(c=>c.id === id);
+    const ssh = selected?.ssh;
+    setForm({...form, savedSecrets:form.savedSecrets?.filter(key=>!key.startsWith('ssh.')),
+      ssh:ssh ? {enabled:true, sharedFrom:id, shareId:ssh.shareId, host:ssh.host, port:ssh.port, username:ssh.username,
+        authMethod:ssh.authMethod, hostFingerprint:ssh.hostFingerprint}
+        : {...buildDefaultConfig(form.type).ssh,enabled:true}});
+  };
   const sshIssue = !form.ssh.enabled ? '' :
     !tunnels.length ? '请先到扩展中心安装并启用支持 SSH 隧道的连接器。' :
     tunnels.length > 1 ? '请只启用一个提供 SSH 隧道的连接器。' :
+    (form.ssh.share || form.ssh.sharedFrom) && !shareSupported ? '请更新 SSH 连接器以使用共享跳板机，或改为独立配置。' :
+    expired ? '共享跳板机已变化或不在同一环境，请重新选择。' :
     !form.ssh.host.trim() ? '请填写跳板机的 SSH 主机地址。' :
     !Number.isInteger(form.ssh.port) || form.ssh.port < 1 || form.ssh.port > 65535 ? 'SSH 端口应为 1 至 65535 之间的整数。' :
     !form.ssh.username.trim() ? '请填写跳板机的 SSH 用户名。' : '';
-  const needsTunnelKey = form.ssh.enabled && form.ssh.authMethod === 'privateKey' &&
+  const needsTunnelKey = form.ssh.enabled && !form.ssh.sharedFrom && form.ssh.authMethod === 'privateKey' &&
     !form.ssh.privateKeyPath?.trim() && !retained('ssh.privateKey');
   const needsKey = kind === 'ssh' && form.sshAuthMethod === 'privateKey' &&
     !form.sshPrivateKeyPath?.trim() && !retained('sshPrivateKey');
@@ -228,7 +249,7 @@ function ConnectionForm() {
 
   const handleTest = async () => {
     if(pending.current){cancelTest();return;}
-    if(unsafe || missingCredential)return;
+    if(unsafe || missingCredential || invalidProtection)return;
     if (sshIssue) {setTab('ssh');return;}
     const id=uuidv4();
     pending.current=id;
@@ -256,7 +277,7 @@ function ConnectionForm() {
   };
 
   const handleSave = async (connectAfter: boolean) => {
-    if(!supported || unsafe || missingUri || (connectAfter && missingCredential))return;
+    if(!supported || unsafe || invalidProtection || missingUri || (connectAfter && missingCredential))return;
     if (labelError(labels.group) || labelError(labels.pending)) { setTab('general'); return; }
     if(sshIssue){setTab('ssh');return;}
     if(connectAfter && form.ssh.enabled && !form.ssh.hostFingerprint){
@@ -575,6 +596,18 @@ function ConnectionForm() {
                 <span>只读模式</span>
                 {form.env === 'prod' && <span className="text-[var(--cb-warning)]">生产库请同时使用只读账号</span>}
               </label>
+              {kind==='sql' && !file && <details className="text-[var(--cb-secondary)]">
+                <summary className="cursor-pointer text-[var(--cb-text)]">
+                  生产保护 · {form.env==='prod'?'整个连接':form.productionDatabases?.length?'已指定 '+form.productionDatabases.length+' 个库':'指定数据库'}
+                </summary>
+                <Field className="mt-2" label="受保护的数据库"
+                  hint="每行一个完整库名，最多 64 个。PROD 保护整个连接。跨库或无法确定范围的写入也会确认。">
+                  <Textarea rows={3} value={form.productionDatabases?.join('\n') ?? ''}
+                    aria-invalid={invalidProtection} placeholder="一个库名占一行"
+                    onChange={event=>setForm({...form,productionDatabases:event.target.value ? event.target.value.split('\n') : undefined})}/>
+                </Field>
+                <p className="mt-1 text-xs">AI、MCP 和 CLI 按整个连接应用生产保护。数据库账号权限仍由服务端控制。</p>
+              </details>}
             </>
           )}
 
@@ -585,7 +618,7 @@ function ConnectionForm() {
                   type="checkbox"
                   checked={form.ssh.enabled}
                   onChange={(e) =>
-                    setForm({ ...form, ssh: { ...form.ssh, enabled: e.target.checked } })
+                    setForm({ ...form, ssh: { ...form.ssh, enabled: e.target.checked, share:undefined, sharedFrom:undefined,shareId:undefined } })
                   }
                   className="cb-connection-check"
                 />
@@ -593,17 +626,31 @@ function ConnectionForm() {
                   通过 SSH 跳板机连接
                 </span>
               </label>
-              {form.ssh.enabled && <div className="text-[var(--cb-secondary)]">
+              {form.ssh.enabled && !form.ssh.hostFingerprint && <div className="text-[var(--cb-secondary)]">
                 首次连接请核对跳板机指纹。
               </div>}
 
+              {form.ssh.enabled && (!!form.ssh.sharedFrom || (shareSupported && sources.length > 0)) &&
+                <Field label="跳板机配置">
+                  <Select aria-label="跳板机配置" value={expired ? 'expired' : form.ssh.sharedFrom || ''}
+                    onChange={event=>chooseJump(event.target.value)}>
+                    <option value="">独立配置</option>
+                    {expired && <option value="expired" disabled>原共享配置不可用</option>}
+                    {shareSupported && sources.map(c=><option value={c.id} key={c.id}>{c.name} · {c.ssh.host}:{c.ssh.port}</option>)}
+                  </Select>
+                </Field>}
+              {form.ssh.sharedFrom ? <div className="space-y-2 break-all text-[var(--cb-secondary)]">
+                <div>共享跳板机 · {form.ssh.username}@{form.ssh.host}:{form.ssh.port}</div>
+                <code className="select-text">{form.ssh.hostFingerprint}</code>
+                <p>只复用 SSH 登录。数据库的账号和权限由当前连接决定。</p>
+              </div> :
               <fieldset disabled={!form.ssh.enabled} className="space-y-3 min-w-0">
                 <div className="grid grid-cols-12 gap-3">
                   <Field className="col-span-9" label="跳板机地址 *">
                     <Input
                       value={form.ssh.host}
                       onChange={(e) =>
-                        setForm({ ...form, ssh: { ...form.ssh, host: e.target.value } })
+                        setForm({ ...form, ssh: { ...form.ssh, host: e.target.value, hostFingerprint:undefined, share:undefined } })
                       }
                       placeholder="bastion.company.com"
                       mono
@@ -617,7 +664,7 @@ function ConnectionForm() {
                       onChange={(e) =>
                         setForm({
                           ...form,
-                          ssh: { ...form.ssh, port: Number(e.target.value) },
+                          ssh: { ...form.ssh, port: Number(e.target.value), hostFingerprint:undefined, share:undefined },
                         })
                       }
                       mono
@@ -660,7 +707,7 @@ function ConnectionForm() {
                     <code className="break-all select-text">{form.ssh.hostFingerprint}</code>
                     <Button type="button" variant="ghost" size="sm" onClick={()=>{
                       if(window.confirm('仅在已确认跳板机更换密钥时清除指纹。下次连接前需要重新核对，是否继续？'))
-                        setForm({...form,ssh:{...form.ssh,hostFingerprint:undefined}});
+                        setForm({...form,ssh:{...form.ssh,hostFingerprint:undefined,share:undefined}});
                     }}>清除指纹</Button>
                   </div>
                 )}
@@ -690,7 +737,13 @@ function ConnectionForm() {
                     </Field>
                   </>
                 )}
-              </fieldset>
+                {form.ssh.enabled && form.ssh.hostFingerprint && (shareSupported || form.ssh.share) &&
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" className="cb-connection-check" checked={!!form.ssh.share}
+                      onChange={event=>setForm({...form,ssh:{...form.ssh,share:event.target.checked}})}/>
+                    允许同一环境的其他连接共享此跳板机
+                  </label>}
+              </fieldset>}
             </div>
           )}
 
@@ -773,6 +826,9 @@ function ConnectionForm() {
 
         </div>
       </DialogBody>
+      {invalidProtection && <Alert tone="warning" className="cb-connection-notice">
+        请检查常规配置中的生产保护。请勿填写重复库名、空行、首尾空格或通配符。
+      </Alert>}
       {unsafe ? (
         <Alert tone="warning" className="cb-connection-notice">
           连接目标或认证设置已变更。请重新填写或清除{[...blocked.map(field => secretNames[field]),
@@ -807,14 +863,14 @@ function ConnectionForm() {
         }}/>
       {notice && <Alert tone={notice.tone} className="cb-connection-notice">{notice.text}</Alert>}
       <DialogFooter>
-        <Button onClick={handleTest} disabled={saving || (!testing && (!supported || unsafe || missingCredential))} className="mr-auto">
+        <Button onClick={handleTest} disabled={saving || (!testing && (!supported || unsafe || invalidProtection || missingCredential))} className="mr-auto">
           {testing ? '取消测试' : '测试连接'}
         </Button>
         <Button variant="ghost" disabled={saving} onClick={close}>取消</Button>
-        <Button disabled={testing || saving || !supported || unsafe || missingUri} onClick={() => handleSave(false)}>
+        <Button disabled={testing || saving || !supported || unsafe || invalidProtection || missingUri} onClick={() => handleSave(false)}>
           仅保存
         </Button>
-        <Button variant="primary" disabled={testing || saving || !supported || unsafe || missingCredential} onClick={() => handleSave(true)}>
+        <Button variant="primary" disabled={testing || saving || !supported || unsafe || invalidProtection || missingCredential} onClick={() => handleSave(true)}>
           保存并连接
         </Button>
       </DialogFooter>

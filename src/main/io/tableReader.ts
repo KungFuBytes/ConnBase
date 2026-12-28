@@ -7,7 +7,8 @@ import { assertGridFilter } from '../../shared/utils/gridFilters';
 import { isSqlDb, qualifyTable, quoteIdent } from '../../shared/utils/sqlUtils';
 import type { ConnectionRegistry } from '../drivers/registry';
 
-export function tableReader(registry: ConnectionRegistry, source: TransferTable, columns: ColumnMeta[], filter?: ExportFilter) {
+export function tableReader(registry: ConnectionRegistry, source: TransferTable, columns: ColumnMeta[], filter?: ExportFilter,
+  projection: 'all'|'keys' = 'all') {
   const {connectionId,table,database,schema} = source;
   const {type} = registry.getSession(connectionId).config;
   if (!isSqlDb(type) || !columns.length || new Set(columns.map(c=>c.name)).size !== columns.length) {
@@ -15,9 +16,11 @@ export function tableReader(registry: ConnectionRegistry, source: TransferTable,
   }
   const adapter = registry.getSqlAdapter(connectionId);
   const stream = adapter.capabilities?.['sql.stream-rows'];
-  const fields = columns.map(c=>c.name);
+  const fields = columns.filter(c=>projection==='all'||c.primaryKey).map(c=>c.name);
+  if (!fields.length) throw Error('无法核对完整主键。');
   const order: string[] = [];
-  let sql = 'SELECT * FROM '+qualifyTable(table,type,database,schema);
+  const select = projection==='keys' ? fields.map(name=>quoteIdent(name,type)).join(', ') : '*';
+  let sql = 'SELECT '+select+' FROM '+qualifyTable(table,type,database,schema);
   if (filter !== undefined) {
     if (!filter || !Number.isSafeInteger(filter.totalRows) || filter.totalRows < 0 ||
         !['ASC','DESC'].includes(filter.sortDirection)) throw Error('需要有效的筛选和排序。');

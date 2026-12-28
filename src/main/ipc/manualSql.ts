@@ -4,6 +4,7 @@ import type { SqlTransaction } from '../../../sdk/adapter';
 import type { ConnectionRegistry } from '../drivers/registry';
 
 interface Lease {
+  database?: string;
   token: string;
   owner: WebContents;
   connectionId: string;
@@ -11,6 +12,8 @@ interface Lease {
   adapter: object;
   tx: SqlTransaction;
   pending?: AbortController;
+  protectedWrite?:boolean;
+  revision?:number;
   timer?: ReturnType<typeof setTimeout>;
   expires: number;
   dispose: () => void;
@@ -51,7 +54,7 @@ export class ManualSqlSessions {
         throw Error('事务接口不可用。');
       }
       if (disposed || owner.isDestroyed() || this.registry.getSession(connectionId).adapter !== adapter) throw Error(ended);
-      const entry = {owner,token,tabKey,connectionId,adapter,tx,dispose,expires:0};
+      const entry = {owner,token,tabKey,connectionId,database,adapter,tx,dispose,expires:0};
       this.live.set(token,entry);
       this.arm(entry);
       return token;
@@ -96,6 +99,15 @@ export class ManualSqlSessions {
     return false;
   }
 
+  source(owner: WebContents, token: string) {
+    if (!this.active(owner, token)) throw Error(ended);
+    const lease=this.live.get(token)!;
+    const { connectionId, database, protectedWrite, revision } = lease;
+    return { session: this.registry.getSession(connectionId), database, protectedWrite,
+      unchanged: () => this.active(owner,token) && !lease.pending && lease.revision===revision,
+      active: () => this.active(owner, token) };
+  }
+
   private take(owner: WebContents, token: string) {
     if (!this.active(owner,token)) throw Error(ended);
     const entry = this.live.get(token)!;
@@ -104,8 +116,10 @@ export class ManualSqlSessions {
     return entry;
   }
 
-  async execute(owner: WebContents, token: string, sql: string, signal?: AbortSignal) {
+  async execute(owner: WebContents, token: string, sql: string, signal?: AbortSignal, protectedWrite=false) {
     const entry = this.take(owner, token);
+    entry.revision=(entry.revision ?? 0)+1;
+    if (protectedWrite) entry.protectedWrite=true;
     const controller = new AbortController();
     entry.pending = controller;
     const stop = () => controller.abort();

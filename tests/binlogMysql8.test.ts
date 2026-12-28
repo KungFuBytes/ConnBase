@@ -8,6 +8,7 @@ import { ConnectionRegistry } from '../src/main/drivers/registry';
 import { BinlogPlugin } from '../src/main/plugins/binlogPlugin';
 import { listBinlogs, readBinlog } from '../src/main/tools/binlog';
 import { readLocalBinlog } from '../src/main/tools/localBinlog';
+import { LocalBinlogFiles } from '../src/main/tools/localBinlogFiles';
 import { redactedBinlogReport } from '../src/main/tools/binlogRange';
 import type { BinlogEvent } from '../src/shared/types/binlog';
 import type { ConnectionConfig } from '../src/shared/types/connection';
@@ -27,6 +28,47 @@ type Isolated = {
 
 // This suite provisions its own temporary server. Never accept database addresses or credentials.
 describe.skipIf(!home)('Binlog • isolated MySQL 8',()=>{
+  it('verifies a rotated file over 32 MiB with one transaction crossing row and text windows', async () => {
+    const fixturePath = './fixtures/isolatedMysql.mjs';
+    const {startIsolatedMysql} = await import(fixturePath);
+    const fixture: Isolated = await startIsolatedMysql({});
+    let writer: mysql.Connection | undefined;
+    try {
+      writer = await mysql.createConnection(fixture.options);
+      await writer.query('CREATE TABLE ledger (id INT PRIMARY KEY, note TEXT NOT NULL) ENGINE=InnoDB');
+      await writer.query('FLUSH BINARY LOGS');
+      const name = (await writer.query<RowDataPacket[]>('SHOW BINARY LOGS'))[0].at(-1)!.Log_name;
+      await writer.beginTransaction();
+      for (let offset = 0; offset < 12000; offset += 1000) {
+        const tuples = Array.from({ length: 1000 }, (_, i) => '(' + (offset + i + 1) + ",REPEAT('z',3072))");
+        await writer.query('INSERT INTO ledger VALUES ' + tuples.join(','));
+      }
+      await writer.commit();
+      await writer.query('DELETE FROM ledger WHERE id=1');
+      await writer.query('FLUSH BINARY LOGS');
+      const files = new LocalBinlogFiles(() => fixture);
+      const first = (await files.open('first', async () => join(fixture.dataDir, name)))!;
+      expect(first.size).toBeGreaterThan(32 * 1024 * 1024);
+      expect(first.totalRows).toBe(12001);
+      expect(first.rows.length).toBeLessThan(10000);
+      expect(first.transactions).toHaveLength(2);
+      expect(first.transactions[0]).toMatchObject({firstRow:0, rows:12000, counts:{INSERT:12000}});
+      expect(first.transactions[1]).toMatchObject({firstRow:12000, rows:1, counts:{DELETE:1}});
+      expect(first.transactions[0].end).toBeLessThanOrEqual(first.transactions[1].start);
+      const tail = (await files.page('tail', first.token, 11999))!;
+      expect(tail.transactions).toEqual(first.transactions);
+      expect(tail.rows.map(row => row.transaction)).toEqual([0,1]);
+      expect(tail.rows[0].after?.[0]).toBe('12000');
+      expect(tail.rows[1].before?.[0]).toBe('1');
+      files.close(first.token);
+      console.log('MySQL ROW large transaction:', first.size, 'bytes,', first.rowEvents, 'row events,',
+        first.totalRows, 'changes,', first.rows.length, 'in first window');
+    } finally {
+      await writer?.end().catch(() => {});
+      await fixture.close();
+    }
+  }, 180000);
+
   it('detects information that is absent even from a raw MINIMAL row image',async()=>{
     const fixturePath = './fixtures/isolatedMysql.mjs';
     const {startIsolatedMysql} = await import(fixturePath);
@@ -172,7 +214,7 @@ describe.skipIf(!home)('Binlog • isolated MySQL 8',()=>{
           counts:{INSERT:2,UPDATE:3,DELETE:2},
         });
         expect(report.groups.find(g=>g.table==='orders' && g.operation==='UPDATE')).toMatchObject({
-          count:2,firstPosition:changes[2].position,lastPosition:changes[4].position,
+          count:2,confirmedEvents:2,pendingEvents:0,firstPosition:changes[2].position,lastPosition:changes[4].position,
         });
         expect(redactedBinlogReport(report)).not.toMatch(/shop|orders|refunds|apple|apricot|cherry|COMMIT|table_id/);
       }

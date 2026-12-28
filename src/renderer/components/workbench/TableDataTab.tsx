@@ -17,6 +17,7 @@ import { ImportModal } from '../modals/ImportModal';
 import { GridChangeDialog } from './GridChangeDialog';
 import { GridBatchDialog } from './GridBatchDialog';
 import { GridFilterDialog } from './GridFilterDialog';
+import { PluginSnapshotDialog } from './PluginSnapshotDialog';
 import { RowComparisonDialog } from './RowComparisonDialog';
 import { TransferDialog, transferEngine } from './TransferDialog';
 import {
@@ -67,6 +68,7 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [transferMapping, setTransferMapping] = useState<TransferMapping[]>();
@@ -338,6 +340,10 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
           title="复制选中行的原始数据" aria-label="复制选中行">
           <Copy size={14} />
         </Button>
+        <Button size="sm" disabled={!data || busy || !connected || !!changedConnection || !!loadError || dirty}
+          title={dirty ? '请先提交或放弃暂存修改' : '向隔离工具发送选中行或表结构'} onClick={() => setSharing(true)}>
+          工具快照
+        </Button>
         {!!(history.past.length || history.future.length) && (
           <div className="flex items-center gap-1">
             <Button size="sm" variant="ghost" disabled={busy || !history.past.length}
@@ -554,6 +560,10 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
             setFilterOpen(false);
             reload('组合筛选', { page: 1, appliedWhere: where, filters });
           }} />
+      )}
+      {sharing && data && connected && !changedConnection && !dirty && !busy && !loadError && (
+        <PluginSnapshotDialog source={data.snapshotSource} columns={data.columns} table={table}
+          rows={[...selectedRowIdxs].sort((a, b) => a - b)} onClose={() => setSharing(false)} />
       )}
       {compareOpen && connection && isSqlDb(tab.dbType) && (
         <RowComparisonDialog source={{

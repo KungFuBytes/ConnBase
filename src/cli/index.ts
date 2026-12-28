@@ -262,6 +262,7 @@ function printHelp(): void {
   connbase --profile <file> doctor          检查签名包、连接与授权列
   connbase --profile <file> ls              列出允许的连接和表别名
   connbase --profile <file> schema <conn> <table>
+  connbase --profile <file> summary <conn> <table>  统计总行数与逐列空值
   connbase --profile <file> rows <conn> <table> [--page 1] [--limit 50]
   connbase --profile <file> mcp             启动独立只读 MCP stdio
   connbase --profile <file> web [--port 7357] 启动本机只读 Web 工作台

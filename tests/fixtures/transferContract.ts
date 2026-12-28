@@ -7,6 +7,7 @@ import { expect } from 'vitest';
 import { ConnectionRegistry } from '../../src/main/drivers/registry';
 import { IoJobs } from '../../src/main/io/jobs';
 import { TableTransfers } from '../../src/main/io/transfer';
+import { checkTransferBatch } from './transferBatchContract';
 import { exportDatasetToFile } from '../../src/main/io/importExport';
 import type { ConnectionConfig } from '../../src/shared/types/connection';
 import type { TransferRequest, IoProgress } from '../../src/shared/types/transfer';
@@ -62,10 +63,10 @@ export async function checkTransfers(remote: ConnectionConfig, directory: string
       const packagePath=resolve(driverPath(remote.type));
       const passwordEnv='CONNBASE_DB_'+randomUUID().replace(/-/g,'').toUpperCase();
       const file=join(directory,'read-only.json');
-      await writeFile(file,JSON.stringify({schemaVersion:1,connections:[{
+      await writeFile(file,JSON.stringify({schemaVersion:2,webGrants:[],connections:[{
         id:'fixture',driver:remote.type,package:packagePath,sha256:createHash('sha256').update(await readFile(packagePath)).digest('hex'),
         host:remote.host,port:remote.port,database:remote.database,username:remote.username,passwordEnv,tls:false,
-        tables:[{id:'demo',name:'cb_transfer_a',columns:['code'],rows:true}],
+        tables:[{id:'demo',name:'cb_transfer_a',columns:['code'],operations:['schema','rows']}],
       }]}));
       process.env[passwordEnv]=remote.password!;
       try {
@@ -141,6 +142,7 @@ export async function checkTransfers(remote: ConnectionConfig, directory: string
     expect(await query(source,'SELECT * FROM cb_transfer_a ORDER BY id')).toEqual(
       rows.slice(0,300).map(row=>({id:row.k,code:row.label})));
     await query(source,'DROP TABLE cb_transfer_a');
+    await checkTransferBatch(registry,source,target,directory);
     expect(owner.listenerCount('destroyed')).toBe(0);
   } finally { await registry.disconnectAll(); }
 }

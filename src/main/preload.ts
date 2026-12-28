@@ -52,6 +52,9 @@ const api: NexusApi = {
     clearCredentials: password => ipcRenderer.invoke('security:clearCredentials', password),
   },
   plugins: {
+    previewSnapshot: request => ipcRenderer.invoke('plugins:previewSnapshot', request),
+    runSnapshot: token => ipcRenderer.invoke('plugins:runSnapshot', token),
+    revokeSnapshot: token => ipcRenderer.invoke('plugins:revokeSnapshot', token),
     getAccess: id=>ipcRenderer.invoke('extensions:access',id),
     setAccess:(id,channel,enabled)=>ipcRenderer.invoke('extensions:setAccess',id,channel,enabled),
     bindProgram:id=>ipcRenderer.invoke('extensions:bind',id),
@@ -74,7 +77,11 @@ const api: NexusApi = {
   },
   tools: {
     list: () => ipcRenderer.invoke('tools:list'),
+    verifyPackage: (id, version) => ipcRenderer.invoke('tools:verifyPackage',id,version),
     preview: () => ipcRenderer.invoke('tools:preview'),
+    official: () => ipcRenderer.invoke('tools:official'),
+    previewOfficial: (id,source) => ipcRenderer.invoke('tools:previewOfficial',id,source),
+    cancelPreview: () => ipcRenderer.invoke('tools:cancelPreview'),
     install: (token) => ipcRenderer.invoke('tools:install', token),
     setEnabled: (id, enabled) => ipcRenderer.invoke('tools:setEnabled', id, enabled),
     uninstall: (id) => ipcRenderer.invoke('tools:uninstall', id),
@@ -89,6 +96,9 @@ const api: NexusApi = {
     },
     exportBinlogReport: report => ipcRenderer.invoke('binlog:export', report),
     openLocalBinlog: id => ipcRenderer.invoke('binlog:local', id),
+    pageLocalBinlog: (id, token, firstRow) => ipcRenderer.invoke('binlog:localPage', id, token, firstRow),
+    closeLocalBinlog: token => ipcRenderer.invoke('binlog:localClose', token),
+    exportLocalBinlog: token => ipcRenderer.invoke('binlog:localExport', token),
     cancelLocalBinlog: id => ipcRenderer.invoke('binlog:localCancel', id),
   },
   window: {
@@ -133,10 +143,12 @@ const api: NexusApi = {
     importConfigs: () => ipcRenderer.invoke('conn:importConfigs'),
   },
   sql: {
+    activity: req => ipcRenderer.invoke('sql:activity', req),
     previewDml: req => ipcRenderer.invoke('sql:previewDml',req),
     openScript: () => ipcRenderer.invoke('sql:openScript'),
     saveScript: (id,text) => ipcRenderer.invoke('sql:saveScript',id,text),
     releaseScript: id => ipcRenderer.invoke('sql:releaseScript',id),
+    objectPins: (request) => ipcRenderer.invoke('sql:objectPins', request),
     getSchemaTree: (connectionId) => ipcRenderer.invoke('sql:getSchemaTree', connectionId),
     getTableStructure: (connectionId, database, table, schema) =>
       ipcRenderer.invoke('sql:getTableStructure', connectionId, database, table, schema),
@@ -254,6 +266,8 @@ const api: NexusApi = {
   io: {
     exportData: (req, id) => ipcRenderer.invoke('io:exportData', req, id),
     transferData: (req) => ipcRenderer.invoke('io:transferData',req),
+    transferBatch: req => ipcRenderer.invoke('io:transferBatch',req),
+    exportTransferReport: token => ipcRenderer.invoke('io:exportTransferReport',token),
     cancelJob: id => ipcRenderer.invoke('io:cancelJob',id),
     onProgress: listener => {
       const receive = (_: IpcRendererEvent, event: import('../shared/types/transfer').IoProgress) => listener(event);
@@ -268,6 +282,8 @@ const api: NexusApi = {
     saveProfile: (profile) => ipcRenderer.invoke('agent:saveProfile', profile),
     deleteProfile: (profileId) => ipcRenderer.invoke('agent:deleteProfile', profileId),
     testProfile: (profile) => ipcRenderer.invoke('agent:testProfile', profile),
+    authorizeTargets: (scope) => ipcRenderer.invoke('agent:authorizeTargets', scope),
+    releaseTargets: (grant) => ipcRenderer.invoke('agent:releaseTargets', grant),
     run: (req) => ipcRenderer.invoke('agent:run', req),
     abort: (runId) => ipcRenderer.invoke('agent:abort', runId),
     resolveApproval: (approvalId, approved, editedArgs) =>

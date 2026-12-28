@@ -21,7 +21,16 @@ export interface ActiveSshTunnel {
 export type CreateSshTunnel = (ssh: SSHConfig, remoteHost: string, remotePort: number,
   timeoutMs?: number, signal?: AbortSignal, onLost?: () => void) => Promise<ActiveSshTunnel>;
 
+export interface SshHub {
+  readonly failure?: Error;
+  close(): void;
+  forward(remoteHost: string, remotePort: number, timeoutMs: number, signal?: AbortSignal,
+    onLost?: () => void): Promise<ActiveSshTunnel>;
+}
+export type CreateSshHub = (ssh: SSHConfig, timeoutMs: number, signal: AbortSignal) => Promise<SshHub>;
+
 export interface DriverModule {
   createAdapter(config: ConnectionConfig, host: string, port: number, tunneled: boolean): AnyDatabaseAdapter;
   createSshTunnel?: CreateSshTunnel;
+  createSshHub?: CreateSshHub;
 }

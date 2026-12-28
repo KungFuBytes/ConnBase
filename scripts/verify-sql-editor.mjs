@@ -49,9 +49,15 @@ const fixture = await build({
             columns:[{name:'id',primaryKey:true},{name:'two',proposed:req.params[0].value}],omittedColumns:0,unfiltered:false};
         },
         beginTransaction:async()=>'unique-token',
-        finishTransaction:async(token,commit)=>{ calls.push(['finish',token,commit]); },
+        finishTransaction:async(token,commit)=>{
+          if(commit && window.decline)throw Error('已取消生产环境写入。');
+          calls.push(['finish',token,commit]);
+        },
         transactionActive:async()=>true,
-        executeTransaction:async(token,sql)=>{calls.push(['tx',token,sql]);return result(sql,[{id:7}]);},
+        executeTransaction:async(token,sql)=>{
+          if(window.decline)throw Error('已取消生产环境写入。');
+          calls.push(['tx',token,sql]);return result(sql,[{id:7}]);
+        },
         executeQuery:async(id,sql,db)=>{
           calls.push(['execute',sql,db]);
           if (sql.includes('repeated')) {
@@ -117,12 +123,8 @@ try {
   await page.keyboard.press('Control+Enter');
   await page.waitForFunction(()=>window.calls.length===3);
   assert.deepEqual(await page.evaluate(()=>window.calls.at(-1)),['execute',"SELECT 'a;b';",'second']);
-  let confirmation='';
-  page.once('dialog',async dialog=>{confirmation=dialog.message();await dialog.dismiss();});
-  await page.keyboard.press('Control+Shift+Enter');
-  assert.match(confirmation,/生产环境.*second/);
-  assert.equal(await page.evaluate(()=>window.calls.length),3);
-  page.once('dialog',dialog=>dialog.accept());
+  // Production authorization is enforced by main IPC and covered by verify-sql-ipc.mjs.
+  await page.getByText('生产环境',{exact:true}).waitFor();
   await page.keyboard.press('Control+Shift+Enter');
   await page.waitForFunction(()=>window.calls.length===4);
   assert.equal((await page.evaluate(()=>window.calls.at(-1)))[1],"SELECT 'a;b';\nDELETE FROM t;");
@@ -139,6 +141,14 @@ try {
   await page.keyboard.press('Control+Enter');
   await page.waitForFunction(()=>window.calls.length===5);
   assert.deepEqual(await page.evaluate(()=>window.calls.at(-1)),['tx','unique-token',"SELECT 'a;b'"]);
+  await page.evaluate(()=>{window.decline=true;});
+  await button('提交事务').click();
+  await page.waitForFunction(()=>window.state().toasts.some(entry=>entry.title.includes('仍可继续')));
+  await editor.focus();
+  await page.keyboard.press('Control+Enter');
+  await page.waitForFunction(()=>window.state().toasts.some(entry=>entry.title.includes('语句未执行')));
+  assert.ok(await page.evaluate(()=>window.state().tabs[0].transactionOpen));
+  await page.evaluate(()=>{window.decline=false;});
   await button('回滚').click();
   await button('手动事务').waitFor();
   assert.deepEqual(await page.evaluate(()=>window.calls.at(-1)),['finish','unique-token',false]);

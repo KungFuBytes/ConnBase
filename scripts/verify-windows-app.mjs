@@ -58,6 +58,18 @@ async function launch() {
   assert.deepEqual(enabled.map(id => id.split('.')[1] + '.cbp').sort(), expected);
   assert.ok(enabled.includes('drivers.sqlite') && enabled.includes('tools.json'));
   console.log('PASS packaged desktop and', enabled.length, 'enabled bundled plugins');
+  const receipts=await page.evaluate(async()=>{
+    const {tools}=window.nexusApi;
+    const catalog=await tools.official();
+    return Promise.all(catalog.map(async entry=>{
+      if (!entry.tool || entry.problem) throw Error('Missing packaged release '+entry.id);
+      const proof=await tools.verifyPackage(entry.id,entry.version);
+      if(proof.sha256!==entry.sha256 || proof.signed!==!!entry.tool.connector) throw Error('Package mismatch '+entry.id);
+      return entry.id;
+    }));
+  });
+  assert.deepEqual(receipts.sort(),enabled.sort());
+  console.log('PASS verified release catalog and installed package receipts from packaged resources');
 }
 
 async function checkJson() {
@@ -90,6 +102,19 @@ async function checkJson() {
 // Optional second pass for local dev packages. Never touch the stable resource
 // directory. The app must validate the new CBP via its own install flow.
 async function upgradeSqlite() {
+  await desktop.evaluate(({dialog},file)=>{
+    dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+  },resolve(candidates,'ssh.cbp'));
+  const ssh=await page.evaluate(async()=>{
+    const {tools}=window.nexusApi;
+    const preview=await tools.preview();
+    if(!preview.warning?.includes('ssh.shared-tunnel')) throw Error('Missing permission change warning');
+    const result=await tools.install(preview.token);
+    const driver=result.find(t=>t.id==='drivers.ssh');
+    return {version:driver.version,proof:await tools.verifyPackage(driver.id,driver.version)};
+  });
+  assert.equal(ssh.proof.signed,true);
+  console.log('PASS verified shared-tunnel upgrade warning, signature and receipt',ssh.version);
   await desktop.evaluate(({dialog},file)=>{
     dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
   },resolve(candidates,'sqlite.cbp'));

@@ -17,14 +17,15 @@ const bundle = await build({
         import '../src/renderer/index.css';
         import { ObjectTree } from '../src/renderer/components/layout/ObjectTree';
         import { useAppStore } from '../src/renderer/store/useAppStore';
-        const connections = ['one','two'].map(id=>({id,name:id,type:'postgresql',env:'dev'}));
+        const connections = ['one','two'].map(id=>({id,name:id,type:'postgresql',env:'dev',updatedAt:'cfg-'+id}));
         const table = name => ({name,type:'table'});
         const tree = {databases:[{name:'db',schemas:[
           {name:'public',tables:[table('items'),table('parent'),...Array.from({length:120},(_,i)=>table('t'+i))],
             views:[{name:'listed',type:'view'}]},
           {name:'archive',tables:[table('items')],views:[{name:'listed',type:'view'}]},
         ]}]};
-        const status = id => ({connectionId:id,status:'connected'});
+        let serial=0;
+        const status = id => ({connectionId:id,status:'connected',connectedAt:String(++serial)});
         useAppStore.setState({
           connections,sqlTrees:{one:tree,two:tree},statuses:{one:status('one'),two:status('two')},
         });
@@ -32,7 +33,18 @@ const bundle = await build({
         window.calls = [];
         window.waiting = [];
         let denied = true;
+        window.savedPins = [];
+        window.replaceTree = () => useAppStore.setState(s=>({sqlTrees:{...s.sqlTrees,one:{databases:[]}}}));
         window.nexusApi = {sql:{
+          objectPins: async ({connectionId,connectionRevision,connectedAt,action}) => {
+            const state=useAppStore.getState();
+            if (connectionRevision!=='cfg-'+connectionId || state.statuses[connectionId].connectedAt!==connectedAt) throw Error();
+            if (connectionId!=='one') return [];
+            if (action.kind==='save') window.savedPins.push({id:'p1',object:action.object});
+            if (action.kind==='remove') window.savedPins=window.savedPins.filter(p=>p.id!==action.id);
+            if (action.kind==='open' && window.refuseOpen) throw Error();
+            return structuredClone(window.savedPins);
+          },
           getTableStructure: async (id,database,table,schema) => {
             window.calls.push({id,database,table,schema});
             if (window.hold) await new Promise(resolve=>window.waiting.push(resolve));
@@ -96,6 +108,11 @@ try {
   await dialog.getByLabel('对象类型').selectOption('view');
   await dialog.getByLabel('对象名称').fill('LIST');
   await action('固定 db.archive.listed').click();
+  await action('保存到本机 db.archive.listed').click();
+  await action('移除本机固定 db.archive.listed').waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.savedPins[0].object),{
+    database:'db',schema:'archive',name:'listed',type:'view',
+  });
   assert.equal(await callCount(),0);
   await action('db.archive.listed').click();
   await dialog.getByText(/视图依赖未知/).waitFor();
@@ -110,6 +127,7 @@ try {
   await button('2 已固定').waitFor();
   await button('切换连接').click();
   assert.equal(await button('2 已固定').count(),0);
+  assert.equal(await button('本机固定 · 1').count(),0);
   await button('切换连接').click();
   await button('2 已固定').click();
   await dialog.getByText('1–2 / 2 个对象').waitFor();
@@ -148,6 +166,25 @@ try {
   await page.keyboard.press('Escape');
   await button('新会话').click();
   assert.equal(await button('1 已固定').count(),0);
+  await button('本机固定 · 1').click();
+  const openSaved=action('打开本机固定项 db / archive / listed · 视图');
+  assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await page.evaluate(()=>window.refuseOpen=true);
+  await openSaved.click();
+  await dialog.getByText(/操作未完成/).waitFor();
+  assert.equal(await page.evaluate(()=>window.tabs().length),1);
+  await page.evaluate(()=>window.refuseOpen=false);
+  await openSaved.click();
+  await dialog.waitFor({state:'hidden'});
+  const view=await page.evaluate(()=>window.tabs().at(-1));
+  assert.deepEqual([view.connectionId,view.database,view.schema,view.table],['one','db','archive','listed']);
+  await page.evaluate(()=>window.replaceTree());
+  await button('本机固定 · 1').click();
+  await dialog.getByText(/对象缺失/).waitFor();
+  assert.ok(await openSaved.isDisabled());
+  await action('移除本机固定 db / archive / listed · 视图').click();
+  await page.getByText('暂无可见数据库').waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.savedPins),[]);
   assert.deepEqual(errors,[]);
-  console.log('Object browser: 125 objects, bounded rendering, pins, schema/view filters, DDL, dependency batch, retry, stop and navigation passed.');
+  console.log('PASS — 125 objects, session and local pins, reconnect, target checks, removal, narrow layout, DDL and dependency navigation');
 } finally { await browser.close(); }

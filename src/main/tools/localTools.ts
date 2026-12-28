@@ -1,4 +1,5 @@
 import { pluginCatalog } from '../../shared/plugins/catalog';
+import releases from '../../../bundled-plugins.lock.json';
 import { BINLOG_READER } from '../../shared/types/binlog';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -176,6 +177,14 @@ export function parsePublishManifest(m: Record<string, unknown>, code?: Buffer, 
   return validateTool({ ...metadata, extension: config, filter: {}, script: 'extension', scriptHash: archiveHash }, true);
 }
 
+type Release = Pick<import('../../shared/types/localTools').OfficialEntry, 'id'|'version'|'sha256'>;
+export function inspectRelease(entry:Release, content:Buffer) {
+  const {manifest,code,panel,archiveHash}=parseCbpBytes(content,entry.sha256);
+  const tool=parsePublishManifest(manifest,code,panel,archiveHash);
+  requireValid(tool.id===entry.id && tool.version===entry.version,'插件身份与发行目录不一致');
+  return tool;
+}
+
 export function inspectToolPackage(content: Uint8Array): LocalTool {
   const { manifest, code, panel, archiveHash } = parseCbpBytes(content);
   return parsePublishManifest(manifest, code, panel, archiveHash);
@@ -280,13 +289,25 @@ export class LocalToolStore {
       && samePackage(current, tool),
       '脚本插件已变更、停用或卸载，请重新打开');
     requireAppVersion(current.minAppVersion);
+    return this.verifyArchive(current);
+  }
+
+  verifyPackage(id:string,version:string) {
+    const current=this.installed().find(item=>item.id===id);
+    requireValid(current && current.version===version && (current.connector || current.script),'插件版本已变化或没有可核验的归档。');
+    const {archiveHash:sha256}=this.verifyArchive(current);
+    const official=releases.plugins.some(entry=>entry.id===id && entry.version===version && entry.sha256===sha256);
+    return {sha256,signed:!!current.connector,source:official?'与官方发行目录完全一致':'本地安装，未匹配本版发行目录'};
+  }
+
+  private verifyArchive(current: Installed) {
     const path = this.archivePath(current);
     try {
       const file = lstatSync(path);
       requireValid(file.isFile() && file.size > 0 && file.size <= MAX_PACKAGE, '脚本归档无效');
       const { manifest, code, panel, archiveHash } = parseCbpBytes(readFileSync(path), current.archiveHash);
       requireValid(samePackage(current, parsePublishManifest(manifest, code, panel, archiveHash)), '脚本清单不匹配');
-      return { code, panel };
+      return { code, panel, archiveHash };
     } catch {
       throw new Error(current.connector ? '连接器快照缺失或签名无效，请重新安装该插件' : '脚本快照缺失或校验失败，请重新安装该插件');
     }
@@ -299,6 +320,16 @@ export class LocalToolStore {
     const tool = parsePublishManifest(manifest, code, panel, archiveHash);
     requireValid(revision === this.revision, '工具列表已变化，请重新选择工具包');
     return this.review(tool, content);
+  }
+
+  cancelPreview() {
+    this.revision++;
+    this.pending=undefined;
+  }
+
+  reviewOfficial(entry:Release, bytes:Buffer) {
+    this.cancelPreview();
+    return this.review(inspectRelease(entry,bytes),bytes);
   }
 
   /** 供安装前二次核对使用，调用方不能通过修改返回值改变已确认的快照。 */
@@ -334,7 +365,7 @@ export class LocalToolStore {
     const token = randomUUID();
     const archive = (tool.script || tool.connector) && content ? Buffer.from(content) : undefined;
     this.pending = { token, tool, expires: Date.now() + PREVIEW_TTL, archive };
-    return { token, tool: structuredClone(tool), warning: notices.join(' ') || undefined };
+    return { token, tool: structuredClone(tool), packageHash:archive && digest(archive), warning: notices.join(' ') || undefined };
   }
 
   install(token: string): LocalTool[] {

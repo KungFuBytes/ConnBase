@@ -506,7 +506,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return;
     }
     const api = getApi();
-    await api.connections.delete(id);
+    try { await api.connections.delete(id); }
+    catch (error) {
+      get().pushToast({level:'error',title:'无法删除连接',detail:formatError(error)});
+      return;
+    }
     set((s) => {
       const nextStatuses = { ...s.statuses };
       delete nextStatuses[id];

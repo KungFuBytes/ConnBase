@@ -12,7 +12,7 @@ import type {RowMutation} from '../../src/shared/types/database';
 // Signed development artifacts can be exercised without replacing the release cache.
 export function driverPath(name: string) {
   const dev = process.env.CONNBASE_TEST_DEV_CBP_DIR;
-  return join(dev && ['mysql','postgresql','sqlite','kingbase','opengauss','mssql','oceanbase'].includes(name) ?
+  return join(dev && ['mysql','postgresql','sqlite','kingbase','opengauss','mssql','oceanbase','ssh'].includes(name) ?
     dev : 'examples/optional', name + '.cbp');
 }
 

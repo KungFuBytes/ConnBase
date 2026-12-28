@@ -56,6 +56,7 @@ function validateConfig(config: AgentConfig): void {
 function isAuditEntry(entry: AgentAuditEntry): boolean {
   return !!entry && typeof entry.id === 'string' && typeof entry.timestamp === 'string' &&
     typeof entry.toolName === 'string' && typeof entry.summary === 'string' &&
+    (entry.connectionId === undefined || typeof entry.connectionId === 'string') &&
     (entry.connectionName === undefined || typeof entry.connectionName === 'string') &&
     ['read', 'write'].includes(entry.risk) &&
     ['auto', 'approved', 'rejected', 'blocked'].includes(entry.decision) &&

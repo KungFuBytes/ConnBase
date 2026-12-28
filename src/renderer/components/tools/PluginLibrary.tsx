@@ -9,6 +9,7 @@ import { DbIcon } from '../common/DbIcon';
 import { binlogRequirement, driverLabel, pluginTerms } from '../../../shared/plugins/labels';
 import { binlogScope, capabilityLabel, ExtensionInfo, filterLabel, transportLabel } from './PluginInfo';
 import { useExtensionActions } from './ExtensionActions';
+import { PackageCheck } from './PackageCheck';
 import './pluginLibrary.css';
 
 /** Offer one explicit action per missing dependency. */
@@ -34,7 +35,7 @@ export function PluginNeeds({plugin, busy}:{plugin: Plugin; busy: boolean}) {
   })}>{disabled ? '启用 MySQL 连接器' : '导入 MySQL 连接器'} <ArrowRight size={13}/></button>;
 }
 
-function PluginSearch({ label, value, onChange }: {
+export function PluginSearch({ label, value, onChange }: {
   label: string; value: string; onChange: (value: string) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -132,6 +133,7 @@ function InstalledPlugin({ plugin, item, actions }: {
               {item.script === 'mysql-binlog' && <span>{binlogScope}，禁止联网和文件访问</span>}</>}
       </div>}
       {privileges.controls}
+      {(item.connector || item.script) && <PackageCheck item={item} key={item.id+'/'+item.version}/>}
     </div>
     <div className="cb-row pl-actions">
       <Button size="sm" variant="ghost" disabled={actions.pending || privileges.busy || (!plugin.enabled && !!appVersionIssue(item.minAppVersion))} onClick={() => actions.toggle(plugin)}>
@@ -156,7 +158,7 @@ export function PluginLibrary({ actions, children, focusId }: { actions: Actions
       .some(value => value?.toLowerCase().includes(term))));
   if (!plugins.length) return <section className="ct-empty pl-empty" aria-label="已安装插件">
     <b>还没有安装插件</b>
-    <p>点击「导入本地插件」，选择 .cbp 插件包或 .json 筛选清单。</p>
+    <p>打开「官方目录」选择插件，或导入 .cbp 插件包或 .json 筛选清单。</p>
   </section>;
   return <section className="pl-library" aria-label="已安装插件">
     <div className="cb-row pl-controls">

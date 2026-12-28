@@ -1,3 +1,4 @@
+import { isProduction } from '../../shared/utils/production';
 import type { WorkspaceAccess } from '../security/access';
 import {version} from '../../../package.json';
 import crypto from 'node:crypto';
@@ -181,7 +182,7 @@ export class LocalBridgeServer {
 
   private isConnectionAllowed(conn: ConnectionConfig): boolean {
     const cfg = this.agentStore.getConfig().mcpBridge;
-    if (cfg.excludeProd && conn.env === 'prod') return false;
+    if (cfg.excludeProd && isProduction(conn)) return false;
     if (cfg.allowedConnectionIds.length > 0 && !cfg.allowedConnectionIds.includes(conn.id)) {
       return false;
     }
@@ -210,7 +211,7 @@ export class LocalBridgeServer {
     const status = this.registry.getStatuses()[conn.id]?.status;
     if (status === 'connected') return;
     this.access?.requireOpen();
-    if (conn.env === 'prod' && this.access?.vault.status().confirmProduction) {
+    if (isProduction(conn) && this.access?.vault.status().confirmProduction) {
       throw new Error('请先在工作台确认并连接生产环境。');
     }
     const st = await this.registry.connect(this.store.resolveConnection(conn));

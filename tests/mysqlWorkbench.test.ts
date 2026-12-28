@@ -1,6 +1,7 @@
 import mysql from 'mysql2/promise';
 import { checkTransfers } from './fixtures/transferContract';
 import {checkWorkbench} from './fixtures/workbenchContract';
+import {checkSqlActivity} from './fixtures/sqlActivityContract';
 import {join} from 'node:path';
 import {readFile, writeFile} from 'node:fs/promises';
 import {describe,it,expect,vi} from 'vitest';
@@ -12,7 +13,7 @@ import type {ConnectionConfig} from '../src/shared/types/connection';
 describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台',()=>{
   it('测试、只读、分页、结构预览、提交回滚、导入导出、取消和重连',async()=>{
     const path='./fixtures/isolatedMysql.mjs';
-    const db=await (await import(path)).startIsolatedMysql();
+    const db=await (await import(path)).startIsolatedMysql({activity:!!process.env.CONNBASE_TEST_DEV_CBP_DIR});
     const registry=new ConnectionRegistry();
     const conf=(id:string,readOnly:boolean,options=db.options):ConnectionConfig=>({
       id,name:id,type:'mysql',env:'local',...binding,readOnly,host:options.host,port:options.port,username:options.user,
@@ -28,6 +29,7 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台'
       expect((await registry.connect(writer)).status).toBe('connected');
       const adapter=registry.getSqlAdapter('writer');
       if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkWorkbench(registry,writer.id,'shop');
+      if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSqlActivity(registry,writer,conf('limited',true,db.limited));
       if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkTransfers(writer,db.dataDir);
       const table={connectionId:writer.id,database:'shop',table:'items'};
       const ddl={...table,isNewTable:true,columns:[

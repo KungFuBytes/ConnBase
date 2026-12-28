@@ -5,6 +5,7 @@ import {formatCellValue} from '../../../shared/utils/formatters';
 import { Button, Input, Dialog, DialogBody, DialogFooter } from '../../design-system';
 import {useAppStore} from '../../store/useAppStore';
 import {ExportModal} from '../modals/ExportModal';
+import {PluginSnapshotDialog} from './PluginSnapshotDialog';
 import {explainRows, resultOrder, resultSlice, rowHeight, type ResultSort} from './queryResultModel';
 
 interface Props {
@@ -23,6 +24,7 @@ export function QueryResults({data,dialect,plan,connectionId,database}: Props) {
   const [sort, setSort] = useState<ResultSort>();
   const [selected, setSelected] = useState(new Set<number>());
   const [exporting, setExporting] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [cell, setCell] = useState<{name:string; text:string}>();
   const [raw, setRaw] = useState(false);
   const pushToast = useAppStore(s=>s.pushToast);
@@ -60,6 +62,7 @@ export function QueryResults({data,dialect,plan,connectionId,database}: Props) {
           onChange={e=>{setFilter(e.target.value);setSelected(new Set());}} /></div>
         <span>{order.length} / {data.rows.length} 行</span>
         {selected.size>0 && <Button size="sm" variant="ghost" onClick={()=>setSelected(new Set())}>取消选择 ({selected.size})</Button>}
+        {selected.size>0 && <Button size="sm" onClick={()=>setSharing(true)}>工具快照</Button>}
       </>}
       <Button size="sm" className="ml-auto" disabled={!(showPlan?data.rows.length:order.length)}
         onClick={()=>setExporting(true)}>导出结果</Button>
@@ -114,6 +117,8 @@ export function QueryResults({data,dialect,plan,connectionId,database}: Props) {
       <DialogBody><pre className="whitespace-pre-wrap break-all text-xs">{cell?.text}</pre></DialogBody>
       <DialogFooter><Button onClick={()=>copy(cell?.text??'')}>复制值</Button></DialogFooter>
     </Dialog>
+    {sharing && !showPlan && selected.size>0 && <PluginSnapshotDialog source={data.snapshotSource}
+      columns={data.columns} rows={order.filter(i=>selected.has(i))} onClose={()=>setSharing(false)} />}
     {exporting && <ExportModal open connectionId={connectionId} dbType={dialect} database={database}
       tableOrCollection="query_result" currentRows={showPlan?data.rows:order.map(i=>data.rows[i])}
       selectedRows={!showPlan && selected.size?order.filter(i=>selected.has(i)).map(i=>data.rows[i]):undefined}

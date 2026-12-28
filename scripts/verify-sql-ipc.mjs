@@ -113,6 +113,57 @@ try {
     isolated:[{id:1,label:'before'}],pending:[{id:1,label:'pending'}],snapshot:[{id:1,label:'before'}],
     affected:1,conflict:false,after:[{id:1,label:'updated'}],
   });
+  // Exercise the native production gate directly through IPC, without the editor.
+  await desktop.evaluate(({dialog})=>{
+    globalThis.writePrompts=[];
+    globalThis.allowWrite=false;
+    dialog.showMessageBox=async(_owner,options)=>{
+      if (options.title==='确认生产环境操作') return {response:1};
+      if (options.title!=='生产环境保护' || options.defaultId!==0 || options.cancelId!==0) throw Error('Unexpected prompt');
+      globalThis.writePrompts.push(options.detail);
+      return {response:globalThis.allowWrite?1:0};
+    };
+  });
+  const protectedId=await page.evaluate(async options=>{
+    const {connections,sql}=window.nexusApi;
+    const original=(await connections.list()).connections.find(c=>c.name==='Isolated');
+    const record=await connections.save({...original,id:crypto.randomUUID(),name:'Scoped',
+      productionDatabases:['shop'],password:options.password,savedSecrets:[]});
+    const connectionId=record.id;
+    if((await connections.connect(connectionId)).status!=='connected') throw Error('Protected login failed');
+    const check=async action=>{
+      let cancelled=false;
+      try {await action();} catch(error){cancelled=String(error).includes('取消生产环境');}
+      if(!cancelled) throw Error('Write was not stopped');
+    };
+    const statement="UPDATE ipc_data SET label='must-not-be-shown' WHERE id=1";
+    await check(()=>sql.executeQuery(connectionId,statement,'shop'));
+    await check(()=>sql.executeQuery(connectionId,'DELETE FROM shop.ipc_data WHERE id=1','information_schema'));
+    await check(()=>sql.applyMutations({connectionId,database:'shop',table:'ipc_data',
+      mutations:[{type:'delete',primaryKeys:{id:1},originalValues:{label:'updated'}}]}));
+    const tx=await sql.beginTransaction('protected',connectionId,'shop');
+    await check(()=>sql.executeTransaction(tx,statement,crypto.randomUUID()));
+    if(!await sql.transactionActive(tx)) throw Error('Approval cancellation lost the transaction handle');
+    await sql.finishTransaction(tx,false);
+    const read=await sql.executeQuery(connectionId,'SELECT label FROM ipc_data WHERE id=1','shop');
+    if(read.results[0].rows[0]?.label!=='updated') throw Error('A cancelled change reached MySQL');
+    return connectionId;
+  },db.options);
+  const prompts=await desktop.evaluate(()=>{globalThis.allowWrite=true;return globalThis.writePrompts;});
+  assert.equal(prompts.length,4);
+  assert.ok(prompts.every(text=>!text.includes('must-not-be-shown')));
+  await page.evaluate(async id=>{
+    const {connections,sql}=window.nexusApi;
+    try {
+      const reply=await sql.executeQuery(id,'UPDATE ipc_data SET label=label WHERE id=1','shop');
+      if(reply.hasError) throw Error('Approved SQL stopped');
+      const tx=await sql.beginTransaction('protectedAgain',id,'shop');
+      await sql.executeTransaction(tx,'UPDATE ipc_data SET label=label WHERE id=1',crypto.randomUUID());
+      await sql.finishTransaction(tx,true);
+    } finally {await connections.disconnect(id);}
+  },protectedId);
+  assert.equal(await desktop.evaluate(()=>globalThis.writePrompts.length),7);
+  console.log('PASS — database production guard, SQL, qualified target, grid, manual write, cancellation and one-use approval.');
   const fixtureScript = join(profile,'test.sql');
   await desktop.evaluate(({dialog},file)=>{
     dialog.showSaveDialog=async()=>({canceled:false,filePath:file});

@@ -66,6 +66,8 @@ export interface QueryColumn {
 }
 
 export interface QueryResultSet {
+  /** Desktop-only reference to this result in the current SQL session. */
+  snapshotSource?: string;
   cancelled?: boolean;
   sql: string;
   columns: QueryColumn[];
@@ -96,6 +98,7 @@ export interface TableDataRequest {
 }
 
 export interface TableDataResponse {
+  snapshotSource?: string;
   /** Set by the host when this snapshot cannot safely be written from the grid. */
   mutationReadOnlyReason?: string;
   columns: ColumnMeta[];

@@ -11,7 +11,9 @@ const bundle = await build({
     import { TableDataTab } from './src/renderer/components/workbench/TableDataTab';
     import { useAppStore } from './src/renderer/store/useAppStore';
     const table = { name: 'orders_copy', type: 'table' };
-    const tree = { databases: [{ name: 'archive', schemas: [{ name: 'public', tables: [table, {name:'other',type:'view'}] }] }] };
+    const extra=['items','messages'].map(name=>({name,type:'table'}));
+    const tree = { databases: [{ name: 'archive', schemas: [{ name: 'public', tables: [table,...extra,{name:'other',type:'view'}] }] }] };
+    const sourceTree={databases:[{name:'sales',tables:[{name:'orders',type:'table'},...extra]}]};
     const connections = [
       {id:'a',name:'原库',type:'mysql',readOnly:true},
       {id:'b',name:'生产库'.repeat(50),type:'postgresql',env:'prod'},
@@ -21,7 +23,7 @@ const bundle = await build({
       {id:'f',name:'缓存',type:'redis'},
     ].map(c => ({updatedAt:'1',env:'dev',...c}));
     const statuses = Object.fromEntries(connections.map(c => [c.id,{status:c.id==='e'?'disconnected':'connected'}]));
-    useAppStore.setState({ connections, statuses, sqlTrees: { b: tree, c: tree } });
+    useAppStore.setState({ connections, statuses, sqlTrees: { a:sourceTree, b:tree, c:tree } });
     const tab = { id:'s',connectionId:'a',kind:'sql-table',dbType:'mysql',database:'sales',table:'orders' };
     const cols = names => names.map((name,i) => ({name,type:'TEXT',primaryKey:i===0,nullable:i>0,defaultValue:null}));
     const handlers = new Set();
@@ -39,6 +41,19 @@ const bundle = await build({
         getSchemaTree: async () => tree,
       },
       io: {
+        exportTransferReport:async token=>{log.saved=token;return true;},
+        transferBatch:async req=>{
+          (log.batchCalls??=[]).push(req);
+          if (req.action==='preview' && log.batchCalls.length===1) return {kind:'error',message:'第 2 张表存在主键冲突'};
+          if (req.action==='preview') log.batch=req.items;
+          if (req.action==='retry') log.batch=log.batch.slice(2);
+          const tables=log.batch.map(item=>({sourceTable:item.source.table,targetTable:item.target.table,total:2,
+            sample:[{id:'001',nickname:'temporary',note:null}]}));
+          if (req.action!=='apply') return {kind:'preview',preview:{token:'batch-'+tables.length,tables}};
+          return {kind:'report',report:{completedAt:new Date().toISOString(),reportToken:'report-'+tables.length,
+            checks:tables.map((t,i)=>({sourceTable:t.sourceTable,targetTable:t.targetTable,expectedRows:t.total,
+              verifiedRows:i?null:t.total,status:['committed','failed','not-run'][i]}))}};
+        },
         onProgress: handler => { handlers.add(handler); return () => handlers.delete(handler); },
         cancelJob: async requestId => { log.stopped.push(requestId); log.resume?.({canceled:true,success:false}); },
         transferData: async req => {
@@ -53,7 +68,7 @@ const bundle = await build({
           if (req.action==='preview') return {success:true,preview:{token:'preview-'+log.calls.length,total:2,
             sample:[{id:'001',nickname:'陈',note:null},{id:'002',nickname:'文'.repeat(400),note:''}]}};
           if (log.conflict) return {success:false,error:'主键冲突，已回滚。'};
-          return {success:true,rowCount:2};
+          return {success:true,rowCount:2,reportToken:'single'};
         },
       }
     };
@@ -167,7 +182,48 @@ try {
   await click('确认追加 2 行');
   await dialog.getByText(/已追加 2 行/).waitFor();
   assert.equal(await page.evaluate(() => transferTest.calls.length),7);
+  await click('导出校验记录');
+  assert.equal(await page.evaluate(()=>transferTest.saved),'single');
   await click('返回表格');
+  await click('跨库传输');
+  await choose('b');
+  await click('套用映射');
+  await click('添加更多表');
+  assert.ok(await button('预检批次').isDisabled());
+  for (const name of ['items','messages']) {
+    await field('新增源表').selectOption(name);
+    assert.equal(await field('新增目标表').inputValue(),name);
+    await click('读取字段');
+    await click('加入批次');
+  }
+  await assertFits();
+  await click('预检批次');
+  await dialog.getByText(/第 2 张表存在主键冲突/).waitFor();
+  await click('预检批次');
+  await field('确认第 1 张目标表名').fill('orders_copy');
+  await field('确认第 2 张目标表名').fill('items');
+  assert.ok(await button('确认追加 3 张表').isDisabled());
+  await field('确认第 3 张目标表名').fill('messages');
+  await assertFits();
+  await click('确认追加 3 张表');
+  await dialog.getByText('未执行',{exact:true}).waitFor();
+  await dialog.getByText('失败',{exact:true}).waitFor();
+  await dialog.getByText('已提交',{exact:true}).waitFor();
+  await assertFits();
+  await click('导出校验记录');
+  assert.equal(await page.evaluate(()=>transferTest.saved),'report-3');
+  await click('重新预检 1 张未执行表');
+  assert.ok(await button('确认追加 1 张表').isDisabled());
+  await field('确认第 1 张目标表名').fill('messages');
+  await click('确认追加 1 张表');
+  await dialog.getByText('本次各表已回读校验并提交。').waitFor();
+  const batch=await page.evaluate(()=>transferTest.batchCalls);
+  assert.deepEqual(batch[0].items.map(item=>item.filter?.totalRows),[2,undefined,undefined]);
+  assert.deepEqual(batch[2].confirmTables,['orders_copy','items','messages']);
+  assert.deepEqual(batch[3].reportToken,'report-3');
+  assert.deepEqual(batch[4].confirmTables,['messages']);
+  assert.equal(batch[4].items,undefined);
+  await click('关闭批次');
   await field('WHERE').fill('0');
   await click('筛选');
   await page.evaluate(() => { transferTest.failRead=true; });

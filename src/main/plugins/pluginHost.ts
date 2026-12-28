@@ -54,12 +54,17 @@ export class PluginHost {
   }
 
   async authorizeTunnel(plugin: ConnectorPlugin) {
-    const factory = this.load(plugin).createSshTunnel;
+    const {createSshTunnel:factory, createSshHub} = this.load(plugin);
+    const shared = plugin.profile.capabilities.includes('ssh.shared-tunnel');
+    if (shared && typeof createSshHub !== 'function') {
+      reportPluginFailure('driver_failed',plugin);
+      throw new Error('连接器实际能力与签名清单不一致：ssh.shared-tunnel');
+    }
     if (typeof factory !== 'function') {
       reportPluginFailure('driver_failed',plugin);
       throw new Error('连接器未提供 SSH 隧道');
     }
-    return factory;
+    return {createSshTunnel:factory, createSshHub:shared ? createSshHub : undefined};
   }
 
   async authorize(config: ConnectionConfig): Promise<ConnectorPlugin> {

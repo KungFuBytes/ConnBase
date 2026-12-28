@@ -21,6 +21,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const qa = join(root, 'release', 'qa');
 const profile = await mkdtemp(join(tmpdir(), 'connbase-connection-ui-'));
 const packaged = process.env.CONNBASE_TEST_EXE;
+const devPackages = process.env.CONNBASE_TEST_DEV_CBP_DIR;
 const env = { ...process.env };
 for (const key of Object.keys(env)) {
   if (/^(CONNBASE_|ELECTRON_RUN_AS_NODE|VITE_DEV_SERVER_URL|NEXUS_|DEEPSEEK_)/i.test(key)) delete env[key];
@@ -48,7 +49,7 @@ async function waitForSocket(count) {
   while (sockets.size !== count && Date.now() < deadline) await delay(30);
   assert.equal(sockets.size,count,'Pending handshake socket did not reach expected state');
 }
-async function start() {
+async function start(unlock) {
   desktop = await _electron.launch({
     executablePath:packaged ? resolve(packaged) : createRequire(import.meta.url)('electron'),
     cwd:root, env, timeout:35000, args:['--user-data-dir='+profile, ...(packaged ? [] : [root])],
@@ -59,6 +60,10 @@ async function start() {
   page.on('pageerror',error=>errors.push(error.name));
   page.setDefaultTimeout(12000);
   await page.context().setOffline(true);
+  if (unlock) {
+    await page.getByLabel('主密码 *',{exact:true}).fill(unlock);
+    await click('解锁');
+  }
   await page.getByText('连接工作台',{exact:true}).waitFor();
 }
 async function install() {
@@ -67,7 +72,7 @@ async function install() {
   for (const name of ['mysql','ssh']) {
     await desktop.evaluate(({dialog},file)=>{
       dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
-    },join(root,'examples','optional',name+'.cbp'));
+    },join(devPackages || join(root,'examples','optional'),name+'.cbp'));
     await click('导入本地插件');
     const preview=page.getByRole('dialog');
     await preview.getByText('drivers.'+name,{exact:true}).waitFor();
@@ -104,8 +109,8 @@ async function confirmQuery(name) {
     return {id:config.id, version:state.serverVersion, viaSSH:state.sshActive,
       hostKey:config.ssh.hostFingerprint, schema:tree.databases.some(d=>d.name==='shop')};
   },name);
-  assert.equal(checked.viaSSH,name===tunnelName);
-  assert.equal(checked.hostKey,name===tunnelName?jump.fingerprint:undefined);
+  assert.equal(checked.viaSSH,name!==directName);
+  assert.equal(checked.hostKey,name!==directName?jump.fingerprint:undefined);
   assert.match(checked.version,/MySQL 8\./);
   assert.ok(checked.schema);
   return checked.id;
@@ -163,7 +168,7 @@ async function testQueryCancellation(connectionId) {
     await locked.query('UNLOCK TABLES');
     // Run from the same editor. The server must accept the next request and return the seeded row.
     await click('运行');
-    await page.locator('td[title="双击复制值"]').filter({hasText:'17042'}).waitFor();
+    await page.getByRole('cell',{name:'17042',exact:true}).waitFor();
     assert.equal((await session())?.connectedAt,before.connectedAt);
     const rows=await page.evaluate(async ({id,statement})=>{
       const {workspace,sql}=window.nexusApi;
@@ -242,6 +247,7 @@ try {
   assert.equal(await page.evaluate(async()=> (await window.nexusApi.connections.list()).connections.length),0);
   await click('指纹一致，信任此主机');
   await page.getByText('已核对主机指纹',{exact:true}).waitFor();
+  if (devPackages) await page.getByRole('checkbox',{name:/共享此跳板机/}).check();
   await click('测试连接');
   await successful().waitFor();
   assert.equal(jump.observations.logins,1);
@@ -304,6 +310,8 @@ try {
   await confirmQuery(tunnelName);
   console.log('PASS — changed SSH host key refused, original saved tunnel still works.');
   await testQueryCancellation(tunnelId);
+  await page.getByRole('button',{name:/^关闭标签页 查询/}).click();
+  await click('放弃更改');
   const master = randomUUID();
   await page.evaluate(pass=>window.nexusApi.security.configure('',pass,15,true),master);
   await page.evaluate(()=>window.nexusApi.security.lock());
@@ -315,6 +323,37 @@ try {
   await click('连接',row(tunnelName));
   await confirmQuery(tunnelName);
   console.log('PASS — locking dropped both sessions, password unlock allowed SSH reconnection.');
+  if (devPackages) {
+    const childName='共享转发';
+    const before=jump.observations.logins;
+    await newForm();
+    await fillDatabase(true);
+    await field('连接名称').fill(childName);
+    await field('主机地址').fill('second.internal.test');
+    await click('SSH 隧道');
+    await page.getByRole('checkbox',{name:'通过 SSH 跳板机连接'}).check();
+    await page.getByLabel('跳板机配置',{exact:true}).selectOption(tunnelId);
+    await page.getByText(jump.fingerprint,{exact:true}).waitFor();
+    assert.equal(await pass().count(),0);
+    await click('测试连接');
+    await successful().waitFor();
+    await click('保存并连接');
+    const childId=await confirmQuery(childName);
+    assert.equal(jump.observations.logins,before);
+    const record=await page.evaluate(async id=>(await window.nexusApi.connections.list()).connections.find(c=>c.id===id),childId);
+    assert.equal(record.ssh.sharedFrom,tunnelId);
+    assert.deepEqual(record.savedSecrets,['password']);
+    await desktop.close();
+    await start(master);
+    await click('连接',row(childName));
+    await confirmQuery(childName);
+    await click('连接',row(tunnelName));
+    await confirmQuery(tunnelName);
+    assert.equal(jump.observations.logins,before+1);
+    jump.drop();
+    for (const name of [childName,tunnelName]) await button('连接',row(name)).waitFor();
+    console.log('PASS — shared SSH, independent MySQL queries, no duplicated login or jump secret, borrower-first restart and loss.');
+  }
   assert.deepEqual(errors,[]);
 } catch(error) {
   const sanitize=s=>[mysql?.limited.password,jump?.config.password,replacement?.config.password].filter(Boolean)
@@ -322,6 +361,12 @@ try {
   console.error(sanitize(String(error.stack||error)));
   process.exitCode=1;
 } finally {
+  if (process.exitCode && desktop) {
+    // A failing test can leave a dirty synthetic SQL tab. Only close the isolated test profile.
+    await desktop.evaluate(({app,BrowserWindow},dir)=>{
+      if(app.getPath('userData')===dir) for(const win of BrowserWindow.getAllWindows()) win.destroy();
+    },profile).catch(()=>{});
+  }
   await desktop?.close().catch(()=>{});
   for (const socket of sockets) socket.destroy();
   endpoint.close();

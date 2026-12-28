@@ -7,7 +7,7 @@ import type { DriverProfile } from '../src/shared/types/localTools';
 import { attachTestDriver, mysqlFixtureCapabilities } from './fixtures/connector';
 
 const factory = vi.hoisted(() => ({ createAdapter: vi.fn(), createSshTunnel: vi.fn() }));
-vi.mock('../src/main/plugins/drivers', () => ({ loadDriver: () => factory }));
+vi.mock('../src/main/plugins/drivers', () => ({ loadDriver: () => ({...factory, createSshHub:vi.fn()}) }));
 
 const config: ConnectionConfig = {
   id: 'db', name: 'sample', type: 'mysql', connectorId: 'drivers.mysql', connectorSource: 'local',

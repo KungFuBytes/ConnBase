@@ -23,7 +23,9 @@ import { hasSql } from '../../../shared/utils/sqlExecution';
 import { sqlParameters, hideParameterDetails, type SqlParameter } from '../../../shared/utils/sqlParameters';
 import type { DmlPreview } from '../../../shared/types/dmlPreview';
 import { DmlPreviewDialog } from './DmlPreviewDialog';
-import { isDestructiveSql, isSqlDb, splitSqlStatements, type SqlDialect } from '../../../shared/utils/sqlUtils';
+import { SqlActivityAction } from './SqlActivityDialog';
+import { isSqlDb, splitSqlStatements, type SqlDialect } from '../../../shared/utils/sqlUtils';
+import { isProduction } from '../../../shared/utils/production';
 import { getApi } from '../../services/api';
 import { structureCacheKey, useAppStore } from '../../store/useAppStore';
 import { CodeEditor, type CodeEditorHandle } from '../common/CodeEditor';
@@ -174,15 +176,6 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
       pushToast({ level: 'warning', title: '手动事务中请一次执行一条语句' });
       return;
     }
-    if (
-      !plan && settings.confirmBeforeDestructive &&
-      conn?.env === 'prod' &&
-      isDestructiveSql(toRun, dialect) &&
-      !confirm(`生产环境 · ${conn.name} / ${database || '默认库'}\n共 ${splitSqlStatements(toRun).filter(hasSql).length} 条语句，包含写入或无法确认只读的操作。确认执行？`)
-    ) {
-      return;
-    }
-
     queryId.current=crypto.randomUUID();
     setElapsed(0);
     setRunning(true);
@@ -308,7 +301,7 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
             运行全部
           </button>
 
-          {conn?.env === 'prod' && <strong className="text-xs text-[var(--cb-danger)]">生产环境</strong>}
+          {isProduction(conn,database) && <strong className="text-xs text-[var(--cb-danger)]">生产环境</strong>}
           {['mysql','sqlite','postgresql'].includes(dialect) &&
             <Button size="sm" disabled={busy || !!tx.token || !sqlText.trim()} onClick={()=>runSql(undefined,false,true)}
               title="仅统计单表 UPDATE 或 DELETE 的匹配行并读取样本，不执行写入">影响预览</Button>}
@@ -330,6 +323,9 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
               ))}
             </select>
           )}
+          {conn && (dialect==='mysql' || dialect==='postgresql') &&
+            <SqlActivityAction key={JSON.stringify([conn.id,database])} connectionId={conn.id}
+              name={conn.name} database={database} production={isProduction(conn,database)} />}
           {tx.options.manual && !tx.token && <Button size="sm" disabled={busy} onClick={tx.begin}
             title="固定本标签的连接，每次执行一条读写语句，空闲 5 分钟后回滚">手动事务</Button>}
         </div>

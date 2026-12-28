@@ -6,6 +6,11 @@
 .bl-local-filters label { min-width:0; max-width:100% }
 .bl-local-pages { justify-content:flex-end; margin-top:var(--cb-space-2) }
 .bl-local-pages span { margin-right:auto }
+.bl-local-transactions { min-width:0 }
+.bl-local-transactions summary { cursor:pointer; color:var(--cb-accent) }
+.bl-local-transactions .bl-local-table { margin-top:var(--cb-space-2); max-height:200px; white-space:nowrap }
+.bl-local-transactions input { width:110px }
+.bl-local-source { overflow-wrap:anywhere }
 .bl-local-results { display:grid; grid-template-columns:minmax(0, 2fr) minmax(0, 3fr); gap:var(--cb-space-4) }
 .bl-local-table { overflow:auto; max-height:min(42vh, 420px); border:1px solid var(--cb-border); border-radius:var(--cb-radius-md) }
 .bl-local-table table { width:100% }

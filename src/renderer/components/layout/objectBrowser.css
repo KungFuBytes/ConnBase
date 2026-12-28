@@ -18,6 +18,8 @@
 .cb-objects-actions { display:flex; align-items:center; gap:var(--cb-space-2); flex-wrap:wrap }
 .cb-objects-actions > :is(span,b) { flex:1; min-width:min(120px,100%) }
 .cb-objects-actions label { display:flex; gap:var(--cb-space-1); align-items:center }
+.cb-objects-saved { border-top:1px solid var(--cb-border); padding-top:var(--cb-space-2); overflow-wrap:anywhere }
+.cb-objects-actions b { overflow-wrap:anywhere }
 .cb-objects-grid, .cb-objects pre {
   overflow:auto; max-height:min(50vh,520px); border:1px solid var(--cb-border);
   border-radius:var(--cb-radius-md);

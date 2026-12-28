@@ -11,9 +11,12 @@ import { chromium } from 'playwright';
 
 const root=await mkdtemp(join(tmpdir(),'connbase-web-'));
 const token=randomBytes(32).toString('hex');
+const analyst=randomBytes(32).toString('hex');
+const expired=randomBytes(32).toString('hex');
 const profile=join(root,'profile.json');
 const command=[join(root,'cli.cjs'),'--profile',profile];
-const env={...process.env,CONNBASE_WEB_TOKEN:token};
+const env={...process.env};
+delete env.CONNBASE_WEB_TOKEN;
 delete env.CONNBASE_CONTAINER_LOOPBACK;
 delete env.NODE_PATH;
 const options={cwd:root,env,windowsHide:true};
@@ -24,7 +27,7 @@ try {
   db.exec('CREATE TABLE sample(id INTEGER PRIMARY KEY,label TEXT,private_column TEXT)');
   const insert=db.prepare('INSERT INTO sample VALUES(?,?,?)');
   const hidden=randomBytes(24).toString('hex');
-  for (let n=1;n<=64;n++) insert.run(n,n===2?'<strong>plain</strong>':'序号 '+n,hidden);
+  for (let n=1;n<=64;n++) insert.run(n,n===60?null:n===2?'<strong>plain</strong>':'序号 '+n,hidden);
   db.close();
   const before=await readFile(sqlite);
   const mirror=join(root,'mirror.sqlite');
@@ -35,24 +38,37 @@ try {
     second.prepare('INSERT INTO alternate VALUES(?,?,?)').run(1,'第二个连接',privateLabel);
   } finally { second.close(); }
   const mirrorBefore=await readFile(mirror);
-  await copyFile('dist-electron/cli.cjs',command[0]);
+  if (process.argv.includes('--source')) {
+    const {build}=await import('esbuild');
+    await build({bundle:true,platform:'node',format:'cjs',target:'node20',loader:{'.css':'text'},
+      entryPoints:['src/cli/index.ts'],outfile:command[0]});
+  } else await copyFile('dist-electron/cli.cjs',command[0]);
   await copyFile(join(process.env.CONNBASE_TEST_DEV_CBP_DIR||'examples/optional','sqlite.cbp'),join(root,'sqlite.cbp'));
   const sha256=createHash('sha256').update(await readFile(join(root,'sqlite.cbp'))).digest('hex');
   // The second connection also exercises an alias inherited by ordinary JS objects.
-  const configure=allowUnkeyed=>writeFile(profile,JSON.stringify({schemaVersion:1,connections:[
+  const access=(id,key,tables,ttl=3600000)=>({id,tokenSha256:createHash('sha256').update(key).digest('hex'),
+    expiresAt:new Date(Date.now()+ttl).toISOString(),tables});
+  const summaryGrant={connection:'demo',table:'items',operations:['summary']};
+  const full=access('viewer',token,['demo','constructor'].flatMap(connection=>[
+    {connection,table:'items',operations:connection==='demo'?['schema','rows','summary']:['schema','rows']},
+    {connection,table:'structure',operations:['schema']},
+  ]));
+  const limited=access('analyst',analyst,[summaryGrant]);
+  const grants=[full,limited,access('expired',expired,[summaryGrant],-60000)];
+  const configure=(allowUnkeyed,webGrants=grants)=>writeFile(profile,JSON.stringify({schemaVersion:2,webGrants,connections:[
     {id:'demo',driver:'sqlite',file:'sample.sqlite',package:'sqlite.cbp',sha256,tables:[
-      {id:'items',name:'sample',columns:['id','label'],rows:true},
-      {id:'structure',name:'sample',columns:['id'],rows:false},
+      {id:'items',name:'sample',columns:['id','label'],operations:['schema','rows','summary']},
+      {id:'structure',name:'sample',columns:['id'],operations:['schema']},
     ]},
     {id:'constructor',driver:'sqlite',file:'mirror.sqlite',package:'sqlite.cbp',sha256,tables:[
-      {id:'items',name:'alternate',columns:['id','caption'],rows:true},
-      {id:'structure',name:'unkeyed',columns:['note'],rows:allowUnkeyed},
+      {id:'items',name:'alternate',columns:['id','caption'],operations:['schema','rows']},
+      {id:'structure',name:'unkeyed',columns:['note'],operations:allowUnkeyed?['schema','rows']:['schema']},
     ]}]}));
   const mirrorArgs={connection:'constructor',table:'items'};
   const mirrorRow={id:1,caption:'第二个连接'};
   function invoke(args,input='') {
     const {status,stdout,stderr}=spawnSync(process.execPath,[...command,...args],{...options,encoding:'utf8',timeout:20000,input});
-    if ([hidden,privateLabel,token].some(value=>(stdout+stderr).includes(value))) throw Error('Private data appeared in CLI output');
+    if ([hidden,privateLabel,token,analyst,expired].some(value=>(stdout+stderr).includes(value))) throw Error('Private data appeared in CLI output');
     return {status,stdout,stderr};
   }
   await configure(true);
@@ -71,31 +87,62 @@ try {
   assert.equal(invoke(['rows','constructor','structure']).status,1);
   assert.equal(invoke(['rows','demo','structure']).status,1);
   assert.equal(invoke(['rows','demo','items','--write']).status,1);
+  const summary={total:'64',columns:[{name:'id',nonNull:'64',nulls:'0'},{name:'label',nonNull:'63',nulls:'1'}]};
+  assert.deepEqual(JSON.parse(invoke(['summary','demo','items']).stdout),summary);
+  assert.equal(invoke(['summary','constructor','items']).status,1);
+  assert.equal(invoke(['summary','demo','items','--sql','SELECT 1']).status,1);
   const data=invoke(['rows','demo','items','--page','2','--limit','50']);
   assert.equal(JSON.parse(data.stdout).rows[0].id,51);
   const rpc=[{id:1,method:'initialize'},{method:'notifications/initialized'},{id:2,method:'tools/list'},
     {id:3,method:'tools/call',params:{name:'read_rows',arguments:{connection:'demo',table:'items',limit:2}}},
     {id:4,method:'tools/call',params:{name:'read_rows',arguments:{connection:'demo',table:'sample'}}},
     {id:5,method:'tools/call',params:{name:'read_rows',arguments:mirrorArgs}},
-    {id:6,method:'tools/call',params:{name:'read_rows',arguments:{...mirrorArgs,columns:['label']}}}];
+    {id:6,method:'tools/call',params:{name:'read_rows',arguments:{...mirrorArgs,columns:['label']}}},
+    {id:7,method:'tools/call',params:{name:'summarize_table',arguments:{connection:'demo',table:'items'}}}];
   const stdio=invoke(['mcp'],rpc.map(r=>JSON.stringify({jsonrpc:'2.0',...r})).join('\n')+'\n');
   assert.equal(stdio.status,0,stdio.stderr);
   const messages=stdio.stdout.trim().split('\n').map(line=>JSON.parse(line));
-  assert.deepEqual(messages.map(m=>m.id),[1,2,3,4,5,6]);
-  assert.equal(messages[1].result.tools.length,3);
+  assert.deepEqual(messages.map(m=>m.id),[1,2,3,4,5,6,7]);
+  assert.equal(messages[1].result.tools.length,4);
   assert.equal(JSON.parse(messages[2].result.content[0].text).rows.length,2);
   assert.equal(messages[3].result.isError,true);
   assert.deepEqual(JSON.parse(messages[4].result.content[0].text).rows,[mirrorRow]);
   assert.equal(messages[5].result.isError,true);
+  assert.deepEqual(JSON.parse(messages[6].result.content[0].text),summary);
+  const obsolete=spawnSync(process.execPath,[...command,'web','--port','0'],{
+    ...options,env:{...env,CONNBASE_WEB_TOKEN:token},encoding:'utf8',timeout:10000,
+  });
+  assert.equal(obsolete.status,1);
+  assert.match(obsolete.stderr,/已停用 CONNBASE_WEB_TOKEN/);
+  assert.ok(!obsolete.stderr.includes(token));
   server=spawn(process.execPath,[...command,'web','--port','0'],{...options,stdio:['ignore','pipe','pipe']});
   const [chunk]=await Promise.race([once(server.stdout,'data',{signal:AbortSignal.timeout(20000)}),
     once(server,'exit').then(()=>{throw Error('Web server exited before listening');})]);
   const origin=chunk.toString().trim();
   assert.match(origin,/^http:\/\/127\.0\.0\.1:\d+$/);
-  const api=(headers,args)=>fetch(origin+'/read',{method:'POST',headers:{origin,'content-type':'application/json',...headers},
-    body:JSON.stringify({name:'read_rows',args})});
+  const authFor=key=>({authorization:'Bearer '+key});
+  const post=(path,headers,body)=>fetch(origin+path,{method:'POST',headers:{origin,'content-type':'application/json',...headers},
+    body:body&&JSON.stringify(body)});
+  const api=(headers,args,name='read_rows')=>post('/read',headers,{name,args});
   assert.equal((await api({},{})).status,401);
-  const auth={authorization:'Bearer '+token};
+  assert.equal((await api(authFor(token),mirrorArgs)).status,401);
+  assert.equal((await post('/login',authFor(expired))).status,401);
+  const login=async key=>authFor((await (await post('/login',authFor(key))).json()).session);
+  const auth=await login(token);
+  const restricted=await login(analyst);
+  assert.deepEqual(await (await api(restricted,{},'list_connections')).json(),[
+    {id:'demo',driver:'sqlite',tables:[{id:'items',operations:['summary']}]}]);
+  const target={connection:'demo',table:'items'};
+  assert.deepEqual(await (await api(restricted,target,'summarize_table')).json(),summary);
+  for(const name of ['read_rows','describe_table','execute_sql']) assert.equal((await api(restricted,target,name)).status,400);
+  assert.equal((await api(restricted,mirrorArgs,'summarize_table')).status,400);
+  await configure(false,[full]);
+  assert.equal((await api(restricted,target,'summarize_table')).status,401);
+  await configure(false);
+  assert.equal((await post('/check',restricted)).status,401);
+  const temporary=await login(analyst);
+  assert.equal((await post('/logout',temporary)).status,204);
+  assert.equal((await post('/check',temporary)).status,401);
   assert.equal((await api({...auth,origin:'https://other.invalid'},{})).status,403);
   assert.equal((await api(auth,{connection:'demo',table:'structure'})).status,400);
   assert.equal((await api(auth,{connection:'demo',table:'items',sql:'SELECT 1'})).status,400);
@@ -161,6 +208,22 @@ try {
   await page.getByText(/仅获准查看结构/).waitFor();
   assert.equal(await page.getByRole('button',{name:'数据',exact:true}).isDisabled(),true);
   await click('退出');
+  await page.getByLabel('访问令牌').fill(analyst);
+  await click('查看已授权的表');
+  await page.getByText('共 64 行 · 2 个字段',{exact:true}).waitFor();
+  assert.equal(await page.locator('#db option').count(),1);
+  assert.equal(await page.locator('#table option').count(),1);
+  assert.deepEqual(await page.locator('#grid td').allTextContents(),['id','64','0','label','63','1']);
+  assert.ok(await page.getByRole('button',{name:'数据',exact:true}).isDisabled());
+  assert.ok(await page.getByRole('button',{name:'结构',exact:true}).isDisabled());
+  await configure(false,[full]);
+  await click('刷新');
+  await page.getByText(/会话已失效/).waitFor();
+  await writeFile(profile,'{');
+  assert.equal((await post('/check',auth)).status,401);
+  assert.equal(await readFile(profile,'utf8'),'{');
+  await configure(false);
+  assert.equal((await post('/check',auth)).status,401);
   assert.equal(await page.locator('td').count(),0);
   assert.equal(await page.locator('#db option,#table option').count(),0);
   assert.equal(await page.getByLabel('访问令牌').inputValue(),'');
@@ -168,7 +231,7 @@ try {
   assert.deepEqual(errors,[]);
   assert.deepEqual(await readFile(sqlite),before);
   assert.deepEqual(await readFile(mirror),mirrorBefore);
-  console.log('PASS standalone CLI, MCP stdio, Web, two connections, schema-only doctor, column grants, rapid switching, pagination, narrow viewport and logout');
+  console.log('PASS standalone CLI, MCP stdio, Web, scoped summaries, expiry, logout, revocation, invalid policy, pagination, narrow viewport and database integrity');
 } finally {
   await browser?.close();
   if (server && server.exitCode===null && !server.signalCode) {

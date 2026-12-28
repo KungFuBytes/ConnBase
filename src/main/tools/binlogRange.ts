@@ -28,7 +28,12 @@ export function redactedBinlogReport(report:BinlogReport):string {
     }
     const firstPosition = number(group.firstPosition,position,coveredUntil-1);
     const lastPosition = number(group.lastPosition,firstPosition,coveredUntil-1);
-    return {object, operation, count, firstPosition, lastPosition};
+    const confirmedEvents = number(group.confirmedEvents,0,count);
+    const pendingEvents = number(group.pendingEvents,0,count - confirmedEvents);
+    const pendingFrom = pendingEvents ? number(group.pendingFrom!,position,lastPosition) : undefined;
+    if (pendingEvents === 0 && group.pendingFrom !== undefined) return invalid();
+    return {object, operation, count, firstPosition, lastPosition, confirmedEvents, pendingEvents, pendingFrom,
+      unknownEvents: count - confirmedEvents - pendingEvents};
   });
   if (counts.INSERT+counts.UPDATE+counts.DELETE > matched || counts.INSERT !== report.counts.INSERT ||
       counts.UPDATE !== report.counts.UPDATE || counts.DELETE !== report.counts.DELETE) return invalid();

@@ -20,6 +20,33 @@ async function fixture(rejectForward=false){
 }
 
 describe('SSH 跳板机主机核对与转发',()=>{
+  it.runIf(process.env.CONNBASE_TEST_DEV_CBP_DIR)('并行建立两个目标只登录一次，单独释放、失联通知、回收和凭据隔离',async()=>{
+    const {jump,registry,config,close}=await fixture();
+    try{
+      const owner={...config,ssh:{...config.ssh,share:true,hostFingerprint:jump.fingerprint}};
+      const other={...config,id:'second',host:'second.internal.test',
+        ssh:{...config.ssh,sharedFrom:owner.id,hostFingerprint:jump.fingerprint}};
+      const start=()=>Promise.all([registry.connect(owner),registry.connect(other)]);
+      expect((await start()).map(s=>s.status)).toEqual(['connected','connected']);
+      expect(jump.observations).toMatchObject({logins:1,forwards:2});
+      expect(registry.getSession(owner.id).tunnel!.localPort).not.toBe(registry.getSession(other.id).tunnel!.localPort);
+      await registry.disconnect(owner.id);
+      await registry.getSqlAdapter(other.id).ping();
+      expect((await registry.testConnection({...owner,ssh:{...owner.ssh,password:'wrong'}})).success).toBe(false);
+      expect((await registry.connect(owner)).status).toBe('connected');
+      expect(jump.observations.logins).toBe(1);
+      const lost=registry.onTunnelLost=vi.fn();
+      jump.drop();
+      await vi.waitFor(()=>expect(lost).toHaveBeenCalledTimes(2),{timeout:3000});
+      expect(registry.getStatuses()).toEqual({});
+      expect((await start()).map(s=>s.status)).toEqual(['connected','connected']);
+      expect(jump.observations.logins).toBe(2);
+      await registry.invalidateTunnelSource(owner.id);
+      expect(registry.getStatuses()).toEqual({});
+      expect((await registry.connect(other)).status).toBe('connected');
+      expect(jump.observations.logins).toBe(3);
+    } finally {await close();}
+  },18000);
   it('用户核对前不发送凭据，指纹变化不能登录，核对后可重连',async()=>{
     const {jump,registry,config,close}=await fixture();
     try{

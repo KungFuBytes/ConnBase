@@ -98,7 +98,7 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 • read-only ac
 
     it('AI tools read data and reject writes through both SQL tools', async () => {
       const tools = createAgentTools();
-      const ctx = { store, registry, allowedId: connectionId, schemaOnlyPrivacy: false, emitChart: () => {} };
+      const ctx = { store, registry, allowedIds: new Set([connectionId]), schemaOnlyPrivacy: false, emitChart: () => {} };
       const read = tools.find(t => t.name === 'sql_readonly_query')!;
       const write = tools.find(t => t.name === 'sql_execute_write')!;
       await expect(read.execute(args(select), ctx)).resolves.toMatchObject({ data: { rows } });

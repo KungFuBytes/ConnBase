@@ -6,6 +6,7 @@ const table={connection:{type:'string'},table:{type:'string'}};
 const tools=[
   {name:'list_connections',description:'List authorized connection and table aliases.',properties:{},required:[]},
   {name:'describe_table',description:'Show approved column metadata.',properties:table,required:['connection','table']},
+  {name:'summarize_table',description:'Count total rows and missing values in approved columns without returning data rows.',properties:table,required:['connection','table']},
   {name:'read_rows',description:'Read a page of explicitly approved columns, ordered by primary key.',
     properties:{...table,page:{type:'integer',minimum:1,maximum:100000},limit:{type:'integer',minimum:1,maximum:200}},required:['connection','table']},
 ].map(({name,description,properties,required})=>({name,description,
@@ -26,7 +27,9 @@ export async function dispatchMcp(profile:Profile,request:unknown) {
   if (method==='tools/call') {
     try {
       if (!isRecord(params)||typeof params.name!=='string') throw Error();
+      await profile.currentWebGrants();
       const data=await profile.call(params.name,params.arguments===undefined?{}:params.arguments);
+      await profile.currentWebGrants();
       return reply({content:[{type:'text',text:JSON.stringify(data)}]});
     } catch {
       return reply({isError:true,content:[{type:'text',text:'读取失败，请检查参数、授权范围与连接状态。'}]});
@@ -59,10 +62,10 @@ async function stdio(profile:Profile) {
 
 export async function standalone(positionals:string[],flags:Record<string,string|boolean>) {
   const [cmd,connection,table]=positionals;
-  const expected=cmd==='rows'||cmd==='schema'?3:1;
+  const expected=['rows','schema','summary'].includes(cmd)?3:1;
   const allowed=['profile','json',...(cmd==='rows'?['limit','page']:cmd==='web'?['port']:[])];
   if (typeof flags.profile!=='string' || !flags.profile || positionals.length!==expected ||
-      Object.keys(flags).some(key=>!allowed.includes(key)) || !['mcp','doctor','ls','schema','rows','web'].includes(cmd)) {
+      Object.keys(flags).some(key=>!allowed.includes(key)) || !['mcp','doctor','ls','schema','rows','summary','web'].includes(cmd)) {
     throw Error('独立模式仅接受明确的只读命令和配置，请查看 connbase --help。');
   }
   const profile=await openProfile(flags.profile);
@@ -85,7 +88,8 @@ export async function standalone(positionals:string[],flags:Record<string,string
       if (typeof n!=='string' || !/^[1-9]\d*$/.test(n)) throw Error('页码或行数无效。');
       options[key]=Number(n);
     }
-    const result=await profile.call(cmd==='ls'?'list_connections':cmd==='schema'?'describe_table':'read_rows',options);
+    const result=await profile.call(cmd==='ls'?'list_connections':cmd==='schema'?'describe_table':
+      cmd==='summary'?'summarize_table':'read_rows',options);
     console.log(JSON.stringify(result));
   } finally {await profile.close();}
 }

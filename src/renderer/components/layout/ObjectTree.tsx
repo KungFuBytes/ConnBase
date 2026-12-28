@@ -56,9 +56,9 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
   const [loadingTable, setLoadingTable] = useState<Record<string, boolean>>({});
   const [failed, setFailed] = useState<Record<string,boolean>>({});
   const [compareTable, setCompareTable] = useState<DiffTable>();
-  const [browser, setBrowser] = useState<{item?: CatalogEntry; query?: string; pinned?: boolean}>();
+  const [browser, setBrowser] = useState<{item?: CatalogEntry; query?: string; pinned?: boolean; saved?:boolean}>();
   const [limits, setLimits] = useState<Record<string,number>>({});
-  const catalog = useObjectCatalog(connection.id,sqlTree);
+  const catalog = useObjectCatalog(connection,sqlTree);
   const {directory,pins,toggle} = catalog;
   React.useEffect(()=>{ setBrowser(undefined); },[catalog.session,sqlTree]);
 
@@ -92,7 +92,7 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
 
   // ─── SQL Object Tree ─────────────────────────────────────────
   if (isSqlDb(connection.type)) {
-    if (!sqlTree || sqlTree.databases.length === 0) {
+    if ((!sqlTree || sqlTree.databases.length === 0) && !catalog.local.pins.length && !catalog.local.error) {
       return (
         <div className="pl-7 py-1.5 text-xs text-[var(--cb-muted)]">暂无可见数据库</div>
       );
@@ -315,6 +315,8 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
           </Button>
           {!!pinned.length && <Button size="sm" variant="ghost" title="仅当前连接会话"
             onClick={()=>setBrowser({pinned:true})}><Pin size={12}/>{pinned.length} 已固定</Button>}
+          {!!catalog.local.pins.length && <Button size="sm" variant="ghost" title="管理加密工作区中的固定对象"
+            onClick={()=>setBrowser({saved:true})}>本机固定 · {catalog.local.pins.length}</Button>}
         </div>
         {!q && pinned.slice(0,5).map(t=><button key={t.id} className="cb-object-shortcut"
           title={t.label} aria-label={'打开固定项 '+t.label} onClick={()=>openTable(t)}>
@@ -325,7 +327,7 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
           {matches.length>100 && <button className="pl-7 text-xs text-[var(--cb-accent)]"
             onClick={()=>setBrowser({query:filter})}>查看全部 {matches.length} 个匹配对象</button>}
           {!matches.length && <div className="pl-7 text-xs text-[var(--cb-muted)]">已加载目录中无匹配对象</div>}
-        </> : sqlTree.databases.map((db) => {
+        </> : sqlTree?.databases.map((db) => {
           const dbKey = JSON.stringify(['db',db.name]);
           const dbOpen = expanded[dbKey] ?? sqlTree.databases.length === 1;
 

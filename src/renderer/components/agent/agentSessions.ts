@@ -1,6 +1,12 @@
 import type {
-  AgentContextHint, AgentMessage, AgentRunRequest, AgentStreamEvent, BinlogSnapshot,
+  AgentContextHint, AgentMessage, AgentReadScope, AgentRunRequest, AgentStreamEvent, BinlogSnapshot,
 } from '../../../shared/types/agent';
+
+export interface AgentReadBinding {
+  grant: string;
+  scope: AgentReadScope;
+  labels: string[];
+}
 
 export interface Conversation {
   id: string;
@@ -8,6 +14,7 @@ export interface Conversation {
   context?: AgentContextHint;
   messages: AgentMessage[];
   binlog?: BinlogSnapshot;
+  comparison?: AgentReadBinding;
 }
 
 export interface ChatState {
@@ -44,6 +51,8 @@ export function messageHistory(thread: Conversation): AgentRunRequest['messages'
 
 type Action =
   | { kind: 'new'; thread: Conversation }
+  | { kind: 'compare'; id: string; comparison: AgentReadBinding }
+  | { kind: 'revoke'; grant: string }
   | { kind: 'select'; id: string }
   | { kind: 'delete'; id: string; fallbackId: string }
   | { kind: 'draft'; draft: string }
@@ -81,10 +90,22 @@ function streamReply(message: AgentMessage, event: AgentStreamEvent): AgentMessa
 export function chatReducer(state: ChatState, action: Action): ChatState {
   const active = state.threads.find(t => t.id === state.currentId)!;
   switch (action.kind) {
+    case 'revoke':
+      return { ...state, threads: state.threads.map(t => t.comparison?.grant === action.grant
+        ? { ...t, comparison: { ...t.comparison, grant: '' } } : t) };
+    case 'compare': {
+      if (state.run) return state;
+      const thread = { ...newConversation(action.id), comparison: action.comparison };
+      if (!active.messages.length && !active.context && !active.binlog && !active.comparison) {
+        return { ...state, currentId: thread.id,
+          threads: [{ ...thread, draft: active.draft }, ...state.threads.filter(t => t !== active)] };
+      }
+      return chatReducer(state, { kind: 'new', thread });
+    }
     case 'new':
       return {
         ...state, currentId: action.thread.id,
-        threads: [action.thread, ...state.threads.filter(t => t.messages.length || t.draft.trim() || t.binlog)],
+        threads: [action.thread, ...state.threads.filter(t => t.messages.length || t.draft.trim() || t.binlog || t.comparison)],
       };
     case 'select':
       return state.threads.some(t => t.id === action.id) ? { ...state, currentId: action.id } : state;
@@ -97,7 +118,7 @@ export function chatReducer(state: ChatState, action: Action): ChatState {
     case 'draft':
       return { ...state, threads: state.threads.map(t => t === active ? { ...t, draft: action.draft } : t) };
     case 'context':
-      if (active.messages.length || active.binlog || (active.draft.trim() && active.context?.connectionId)) {
+      if (active.messages.length || active.binlog || active.comparison || (active.draft.trim() && active.context?.connectionId)) {
         // Changing the target must never replay a different connection's conversation.
         return chatReducer(state, { kind: 'new', thread: newConversation(action.id, action.context) });
       }

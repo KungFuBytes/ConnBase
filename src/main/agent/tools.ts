@@ -17,7 +17,7 @@ import {
 import type { LlmToolDefinition } from './llmClient';
 
 export interface ToolRuntimeContext {
-  allowedId?: string;
+  allowedIds?: ReadonlySet<string>;
   store: AppStore;
   registry: ConnectionRegistry;
   schemaOnlyPrivacy: boolean;
@@ -42,7 +42,7 @@ export interface AgentToolSpec {
   execute: (
     args: Record<string, unknown>,
     ctx: ToolRuntimeContext
-  ) => Promise<{ summary: string; data: unknown }>;
+  ) => Promise<{ summary: string; data: unknown; executedSql?: string }>;
 }
 
 function getConnOrThrow(store: AppStore, connectionId: string): ConnectionConfig {
@@ -62,13 +62,13 @@ export function createAgentTools(): AgentToolSpec[] {
         type: 'function',
         function: {
           name: 'list_connections',
-          description: 'Inspect the connection authorized for this session and its live status.',
+          description: 'Inspect only authorized connections and their live status. Identify connections by ID, never by name.',
           parameters: { type: 'object', properties: {} },
         },
       },
       execute: async (_args, ctx) => {
         const statuses = ctx.registry.getStatuses();
-        const items = ctx.store.getConnections().filter(c => c.id === ctx.allowedId).map((c) => ({
+        const items = ctx.store.getConnections().filter(c => ctx.allowedIds?.has(c.id)).map((c) => ({
           id: c.id,
           name: c.name,
           type: c.type,
@@ -200,6 +200,7 @@ export function createAgentTools(): AgentToolSpec[] {
           schemaOnly: ctx.schemaOnlyPrivacy,
         });
         return {
+          executedSql: limitedSql,
           summary: `返回 ${first?.rowCount ?? 0} 行 (${res.totalDurationMs} ms)`,
           data: {
             executedSql: limitedSql,
@@ -247,7 +248,8 @@ export function createAgentTools(): AgentToolSpec[] {
         }
         return {
           summary: `已获取执行计划 (${res.totalDurationMs} ms)`,
-          data: { explainSql, rows: res.results[0]?.rows || [] },
+          executedSql: explainSql,
+          data: { explainSql, ...sanitizeRowsForLlm(res.results[0]?.rows || [], { schemaOnly: ctx.schemaOnlyPrivacy }) },
         };
       },
     },
@@ -292,7 +294,7 @@ export function createAgentTools(): AgentToolSpec[] {
         });
         return {
           summary: `命中 ${res.totalCount} 条文档 (${res.durationMs} ms)`,
-          data: { totalCount: res.totalCount, indexes: res.indexes, ...sanitized },
+          data: { totalCount: res.totalCount, indexes: ctx.schemaOnlyPrivacy ? undefined : res.indexes, ...sanitized },
         };
       },
     },
@@ -323,12 +325,11 @@ export function createAgentTools(): AgentToolSpec[] {
         const adapter = ctx.registry.getRedisAdapter(String(args.connectionId));
         const db = Number(args.db ?? 0);
         if (args.inspectKey) {
+          if (ctx.schemaOnlyPrivacy) throw new Error('结构保护模式只允许读取键数量。');
           const detail = await adapter.getKeyDetail(db, String(args.inspectKey));
           return {
             summary: `Key ${detail.key} (${detail.type}, TTL ${detail.ttl}s)`,
-            data: ctx.schemaOnlyPrivacy
-              ? { ...detail, value: '***[SCHEMA-ONLY PRIVACY]***' }
-              : detail,
+            data: detail,
           };
         }
         const scan = await adapter.scanKeys({
@@ -339,7 +340,9 @@ export function createAgentTools(): AgentToolSpec[] {
         });
         return {
           summary: `扫描返回 ${scan.keys.length} 个 Key (DB 总计 ${scan.totalDbSize})`,
-          data: { totalDbSize: scan.totalDbSize, keys: scan.keys.slice(0, 40) },
+          data: ctx.schemaOnlyPrivacy
+            ? { totalDbSize: scan.totalDbSize, scanned: scan.keys.length }
+            : { totalDbSize: scan.totalDbSize, keys: scan.keys.slice(0, 40) },
         };
       },
     },

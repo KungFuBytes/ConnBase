@@ -22,7 +22,7 @@ export async function startJumpHost(targetPort,{rejectForward=false}={}){
     });
     session.on('tcpip', (accept,reject,info)=>{
       observations.forwards++;
-      if(rejectForward||info.destIP!=='mysql.internal.test'||info.destPort!==3306)return reject();
+      if(rejectForward||!['mysql.internal.test','second.internal.test'].includes(info.destIP)||info.destPort!==3306)return reject();
       const upstream=createConnection(targetPort,'127.0.0.1');
       sockets.add(upstream);
       upstream.on('close',()=>sockets.delete(upstream));

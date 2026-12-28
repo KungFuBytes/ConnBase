@@ -1,3 +1,4 @@
+import { isProduction } from '../../../shared/utils/production';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
@@ -828,7 +829,7 @@ export const AgentModelModal: React.FC = () => {
                   ) : (
                     <div className="grid grid-cols-2 gap-1.5 max-h-32 overflow-y-auto pr-1">
                       {connections.map((conn) => {
-                        const blockedByProd = mcpCfg.excludeProd && conn.env === 'prod';
+                        const blockedByProd = mcpCfg.excludeProd && isProduction(conn);
                         const checked = mcpCfg.allowedConnectionIds.includes(conn.id);
                         return (
                           <label
@@ -1109,7 +1110,11 @@ export const AgentModelModal: React.FC = () => {
                         <td className="px-2.5 py-1.5 font-mono-code text-[var(--cb-muted)] whitespace-nowrap">
                           {new Date(log.timestamp).toLocaleTimeString()}
                         </td>
-                        <td className="px-2.5 py-1.5 font-mono-code">{log.toolName}</td>
+                        <td className="px-2.5 py-1.5 font-mono-code">{log.toolName}
+                          {log.connectionName && <div className="text-[var(--cb-muted)] break-all">
+                            {log.connectionName}{log.connectionId && ' · ' + log.connectionId}
+                          </div>}
+                        </td>
                         <td className="px-2.5 py-1.5">
                           <span
                             className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${

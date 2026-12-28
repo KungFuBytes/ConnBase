@@ -8,6 +8,7 @@ import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { dependencyMatch } from '../../store/dependency';
 import { ExtensionCenter } from './ExtensionCenter';
+import { channelName, type BrowseOfficial } from './OfficialPlugins';
 import { filterLabel, PluginSpec } from './PluginInfo';
 import { PluginLibrary, PluginNeeds } from './PluginLibrary';
 import { ProtocolWorkspace } from './ProtocolWorkspace';
@@ -85,11 +86,14 @@ function Review({preview, remove, busy, error, onClose, onConfirm}: {
     </> : <>
       <p>{item.description}</p>
       <div className="ct-spec">
-        <span>插件来源</span><b>本地文件</b>
+        <span>插件来源</span><b>{preview?.integrity ? '官方目录 · '+channelName[preview.integrity.source] : '本地文件'}</b>
+        {preview?.integrity && <><span>发行摘要已核对</span><code className="ex-sha">{preview.integrity.sha256}</code></>}
+        {!preview?.integrity && preview?.packageHash && !item.extension &&
+          <><span>包 SHA-256</span><code className="ex-sha">{preview.packageHash}</code></>}
         <PluginSpec item={item}/>
       </div>
       {preview?.warning && <p className="ct-notice">{preview.warning}</p>}
-      <p>{item.connector ? '已验证 ConnBase 驱动签名。' : '本地包未验证作者身份。'}
+      <p>{item.connector ? '已验证 ConnBase 驱动签名。' : preview?.integrity ? '已核对官方发行包摘要。' : '本地包未验证作者身份。'}
         {item.extension ? '请核对权限和依赖。安装不会自动授权调用或启动本机程序。'
           : item.connector ? '此包包含已验签的驱动，使用连接时在桌面主进程中运行，具有本机文件和网络访问权限，可读取该连接的凭据。'
           : item.script ? '运行时会在本机隔离执行包内脚本。请只安装来源可信的插件，并避免输入敏感信息。'
@@ -116,8 +120,12 @@ export function usePackageReview() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [installedRevision, setInstalledRevision] = useState(0);
+  const [loading,setLoading]=useState(false);
 
-  function close() { setPreview(undefined); setRemove(undefined); setError(''); }
+  function close() {
+    if(preview?.integrity) void getApi().tools.cancelPreview().catch(()=>{});
+    setPreview(undefined); setRemove(undefined); setError('');
+  }
   async function perform(action: () => Promise<LocalTool[] | null | void>, title: string) {
     if (busy) return;
     setBusy(true);
@@ -138,6 +146,14 @@ export function usePackageReview() {
       return null;
     }, '');
   }
+  const previewOfficial:BrowseOfficial=(id,source)=>{
+    void perform(async()=>{
+      setLoading(true);
+      try { setPreview(await getApi().tools.previewOfficial(id,source)); }
+      finally { setLoading(false); }
+      return null;
+    },'');
+  };
   function confirm() {
     if (remove) void perform(() => getApi().tools.uninstall(remove.id), '插件已卸载');
     else if (preview) void perform(async () => {
@@ -152,7 +168,7 @@ export function usePackageReview() {
     void perform(() => getApi().tools.setEnabled(plugin.id, !plugin.enabled), title);
   }
   const review = (preview || remove) && <Review {...{preview,remove,error,busy}} onClose={close} onConfirm={confirm}/>;
-  return {busy,error,setError,preview,remove,setRemove,pick,installedRevision,toggle,review};
+  return {busy,error,setError,preview,remove,setRemove,pick,installedRevision,toggle,review,previewOfficial,loading};
 }
 
 export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
@@ -161,7 +177,7 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
   const [selectedTool, setSelectedTool] = useState<string>();
   const dependency = useAppStore(s => s.dependency);
   const focusPlugin = useAppStore(s => s.focusPlugin);
-  const {busy,error,setError,preview,remove,setRemove,pick,installedRevision,toggle,review} = usePackageReview();
+  const {busy,error,setError,preview,remove,setRemove,pick,installedRevision,toggle,review,previewOfficial,loading} = usePackageReview();
   const pending = busy || !!preview || !!remove;
   const available = binlogTools(plugins);
   // The Binlog tools share one selector. Revalidate the specific tool on launch.
@@ -211,7 +227,7 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
     <div className="cb-home">
       {page === 'tools' && protocolPluginId ? <ProtocolWorkspace pluginId={protocolPluginId}/>
         : page === 'extensions' ? <ExtensionCenter busy={pending} error={!preview && !remove ? error : ''}
-          clearError={() => setError('')} importLocal={pick}>
+          clearError={() => setError('')} importLocal={pick} {...{previewOfficial,loading,installedRevision}}>
         <PluginLibrary key={[installedRevision,dependency?.id,focusPlugin].join('/')}
           focusId={dependency?.id ?? focusPlugin}
           actions={{ pending, hasMysql: !!conn, launch, toggle, remove: item => { setError(''); setRemove(item); } }}>

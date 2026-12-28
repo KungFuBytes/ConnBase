@@ -8,7 +8,7 @@ function changes(previous: ConnectionConfig, draft: ConnectionConfig) {
   const driver = previous.type !== draft.type || previous.connectorId !== draft.connectorId ||
     previous.connectorSource !== draft.connectorSource;
   const jump = a.enabled !== b.enabled || a.host !== b.host || a.port !== b.port ||
-    a.username !== b.username || a.hostFingerprint !== b.hostFingerprint;
+    a.username !== b.username || a.hostFingerprint !== b.hostFingerprint || a.sharedFrom !== b.sharedFrom;
   const tunnel = a.enabled || b.enabled;
   const uri = !!draft.uri || (previous.savedSecrets?.includes('uri') && !draft.savedSecrets?.includes('uri'));
   const tls = first.enabled && (!next.enabled || (first.rejectUnauthorized && !next.rejectUnauthorized) ||
