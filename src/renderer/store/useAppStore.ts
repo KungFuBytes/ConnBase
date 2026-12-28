@@ -1,0 +1,788 @@
+import { connectorFor, providesBinlog, enabledConnectors, pluginCatalog, type Plugin } from '../../shared/plugins/catalog';
+import type { LocalTool } from '../../shared/types/localTools';
+import type { BinlogLocation } from '../../shared/types/workspace';
+import { create } from 'zustand';
+import { v4 as uuidv4 } from 'uuid';
+import type {
+  AgentConfig,
+  AgentContextHint,
+  BinlogEvidence,
+  BinlogSnapshot,
+  McpBridgeStatus,
+  ModelProfile,
+} from '../../shared/types/agent';
+import type {
+  ActiveConnectionState,
+  ConnectionConfig,
+  ConnectionGroup,
+} from '../../shared/types/connection';
+import type { DatabaseTree, TableStructure } from '../../shared/types/database';
+import type { EsIndexMeta, MongoDatabaseMeta, RedisDbMeta } from '../../shared/types/nosql';
+import type {
+  AppSettings,
+  HistoryEntry,
+  SavedSnippet,
+  WorkspaceTab,
+} from '../../shared/types/workspace';
+import { formatError } from '../../shared/utils/formatters';
+import { analysisQuestion, binlogStats, toolRevision } from '../../shared/utils/binlogAnalysis';
+import { isSqlDb } from '../../shared/utils/sqlUtils';
+import { getApi, isElectronAvailable } from '../services/api';
+import { dependencyStatus, type DependencyRequest, type DependencyTask } from './dependency';
+
+export type AgentModalTab = 'models' | 'mcp' | 'xinchuang' | 'audit';
+
+export interface ToastItem {
+  id: string;
+  level: 'info' | 'success' | 'warning' | 'error';
+  title: string;
+  detail?: string;
+}
+
+export type DesktopPage = 'workbench' | 'tools' | 'extensions';
+
+interface AppStoreState {
+  page: DesktopPage;
+  protocolPluginId:string|null;
+  openProtocol:(id:string)=>void;
+  dependency?: DependencyTask;
+  focusPlugin?: string;
+  resolveDependency: (request: DependencyRequest) => void;
+  returnFromDependency: (cancel?: boolean) => void;
+  navigate: (page: DesktopPage) => void;
+  plugins: Plugin[];
+  newConnection: (pluginId: string) => void;
+  requestedConnector: string | null;
+  localTools: LocalTool[];
+  setLocalTools: (tools: LocalTool[]) => void;
+  openBinlog: (connectionId: string, toolId?: string, at?: BinlogLocation) => void;
+  ready: boolean;
+  electronMode: boolean;
+  connections: ConnectionConfig[];
+  groups: ConnectionGroup[];
+  tagNames: string[];
+  statuses: Record<string, ActiveConnectionState>;
+  sqlTrees: Record<string, DatabaseTree>;
+  mongoTrees: Record<string, MongoDatabaseMeta[]>;
+  redisTrees: Record<string, RedisDbMeta[]>;
+  esTrees: Record<string, EsIndexMeta[]>;
+  tableStructures: Record<string, TableStructure>;
+  loadingSchemas: Record<string, boolean>;
+
+  tabs: WorkspaceTab[];
+  activeTabId: string | null;
+  selectedConnectionId: string | null;
+
+  history: HistoryEntry[];
+  snippets: SavedSnippet[];
+  settings: AppSettings;
+
+  sidebarTab: 'explorer' | 'history' | 'snippets';
+  sidebarVisible: boolean;
+  connectionModalOpen: boolean;
+  editingConnection: ConnectionConfig | null;
+  commandPaletteOpen: boolean;
+  agentPanelOpen: boolean;
+  agentModalOpen: boolean;
+  agentModalTab: AgentModalTab;
+  agentConfig: AgentConfig | null;
+  mcpStatus: McpBridgeStatus | null;
+  agentPendingPrompt: { text: string; context?: AgentContextHint; autoSend?: boolean; binlog?: BinlogSnapshot } | null;
+  toasts: ToastItem[];
+
+  // Actions
+  bootstrap: () => Promise<void>;
+  setSidebarTab: (tab: 'explorer' | 'history' | 'snippets') => void;
+  toggleSidebar: () => void;
+  openConnectionModal: (conn?: ConnectionConfig | null) => void;
+  closeConnectionModal: () => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  toggleAgentPanel: (force?: boolean) => void;
+  setAgentModalOpen: (open: boolean, initialTab?: AgentModalTab) => void;
+  openAgentWithPrompt: (text: string, context?: AgentContextHint, autoSend?: boolean) => void;
+  openBinlogAnalysis: (input: BinlogEvidence) => void;
+  consumeAgentPendingPrompt: () => void;
+  loadAgentConfig: () => Promise<void>;
+  refreshMcpStatus: () => Promise<McpBridgeStatus | null>;
+  saveAgentConfig: (patch: Partial<AgentConfig>) => Promise<AgentConfig>;
+  saveAgentProfile: (profile: ModelProfile) => Promise<AgentConfig>;
+  deleteAgentProfile: (profileId: string) => Promise<AgentConfig>;
+  selectConnection: (id: string | null) => void;
+
+  saveConnection: (config: ConnectionConfig, groupName?: string) => Promise<ConnectionConfig>;
+  duplicateConnection: (conn: ConnectionConfig) => Promise<void>;
+  deleteConnection: (id: string) => Promise<void>;
+  exportConnections: () => Promise<void>;
+  importConnections: () => Promise<void>;
+  saveGroup: (group: ConnectionGroup) => Promise<ConnectionGroup>;
+  deleteGroup: (id: string) => Promise<void>;
+
+  connect: (id: string) => Promise<boolean>;
+  disconnect: (id: string) => Promise<void>;
+  forgetConnectionSession: (id: string) => void;
+  refreshSchema: (id: string) => Promise<void>;
+  loadTableStructure: (
+    connectionId: string,
+    database: string,
+    table: string,
+    schema?: string,
+    force?: boolean
+  ) => Promise<TableStructure | null>;
+
+  openTab: (tab: Omit<WorkspaceTab, 'id'>, dedupe?: boolean) => string;
+  closeTab: (id: string) => void;
+  closeOtherTabs: (id: string) => void;
+  setActiveTab: (id: string | null) => void;
+  updateTab: (id: string, patch: Partial<WorkspaceTab>) => void;
+
+  recordHistory: (entry: Omit<HistoryEntry, 'id' | 'executedAt'>) => Promise<void>;
+  clearHistory: () => Promise<void>;
+  saveSnippet: (snippet: SavedSnippet) => Promise<void>;
+  deleteSnippet: (id: string) => Promise<void>;
+
+  toggleTheme: () => Promise<void>;
+  updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
+
+  pushToast: (toast: Omit<ToastItem, 'id'>) => void;
+  dismissToast: (id: string) => void;
+}
+
+export function structureCacheKey(
+  connectionId: string,
+  database: string,
+  table: string,
+  schema?: string
+): string {
+  return `${connectionId}::${database}::${schema || ''}::${table}`;
+}
+
+export const useAppStore = create<AppStoreState>((set, get) => ({
+  ready: false,
+  electronMode: isElectronAvailable(),
+  connections: [],
+  groups: [],
+  tagNames: [],
+  statuses: {},
+  sqlTrees: {},
+  mongoTrees: {},
+  redisTrees: {},
+  esTrees: {},
+  tableStructures: {},
+  loadingSchemas: {},
+
+  tabs: [],
+  activeTabId: null,
+  selectedConnectionId: null,
+
+  history: [],
+  snippets: [],
+  settings: {
+    theme: 'light',
+    defaultPageSize: 100,
+    fontSize: 13,
+    confirmBeforeDestructive: true,
+  },
+
+  sidebarTab: 'explorer',
+  sidebarVisible: false,
+  connectionModalOpen: false,
+  editingConnection: null,
+  commandPaletteOpen: false,
+  agentPanelOpen: false,
+  agentModalOpen: false,
+  agentModalTab: 'models',
+  agentConfig: null,
+  mcpStatus: null,
+  page: 'workbench',
+  protocolPluginId:null,
+  openProtocol: id => {
+    if (!get().plugins.some(p=>p.kind==='protocol' && p.id===id && p.available)) {
+      get().navigate('extensions');
+      return;
+    }
+    set({page:'tools',protocolPluginId:id,agentPanelOpen:false});
+  },
+  navigate: page => set(s => ({
+    page, protocolPluginId:null, agentPanelOpen: false,
+    sidebarTab: page === 'workbench' && s.sidebarTab === 'history' ? 'explorer' : s.sidebarTab,
+    dependency: page === 'extensions' && s.page === 'extensions' ? s.dependency : undefined, focusPlugin:undefined,
+  })),
+  resolveDependency: request => set(s => ({
+    dependency: { ...request, back:s.page },
+    page:'extensions', agentPanelOpen:false,
+  })),
+  returnFromDependency: cancel => {
+    const { dependency, plugins, localTools, openBinlog } = get();
+    if (!dependency || (!cancel && dependencyStatus(dependency, localTools, plugins))) return;
+    set({ dependency: undefined, page: dependency.back, focusPlugin:dependency.parentId });
+    if (!cancel && dependency.binlog) {
+      const { connectionId, toolId, at } = dependency.binlog;
+      openBinlog(connectionId, toolId, at);
+    }
+  },
+  localTools: [],
+  plugins: pluginCatalog(),
+  requestedConnector: null,
+  setLocalTools: (localTools) => {
+    const plugins = pluginCatalog(localTools);
+    set({ localTools, plugins });
+    for (const conn of get().connections) {
+      if (get().statuses[conn.id] && !connectorFor(plugins,conn)?.available) get().forgetConnectionSession(conn.id);
+    }
+  },
+  newConnection: (pluginId) => {
+    if (!enabledConnectors(get().plugins).some(p => p.id === pluginId)) {
+      get().pushToast({level:'warning', title:'连接器不可用，请在扩展中心检查插件。'});
+      return;
+    }
+    set({ requestedConnector:pluginId, editingConnection:null, connectionModalOpen:true });
+  },
+  openBinlog: (connectionId, toolId, at) => {
+    const { connections, plugins, openTab, pushToast } = get();
+    const connection = connections.find(c => c.id === connectionId && c.type === 'mysql');
+    if (!connection) {
+      pushToast({level: 'warning', title: '请先选择有效的 MySQL 连接'});
+      get().navigate('tools');
+      return;
+    }
+    const tool = plugins.find(item => item.id === toolId);
+    const connector = connectorFor(plugins,connection);
+    if (!connector?.available && connection.connectorId && toolId) {
+      get().resolveDependency({
+        id: connection.connectorId, driver:'mysql', taskName: tool?.name ?? 'Binlog',
+        binlog: { connectionId, toolId, at },
+      });
+      return;
+    }
+    if (connector?.available && toolId && (!tool?.available || !tool.targets.includes('mysql'))) {
+      get().resolveDependency({ id:toolId, taskName:'Binlog', binlogTool:true, binlog:{connectionId,toolId,at} });
+      return;
+    }
+    if (!providesBinlog(connector) || !tool?.available || tool.kind !== 'tool' || !tool.targets.includes('mysql')) {
+      pushToast({level: 'warning', title: tool?.reason || '所需插件已停用或移除，请在扩展中心恢复。'});
+      get().navigate('extensions');
+      return;
+    }
+    openTab({
+      kind: 'binlog', connectionId, dbType: 'mysql', toolId, binlog: at,
+      title: tool.name + ' · ' + connection.name,
+    }, !at);
+  },
+  agentPendingPrompt: null,
+  toasts: [],
+
+  bootstrap: async () => {
+    const isElectron = isElectronAvailable();
+    if (!isElectron) {
+      set({ ready: true, electronMode: false });
+      return;
+    }
+
+    try {
+      const api = getApi();
+      const [{ connections, groups, tagNames }, statuses, history, snippets, settings, agentConfig, mcpStatus] =
+        await Promise.all([
+          api.connections.list(),
+          api.connections.getStatuses(),
+          api.workspace.getHistory(),
+          api.workspace.getSnippets(),
+          api.workspace.getSettings(),
+          api.agent.getConfig(),
+          api.mcp.getStatus().catch(() => null),
+        ]);
+
+      const localTools = await api.tools.list().catch((err) => {
+        get().pushToast({ level: 'error', title: '加载本地工具失败', detail: formatError(err) });
+        return [];
+      });
+      applyTheme(settings.theme);
+      set({
+        ready: true,
+        electronMode: true,
+        localTools,
+        plugins:pluginCatalog(localTools),
+        sidebarVisible: connections.length > 0,
+        connections,
+        groups,
+        tagNames,
+        statuses,
+        history,
+        snippets,
+        settings,
+        agentConfig,
+        mcpStatus,
+      });
+
+      // Hydrate schema trees for any sessions already active in main process
+      const activeIds = Object.values(statuses)
+        .filter((st) => st.status === 'connected')
+        .map((st) => st.connectionId);
+      if (activeIds.length > 0) {
+        await Promise.all(activeIds.map((id) => get().refreshSchema(id)));
+      }
+    } catch (err) {
+      set({ ready: true });
+      get().pushToast({
+        level: 'error',
+        title: '初始化工作区失败',
+        detail: formatError(err),
+      });
+    }
+  },
+
+  setSidebarTab: (tab) => set({ sidebarTab: tab, sidebarVisible: true, page: 'workbench', agentPanelOpen: false }),
+  toggleSidebar: () => set((s) => ({ sidebarVisible: !s.sidebarVisible })),
+  openConnectionModal: (conn = null) => {
+    if (conn) {
+      if (enabledConnectors(get().plugins).some(p => p.driver === conn.type)) {
+        set({ connectionModalOpen:true, editingConnection:conn, requestedConnector:null });
+        return;
+      }
+    } else {
+      const first = enabledConnectors(get().plugins)[0];
+      if (first) return get().newConnection(first.id);
+      const protocol = get().plugins.find(p => p.kind === 'protocol' && p.available);
+      if (protocol) return get().openProtocol(protocol.id);
+      if (!get().plugins.some(p => p.kind === 'connector' || p.kind === 'protocol')) {
+        return get().navigate('extensions');
+      }
+    }
+    get().navigate('extensions');
+    get().pushToast({level:'warning',title:'请先点击「导入本地插件」安装连接器，或启用已安装的连接器。'});
+  },
+  closeConnectionModal: () => set({ connectionModalOpen:false, editingConnection:null, requestedConnector:null }),
+  setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
+  toggleAgentPanel: (force) =>
+    set((s) => ({ agentPanelOpen: force !== undefined ? force : !s.agentPanelOpen })),
+  setAgentModalOpen: (open, initialTab) =>
+    set((s) => ({
+      agentModalOpen: open,
+      agentModalTab: initialTab ?? s.agentModalTab,
+    })),
+  openAgentWithPrompt: (text, context, autoSend = false) => {
+    const current = get().connections.find(c => c.id === context?.connectionId);
+    const pinned = current ? { ...context, connectionRevision:current.updatedAt } : context;
+    set({ agentPanelOpen: true, agentPendingPrompt: { text, context:pinned, autoSend } });
+  },
+  openBinlogAnalysis: input => {
+    const { localTools, connections, pushToast, plugins } = get();
+    const { connectionId, toolId, file, position, endPosition } = input;
+    const connection = connections.find(c => c.id === connectionId && c.type === 'mysql');
+    const tool = localTools.find(t => t.id === toolId);
+    if (!connection || !tool || !plugins.find(p => p.id === toolId)?.available) {
+      pushToast({level:'warning',title:'日志来源已变更，请重新读取。'});
+      return;
+    }
+    try {
+      const binlog = { ...binlogStats(input), connectionId, toolId, file, position, endPosition,
+        connectionRevision:connection.updatedAt, toolRevision:toolRevision(tool) };
+      set({agentPanelOpen:true,agentPendingPrompt:{text:analysisQuestion,binlog}});
+    } catch {
+      pushToast({level:'warning',title:'事件统计无效，请重新读取日志。'});
+    }
+  },
+  consumeAgentPendingPrompt: () => set({ agentPendingPrompt: null }),
+  loadAgentConfig: async () => {
+    const cfg = await getApi().agent.getConfig();
+    set({ agentConfig: cfg });
+  },
+  refreshMcpStatus: async () => {
+    if (!isElectronAvailable()) return null;
+    try {
+      const status = await getApi().mcp.getStatus();
+      set({ mcpStatus: status });
+      return status;
+    } catch {
+      return null;
+    }
+  },
+  saveAgentConfig: async (patch) => {
+    const cfg = await getApi().agent.saveConfig(patch);
+    set({ agentConfig: cfg });
+    return cfg;
+  },
+  saveAgentProfile: async (profile) => {
+    const cfg = await getApi().agent.saveProfile(profile);
+    set({ agentConfig: cfg });
+    return cfg;
+  },
+  deleteAgentProfile: async (profileId) => {
+    const cfg = await getApi().agent.deleteProfile(profileId);
+    set({ agentConfig: cfg });
+    return cfg;
+  },
+  selectConnection: (id) => set({ selectedConnectionId: id }),
+
+  saveConnection: async (config, groupName) => {
+    const api = getApi();
+    const saved = await api.connections.save(config, groupName);
+    if (get().statuses[saved.id]) get().forgetConnectionSession(saved.id);
+    const catalog = await api.connections.list();
+    set(s => ({ ...catalog, sidebarVisible: s.sidebarVisible || !s.connections.length }));
+    return saved;
+  },
+
+  duplicateConnection: async (conn) => {
+    try {
+      const api = getApi().connections;
+      const copy = await api.duplicate(conn.id);
+      set(await api.list());
+      get().pushToast({ level: 'success', title: `已复制连接「${copy.name}」` });
+    } catch (error) {
+      get().pushToast({ level: 'error', title: '复制连接失败', detail: formatError(error) });
+    }
+  },
+
+  deleteConnection: async (id) => {
+    const api = getApi();
+    await api.connections.delete(id);
+    set((s) => {
+      const nextStatuses = { ...s.statuses };
+      delete nextStatuses[id];
+      const remainingTabs = s.tabs.filter((t) => t.connectionId !== id);
+      const nextActive =
+        s.activeTabId && remainingTabs.some((t) => t.id === s.activeTabId)
+          ? s.activeTabId
+          : remainingTabs[remainingTabs.length - 1]?.id ?? null;
+      return {
+        connections: s.connections.filter((c) => c.id !== id),
+        statuses: nextStatuses,
+        tabs: remainingTabs,
+        activeTabId: nextActive,
+        selectedConnectionId: s.selectedConnectionId === id ? null : s.selectedConnectionId,
+      };
+    });
+    get().pushToast({ level: 'info', title: '已删除连接配置' });
+  },
+
+  exportConnections: async () => {
+    try {
+      const res = await getApi().connections.exportConfigs();
+      if (res.canceled) return;
+      if (res.success) {
+        get().pushToast({
+          level: 'success',
+          title: `已导出 ${res.count ?? 0} 条连接配置（已脱敏）`,
+          detail: res.filePath,
+        });
+      } else {
+        get().pushToast({ level: 'error', title: '导出连接配置失败', detail: res.error });
+      }
+    } catch (err) {
+      get().pushToast({ level: 'error', title: '导出连接配置失败', detail: formatError(err) });
+    }
+  },
+
+  importConnections: async () => {
+    try {
+      const res = await getApi().connections.importConfigs();
+      if (res.canceled) return;
+      if (res.success) {
+        const catalog = await getApi().connections.list();
+        set(s => ({ ...catalog, sidebarVisible: s.sidebarVisible || (!s.connections.length && !!catalog.connections.length) }));
+        get().pushToast({
+          level: 'success',
+          title: `成功导入 ${res.importedCount ?? 0} 条连接配置`,
+        });
+      } else {
+        get().pushToast({ level: 'error', title: '导入连接配置失败', detail: res.error });
+      }
+    } catch (err) {
+      get().pushToast({ level: 'error', title: '导入连接配置失败', detail: formatError(err) });
+    }
+  },
+
+  saveGroup: async (group) => {
+    const api = getApi();
+    const saved = await api.connections.saveGroup(group);
+    set(await api.connections.list());
+    return saved;
+  },
+
+  deleteGroup: async (id) => {
+    const api = getApi();
+    await api.connections.deleteGroup(id);
+    set(await api.connections.list());
+  },
+
+  connect: async (id) => {
+    const api = getApi();
+    const conn = get().connections.find((c) => c.id === id);
+    if (!conn) return false;
+    const plugin = connectorFor(get().plugins,conn);
+    if (!plugin?.available) {
+      get().pushToast({level:'warning',title:plugin?.reason || '缺少原连接器，请在扩展中心恢复。'});
+      return false;
+    }
+
+    if (get().statuses[id]?.status === 'connecting') return false;
+    const pending: ActiveConnectionState = { connectionId:id, status:'connecting' };
+    set((s) => ({
+      selectedConnectionId: id,
+      statuses: { ...s.statuses, [id]: pending },
+    }));
+
+    try {
+      const state = await api.connections.connect(id);
+      if (get().statuses[id] !== pending) return false;
+      if (state.status === 'disconnected') {
+        get().forgetConnectionSession(id);
+        return false;
+      }
+      set((s) => ({
+        statuses: { ...s.statuses, [id]: state },
+      }));
+
+      if (state.status === 'connected') {
+        get().pushToast({
+          level: 'success',
+          title: `已连接 ${conn.name}`,
+          detail: `${state.serverVersion || conn.type} · ${state.latencyMs ?? 0} ms`,
+        });
+        await get().refreshSchema(id);
+        return true;
+      } else {
+        get().pushToast({
+          level: 'error',
+          title: `连接 ${conn.name} 失败`,
+          detail: state.error,
+        });
+        return false;
+      }
+    } catch (err) {
+      if (get().statuses[id] !== pending) return false;
+      const msg = formatError(err);
+      set((s) => ({
+        statuses: {
+          ...s.statuses,
+          [id]: { connectionId: id, status: 'error', error: msg },
+        },
+      }));
+      get().pushToast({ level: 'error', title: `连接 ${conn.name} 失败`, detail: msg });
+      return false;
+    }
+  },
+
+  disconnect: async (id) => {
+    const api = getApi();
+    const previous = get().statuses[id];
+    await api.connections.disconnect(id);
+    if (get().statuses[id] !== previous) return;
+    get().forgetConnectionSession(id);
+    get().pushToast({ level: 'info', title: '连接已断开' });
+  },
+
+  forgetConnectionSession: (id) => {
+    set((s) => {
+      const nextStatuses = { ...s.statuses };
+      delete nextStatuses[id];
+      const nextSql = { ...s.sqlTrees };
+      delete nextSql[id];
+      const nextMongo = { ...s.mongoTrees };
+      delete nextMongo[id];
+      const nextRedis = { ...s.redisTrees };
+      delete nextRedis[id];
+      const nextEs = { ...s.esTrees };
+      delete nextEs[id];
+      return {
+        statuses: nextStatuses,
+        sqlTrees: nextSql,
+        mongoTrees: nextMongo,
+        redisTrees: nextRedis,
+        esTrees: nextEs,
+      };
+    });
+  },
+
+  refreshSchema: async (id) => {
+    const conn = get().connections.find((c) => c.id === id);
+    if (!conn) return;
+    const api = getApi();
+    const session = get().statuses[id];
+    const isCurrent = () => session === get().statuses[id];
+    set((s) => ({ loadingSchemas: { ...s.loadingSchemas, [id]: true } }));
+    try {
+      if (isSqlDb(conn.type)) {
+        const tree = await api.sql.getSchemaTree(id);
+        if (!isCurrent()) return;
+        set((s) => ({ sqlTrees: { ...s.sqlTrees, [id]: tree } }));
+      } else if (conn.type === 'mongodb') {
+        const dbs = await api.mongo.getDatabases(id);
+        if (!isCurrent()) return;
+        set((s) => ({ mongoTrees: { ...s.mongoTrees, [id]: dbs } }));
+      } else if (conn.type === 'redis') {
+        const dbs = await api.redis.getDatabases(id);
+        if (!isCurrent()) return;
+        set((s) => ({ redisTrees: { ...s.redisTrees, [id]: dbs } }));
+      } else if (conn.type === 'elasticsearch') {
+        const indices = await api.es.getIndices(id);
+        if (!isCurrent()) return;
+        set((s) => ({ esTrees: { ...s.esTrees, [id]: indices } }));
+      }
+    } catch (err) {
+      if (!isCurrent()) return;
+      get().pushToast({
+        level: 'error',
+        title: `刷新对象树失败 (${conn.name})`,
+        detail: formatError(err),
+      });
+    } finally {
+      set((s) => ({ loadingSchemas: { ...s.loadingSchemas, [id]: false } }));
+    }
+  },
+
+  loadTableStructure: async (connectionId, database, table, schema, force = false) => {
+    const key = structureCacheKey(connectionId, database, table, schema);
+    if (!force && get().tableStructures[key]) {
+      return get().tableStructures[key];
+    }
+    try {
+      const structure = await getApi().sql.getTableStructure(connectionId, database, table, schema);
+      set((s) => ({
+        tableStructures: { ...s.tableStructures, [key]: structure },
+      }));
+      return structure;
+    } catch (err) {
+      get().pushToast({
+        level: 'error',
+        title: `读取表结构失败 (${table})`,
+        detail: formatError(err),
+      });
+      return null;
+    }
+  },
+
+  openTab: (tabInput, dedupe = true) => {
+    const state = get();
+    if (dedupe) {
+      const existing = state.tabs.find(
+        (t) =>
+          t.kind === tabInput.kind &&
+          t.toolId === tabInput.toolId &&
+          t.connectionId === tabInput.connectionId &&
+          t.database === tabInput.database &&
+          t.schema === tabInput.schema &&
+          t.table === tabInput.table &&
+          t.collection === tabInput.collection &&
+          t.esIndex === tabInput.esIndex &&
+          t.redisDb === tabInput.redisDb
+      );
+      if (existing) {
+        set({ page: 'workbench', agentPanelOpen: false, activeTabId: existing.id, selectedConnectionId: existing.connectionId });
+        return existing.id;
+      }
+    }
+    const id = uuidv4();
+    const newTab: WorkspaceTab = { ...tabInput, id };
+    set((s) => ({
+      page: 'workbench', agentPanelOpen: false,
+      tabs: [...s.tabs, newTab],
+      activeTabId: id,
+      selectedConnectionId: newTab.connectionId,
+    }));
+    return id;
+  },
+
+  closeTab: (id) => {
+    set((s) => {
+      const idx = s.tabs.findIndex((t) => t.id === id);
+      if (idx < 0) return s;
+      const nextTabs = s.tabs.filter((t) => t.id !== id);
+      let nextActive = s.activeTabId;
+      if (s.activeTabId === id) {
+        const neighbor = nextTabs[Math.min(idx, nextTabs.length - 1)];
+        nextActive = neighbor?.id ?? null;
+      }
+      return { tabs: nextTabs, activeTabId: nextActive };
+    });
+  },
+
+  closeOtherTabs: (id) => {
+    set((s) => ({
+      tabs: s.tabs.filter((t) => t.id === id),
+      activeTabId: id,
+    }));
+  },
+
+  setActiveTab: (id) => {
+    const tab = get().tabs.find((t) => t.id === id);
+    set({
+      activeTabId: id,
+      ...(tab ? { selectedConnectionId: tab.connectionId } : {}),
+    });
+  },
+
+  updateTab: (id, patch) => {
+    set((s) => ({
+      tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+    }));
+  },
+
+  recordHistory: async (entry) => {
+    try {
+      const saved = await getApi().workspace.addHistory(entry);
+      set((s) => ({ history: [saved, ...s.history].slice(0, 300) }));
+    } catch {
+      // non-fatal
+    }
+  },
+
+  clearHistory: async () => {
+    await getApi().workspace.clearHistory();
+    set({ history: [] });
+    get().pushToast({ level: 'info', title: '查询历史已清空' });
+  },
+
+  saveSnippet: async (snippet) => {
+    const saved = await getApi().workspace.saveSnippet(snippet);
+    set((s) => {
+      const exists = s.snippets.some((x) => x.id === saved.id);
+      return {
+        snippets: exists
+          ? s.snippets.map((x) => (x.id === saved.id ? saved : x))
+          : [saved, ...s.snippets],
+      };
+    });
+    get().pushToast({ level: 'success', title: `已收藏查询「${saved.title}」` });
+  },
+
+  deleteSnippet: async (id) => {
+    await getApi().workspace.deleteSnippet(id);
+    set((s) => ({ snippets: s.snippets.filter((x) => x.id !== id) }));
+    get().pushToast({ level: 'info', title: '已删除收藏查询' });
+  },
+
+  toggleTheme: async () => {
+    const nextTheme = get().settings.theme === 'dark' ? 'light' : 'dark';
+    applyTheme(nextTheme);
+    set((s) => ({ settings: { ...s.settings, theme: nextTheme } }));
+    if (isElectronAvailable()) {
+      await getApi().workspace.saveSettings({ theme: nextTheme });
+    }
+  },
+
+  updateSettings: async (patch) => {
+    const merged = { ...get().settings, ...patch };
+    if (patch.theme) applyTheme(patch.theme);
+    set({ settings: merged });
+    if (isElectronAvailable()) {
+      await getApi().workspace.saveSettings(patch);
+    }
+  },
+
+  pushToast: (toast) => {
+    const id = uuidv4();
+    set((s) => ({ toasts: [...s.toasts.slice(-4), { ...toast, id }] }));
+    setTimeout(() => {
+      get().dismissToast(id);
+    }, 4200);
+  },
+
+  dismissToast: (id) => {
+    set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+  },
+}));
+
+function applyTheme(theme: 'dark' | 'light') {
+  document.documentElement.dataset.cbTheme = theme;
+}

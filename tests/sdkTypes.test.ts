@@ -1,0 +1,88 @@
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join, resolve } from 'node:path';
+import ts from 'typescript';
+import { expect, it } from 'vitest';
+import { extensionExamples } from './fixtures/toolPackage';
+
+const read = (file: string) => readFileSync(resolve(file), 'utf8');
+const examples = ['../plugins/connectors/mysql/manifest.json', 'orders-delete.json', 'sdk/text-stats/manifest.json', 'sdk/event-stats/manifest.json',
+  'orders-insert.json', 'orders-update.json', ...['uppercase','word-panel','protocol','pipeline','stdio'].map(name => 'sdk/' + name + '/manifest.json'),
+].map(path => JSON.parse(read('examples/' + path)));
+
+it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱动配置', () => {
+  // Use the JSON Schema validator already pinned by electron-builder. The published SDK needs none.
+  const project = createRequire(import.meta.url);
+  const builder = createRequire(project.resolve('electron-builder'));
+  const Ajv = createRequire(builder.resolve('app-builder-lib'))('ajv');
+  const validate = new Ajv({ strict: true }).compile(JSON.parse(read('sdk/manifest.schema.json')));
+  const [connector, filter, text, mysql] = examples;
+  const runtime = (spec: typeof connector, patch: object) => ({
+    ...spec, extension: { ...spec.extension, runtime: { ...spec.extension.runtime, ...patch } },
+  });
+  for (const spec of [...examples, ...extensionExamples]) {
+    const valid = validate(spec);
+    expect(valid, JSON.stringify(validate.errors)).toBe(true);
+    expect(validate({ ...spec, version: '1.0.0-beta.10+build.001' })).toBe(true);
+    for (const patch of [
+      { version: '1.0.0-x.01' }, { version: '01.2.3' }, { id: 'builtin.demo' }, { id: 'demo..test' },
+      { author: '' }, { name: 'x'.repeat(65) }, { description: ' spaces ' }, { schemaVersion: '2.0' }, { code: '' },
+    ]) expect(validate({ ...spec, ...patch })).toBe(false);
+  }
+  expect(validate(runtime(connector, { driver: 'customdb', defaultPort: 0, profile:{...connector.extension.runtime.profile,transport:'file'} }))).toBe(true);
+  const [panel, wasm, network, pipeline, stdio] = extensionExamples;
+  for (const invalid of [
+    { ...panel, permissions: ['ai:tool','ui:panel'] }, { ...wasm, extension: { ...wasm.extension, ai: true } },
+    { ...network, kind: 'tool' }, { ...network, id: 'builtin.mysql' }, { ...network, runtime: network.extension.runtime },
+    { ...pipeline, extension: { ...pipeline.extension, runtime: { type: 'pipeline', steps: [] } } },
+    { ...stdio, extension: { ...stdio.extension, ai: true }, permissions: ['process:local','ui:panel','ai:tool'] },
+    { ...text, extension: panel.extension }, { ...connector, extension: network.extension },
+    { ...connector, id: 'builtin.mysql' }, { ...connector, targets: ['mysql'] }, { ...connector, permissions: ['network'] },
+    runtime(connector, { host: 'localhost' }), runtime(connector, { driver: '../sqlite' }), runtime(connector, { defaultPort: 0 }),
+    runtime(filter, { filter: {} }), runtime(filter, { filter: { operation: 'DROP' } }), { ...filter, permissions: mysql.permissions },
+    { ...text, permissions: mysql.permissions }, { ...text, filter: filter.extension.runtime.filter },
+    { ...mysql, targets: [] }, runtime(mysql, { entry: 'custom.js' }),
+  ]) expect(validate(invalid)).toBe(false);
+});
+
+it('插件入口可在没有 Node、DOM 和宿主声明的 TypeScript 项目中独立使用', () => {
+  const options: ts.CompilerOptions = {
+    strict: true, noEmit: true, types: [], lib: ['lib.es2022.d.ts'],
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
+  };
+  const name = join(process.cwd(), 'sdk', 'guest.ts').replaceAll('\\', '/');
+  const source = `
+    import type { PluginManifest, Run, ScriptResult, ScriptEvent, ProtocolRun, ProtocolRequest, WasmRun,
+      PanelRequest, PanelReply, StdioRequest, StdioResponse } from './index';
+    const examples: PluginManifest[] = ${JSON.stringify([...examples, ...extensionExamples])};
+    const transform: Run<'extension'> = ({ text }) => ({ type: 'text', text });
+    const wasm: WasmRun = (ptr, len) => (BigInt(ptr) << 32n) | BigInt(len);
+    const protocol: ProtocolRun = ({ phase, text }) => phase === 'encode'
+      ? { type: 'json', value: { hex: '01', length: 1 } } : { type: 'text', text };
+    const panel = ({ id, text }: PanelRequest): PanelReply => ({ type: 'connbase.result', id, result: transform({ text }) });
+    const service = ({ id, params }: StdioRequest): StdioResponse => ({ jsonrpc: '2.0', id, result: transform(params) });
+    // @ts-expect-error Exactly one framing strategy is required.
+    const framing: ProtocolRequest = { type: 'json', value: { hex: '01', length: 1, untilHex: '0a' } };
+    const analysis: Run<'mysql-binlog'> = ({ events }) => ({
+      type: 'table', columns: ['位置'], rows: events.map(event => [event.position])
+    });
+    const json: ScriptResult = { type: 'json', value: { list: [1, true, null, 'ok'] } };
+    // @ts-expect-error Guests cannot access the server's raw Info.
+    type Raw = ScriptEvent['info'];
+    // @ts-expect-error Text tools never receive events.
+    const leaked: Run<'extension'> = ({ events }) => ({ type: 'text', text: String(events.length) });
+    // @ts-expect-error The public entry point is synchronous.
+    const asyncRun: Run = async () => ({ type: 'text', text: '' });
+    // @ts-expect-error Arbitrary output views are unavailable.
+    const html: ScriptResult = { type: 'html', text: '' };
+    // @ts-expect-error A table cell cannot embed an object.
+    const table: ScriptResult = { type: 'table', columns: ['x'], rows: [[{}]] };
+  `;
+  const host = ts.createCompilerHost(options);
+  const original = host.getSourceFile.bind(host);
+  host.getSourceFile = (file, ...rest) => file.replaceAll('\\', '/') === name
+    ? ts.createSourceFile(name, source, ts.ScriptTarget.ES2022)
+    : original(file, ...rest);
+  const program = ts.createProgram([name], options, host);
+  expect(ts.getPreEmitDiagnostics(program).map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n'))).toEqual([]);
+}, 15000);

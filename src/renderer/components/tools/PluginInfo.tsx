@@ -1,0 +1,93 @@
+import { extensionPermissions, type LocalTool, type PluginExtension } from '../../../shared/types/localTools';
+import { supportsChannel } from '../../../shared/types/pluginScript';
+import { DbIcon } from '../common/DbIcon';
+
+export const filterLabel = (tool: LocalTool) => tool.extension ? extensionLabel(tool.extension) : tool.script === 'mysql-binlog'
+  ? 'QuickJS · 当前页事件分析'
+  : [tool.filter.database ?? '*', tool.filter.table ?? '*'].join('.') + ' · ' + (tool.filter.operation ?? '全部操作');
+
+export const binlogScope = '输入文本和所选页的 Binlog 事件元数据，不含 Info、SQL 正文或连接凭据';
+
+export function invocationChannels(tool: LocalTool) {
+  return (['ai', 'mcp', 'cli'] as const).filter(channel => supportsChannel(tool, channel));
+}
+
+export function portLabel(port?: number) {
+  return port ? '默认端口 ' + port : '本地文件';
+}
+
+export function extensionLabel({ runtime }: PluginExtension) {
+  switch (runtime.type) {
+    case 'quickjs': return 'QuickJS 独立工具';
+    case 'wasm': return 'WebAssembly 工具';
+    case 'protocol': return '协议连接器 · ' + (runtime.tls ? 'TLS' : 'TCP 明文') + ' · ' + portLabel(runtime.defaultPort);
+    case 'stdio': return '本机程序 · stdio · ' + runtime.service;
+    case 'pipeline': return '组合工具 · ' + runtime.steps.length + ' 步';
+  }
+}
+
+export function extensionScope({ runtime }: PluginExtension) {
+  switch (runtime.type) {
+    case 'quickjs': case 'wasm': return '在本机处理输入文本，无法直接访问网络和文件。';
+    case 'protocol': return '只连接你指定的主机。发送前请核对目标和实际发送内容。';
+    case 'stdio': return '需手动绑定可信程序。程序将以你的本机用户权限运行，可访问文件和网络。';
+    case 'pipeline': return '按顺序传递运行结果。需启用版本匹配的独立计算工具，不支持嵌套组合。';
+  }
+}
+
+const permissionText: Record<string, string> = {
+  'network:connection': '连接指定主机',
+  'process:local': '启动本机程序',
+  'ui:panel': '独立面板',
+  'ai:tool': '可授权 AI 调用',
+};
+
+export function ExtensionInfo({ extension }: { extension: PluginExtension }) {
+  const { runtime } = extension;
+  const permissions = extensionPermissions(extension);
+  return <div className="px-info">
+    <div className="cb-row ex-line">
+      <span className="ex-tag" data-kind="active">{extensionLabel(extension)}</span>
+      {permissions.map(p => <span key={p} title={p} className="ex-tag">{permissionText[p] ?? p}</span>)}
+      {!permissions.length && <span>未申请额外权限</span>}
+    </div>
+    {runtime.type === 'pipeline' && <code>{runtime.steps.map(step => step.id + ' v' + step.version).join(' → ')}</code>}
+    <div className={runtime.type === 'stdio' ? 'px-warning' : undefined}>{extensionScope(extension)}</div>
+  </div>;
+}
+
+export function PluginSpec({ item }: { item: LocalTool }) {
+  const connector = item.connector;
+  const channels = invocationChannels(item);
+  const invocation = channels.length > 0 && <>
+    <span>调用权限</span><b>{channels.join('、').toUpperCase()} 默认关闭，可在「扩展中心」中分别授权。</b>
+  </>;
+  if (item.extension) {
+    const permissions = extensionPermissions(item.extension);
+    return <>
+      <span>插件类型</span><ExtensionInfo extension={item.extension}/>
+      <span>声明权限</span><code>{permissions.join(' · ') || '无'}</code>
+      {invocation}
+      {item.scriptHash && <><span>包 SHA-256</span><code className="ex-sha">{item.scriptHash}</code></>}
+    </>;
+  }
+  if (item.script === 'mysql-binlog') return <>
+    <span>插件类型</span><b>{filterLabel(item)}</b>
+    <span>适用连接</span><b>已启用 MySQL 驱动且有日志读取权限的连接</b>
+    <span>读取范围</span><b>{binlogScope}</b>
+    {invocation}
+    <span>执行限制</span><span>禁止联网、读写文件和执行 SQL。脚本限时 2 秒。</span>
+    {item.scriptHash && <><span>脚本摘要</span><code className="ex-sha">{item.scriptHash}</code></>}
+  </>;
+  if (connector) return <>
+    <span>插件类型</span><b>连接器</b>
+    <span>签名驱动</span><b className="cb-row"><DbIcon type={connector.driver} size={16}/>{connector.driver}</b>
+    <span>连接方式</span><code>{portLabel(connector.defaultPort)}</code>
+  </>;
+  return <>
+    <span>插件类型</span><b>工具 · MySQL Binlog 筛选</b>
+    <span>适用连接</span><b>已启用 MySQL 驱动且有日志读取权限的连接</b>
+    <span>工具权限</span><b>只读 Binlog 事件</b>
+    <span>筛选条件</span><code>{filterLabel(item)}</code>
+  </>;
+}

@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.2",
+  "id": "example.go-reverse",
+  "kind": "tool",
+  "name": "Go 文本倒序",
+  "description": "通过用户绑定的 Go 本地程序按 Unicode 码点倒序输出文本。",
+  "version": "1.0.0",
+  "targets": [],
+  "permissions": [
+    "process:local"
+  ],
+  "extension": {
+    "runtime": {
+      "type": "stdio",
+      "service": "example.reverse"
+    },
+    "ui": false,
+    "ai": false
+  }
+}

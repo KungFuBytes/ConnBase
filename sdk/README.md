@@ -1,0 +1,127 @@
+# ConnBase SDK 1.2
+
+在 Node.js 22.12 或更高版本的命令行中进入解压后的 SDK 目录。无需 ConnBase 源码、数据库、安装 npm 依赖或登录。推荐使用 Node.js 24。用 UTF-8 保存文件。
+
+## 写一个插件
+
+```sh
+node cli.cjs init word-count
+node cli.cjs check word-count
+```
+
+打开 word-count/manifest.json，改成自己的唯一 id、名称、版本和说明。打开 word-count/index.mjs，实现命名导出的同步函数 run。可以把整个文件替换成下面这个例子。
+
+```js
+export function run({ text }) {
+  return { type: "json", value: { characters: [...text].length } }
+}
+```
+
+在 SDK 目录新建 input.json，写入 `{"text":"连接✨"}`。试跑的结果应含 `"characters": 3`。
+
+```sh
+node cli.cjs run word-count input.json
+node cli.cjs pack word-count word-count.cbp
+node cli.cjs check word-count.cbp
+node cli.cjs run word-count.cbp input.json
+```
+
+check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动签名，均不执行插件源码。run 才会载入模块并校验返回值。pack 不覆盖同名输出，新版请递增版本并使用新的文件名。
+
+所有插件使用 `schemaVersion: "1.2"`，运行配置写入 `extension.runtime`。只有声明式日志筛选器（binlog-filter）可以直接导入 JSON，筛选条件写在 `runtime.filter`。数据库驱动包（connector）需要独立的 `driver.cjs`、`profile` 声明和受信任的 Ed25519 签名。
+
+## 开发连接器
+
+签名驱动与沙箱工具使用不同入口。驱动包携带自己的协议实现和依赖，在桌面主进程中运行，具有本机用户权限并接触连接凭据。**签名验证来源和完整性，不提供沙箱隔离。** 开发新报文协议可直接使用下表中的 `--protocol` 模板，无需签名密钥。
+
+在自己的 TypeScript 项目中完整保留 SDK 的 `shared/` 目录，从 `./sdk/driver` 导入 `DriverModule`、`SqlAdapter` 和 `assertReadOnlySql` 等接口及辅助函数，从 `./sdk/binlog` 导入 `BinlogReader` 和 `BINLOG_READER`。SDK 不包含数据库客户端库。连接器开发、单独构建和签名流程见[独立插件开发](../docs/独立插件开发.md)。
+
+## 选择模板
+
+每个命令会新建一个目录。下面的模板只将清单、声明的固定入口、面板和自动生成的 checksums.json 打入 CBP。普通插件入口与面板各限 64 KiB，完整 CBP 限 256 KiB。签名驱动入口限 15 MiB，驱动包限 16 MiB。WAT、Go 源码和本机可执行文件都不会打入 CBP。
+
+| 命令 | 用途 | 如何试跑 |
+| --- | --- | --- |
+| `node cli.cjs init words` | QuickJS 词频统计 | `node cli.cjs run words input.json` |
+| `node cli.cjs init event-count --binlog` | MySQL 事件分析 | 使用下文的 events.json |
+| `node cli.cjs init upper --wasm` | WebAssembly 英文大写转换，提供 WAT 和已编译模块 | `node cli.cjs run upper input.json` |
+| `node cli.cjs init panel --panel` | QuickJS 字词统计，附 panel.html | `node cli.cjs run panel input.json` 试算，桌面端查看面板 |
+| `node cli.cjs init echo --protocol` | RESP 消息编解码 | 使用下文的离线样本 |
+| `node cli.cjs init pipeline --pipeline` | 英文大写转换后统计词频 | 在桌面端安装同来源、指定版本的 upper 和 words，再运行组合 |
+| `node cli.cjs init service --stdio` | 通过本机 Go 程序倒序文本 | 审查 main.go 后自行编译，在桌面端绑定可信程序 |
+
+保留示例标识可以直接测试组合。改名后需同步修改组合的 steps，每步必须指定不同的插件和确切版本。不需要内置 AI 时将 `extension.ai` 改为 `false` 并移除 `permissions` 中的 `ai:tool`。面板和 AI 权限同时出现时，`ui:panel` 排在 `ai:tool` 前面。
+
+## 从桌面端调用已安装的插件
+
+SDK 的 `node cli.cjs run` 用于离线样本试跑。实际调用由 ConnBase 底座统一管理，清单无需添加 MCP 或 CLI 字段。将打包好的插件导入桌面端，在「扩展中心 → 已安装 → 调用权限」分别授权。
+
+- QuickJS、WASM 和组合工具只接收 `text`。内置 AI 还需 `extension.ai: true` 和 `ai:tool`。它无需开启桥接。
+- MCP 与 CLI 需要桌面端持续运行并开启本机桥接。两者共用令牌，持有令牌即可访问两个入口。MCP 用 `tools/list` 查询当前工具名和输入定义，CLI 用插件 ID。
+
+例如使用上表 `--wasm` 模板的默认标识，安装并授权 CLI 后运行以下命令。`run --json` 输出带 `type` 的结果对象。
+
+```sh
+connbase plugin list --json
+connbase plugin run example.uppercase --text "hello" --json
+```
+
+Binlog 分析脚本可通过 MCP 或 CLI 分析已连接 MySQL 的一页事件元数据。参数和权限限制见[底座调用权限](PLUGIN_API_1_2.md#底座调用权限)。
+
+## 让面板跟随桌面主题
+
+运行 `node cli.cjs init panel --panel`，打开生成的 `panel/panel.html`。宿主在隔离面板中注入公共样式，保存主题后直接更新根元素的 `data-cb-theme`，不会重载页面。面板只包含自身的 HTML、内联样式和脚本，无需打包 CSS 文件或请求外部资源。
+
+| 用途 | 公共样式 |
+| --- | --- |
+| 页面与布局 | 在 body 上使用 `cbui-panel cbui-stack`，横向布局用 `cbui-row`，标题用 `cbui-title` |
+| 表单 | `cbui-label` 关联输入框，`cbui-input` 支持 textarea，代码输入加 `cbui-code` |
+| 操作 | `cbui-button` 配合 `data-variant` 选择 `primary`、`secondary`、`ghost` 或 `danger` |
+| 提示 | `cbui-alert` 或 `cbui-badge` 配合 `data-tone` 选择 `success`、`warning`、`danger` 或 `neutral` |
+
+面板专用布局可以用 `var(--cb-space-3)` 表示 12 px 间距，正文、次要文字、边框和背景分别用 `--cb-text`、`--cb-secondary`、`--cb-border` 和 `--cb-panel`。为错误提示设置 `role="alert"`，长任务进度用 `role="status"`。保留键盘焦点样式。
+
+运行 `node cli.cjs pack panel panel.cbp` 后从桌面端导入。分别在浅色和深色下打开面板，输入文本并计算，再切换主题，检查输入和结果均保留。直接在浏览器打开 HTML 不会加载宿主样式或运行接口。更多说明见[面板协议](PLUGIN_API_1_2.md#自定义界面)。
+
+## 离线测试协议
+
+初始化 echo 模板。将 `{"phase":"encode","text":"hello"}` 保存为 encode.json，将 `{"phase":"decode","text":"24350d0a68656c6c6f0d0a"}` 保存为 decode.json。
+
+```sh
+node cli.cjs run echo encode.json
+node cli.cjs run echo decode.json
+```
+
+第一条命令输出请求的十六进制和应答长度。第二条命令用样本模拟完整应答，应得到 hello。CLI 不建立网络连接。真实请求在桌面端连接并核对后发送。
+
+## 分析 MySQL 日志
+
+```sh
+node cli.cjs init event-count --binlog
+```
+
+准备 events.json。SDK 试跑只读取这个文件，不连接数据库。
+
+```json
+{
+  "text": "orders",
+  "events": [
+    {"position":4,"endPosition":120,"serverId":1,"eventType":"Write_rows","operation":"INSERT","database":"shop","table":"orders"}
+  ]
+}
+```
+
+```sh
+node cli.cjs run event-count events.json
+node cli.cjs pack event-count event-count.cbp
+```
+
+## 安装和发布
+
+桌面端首次启动时没有已安装的插件。在「扩展中心 → 导入本地插件」选择生成的 CBP，核对信息后确认安装。独立工具在「工具箱」中运行。带界面的插件也可在「扩展中心」中点击「打开面板」。
+
+在桌面端读取真实日志时，先安装提供 `mysql.binlog.read` 的 MySQL 连接器，例如运行 `pnpm setup:drivers` 后导入 `examples/optional/mysql.cbp`。连接有日志读取权限的 MySQL 后，打开已安装的筛选器或分析工具，选择文件和起始位置。连接器读取一页，桌面端仅向分析脚本提供允许的事件字段。筛选器和分析工具都无需额外的日志插件。
+
+在本地导入经过核对的包。CBP 包含可读的算法源码，请勿打入密钥或真实业务数据。
+
+随包附带 [开发契约与运行接口](../docs/PLUGIN_API_1_2.md)、[清单 Schema](manifest.schema.json)、[TypeScript 声明](index.d.ts) 和七份模板。编辑器可以单独关联 Schema，请勿在 manifest.json 内添加 $schema。类型声明只用于开发期。QuickJS 没有 require、外部依赖加载或原生系统接口。stdio 调用的程序具有本地用户权限，请自行审查并保管。

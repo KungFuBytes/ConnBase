@@ -1,0 +1,44 @@
+{
+  "appId": "com.nexusdb.studio",
+  "productName": "ConnBase",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "dist-electron/**/*",
+    "package.json"
+  ],
+  "asarUnpack": ["dist-electron/cli.cjs"],
+  "extraMetadata": {
+    "main": "dist-electron/main.cjs"
+  },
+  "win": {
+    "icon": "assets/brand/ConnBase.ico",
+    "target": [
+      "nsis",
+      "portable"
+    ]
+  },
+  "mac": {
+    "category": "public.app-category.developer-tools",
+    "target": ["dmg"]
+  },
+  "linux": {
+    "icon": "public/connbase.png",
+    "category": "Development",
+    "maintainer": "ConnBase",
+    "desktop": {
+      "entry": {
+        "Name": "ConnBase",
+        "Comment": "SQL, NoSQL, SSH/SFTP and AI desktop workspace",
+        "StartupWMClass": "connbase"
+      }
+    },
+    "target": [
+      { "target": "deb", "arch": ["x64", "arm64"] },
+      { "target": "rpm", "arch": ["x64", "arm64"] },
+      { "target": "AppImage", "arch": ["x64", "arm64"] }
+    ]
+  }
+}

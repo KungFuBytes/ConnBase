@@ -1,0 +1,806 @@
+import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input, Select } from '../../design-system';
+import './connection.css';
+import { ConnectionFeedback } from './ConnectionFeedback';
+import { ConnectionLabels, labelError, selectedTags, type LabelDraft } from './ConnectionLabels';
+import { CredentialInput, credentialPlan, credentialValue, replaceCredential, secretNames } from './ConnectionCredentials';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  FolderOpen,
+  KeyRound,
+  Shield,
+} from 'lucide-react';
+import { v4 as uuidv4 } from 'uuid';
+import {
+  ENV_META,
+  type ConnectionConfig,
+  type ConnectionSecret,
+  type ConnectionTestResult,
+  type ConnectionStep,
+  type DbType,
+  type EnvTag,
+} from '../../../shared/types/connection';
+import { getApi, isElectronAvailable } from '../../services/api';
+import { useAppStore } from '../../store/useAppStore';
+import { DbIcon } from '../common/DbIcon';
+
+import { connectorFields, connectorFor, enabledConnectors, type ConnectorPlugin } from '../../../shared/plugins/catalog';
+
+const ENV_TAGS: EnvTag[] = ['local', 'dev', 'staging', 'prod'];
+
+export function buildDefaultConfig(type: DbType = '', plugin?: ConnectorPlugin): ConnectionConfig {
+  const now = new Date().toISOString();
+  return {
+    id: '',
+    name: '',
+    type,
+    env: 'local',
+    host: '127.0.0.1',
+    port: plugin?.defaultPort ?? 0,
+    username: plugin?.profile.defaults?.username ?? '',
+    password: '',
+    database: plugin?.profile.defaults?.database ?? '',
+    filePath: '',
+    uri: '',
+    apiKey: '',
+    authSource: plugin?.profile.kind === 'mongodb' ? 'admin' : undefined,
+    redisDb: 0,
+    keySeparator: ':',
+    sshAuthMethod: 'password',
+    sshPrivateKeyPath: '',
+    sshPrivateKey: '',
+    sshPassphrase: '',
+    sftpHomePath: '~',
+    ssh: {
+      enabled: false,
+      host: '',
+      port: 22,
+      username: 'root',
+      authMethod: 'password',
+      password: '',
+      privateKeyPath: '',
+      privateKey: '',
+      passphrase: '',
+    },
+    ssl: {
+      enabled: false,
+      rejectUnauthorized: true,
+      caPath: '',
+      certPath: '',
+      keyPath: '',
+    },
+    readOnly: false,
+    connectionTimeoutMs: 15000,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export const ConnectionModal: React.FC = () => {
+  const open = useAppStore((s) => s.connectionModalOpen);
+  return open ? <ConnectionForm /> : null;
+};
+
+// Reset every draft and focus target when the dialog closes, including SSH secrets.
+function ConnectionForm() {
+  const plugins = useAppStore(s => s.plugins);
+  const requested = useAppStore(s => s.requestedConnector);
+  const editing = useAppStore((s) => s.editingConnection);
+  const close = useAppStore((s) => s.closeConnectionModal);
+  const groups = useAppStore((s) => s.groups);
+  const tagNames = useAppStore(s => s.tagNames);
+  const [labels, setLabels] = useState<LabelDraft>({ group: '', tags: [], pending: '' });
+  const saveConnection = useAppStore((s) => s.saveConnection);
+  const connect = useAppStore((s) => s.connect);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const [tab, setTab] = useState<'general' | 'ssh' | 'ssl'>('general');
+  const [form, setForm] = useState<ConnectionConfig>(() => buildDefaultConfig());
+  const [useMongoUri, setUseMongoUri] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
+
+  const initialFocus = useRef<HTMLInputElement>(null);
+  const [notice, setNotice] = useState<{ tone: 'danger' | 'success'; text: string } | null>(null);
+  const pending=useRef<string | undefined>(undefined);
+  const [step,setStep]=useState<ConnectionStep>('plugin');
+  const cancelTest=()=>{
+    const request=pending.current;
+    pending.current=undefined;
+    if(request) void getApi().connections.cancelTest(request).catch(()=>{});
+    setTesting(false);
+  };
+  useLayoutEffect(()=>{
+    cancelTest();
+    setNotice(null);
+    setTestResult(null);
+  },[form,useMongoUri]);
+
+  useEffect(() => { setNotice(null); }, [labels]);
+  useEffect(()=>{
+    if(!isElectronAvailable())return;
+    const unbind=getApi().connections.onTestProgress((id,stage)=>{
+      if(pending.current===id)setStep(stage);
+    });
+    return ()=>{unbind();cancelTest();};
+  },[]);
+
+  useLayoutEffect(() => {
+    setTab('general');
+    setTestResult(null);
+    setLabels({
+      group: useAppStore.getState().groups.find(g => g.id === editing?.groupId)?.name ?? '',
+      tags: editing?.tags ?? [],
+      pending: '',
+    });
+    if (editing) {
+      setForm({
+        ...buildDefaultConfig(editing.type),
+        ...editing,
+        ssh: { ...buildDefaultConfig(editing.type).ssh, ...editing.ssh },
+        ssl: { ...buildDefaultConfig(editing.type).ssl, ...editing.ssl },
+      });
+      setUseMongoUri(!!editing.savedSecrets?.includes('uri'));
+    } else {
+      const plugin = enabledConnectors(useAppStore.getState().plugins).find(p => p.id === requested);
+      if (!plugin) { close(); return; }
+      setForm({ ...buildDefaultConfig(plugin.driver, plugin), ...connectorFields(plugin) });
+      setUseMongoUri(false);
+    }
+  }, [editing, requested, close]);
+
+  const active = connectorFor(plugins,form);
+  const label = active?.name ?? form.type;
+  const kind = active?.profile.kind;
+  const file = active?.profile.transport === 'file';
+  const choices = enabledConnectors(plugins).filter(p => !editing || p.driver === editing.type);
+  const canSwitch = choices.length > 1 || (!active?.available && choices.length > 0);
+  const action = editing?.id ? '编辑' : '新建';
+  const handleSelectType = (plugin: ConnectorPlugin) => {
+    if (active?.id === plugin.id) return;
+    setForm(prev => editing && prev.type === plugin.driver ? {
+      ...prev, ...connectorFields(plugin),
+      password: '', uri: '', apiKey: '', sshPassphrase: '', sshPrivateKey: '',
+      ssh: { ...prev.ssh, password: '', privateKey: '', passphrase: '' },
+    } : ({
+      ...buildDefaultConfig(plugin.driver, plugin), ...connectorFields(plugin),
+      name:prev.name, env:prev.env, id:prev.id, createdAt:prev.createdAt, readOnly:prev.readOnly,
+    }));
+    setTab('general');
+    if (!editing || form.type !== plugin.driver) setUseMongoUri(false);
+    setTestResult(null);
+  };
+
+  const pickLocalFile = async (
+    title: string,
+    filters: Array<{ name: string; extensions: string[] }>,
+    onPicked: (path: string) => void
+  ) => {
+    if (!isElectronAvailable()) return;
+    const picked = await getApi().window.pickFile({ title, filters, mode: 'open' });
+    if (picked) onPicked(picked);
+  };
+
+  const { draft, retained, blocked, removed, files, discard } = credentialPlan(form, editing, useMongoUri, kind);
+  const unsafe = blocked.length > 0 || files.length > 0;
+  const updateCredential = (field: ConnectionSecret, value: string) =>
+    setForm(prev => replaceCredential(prev, field, value));
+  const credential = (field: ConnectionSecret, placeholder?: string) => (
+    <CredentialInput key={field} field={field} value={credentialValue(form, field)}
+      original={!!editing?.savedSecrets?.includes(field)} kept={retained(field)}
+      blocked={blocked.includes(field)} placeholder={placeholder}
+      onChange={value => updateCredential(field, value)}
+      onRestore={() => setForm(prev => ({ ...prev, savedSecrets: [...(prev.savedSecrets ?? []), field] }))} />
+  );
+  const preparePayload = (): ConnectionConfig => ({
+    ...draft,
+    id: form.id || uuidv4(),
+    name:
+      form.name.trim() ||
+      (file
+        ? form.filePath?.split(/[\\/]/).pop() || label + ' Local'
+        : `${label} @ ${form.host}:${form.port}`),
+  });
+
+  const tunnels = enabledConnectors(plugins).filter(p => p.profile.kind === 'ssh' && p.profile.capabilities.includes('ssh.tunnel'));
+  const sshIssue = !form.ssh.enabled ? '' :
+    !tunnels.length ? '请先到扩展中心安装并启用支持 SSH 隧道的连接器。' :
+    tunnels.length > 1 ? '请只启用一个提供 SSH 隧道的连接器。' :
+    !form.ssh.host.trim() ? '请填写跳板机的 SSH 主机地址。' :
+    !Number.isInteger(form.ssh.port) || form.ssh.port < 1 || form.ssh.port > 65535 ? 'SSH 端口应为 1 至 65535 之间的整数。' :
+    !form.ssh.username.trim() ? '请填写跳板机的 SSH 用户名。' : '';
+  const needsTunnelKey = form.ssh.enabled && form.ssh.authMethod === 'privateKey' &&
+    !form.ssh.privateKeyPath?.trim() && !retained('ssh.privateKey');
+  const needsKey = kind === 'ssh' && form.sshAuthMethod === 'privateKey' &&
+    !form.sshPrivateKeyPath?.trim() && !retained('sshPrivateKey');
+  const missingUri = kind === 'mongodb' && useMongoUri && !form.uri?.trim() && !retained('uri');
+  const missingCredential = needsTunnelKey || needsKey || missingUri;
+
+  const handleTest = async () => {
+    if(pending.current){cancelTest();return;}
+    if(unsafe || missingCredential)return;
+    if (sshIssue) {setTab('ssh');return;}
+    const id=uuidv4();
+    pending.current=id;
+    setNotice(null);
+    setTesting(true);
+    setStep('plugin');
+    setTestResult(null);
+    try {
+      const res=await getApi().connections.test(preparePayload(),id);
+      if (pending.current===id) setTestResult(res);
+    } catch {
+      if (pending.current===id) setTestResult({success:false,latencyMs:0,message:'未能完成连接测试，请重试。'});
+    } finally {
+      if (pending.current===id){pending.current=undefined;setTesting(false);}
+    }
+  };
+
+  const copyDetails=async()=>{
+    const diag=testResult?.diagnostic;
+    if(!diag)return;
+    try {
+      await navigator.clipboard.writeText([form.type,diag.stage,diag.code,testResult?.message,diag.hint].join(' · '));
+      setNotice({tone:'success', text:'已复制诊断信息，不含连接地址和凭据'});
+    } catch {setNotice({tone:'danger', text:'无法访问剪贴板，请手动复制诊断信息'});}
+  };
+
+  const handleSave = async (connectAfter: boolean) => {
+    if(unsafe || missingUri || (connectAfter && missingCredential))return;
+    if (labelError(labels.group) || labelError(labels.pending)) { setTab('general'); return; }
+    if(sshIssue){setTab('ssh');return;}
+    if(connectAfter && form.ssh.enabled && !form.ssh.hostFingerprint){
+      setTab('ssh');
+      await handleTest();
+      return;
+    }
+    setSaving(true);
+    try {
+      const payload = { ...preparePayload(), tags: selectedTags(labels, tagNames) };
+      const saved = await saveConnection(payload, labels.group.trim());
+      close();
+      if (connectAfter) {
+        await connect(saved.id);
+      } else {
+        pushToast({ level: 'success', title: `已保存「${saved.name}」` });
+      }
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      if (useAppStore.getState().connectionModalOpen) setNotice({ tone:'danger', text: '保存连接失败，' + detail });
+      else pushToast({ level:'error', title:'连接失败', detail });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open
+      title={canSwitch ? action + '连接' : `${action} ${label} 连接`}
+      icon={<DbIcon type={form.type} size={22} />}
+      description={active?.available ? undefined : '原连接器不可用，请切换连接器或在扩展中心恢复插件。'}
+      onClose={close}
+      initialFocusRef={initialFocus}
+      width={680}
+    >
+      {(!file || canSwitch) && <div className="cb-connection-options">
+        {!file && <div className="cbui-tabs" role="group" aria-label="连接设置">
+          {(
+            [
+              ['general', '常规配置'],
+              ['ssh', kind === 'ssh' ? '跳板机' : 'SSH 隧道'],
+              ['ssl', 'SSL / TLS'],
+            ] as const
+          ).map(([k, label]) => {
+            if (kind === 'ssh' && k === 'ssl') return null;
+            return (
+              <button
+                key={k}
+                onClick={() => setTab(k)}
+                type="button" aria-pressed={tab === k} className="cbui-tab"
+              >
+                {k === 'ssh' && <KeyRound className="size-[14px]" />}
+                {k === 'ssl' && <Shield className="size-[14px]" />}
+                {label}
+                {k === 'ssh' && form.ssh.enabled && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--cb-accent)]" />
+                )}
+                {k === 'ssl' && form.ssl.enabled && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--cb-success)]" />
+                )}
+              </button>
+            );
+          })}
+        </div>}
+        {canSwitch && (
+          <Select aria-label="选择连接器" className="cb-connection-driver" size="sm"
+            value={active?.available ? active.id : ''}
+            title={active && `${active.name} · ${active.id} · v${active.version}`}
+            disabled={testing || saving}
+            onChange={event => {
+              const plugin = choices.find(p => p.id === event.target.value);
+              if (plugin) handleSelectType(plugin);
+            }}>
+            {!active?.available && <option value="" disabled>选择连接器</option>}
+            {choices.map(plugin => (
+              <option key={plugin.id} value={plugin.id}>
+                {choices.some(p => p.name === plugin.name && p.id !== plugin.id)
+                  ? plugin.name + ' · ' + plugin.id : plugin.name}
+              </option>
+            ))}
+          </Select>
+        )}
+      </div>}
+
+      <DialogBody key={tab}>
+        <div className="cbui-stack cb-connection-fields">
+          {tab === 'general' && (
+            <>
+              <div className="grid grid-cols-12 gap-3">
+                <Field className="col-span-9" label="连接名称">
+                  <Input
+                    value={form.name}
+                    onChange={(e) => setForm({ ...form, name: e.target.value })}
+                    ref={initialFocus}
+                  />
+                </Field>
+                <Field className="col-span-3" label="运行环境">
+                  <Select
+                    value={form.env}
+                    onChange={(e) => setForm({ ...form, env: e.target.value as EnvTag })}
+                  >
+                    {ENV_TAGS.map((tag) => (
+                      <option key={tag} value={tag}>
+                        {ENV_META[tag].label}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <ConnectionLabels draft={labels} change={setLabels}
+                  groups={groups.map(g => g.name)} tagNames={tagNames} />
+              </div>
+
+              {file ? (
+                <Field label="数据库文件">
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={form.filePath || ''}
+                      onChange={(e) => setForm({ ...form, filePath: e.target.value })}
+                      placeholder="D:\data\app.sqlite 或 :memory:"
+                      mono className="flex-1"
+                    />
+                    <Button
+                      type="button"
+                      onClick={() =>
+                        pickLocalFile(
+                          '选择 SQLite 数据库文件',
+                          [
+                            { name: 'SQLite Database', extensions: ['sqlite', 'sqlite3', 'db'] },
+                            { name: 'All Files', extensions: ['*'] },
+                          ],
+                          (p) => setForm((prev) => ({ ...prev, filePath: p }))
+                        )
+                      }
+                    >
+                      <FolderOpen className="size-[14px]" />
+                      浏览
+                    </Button>
+                  </div>
+                </Field>
+              ) : (
+                <>
+                  {kind === 'mongodb' && (
+                    <label className="flex items-center justify-between py-1">
+                      <span className="text-[var(--cb-secondary)]">
+                        使用连接字符串
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={useMongoUri}
+                        onChange={(e) => setUseMongoUri(e.target.checked)}
+                        className="cb-connection-check"
+                      />
+                    </label>
+                  )}
+
+                  {kind === 'mongodb' && useMongoUri ? (
+                    <Field label="MongoDB URI *">
+                      {credential('uri', 'mongodb:// 或 mongodb+srv://')}
+                    </Field>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-12 gap-3">
+                        <Field className="col-span-9" label="主机地址">
+                          <Input
+                            value={form.host}
+                            onChange={(e) => setForm({ ...form, host: e.target.value })}
+                            placeholder="127.0.0.1"
+                            mono
+                          />
+                        </Field>
+                        <Field className="col-span-3" label="端口">
+                          <Input
+                            type="number"
+                            value={form.port}
+                            onChange={(e) =>
+                              setForm({ ...form, port: parseInt(e.target.value, 10) || 0 })
+                            }
+                            mono
+                          />
+                        </Field>
+                      </div>
+
+                      <div className="grid grid-cols-12 gap-3">
+                        <Field className="col-span-6" label="用户名">
+                          <Input
+                            value={form.username || ''}
+                            onChange={(e) => setForm({ ...form, username: e.target.value })}
+                            placeholder={kind === 'redis' ? '默认用户' : undefined}
+                          />
+                        </Field>
+                        {!(kind === 'ssh' && form.sshAuthMethod === 'privateKey') && (
+                          <Field className="col-span-6" label="密码">{credential('password')}</Field>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-12 gap-3">
+                        {kind === 'redis' ? (
+                          <>
+                            <Field className="col-span-6" label="数据库索引（0–15）">
+                              <Input
+                                type="number"
+                                min={0}
+                                max={63}
+                                value={form.redisDb ?? 0}
+                                onChange={(e) =>
+                                  setForm({ ...form, redisDb: parseInt(e.target.value, 10) || 0 })
+                                }
+                                mono
+                              />
+                            </Field>
+                            <Field className="col-span-6" label="Key 树分隔符">
+                              <Input
+                                value={form.keySeparator ?? ':'}
+                                onChange={(e) => setForm({ ...form, keySeparator: e.target.value })}
+                                placeholder=":"
+                                mono
+                              />
+                            </Field>
+                          </>
+                        ) : kind === 'ssh' ? (
+                          <>
+                            <Field className="col-span-6" label="SSH 认证方式">
+                              <Select
+                                value={form.sshAuthMethod || 'password'}
+                                onChange={(e) =>
+                                  setForm({
+                                    ...form,
+                                    sshAuthMethod: e.target.value as 'password' | 'privateKey',
+                                  })
+                                }
+                              >
+                                <option value="password">密码认证</option>
+                                <option value="privateKey">私钥文件 (PEM / OpenSSH)</option>
+                              </Select>
+                            </Field>
+                            <Field className="col-span-6" label="SFTP 起始目录">
+                              <Input
+                                value={form.sftpHomePath || '~'}
+                                onChange={(e) => setForm({ ...form, sftpHomePath: e.target.value })}
+                                placeholder="~ 或 /opt/apps"
+                                mono
+                              />
+                            </Field>
+                            {form.sshAuthMethod === 'privateKey' && (
+                              <>
+                                <Field className="col-span-8" label="私钥文件路径">
+                                  <div className="flex gap-2">
+                                    {credential('sshPrivateKey', 'PEM / OpenSSH')}
+                                    <Button
+                                      type="button"
+                                      onClick={() =>
+                                        pickLocalFile(
+                                          '选择 SSH 私钥文件',
+                                          [{ name: 'All Files', extensions: ['*'] }],
+                                          (p) => updateCredential('sshPrivateKey', p)
+                                        )
+                                      }
+                                    >
+                                      浏览
+                                    </Button>
+                                  </div>
+                                </Field>
+                                <Field className="col-span-4" label="私钥口令（可选）">
+                                  {credential('sshPassphrase')}
+                                </Field>
+                              </>
+                            )}
+                          </>
+                        ) : kind === 'elasticsearch' ? (
+                          <Field className="col-span-12" label="API Key" hint="优先于账号密码。使用 HTTPS 需开启 SSL / TLS。">
+                            {credential('apiKey', 'Base64 编码')}
+                          </Field>
+                        ) : (
+                          <>
+                            <Field className={kind === 'mongodb' ? 'col-span-6' : 'col-span-12'} label={form.type === 'dameng' ? '默认模式' : '默认数据库'}>
+                              <Input
+                                value={form.database || ''}
+                                onChange={(e) => setForm({ ...form, database: e.target.value })}
+                                placeholder={form.type === 'dameng' ? '全部模式' : '全部数据库'}
+                                mono
+                              />
+                            </Field>
+                            {kind === 'mongodb' && (
+                              <Field className="col-span-6" label="认证库">
+                                <Input
+                                  value={form.authSource || 'admin'}
+                                  onChange={(e) => setForm({ ...form, authSource: e.target.value })}
+                                  placeholder="admin"
+                                  mono
+                                />
+                              </Field>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+
+              <label className="flex items-center gap-2 pt-1 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.readOnly)}
+                  onChange={(e) => setForm({ ...form, readOnly: e.target.checked })}
+                  className="cb-connection-check"
+                />
+                <span>只读模式</span>
+                {form.env === 'prod' && <span className="text-[var(--cb-warning)]">生产库请同时使用只读账号</span>}
+              </label>
+            </>
+          )}
+
+          {tab === 'ssh' && (
+            <div className="space-y-3.5">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.ssh.enabled}
+                  onChange={(e) =>
+                    setForm({ ...form, ssh: { ...form.ssh, enabled: e.target.checked } })
+                  }
+                  className="cb-connection-check"
+                />
+                <span className="font-medium text-[var(--cb-text)]">
+                  通过 SSH 跳板机连接
+                </span>
+              </label>
+              {form.ssh.enabled && <div className="text-[var(--cb-secondary)]">
+                首次连接请核对跳板机指纹。
+              </div>}
+
+              <fieldset disabled={!form.ssh.enabled} className="space-y-3 min-w-0">
+                <div className="grid grid-cols-12 gap-3">
+                  <Field className="col-span-9" label="跳板机地址 *">
+                    <Input
+                      value={form.ssh.host}
+                      onChange={(e) =>
+                        setForm({ ...form, ssh: { ...form.ssh, host: e.target.value } })
+                      }
+                      placeholder="bastion.company.com"
+                      mono
+                    />
+                  </Field>
+                  <Field className="col-span-3" label="SSH 端口（1–65535）">
+                    <Input
+                      type="number"
+                      min={1} max={65535}
+                      value={form.ssh.port || ''}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          ssh: { ...form.ssh, port: Number(e.target.value) },
+                        })
+                      }
+                      mono
+                    />
+                  </Field>
+                </div>
+
+                <div className="grid grid-cols-12 gap-3">
+                  <Field className="col-span-6" label="SSH 用户名 *">
+                    <Input
+                      value={form.ssh.username}
+                      onChange={(e) =>
+                        setForm({ ...form, ssh: { ...form.ssh, username: e.target.value } })
+                      }
+                      placeholder="ubuntu / root"
+                    />
+                  </Field>
+                  <Field className="col-span-6" label="认证方式">
+                    <Select
+                      value={form.ssh.authMethod}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          ssh: {
+                            ...form.ssh,
+                            authMethod: e.target.value as 'password' | 'privateKey',
+                          },
+                        })
+                      }
+                    >
+                      <option value="password">密码认证</option>
+                      <option value="privateKey">私钥文件 (PEM / OpenSSH)</option>
+                    </Select>
+                  </Field>
+                </div>
+
+                {form.ssh.hostFingerprint && (
+                  <div className="flex flex-wrap items-center gap-2 text-[var(--cb-secondary)]">
+                    <span>已核对主机指纹</span>
+                    <code className="break-all select-text">{form.ssh.hostFingerprint}</code>
+                    <Button type="button" variant="ghost" size="sm" onClick={()=>{
+                      if(window.confirm('仅在已确认跳板机更换密钥时清除指纹。下次连接前需要重新核对，是否继续？'))
+                        setForm({...form,ssh:{...form.ssh,hostFingerprint:undefined}});
+                    }}>清除指纹</Button>
+                  </div>
+                )}
+                {form.ssh.authMethod === 'password' ? (
+                  <Field label="SSH 密码">{credential('ssh.password')}</Field>
+                ) : (
+                  <>
+                    <Field label="私钥文件路径">
+                      <div className="flex gap-2">
+                        {credential('ssh.privateKey', 'PEM / OpenSSH')}
+                        <Button
+                          type="button"
+                          onClick={() =>
+                            pickLocalFile(
+                              '选择 SSH 私钥文件',
+                              [{ name: 'All Files', extensions: ['*'] }],
+                              (p) => updateCredential('ssh.privateKey', p)
+                            )
+                          }
+                        >
+                          选择
+                        </Button>
+                      </div>
+                    </Field>
+                    <Field label="私钥口令（可选）">
+                      {credential('ssh.passphrase')}
+                    </Field>
+                  </>
+                )}
+              </fieldset>
+            </div>
+          )}
+
+          {tab === 'ssl' && (
+            <div className="space-y-3.5">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.ssl.enabled}
+                  onChange={(e) =>
+                    setForm({ ...form, ssl: { ...form.ssl, enabled: e.target.checked } })
+                  }
+                  className="cb-connection-check"
+                />
+                <span className="font-medium text-[var(--cb-text)]">
+                  启用 SSL / TLS
+                </span>
+              </label>
+
+              <fieldset disabled={!form.ssl.enabled} className="space-y-3 min-w-0">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.ssl.rejectUnauthorized}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        ssl: { ...form.ssl, rejectUnauthorized: e.target.checked },
+                      })
+                    }
+                    className="cb-connection-check"
+                  />
+                  <span className="text-[var(--cb-secondary)]">
+                    校验服务端证书
+                  </span>
+                </label>
+
+                {(
+                  [
+                    ['caPath', 'CA 根证书'],
+                    ['certPath', '客户端证书（可选）'],
+                    ['keyPath', '客户端私钥（可选）'],
+                  ] as const
+                ).map(([field, label]) => (
+                  <Field key={field} label={label}>
+                    <div className="flex gap-2">
+                      <Input
+                        value={form.ssl[field] || ''}
+                        onChange={(e) =>
+                          setForm({ ...form, ssl: { ...form.ssl, [field]: e.target.value } })
+                        }
+                        placeholder={field === 'caPath' ? '留空则使用系统默认 CA' : '选择本机文件'}
+                        mono className="flex-1"
+                      />
+                      <Button
+                        type="button"
+                        onClick={() =>
+                          pickLocalFile(
+                            label,
+                            [
+                              { name: 'Certificates', extensions: ['pem', 'crt', 'cer', 'key'] },
+                              { name: 'All Files', extensions: ['*'] },
+                            ],
+                            (p) =>
+                              setForm((prev) => ({
+                                ...prev,
+                                ssl: { ...prev.ssl, [field]: p },
+                              }))
+                          )
+                        }
+                      >
+                        浏览
+                      </Button>
+                    </div>
+                  </Field>
+                ))}
+              </fieldset>
+            </div>
+          )}
+
+        </div>
+      </DialogBody>
+      {unsafe ? (
+        <Alert tone="warning" className="cb-connection-notice">
+          连接目标或认证设置已变更。请重新填写或清除{[...blocked.map(field => secretNames[field]),
+            ...(files.length ? ['密钥或证书路径'] : [])].join('、')}。
+          <Button variant="ghost" size="sm" onClick={() => setForm(discard())}>清除受影响的凭据</Button>
+        </Alert>
+      ) : removed.length > 0 && (
+        <Alert tone="warning" className="cb-connection-notice">
+          保存后将清除{removed.map(field => secretNames[field]).join('、')}。
+        </Alert>
+      )}
+      {!unsafe && missingCredential && (
+        <Alert tone="warning" className="cb-connection-notice">
+          {missingUri ? '请输入 MongoDB URI，或关闭连接字符串。' :
+            `连接前请选择${needsTunnelKey ? '跳板机' : 'SSH'}私钥文件。`}
+          <Button variant="ghost" size="sm" onClick={() => setTab(!missingUri && needsTunnelKey ? 'ssh' : 'general')}>
+            {needsTunnelKey && !missingUri ? '前往跳板机' : '前往常规配置'}
+          </Button>
+        </Alert>
+      )}
+      {sshIssue && <Alert tone="warning" className="cb-connection-notice">
+        {sshIssue} {tab!=='ssh' && <Button variant="ghost" size="sm" onClick={()=>setTab('ssh')}>前往 SSH 隧道</Button>}
+      </Alert>}
+      <ConnectionFeedback testing={testing} step={step} result={testResult} copy={copyDetails}
+        configureSsh={form.ssh.enabled || file ? undefined : ()=>{
+          setTab('ssh');
+          setForm({...form,ssh:{...form.ssh,enabled:true}});
+        }}
+        trust={hostFingerprint=>{
+          setForm({...form,ssh:{...form.ssh,hostFingerprint}});
+          setTab('ssh');
+        }}/>
+      {notice && <Alert tone={notice.tone} className="cb-connection-notice">{notice.text}</Alert>}
+      <DialogFooter>
+        <Button onClick={handleTest} disabled={saving || (!testing && (!active?.available || unsafe || missingCredential))} className="mr-auto">
+          {testing ? '取消测试' : '测试连接'}
+        </Button>
+        <Button variant="ghost" onClick={close}>取消</Button>
+        <Button disabled={testing || saving || !active?.available || unsafe || missingUri} onClick={() => handleSave(false)}>
+          仅保存
+        </Button>
+        <Button variant="primary" disabled={testing || saving || !active?.available || unsafe || missingCredential} onClick={() => handleSave(true)}>
+          保存并连接
+        </Button>
+      </DialogFooter>
+    </Dialog>
+  );
+}

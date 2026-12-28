@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "1.2",
+  "kind": "tool",
+  "id": "example.event-stats",
+  "version": "1.0.0",
+  "name": "Binlog 变更统计",
+  "description": "按表汇总本页新增、更新和删除事件，可输入表名只看指定表。",
+  "targets": [
+    "mysql"
+  ],
+  "permissions": [
+    "binlog:read:mysql"
+  ],
+  "extension": {
+    "runtime": {
+      "type": "binlog",
+      "entry": "index.mjs"
+    },
+    "ui": false,
+    "ai": false
+  }
+}

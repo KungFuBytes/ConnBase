@@ -1,0 +1,75 @@
+# ConnBase
+
+ConnBase 是基于 Electron、React 和 TypeScript 的桌面数据库工作台。你可以在同一窗口查询关系型数据库与 NoSQL 数据库、使用 SSH / SFTP、核对 MySQL Binlog 事件，或用 SDK 编写本地工具。
+
+本仓库基于 `2.0.0-beta.1` 快照，按 [MIT 许可证](LICENSE) 公开桌面端、插件和 SDK。插件从本地文件安装，项目不提供托管服务。
+
+## 从源码安装
+
+安装 [Node.js 24](https://nodejs.org/) 后，在终端执行 `npm install -g pnpm@12.29.0`，已有此版本可跳过。在仓库首页点击「Code」或「克隆/下载」，下载 ZIP 并解压，或使用 Git 克隆。进入包含 `package.json` 的目录，执行以下命令。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm setup:drivers
+pnpm dev
+```
+
+- `pnpm setup:drivers` 首次运行时生成本机 Ed25519 签名密钥，将 13 个连接器和 4 个工具构建到 [examples/optional](examples/optional)。仓库不提供预构建驱动包。
+- 默认私钥在 `~/.connbase/signing/driver.pem`，公钥在 `src/main/tools/driverPublicKey.ts`。两者都不提交。请妥善备份私钥。使用已有私钥时，先将环境变量 `CONNBASE_SIGNING_KEY` 指向仓库外的私钥文件。密钥不匹配时参阅[签名说明](docs/独立插件开发.md#签名与安装权限)。
+- `pnpm dev` 打开桌面工作台。开发时保留该终端，按 `Ctrl+C` 结束服务。若想脱离开发环境运行，可按下文生成安装包。
+
+## 第一次使用
+
+首次启动时没有预装插件。打开「扩展中心 → 导入本地插件」，选择刚构建的 `.cbp` 文件，核对名称和权限后确认安装。导入插件无需联网。
+
+**不连接数据库也可以试用。** 导入 `json.cbp`，点击「打开面板」，输入 `{"a":1}` 并格式化。
+
+### 连接 MySQL 并查询
+
+1. 导入 `examples/optional/mysql.cbp`，按 `Ctrl+N` 新建 MySQL 连接。
+2. 填写测试实例的主机、端口和只读账号凭据。点击「测试连接」，成功后选择「保存并连接」。
+3. 在连接下打开 SQL 查询，输入 `SELECT 1 AS result` 并按 `Ctrl+Enter` 执行。结果应有一行，`result` 的值为 `1`。
+
+需要 SSH 跳板机时，再导入 `ssh.cbp`，启用 SSH 隧道并核对主机指纹。分析 MySQL Binlog 时，另行导入 `binlog.cbp`，在工具箱选择已开启二进制日志且账号有读取权限的实例。
+
+**连接器驱动在桌面主进程中运行，可以读取当前连接凭据。** 只安装由可信密钥签名的驱动。工作台使用系统安全存储，应用锁默认关闭。共用设备请先阅读[本地安全说明](docs/本地安全.md)。启用模型服务前，检查允许发送的内容与工具权限。
+
+## 打包安装
+
+先完成依赖安装和 `pnpm setup:drivers`，再在目标平台执行对应命令。桌面产物写入 `release/`。打包只构建应用，插件包单独保存在 `examples/optional/`，驱动的签名必须与桌面端内置公钥匹配。
+
+| 平台 | 打包命令 | 如何安装或启动 |
+| --- | --- | --- |
+| Windows x64 | `pnpm dist:win` | 运行生成的安装程序并依提示安装，或直接运行便携版 EXE。 |
+| macOS | `pnpm dist:mac` | 打开 DMG，将 ConnBase 拖到「应用程序」再启动。 |
+| Linux | `pnpm dist:linux` | 选择与发行版和架构匹配的 DEB 或 RPM，用系统软件管理器安装。也可给 AppImage 添加执行权限后运行。 |
+
+首次在新设备上运行时，按上面的步骤导入所需插件。请勿把签名私钥复制到安装包或用户设备。第三方依赖遵循各自的许可证，**禁止随项目再分发达梦驱动**。
+
+## 开发与验证
+
+| 命令 | 用途 |
+| --- | --- |
+| `pnpm typecheck`、`pnpm test` | 检查类型并运行测试 |
+| `pnpm build` | 构建桌面端 |
+| `pnpm build:sdk`、`pnpm verify:sdk` | 在 `dist-sdk/` 生成 SDK，或重新构建并验证 |
+| `pnpm build:optional --only binlog` | 单独构建 Binlog 分析工具，无需驱动签名私钥 |
+| `pnpm design:verify` | 重新生成并检查离线组件手册 |
+
+开发第一个插件时，可以先从词频工具模板开始。以下命令在仓库根目录执行。
+
+```sh
+pnpm build:sdk
+node dist-sdk/cli.cjs init my-tool
+node dist-sdk/cli.cjs check my-tool
+node dist-sdk/cli.cjs pack my-tool my-tool.cbp
+```
+
+将生成的 `my-tool.cbp` 导入桌面端，在工具箱输入 `one two one`。结果应显示 `one` 两次、`two` 一次。桌面和 SDK 只接受 `schemaVersion: "1.2"` 的清单，插件自身版本独立管理。
+
+## 文档
+
+- 使用工作台可查阅 [Windows 使用指南](docs/ConnBase-使用指南.md)和 [Binlog 行级解析验证](docs/Binlog-行级解析验证.md)。
+- 开发插件可查看 [SDK](sdk/README.md)、[本地开发与试跑](docs/本地工具.md)、[独立插件开发](docs/独立插件开发.md)和[插件规范 1.2](docs/PLUGIN_API_1_2.md)。
+- 阅读源码可从[技术架构](docs/TECH_SPEC_CONNBASE.md)、[连接器](plugins/connectors)、[工具](plugins/tools)、[设计规范](docs/ConnBase-Design-System.md)和[离线组件手册](docs/ConnBase-Design-System.html)入手。
+- 贡献代码前请阅读[贡献指南](CONTRIBUTING.md)。报告安全问题请参阅[安全说明](SECURITY.md)，不要公开凭据、连接配置、真实业务数据或未经脱敏的日志。

@@ -1,0 +1,214 @@
+import { once } from 'node:events';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer as httpServer } from 'node:http';
+import { createServer as tcpServer, type Server } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Server as SshServer, utils } from 'ssh2';
+import { expect, it } from 'vitest';
+import { ConnectionRegistry } from '../src/main/drivers/registry';
+import { LocalToolStore } from '../src/main/tools/localTools';
+import type { ConnectionConfig, DbType } from '../src/shared/types/connection';
+
+// Each case runs through the actual optional CBP, driver selection, session registry and cleanup.
+// Protocol fixtures give deterministic coverage of adapter code, not compatibility with live vendors.
+async function exercise(
+  type: DbType, server: Server | undefined,
+  check: (registry: ConnectionRegistry, config: ConnectionConfig) => Promise<void>,
+  options: Partial<Pick<ConnectionConfig, 'port' | 'database' | 'username' | 'password' | 'readOnly'>> = {},
+) {
+  const directory = mkdtempSync(join(tmpdir(),'connbase-driver-'));
+  const tools = new LocalToolStore(directory);
+  const registry = new ConnectionRegistry();
+  registry.plugins.attach({
+    list: () => tools.list(), driverSource: tool => tools.driverSource(tool),
+  });
+  try {
+    const {token} = await tools.preview(join('examples','optional',type+'.cbp'));
+    const [tool] = tools.install(token);
+    expect(tool.connector?.driver).toBe(type);
+    let port = 0;
+    if (server) {
+      server.listen(0,'127.0.0.1');
+      await once(server,'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw Error('No local port');
+      port = address.port;
+    }
+    const config:ConnectionConfig = {
+      type, id:'isolated', name:'local', env:'local', host:'127.0.0.1', port,
+      connectorId:tool.id, connectorSource:'local', createdAt:'',updatedAt:'',
+      username:type==='ssh'?'reader':'', password:type==='ssh'?'synthetic':'',
+      ssh:{enabled:false,host:'',port:22,username:'',authMethod:'password'},
+      ssl:{enabled:false,rejectUnauthorized:true}, connectionTimeoutMs:2500,
+      filePath: join(directory,'isolated.sqlite'),
+      ...options,
+    };
+    const state = await registry.connect(config);
+    expect(state.status,state.error).toBe('connected');
+    await check(registry,config);
+  } finally {
+    await registry.disconnectAll();
+    server?.close();
+    rmSync(directory,{recursive:true,force:true});
+  }
+}
+
+const pgHome = process.env.CONNBASE_TEST_POSTGRES_HOME;
+it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGauss 只验证共享的 PG 协议路径',async()=>{
+  const directory = mkdtempSync(join(tmpdir(),'connbase-pg-'));
+  const pwfile = join(directory,'pwfile');
+  const password = randomUUID();
+  const data = join(directory,'data');
+  const cli = (command:string,...args:string[]) => execFileSync(
+    join(pgHome!,'bin',command+(process.platform==='win32'?'.exe':'')),
+    // On Windows the server inherits pipe handles from pg_ctl unless stdio is explicitly closed.
+    ['-D',data,...args],{ cwd:directory, windowsHide:true, encoding:'utf8', timeout:60000, stdio:'ignore' }
+  );
+  let launching = false;
+  try {
+    writeFileSync(pwfile,password+'\n',{mode:0o600});
+    cli('initdb','-U','postgres','--pwfile='+pwfile,'-A','scram-sha-256','--encoding=UTF8','--no-locale','--no-sync');
+    unlinkSync(pwfile);
+    const socket = tcpServer().listen(0,'127.0.0.1');
+    await once(socket,'listening');
+    const address = socket.address();
+    socket.close();
+    if (!address || typeof address==='string') throw Error('No local port');
+    const {port} = address;
+    launching = true;
+    cli('pg_ctl','-w','-t','35','-l',join(directory,'server.log'),'-o','-h 127.0.0.1 -p '+port+' -F','start');
+    for(const driver of ['postgresql','kingbase','opengauss'] as const) {
+      await exercise(driver,undefined,async(registry,{id})=>{
+        const db = registry.getSqlAdapter(id);
+        expect((await db.ping()).version).toMatch(/^PostgreSQL \d+/);
+        const query = await db.executeQuery('SELECT current_database() AS db, 6 * 7 AS n');
+        expect(query.results[0].rows).toEqual([{db:'postgres',n:42}]);
+        if(driver==='postgresql') {
+          const schema=await db.getSchemaTree();
+          expect(schema.databases[0].name).toBe('postgres');
+        }
+      },{port,username:'postgres',password,database:'postgres'});
+    }
+  } finally {
+    // initdb can create a temporary postmaster.pid before a user server is launched.
+    if (launching && existsSync(join(data,'postmaster.pid'))) cli('pg_ctl','-w','-t','35','-m','fast','stop');
+    rmSync(directory,{recursive:true,force:true,maxRetries:4});
+  }
+},150000);
+
+it('SQLite 包可创建临时文件，在重连后通过只读会话查询持久记录',async()=>{
+  await exercise('sqlite',undefined,async(registry,config)=>{
+    const response = await registry.getSqlAdapter(config.id).executeQuery(
+      "CREATE TABLE demo(id INTEGER); INSERT INTO demo VALUES (7);"
+    );
+    expect(response.hasError).toBe(false);
+    await registry.disconnect(config.id);
+    expect((await registry.connect({...config,readOnly:true})).status).toBe('connected');
+    const db = registry.getSqlAdapter(config.id);
+    expect((await db.getSchemaTree()).databases[0].tables?.map(t=>t.name)).toContain('demo');
+    expect((await db.executeQuery('SELECT id FROM demo')).results[0].rows).toEqual([{id:7}]);
+  });
+});
+
+it('SSH 包通过本机临时 SSH2 服务完成认证、命令回显和 SFTP 目录读取',async()=>{
+  const server = new SshServer({hostKeys:[utils.generateKeyPairSync('ed25519').private]}, client=>{
+    client.on('authentication',ctx=>{
+      if(ctx.method==='password' && ctx.username==='reader' && ctx.password==='synthetic') ctx.accept();
+      else ctx.reject();
+    });
+    client.on('session',accept=>{
+      const channel = accept();
+      channel.on('exec',(allow,reject,info)=>{
+        if (info.command !== 'uname -sr') return reject();
+        const stream=allow();
+        stream.write('TestOS 1.0\n');
+        stream.exit(0);
+        stream.end();
+      });
+      channel.on('sftp',allow=>{
+        const sftp=allow();
+        let done=false;
+        sftp.on('OPENDIR',(reqId,path)=>{
+          if(path==='/demo') sftp.handle(reqId,Buffer.from('1'));
+          else sftp.status(reqId,utils.sftp.STATUS_CODE.NO_SUCH_FILE);
+        });
+        sftp.on('READDIR',reqId=>{
+          if (done) return sftp.status(reqId,utils.sftp.STATUS_CODE.EOF);
+          done=true;
+          sftp.name(reqId,[{filename:'readme',longname:'readme',
+            attrs:{mode:0o100644,size:42,atime:1,mtime:1,uid:1,gid:1}}]);
+        });
+        sftp.on('CLOSE',reqId=>sftp.status(reqId,utils.sftp.STATUS_CODE.OK));
+      });
+    });
+  });
+  await exercise('ssh',server,async(registry,{id})=>{
+    const ssh=registry.getSshAdapter(id);
+    expect((await ssh.ping()).version).toBe('TestOS 1.0');
+    expect((await ssh.listDir('/demo')).entries).toMatchObject([{fullPath:'/demo/readme',permissions:'-rw-r--r--',size:42}]);
+  });
+});
+
+it('ClickHouse 包经回环 HTTP 夹具发送 SQL 并解析 JSON 结果',async()=>{
+  const server=httpServer((req,res)=>{
+    let query='';
+    req.on('data',b=>{query+=b.toString();});
+    req.on('end',()=>{
+      if(req.method!=='POST' || !query.endsWith('FORMAT JSON')) return res.writeHead(400).end();
+      if(query.startsWith('SELECT version()')) return res.end(JSON.stringify({data:[{version:'fixture'}]}));
+      if(query.startsWith('SELECT 7 AS id')) return res.end(JSON.stringify({meta:[{name:'id',type:'UInt8'}],data:[{id:7}]}));
+      res.writeHead(400).end();
+    });
+  });
+  await exercise('clickhouse',server,async(registry,{id})=>{
+    const query = await registry.getSqlAdapter(id).executeQuery('SELECT 7 AS id');
+    expect(query.results[0]).toMatchObject({rows:[{id:7}],columns:[{name:'id',type:'UInt8'}]});
+  });
+});
+
+it('Elasticsearch 包经回环 HTTP 夹具读取索引列表',async()=>{
+  const server=httpServer((req,res)=>{
+    if(req.url==='/') return res.end(JSON.stringify({version:{number:'fixture'}}));
+    if(req.url==='/_cat/indices?format=json&bytes=b') return res.end(JSON.stringify([
+      {index:'demo',health:'yellow','docs.count':'24','store.size':'4096'},
+    ]));
+    res.writeHead(400).end();
+  });
+  await exercise('elasticsearch',server,async(registry,{id})=>{
+    expect(await registry.getEsAdapter(id).getIndices()).toMatchObject([{name:'demo',health:'yellow',docsCount:24}]);
+  });
+});
+
+it('Redis 包经回环 RESP 夹具获取数据库和键值元信息',async()=>{
+  const bulk = (s:string) => '$'+Buffer.byteLength(s)+'\r\n'+s+'\r\n';
+  const server = tcpServer(socket=>{
+    let text='';
+    socket.on('data',chunk=>{
+      text+=chunk.toString();
+      while (text) {
+        const parts=text.split('\r\n');
+        const words=Number(parts[0].slice(1));
+        if(!words || parts.length<words*2+2) break;
+        const [op,key]=Array.from({length:words},(_,i)=>parts[2+2*i].toLowerCase());
+        text=parts.slice(words*2+1).join('\r\n');
+        const reply:Record<string,string>={
+          ping:'+PONG\r\n', info:bulk(key==='keyspace'?'db0:keys=1':'redis_version:7.0.0\r\nloading:0\r\n'),
+          config:'*2\r\n'+bulk('databases')+bulk('2'),scan:'*2\r\n'+bulk('0')+'*1\r\n'+bulk('demo:a'),
+          dbsize:':1\r\n',type:'+string\r\n',ttl:':120\r\n',select:'+OK\r\n',quit:'+OK\r\n',client:'+OK\r\n',
+        };
+        socket.write(reply[op] ?? '-ERR unexpected test command\r\n');
+        if(op==='quit') socket.end();
+      }
+    });
+  });
+  await exercise('redis',server,async(registry,{id})=>{
+    const redis=registry.getRedisAdapter(id);
+    expect(await redis.getDatabases()).toEqual([{index:0,keyCount:1},{index:1,keyCount:0}]);
+    expect(await redis.scanKeys({db:0,connectionId:id})).toMatchObject({
+      cursor:'0',keys:[{key:'demo:a',type:'string',ttl:120}],totalDbSize:1,
+    });
+  });
+});

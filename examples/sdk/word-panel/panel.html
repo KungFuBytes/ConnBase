@@ -1,0 +1,55 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+body.cbui-panel { min-height:100vh; gap:var(--cb-space-4) }
+small, section, footer { color:var(--cb-secondary) }
+small, button { margin-left:auto }
+textarea.cbui-input { flex:1; min-height:calc(4 * var(--cb-space-8)) }
+section { padding-block:var(--cb-space-4); border-block:1px solid var(--cb-border) }
+article { flex:1; text-align:center; white-space:nowrap }
+strong { display:block; font-size:var(--cb-font-page); font-variant-numeric:tabular-nums; color:var(--cb-text) }
+[role=alert] { color:var(--cb-danger) }
+</style></head><body class="cbui-panel cbui-stack">
+<header class="cbui-row"><h1 class="cbui-title">字词统计</h1><small>本机处理</small></header>
+<label class="cbui-label" for="source">统计文本</label>
+<textarea class="cbui-input" id="source" placeholder="输入一段文字，用空格或换行分词"></textarea>
+<section class="cbui-row" aria-label="统计结果">
+  <article>词数<strong>—</strong></article>
+  <article>字符数<strong>—</strong></article>
+  <article>非空行<strong>—</strong></article>
+</section>
+<footer class="cbui-row">
+  <span role="status">字符数包含空格及换行</span>
+  <button class="cbui-button" data-variant="primary">开始统计</button>
+</footer>
+<script>
+const button = document.querySelector('button')
+const statusLine = document.querySelector('span')
+const source = document.querySelector('textarea')
+const counts = document.querySelectorAll('strong')
+let active
+let sequence = 0
+source.oninput = () => {
+  counts.forEach(node => { node.textContent = '—' })
+  statusLine.setAttribute('role', 'status')
+  statusLine.textContent = '字符数包含空格及换行'
+}
+button.onclick = () => {
+  active = String(++sequence)
+  button.disabled = source.readOnly = true
+  statusLine.setAttribute('role', 'status')
+  statusLine.textContent = '计算中…'
+  parent.postMessage({type:'connbase.run', id:active, text:source.value}, '*')
+}
+addEventListener('message', event => {
+  const reply = event.data
+  if (event.source !== parent || !active || reply?.type !== 'connbase.result' || reply.id !== active) return
+  active = undefined
+  button.disabled = source.readOnly = false
+  if (reply.error) {
+    statusLine.setAttribute('role', 'alert')
+    statusLine.textContent = reply.error
+    return
+  }
+  counts.forEach((node, i) => { node.textContent = reply.result.value[['words','characters','lines'][i]] })
+  statusLine.textContent = '统计完成'
+})
+</script></body></html>

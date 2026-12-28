@@ -1,0 +1,332 @@
+// Requires CONNBASE_TEST_MYSQL_HOME. Creates a fresh MySQL instance, SSH hosts and
+// Electron profile. No saved user profile, public endpoint or real SSH key is used.
+import offlineProfile from '../dist-fixtures/offline-profile.cjs';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { _electron } from 'playwright';
+import { createConnection } from 'mysql2/promise';
+import { startIsolatedMysql } from '../tests/fixtures/isolatedMysql.mjs';
+import { startJumpHost } from '../tests/fixtures/jumpHost.mjs';
+
+const { createOfflineProfile } = offlineProfile;
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const qa = join(root, 'release', 'qa');
+const profile = await mkdtemp(join(tmpdir(), 'connbase-connection-ui-'));
+const packaged = process.env.CONNBASE_TEST_EXE;
+const env = { ...process.env };
+for (const key of Object.keys(env)) {
+  if (/^(CONNBASE_|ELECTRON_RUN_AS_NODE|VITE_DEV_SERVER_URL|NEXUS_|DEEPSEEK_)/i.test(key)) delete env[key];
+}
+const errors = [];
+let desktop, page, mysql, jump, replacement, refuseHandshake = false;
+const sockets = new Set();
+const endpoint = createServer(socket => {
+  sockets.add(socket);
+  socket.once('close', () => sockets.delete(socket));
+  socket.on('error', () => socket.destroy());
+  if (refuseHandshake) socket.end();
+});
+const tunnelName = '内网只读', directName = '直连只读';
+const button = (name, context = page) => context.getByRole('button', { name, exact:true });
+const click = (name, context) => button(name, context).click();
+const field = text => page.locator('label').filter({hasText:text}).locator('..').locator('input');
+const row = name => page.locator('.cb-saved > .cb-row').filter({hasText:name});
+const pass = () => page.locator('input[type="password"]');
+const newForm = () => page.locator('.cb-engines [data-connector="drivers.mysql"]').click();
+const successful = () => page.getByText(/连接测试通过/);
+const notice = () => page.getByRole('alert').filter({hasText:'连接测试失败'});
+async function waitForSocket(count) {
+  const deadline = Date.now() + 5000;
+  while (sockets.size !== count && Date.now() < deadline) await delay(30);
+  assert.equal(sockets.size,count,'Pending handshake socket did not reach expected state');
+}
+async function start() {
+  desktop = await _electron.launch({
+    executablePath:packaged ? resolve(packaged) : createRequire(import.meta.url)('electron'),
+    cwd:root, env, timeout:35000, args:['--user-data-dir='+profile, ...(packaged ? [] : [root])],
+  });
+  assert.equal(resolve(await desktop.evaluate(({app})=>app.getPath('userData'))), resolve(profile));
+  await desktop.evaluate(() => { globalThis.fetch=async()=>{ throw Error('Isolated verification'); }; });
+  page = await desktop.firstWindow({timeout:20000});
+  page.on('pageerror',error=>errors.push(error.name));
+  page.setDefaultTimeout(12000);
+  await page.context().setOffline(true);
+  await page.getByText('连接工作台',{exact:true}).waitFor();
+}
+async function install() {
+  await page.getByText('还没有安装连接器',{exact:true}).waitFor();
+  await click('扩展中心');
+  for (const name of ['mysql','ssh']) {
+    await desktop.evaluate(({dialog},file)=>{
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+    },join(root,'examples','optional',name+'.cbp'));
+    await click('导入本地插件');
+    const preview=page.getByRole('dialog');
+    await preview.getByText('drivers.'+name,{exact:true}).waitFor();
+    assert.match(await preview.innerText(), /已验签/);
+    await preview.getByRole('checkbox').check();
+    await click('确认安装',preview);
+    await preview.waitFor({state:'hidden'});
+  }
+  await click('工作台');
+  await page.locator('.cb-engines [data-connector="drivers.ssh"]').waitFor();
+  assert.equal(await page.locator('.cb-engines [data-connector]').count(), 2);
+}
+async function fillDatabase(tunnel) {
+  const {host,port,user,password,database}=mysql.limited;
+  await field('连接名称').fill(tunnel?tunnelName:directName);
+  await field('主机地址').fill(tunnel?'mysql.internal.test':host);
+  await field('端口').fill(String(tunnel?3306:port));
+  await page.getByLabel('用户名',{exact:true}).fill(user);
+  await pass().fill(password);
+  await field('默认数据库').fill(database);
+  await page.getByRole('checkbox',{name:/只读/}).check();
+}
+async function confirmQuery(name) {
+  await button('已连接',row(name)).waitFor();
+  const checked=await page.evaluate(async name=>{
+    const {connections,sql}=window.nexusApi;
+    const config=(await connections.list()).connections.find(c=>c.name===name);
+    if(!config || !config.readOnly) throw Error('Missing read-only connection');
+    const state=(await connections.getStatuses())[config.id];
+    if(state.status!=='connected') throw Error('Saved session is not connected');
+    const out=await sql.executeQuery(config.id,'SELECT 1 AS ok',config.database);
+    if(out.hasError || Number(out.results[0]?.rows?.[0]?.ok)!==1) throw Error('Read query failed');
+    const tree=await sql.getSchemaTree(config.id);
+    return {id:config.id, version:state.serverVersion, viaSSH:state.sshActive,
+      hostKey:config.ssh.hostFingerprint, schema:tree.databases.some(d=>d.name==='shop')};
+  },name);
+  assert.equal(checked.viaSSH,name===tunnelName);
+  assert.equal(checked.hostKey,name===tunnelName?jump.fingerprint:undefined);
+  assert.match(checked.version,/MySQL 8\./);
+  assert.ok(checked.schema);
+  return checked.id;
+}
+async function testCancellation(edit) {
+  await click('测试连接');
+  await page.getByText('正在连接数据库服务…',{exact:true}).waitFor();
+  await waitForSocket(1);
+  assert.ok(await button('保存并连接').isDisabled());
+  if(edit) await field('连接名称').fill('诊断演示');
+  else await click('取消测试');
+  await waitForSocket(0);
+  await button('测试连接').waitFor();
+  // Let the cancelled IPC response reach React before asserting no old result appears.
+  await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)))));
+  assert.equal(await page.getByText(/连接测试通过|连接测试失败|连接已取消/).count(),0);
+}
+
+// A held table lock keeps SELECT pending without a busy loop, sleep function or
+// fixed delay. Observe the exact statement on the server before and after cancel.
+async function testQueryCancellation(connectionId) {
+  const statement='SELECT id FROM qa_wait';
+  const locked=await createConnection(mysql.options);
+  let observer;
+  try {
+    observer=await createConnection(mysql.limited);
+    await locked.query('CREATE TABLE qa_wait (id INT PRIMARY KEY)');
+    await locked.query('INSERT INTO qa_wait VALUES (17042)');
+    await locked.query('LOCK TABLES qa_wait WRITE');
+    const getActive=async()=>{
+      const [rows]=await observer.query('SHOW PROCESSLIST');
+      return rows.find(r=>r.Info?.trim()===statement);
+    };
+    await click('已连接',row(tunnelName));
+    await page.getByTitle('新建查询 (Ctrl+T)').click();
+    const editor=page.locator('.cm-content[contenteditable="true"]:visible');
+    await editor.click();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.insertText(statement);
+    assert.equal((await editor.innerText()).trim(),statement);
+    const session=async()=>page.evaluate(async id=>(await window.nexusApi.connections.getStatuses())[id],connectionId);
+    const before=await session();
+    assert.ok(before?.connectedAt && before.sshActive);
+    await click('运行');
+    await button('取消查询').waitFor();
+    const deadline=Date.now()+5000;
+    let running;
+    while(!(running=await getActive()) && Date.now()<deadline) await delay(40);
+    assert.ok(running,'Long query was not observed on the test server');
+    await click('取消查询');
+    await page.getByText(/已取消查询/).first().waitFor({timeout:6500});
+    assert.equal(await page.getByText('AI 一键修复此 SQL',{exact:true}).count(),0);
+    await button('取消查询').waitFor({state:'hidden'});
+    assert.ok(!await getActive(),'Cancelled query still running on the server');
+    await locked.query('UNLOCK TABLES');
+    // Run from the same editor. The server must accept the next request and return the seeded row.
+    await click('运行');
+    await page.locator('td[title="双击复制值"]').filter({hasText:'17042'}).waitFor();
+    assert.equal((await session())?.connectedAt,before.connectedAt);
+    const rows=await page.evaluate(async ({id,statement})=>{
+      const {workspace,sql}=window.nexusApi;
+      const query=await sql.executeQuery(id,'SELECT 1 AS ok');
+      const history=(await workspace.getHistory()).filter(h=>h.connectionId===id&&h.statement===statement);
+      return {count:history.length,ok:!query.hasError && Number(query.results[0]?.rows[0]?.ok)===1};
+    },{id:connectionId,statement});
+    assert.ok(rows.ok && rows.count===2,'The same session must remain usable and record both attempts');
+    console.log('PASS — cancelled an actual blocked query from the SQL editor, confirmed server-side stop, then queried again on the same SSH session.');
+  } finally {
+    await observer?.end().catch(()=>{});
+    await locked.end().catch(()=>{});
+  }
+}
+
+try {
+  await mkdir(qa,{recursive:true});
+  endpoint.listen(0,'127.0.0.1');
+  await once(endpoint,'listening');
+  mysql=await startIsolatedMysql();
+  jump=await startJumpHost(mysql.limited.port);
+  createOfflineProfile(profile);
+  await start();
+  await install();
+  await newForm();
+  await field('连接名称').fill('回环诊断');
+  await field('主机地址').fill('127.0.0.1');
+  await field('端口').fill(String(endpoint.address().port));
+  await page.getByLabel('用户名',{exact:true}).fill('');
+  await testCancellation(false);
+  await testCancellation(true);
+  console.log('PASS — explicit cancellation and editing a pending test both close the socket and discard late results.');
+
+  refuseHandshake=true;
+  await click('测试连接');
+  await notice().waitFor();
+  const diagnostic=await notice().innerText();
+  assert.match(diagnostic,/收到数据库握手前对端已断开/);
+  assert.doesNotMatch(diagnostic,/密码|拒绝了当前账号|127\.0\.0\.1/);
+  await notice().screenshot({path:join(qa,'connection-handshake.png'),animations:'disabled',scale:'css'});
+  // Observe the generated diagnostic without modifying the user's clipboard.
+  await page.evaluate(()=>{
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+      writeText:async text=>{window.copiedDiagnostic=text;},
+    }});
+  });
+  await click('复制诊断信息');
+  const copied=await page.evaluate(()=>window.copiedDiagnostic);
+  assert.match(copied,/mysql · handshake · (PROTOCOL_CONNECTION_LOST|ECONNRESET)/);
+  assert.doesNotMatch(copied,/诊断演示|127\.0\.0\.1|cb_read|shop/);
+  await click('配置 SSH 隧道');
+  assert.ok(await page.getByRole('checkbox',{name:/通过 SSH 跳板机/}).isChecked());
+  assert.equal(await notice().count(),0);
+  await page.getByPlaceholder('bastion.company.com').fill(jump.config.host);
+  await field('SSH 端口').fill(String(jump.config.port));
+  await page.getByPlaceholder('ubuntu / root').fill(jump.config.username);
+  await pass().fill(jump.config.password);
+  await click('常规配置');
+  assert.equal(await field('连接名称').inputValue(),'诊断演示');
+  assert.equal(await field('端口').inputValue(),String(endpoint.address().port));
+  await fillDatabase(true);
+  await click('SSL / TLS');
+  await click('SSH 隧道');
+  assert.equal(await field('SSH 端口').inputValue(),String(jump.config.port));
+  assert.ok((await pass().inputValue())===jump.config.password,'SSH password lost on tab switch');
+  await click('常规配置');
+  assert.equal(await field('主机地址').inputValue(),'mysql.internal.test');
+  assert.ok((await pass().inputValue())===mysql.limited.password,'Database password lost on tab switch');
+  console.log('PASS — handshake failure identified, safe diagnostic copied in isolation, tabs preserve independent form fields.');
+
+  await click('保存并连接');
+  await button('指纹一致，信任此主机').waitFor();
+  await page.getByText(jump.fingerprint,{exact:true}).waitFor();
+  assert.equal(jump.observations.logins,0);
+  assert.equal(jump.observations.forwards,0);
+  assert.equal(await page.evaluate(async()=> (await window.nexusApi.connections.list()).connections.length),0);
+  await click('指纹一致，信任此主机');
+  await page.getByText('已核对主机指纹',{exact:true}).waitFor();
+  await click('测试连接');
+  await successful().waitFor();
+  assert.equal(jump.observations.logins,1);
+  await click('保存并连接');
+  const tunnelId=await confirmQuery(tunnelName);
+  assert.ok(jump.observations.forwards>=2);
+  console.log('PASS — first-use fingerprint displayed before authentication, trust, test, save, SSH MySQL query.');
+
+  await newForm();
+  await fillDatabase(false);
+  await click('测试连接');
+  await successful().waitFor();
+  await field('连接名称').fill('临时直连');
+  assert.equal(await successful().count(),0);
+  await field('连接名称').fill(directName);
+  await click('测试连接');
+  await successful().waitFor();
+  await click('保存并连接');
+  const directId=await confirmQuery(directName);
+  assert.notEqual(tunnelId,directId);
+  await desktop.close();
+  desktop=undefined;
+  const disk=await readFile(join(profile,'nexusdb-store.json'),'utf8');
+  assert.ok(!disk.includes(mysql.limited.password) && !disk.includes(jump.config.password),'Test credential persisted without encryption');
+  assert.equal(JSON.parse(disk).version,2);
+  assert.ok(!JSON.parse(disk).connections && !disk.includes(directName) && !disk.includes(tunnelName));
+
+  await start();
+  const {connections:saved}=await page.evaluate(()=>window.nexusApi.connections.list());
+  assert.equal(saved.length,2);
+  assert.ok(saved.every(c=>!c.password && c.savedSecrets?.includes('password')));
+  const tunnel=saved.find(c=>c.id===tunnelId);
+  assert.ok(!tunnel.ssh.password && tunnel.savedSecrets?.includes('ssh.password'));
+  for (const name of [directName,tunnelName]) {
+    await click('连接',row(name));
+    assert.equal(await confirmQuery(name),name===tunnelName?tunnelId:directId);
+  }
+  jump.drop();
+  await page.getByText('SSH 隧道已断开',{exact:true}).waitFor();
+  await button('连接',row(tunnelName)).waitFor();
+  assert.equal(await page.evaluate(async id=>!!(await window.nexusApi.connections.getStatuses())[id],tunnelId),false);
+  await confirmQuery(directName);
+  await click('连接',row(tunnelName));
+  await confirmQuery(tunnelName);
+  console.log('PASS — encrypted credentials, restart and reconnect both paths, dropped SSH session cleared, direct session unaffected.');
+
+  replacement=await startJumpHost(mysql.limited.port);
+  const changed=await page.evaluate(async ({id,port,password,jumpPassword})=>{
+    const {connections}=window.nexusApi;
+    const saved=(await connections.list()).connections.find(c=>c.id===id);
+    const redirected={...saved,ssh:{...saved.ssh,port}};
+    let refused=false;
+    try { await connections.test(redirected); } catch (e) { refused=String(e).includes('原凭据'); }
+    if (!refused) throw Error('更换跳板时必须阻止复用已保存凭据');
+    const test=await connections.test({...redirected,password,savedSecrets:[],ssh:{...redirected.ssh,password:jumpPassword}});
+    return {code:test.diagnostic?.code,prompt:!!test.diagnostic?.fingerprint,success:test.success};
+  },{id:tunnelId,port:replacement.config.port,password:mysql.limited.password,jumpPassword:replacement.config.password});
+  assert.deepEqual(changed,{code:'SSH_HOST_CHANGED',prompt:false,success:false});
+  assert.equal(replacement.observations.logins,0);
+  await confirmQuery(tunnelName);
+  console.log('PASS — changed SSH host key refused, original saved tunnel still works.');
+  await testQueryCancellation(tunnelId);
+  const master = randomUUID();
+  await page.evaluate(pass=>window.nexusApi.security.configure('',pass,15,true),master);
+  await page.evaluate(()=>window.nexusApi.security.lock());
+  await page.getByRole('heading',{name:'工作台已锁定'}).waitFor();
+  await page.getByLabel('主密码 *',{exact:true}).fill(master);
+  await click('解锁');
+  await button('连接',row(tunnelName)).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.nexusApi.connections.getStatuses()),{});
+  await click('连接',row(tunnelName));
+  await confirmQuery(tunnelName);
+  console.log('PASS — locking dropped both sessions, password unlock allowed SSH reconnection.');
+  assert.deepEqual(errors,[]);
+} catch(error) {
+  const sanitize=s=>[mysql?.limited.password,jump?.config.password,replacement?.config.password].filter(Boolean)
+    .reduce((result,key)=>result.replaceAll(key,'[redacted]'),s);
+  console.error(sanitize(String(error.stack||error)));
+  process.exitCode=1;
+} finally {
+  await desktop?.close().catch(()=>{});
+  for (const socket of sockets) socket.destroy();
+  endpoint.close();
+  await replacement?.close();
+  await jump?.close();
+  await mysql?.close();
+  await rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:200});
+}

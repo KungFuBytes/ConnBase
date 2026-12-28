@@ -1,0 +1,15 @@
+(module
+  (import "env" "memory" (memory 32 256))
+  (func (export "run") (param $p i32) (param $len i32) (result i64)
+    (local $i i32) (local $c i32)
+    (block $end (loop $again
+      (br_if $end (i32.ge_u (local.get $i) (local.get $len)))
+      (local.set $c (i32.load8_u (i32.add (local.get $p) (local.get $i))))
+      (if (i32.lt_u (i32.sub (local.get $c) (i32.const 97)) (i32.const 26))
+        (then (i32.store8 (i32.add (local.get $p) (local.get $i)) (i32.sub (local.get $c) (i32.const 32)))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $again)
+    ))
+    (i64.or (i64.shl (i64.extend_i32_u (local.get $p)) (i64.const 32)) (i64.extend_i32_u (local.get $len)))
+  )
+)

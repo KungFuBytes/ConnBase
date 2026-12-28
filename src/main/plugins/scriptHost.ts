@@ -1,0 +1,120 @@
+import { PluginCapabilities } from './capabilities';
+import { identity, type ExtensionGrants } from './extensionGrants';
+import { asText, compute, resolveMembers } from './extensionProgram';
+import type { ConnectionRegistry } from '../drivers/registry';
+import type { LocalToolStore } from '../tools/localTools';
+import { readBinlog } from '../tools/binlog';
+import { requireValid, isRecord } from '../tools/localToolPackage';
+import { runScript } from './scriptRunner';
+import { scriptInput } from './scriptInput';
+import { scriptLimits as limits, type ScriptRequest, type ScriptResponse } from '../../shared/types/pluginScript';
+import type { LocalTool } from '../../shared/types/localTools';
+
+interface ActiveJob {
+  request: ScriptRequest;
+  tool: LocalTool;
+  controller: AbortController;
+  members: LocalTool[];
+  checkAccess?: () => void;
+}
+
+const cancelled = '插件运行已取消';
+const changed = '插件已停用、变更或移除，请重新打开';
+const allowed = new Set(['requestId','id','version','scriptHash','text','binlog']);
+
+/** The renderer supplies a reference, never a program, a connection configuration or events. */
+export class ScriptHost {
+  private jobs = new Map<string,ActiveJob>();
+
+  readonly capabilities: PluginCapabilities;
+
+  constructor(private registry: ConnectionRegistry, private tools: LocalToolStore,
+    private worker: string, private grants?: ExtensionGrants) {
+    this.capabilities = new PluginCapabilities(this, () => this.tools.list(), grants);
+  }
+
+  private resolve(request: ScriptRequest, previous?: LocalTool) {
+    const current = this.tools.list().find(item=>item.id===request.id);
+    requireValid(current?.enabled && current.script &&
+      current.version === request.version && current.scriptHash === request.scriptHash, changed);
+    requireValid(current.extension?.runtime.type!=='protocol','请从协议连接器发送请求');
+    if (previous) requireValid(current.script === previous.script, changed);
+    if (current.script === 'mysql-binlog') {
+      requireValid(isRecord(request.binlog) && typeof request.binlog.connectionId === 'string','请先选择 MySQL 事件页');
+    } else requireValid(request.binlog === undefined,'独立工具无权访问数据库');
+    return current;
+  }
+
+  private verifyMembers(job:ActiveJob) {
+    requireValid(!job.controller.signal.aborted,cancelled);
+    this.resolve(job.request,job.tool);
+    job.checkAccess?.();
+    const members=resolveMembers(job.tool,this.tools.list());
+    requireValid(members.length===job.members.length && members.every((p,i)=>identity(p)===identity(job.members[i])),changed);
+  }
+
+  async run(request: ScriptRequest, checkAccess?: () => void): Promise<ScriptResponse> {
+    requireValid(isRecord(request) && Object.keys(request).every(key => allowed.has(key)) &&
+      typeof request.requestId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(request.requestId) &&
+      typeof request.scriptHash === 'string' && typeof request.text === 'string' &&
+      Buffer.byteLength(request.text) <= limits.maxTextBytes,'插件参数无效或文本超过 64 KiB');
+    requireValid(!this.jobs.has(request.requestId) && this.jobs.size < limits.maxParallel &&
+      ![...this.jobs.values()].some(job=>job.tool.id === request.id),'插件正在运行，请等待或停止当前任务');
+    const tool = this.resolve(request);
+    const controller = new AbortController();
+    const job={request,tool,controller,members:resolveMembers(tool,this.tools.list()),checkAccess};
+    this.jobs.set(request.requestId,job);
+    try {
+      const session = request.binlog && this.registry.getSession(request.binlog.connectionId);
+      const check = () => {
+        this.verifyMembers(job);
+        if (request.binlog) requireValid(this.registry.getSession(request.binlog.connectionId) === session,'连接已改变');
+      };
+      if (tool.extension) {
+        check();
+        this.tools.extensionFiles(tool);
+        const steps=job.members.length?job.members:[tool];
+        let text=request.text;
+        let result:ScriptResponse['result']|undefined;
+        for (const step of steps) {
+          check();
+          requireValid(Buffer.byteLength(text)<=limits.maxTextBytes,'上一步输出超过下一步的输入上限');
+          result=await compute(step,text,this.tools,this.worker,controller.signal,this.grants);
+          check();
+          text=asText(result);
+        }
+        check();
+        requireValid(result,'组合缺少可执行步骤');
+        return {result};
+      }
+      const code = this.tools.scriptSource(tool);
+      const page = request.binlog ? await readBinlog(this.registry,request.binlog,async () => check()) : undefined;
+      check();
+      const input=scriptInput(tool.script!,request.text,page?.events);
+      const result=await runScript(this.worker,code,input,controller.signal);
+      check();
+      return page ? {result,page} : {result};
+    } finally {
+      this.jobs.delete(request.requestId);
+    }
+  }
+
+  cancel(requestId: string) { this.jobs.get(requestId)?.controller.abort(); }
+
+  cancelPlugin(id:string) {
+    for (const job of this.jobs.values()) {
+      if (job.tool.id===id || job.members.some(member=>member.id===id)) job.controller.abort();
+    }
+  }
+
+  invalidate() {
+    for (const job of this.jobs.values()) {
+      try { this.verifyMembers(job); }
+      catch { job.controller.abort(); }
+    }
+  }
+
+  cancelAll() {
+    for (const job of this.jobs.values()) job.controller.abort();
+  }
+}

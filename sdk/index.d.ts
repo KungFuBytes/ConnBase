@@ -1,0 +1,113 @@
+/** CBP 发布清单与 QuickJS 运行接口。仅包含类型，无宿主或 Node.js 依赖。 */
+export type Driver = string;
+export type Operation = 'INSERT' | 'UPDATE' | 'DELETE';
+
+interface Identity {
+  /** 最多 100 个小写字母、数字和分隔符 . 或 -。 */
+  id: string;
+  name: string;
+  /** SemVer，最多 64 字符。 */
+  version: string;
+  description: string;
+  author?: string;
+}
+
+export type BinlogFilter = { database?: string; table?: string; operation?: Operation } &
+  ({ database: string } | { table: string } | { operation: Operation });
+
+/** 仅受信任的驱动包可附带 driver.cjs。文件类端口为 0，网络端口为 1 至 65535。 */
+export interface ConnectorRuntime {
+  type: 'connector';
+  driver: Driver;
+  defaultPort: number;
+  profile: {
+    kind: 'sql' | 'mongodb' | 'redis' | 'elasticsearch' | 'ssh';
+    transport: 'tcp' | 'file' | 'ssh';
+    accentColor: string;
+    capabilities: string[];
+    defaults?: {username?:string; database?:string};
+  };
+}
+export type PipelineStep = { id: string; version: string };
+export type PipelineSteps = [
+  PipelineStep, PipelineStep, PipelineStep?, PipelineStep?, PipelineStep?, PipelineStep?, PipelineStep?, PipelineStep?,
+];
+export type ComputeRuntime =
+  | { type: 'quickjs'; entry: 'index.mjs' }
+  | { type: 'wasm'; entry: 'index.wasm' }
+  | { type: 'pipeline'; steps: PipelineSteps };
+export type ProtocolRuntime = { type: 'protocol'; entry: 'index.mjs'; defaultPort: number; tls: boolean };
+export type StdioRuntime = { type: 'stdio'; service: string };
+export type ExtensionRuntime = ConnectorRuntime | ComputeRuntime | ProtocolRuntime | StdioRuntime
+  | { type: 'binlog'; entry: 'index.mjs' }
+  | { type: 'binlog-filter'; filter: BinlogFilter };
+
+interface Manifest<R extends ExtensionRuntime, P extends string[], UI extends boolean = false, AI extends boolean = false>
+  extends Identity {
+  schemaVersion: '1.2';
+  kind: R extends ConnectorRuntime | ProtocolRuntime ? 'connector' : 'tool';
+  targets: R extends { type: 'binlog' | 'binlog-filter' } ? ['mysql'] : [];
+  permissions: P;
+  extension: { runtime: R; ui: UI; ai: AI };
+}
+
+export type ConnectorManifest = Manifest<ConnectorRuntime, []>;
+export type BinlogFilterManifest = Manifest<{ type: 'binlog-filter'; filter: BinlogFilter }, ['connector:read:mysql']>;
+export type MysqlBinlogManifest = Manifest<{ type: 'binlog'; entry: 'index.mjs' }, ['binlog:read:mysql']>;
+export type ProtocolManifest = Manifest<ProtocolRuntime, ['network:connection']>;
+export type StdioManifest =
+  | Manifest<StdioRuntime, ['process:local']>
+  | Manifest<StdioRuntime, ['process:local', 'ui:panel'], true>;
+export type ComputeManifest =
+  | Manifest<ComputeRuntime, []>
+  | Manifest<ComputeRuntime, ['ui:panel'], true>
+  | Manifest<ComputeRuntime, ['ai:tool'], false, true>
+  | Manifest<ComputeRuntime, ['ui:panel', 'ai:tool'], true, true>;
+
+export type PluginManifest = ConnectorManifest | BinlogFilterManifest | MysqlBinlogManifest
+  | ProtocolManifest | StdioManifest | ComputeManifest;
+export type PluginExtension = PluginManifest['extension'];
+export type ScriptProfile = 'extension' | 'mysql-binlog';
+
+/** 仅提供事件元数据。一个事件可以涉及多行。 */
+export interface ScriptEvent {
+  position: number;
+  endPosition: number;
+  serverId: number;
+  eventType: string;
+  database?: string;
+  table?: string;
+  operation?: Operation;
+}
+
+/** text 上限 64 KiB，事件上限 500 条，整个输入上限 512 KiB。 */
+export type ScriptInput<Profile extends ScriptProfile = ScriptProfile> =
+  Profile extends 'mysql-binlog' ? { text: string; events: ScriptEvent[] } : { text: string; events?: never };
+
+/** 数值必须有限，JSON 最大嵌套深度为 24。 */
+export type TableCell = string | number | boolean | null;
+export type JsonValue = TableCell | JsonValue[] | { [key: string]: JsonValue };
+
+/** 整个结果上限 256 KiB。表格有 1 至 32 个非空列名，最多 1000 行，每行与列数等宽。 */
+export type ScriptResult =
+  | { type: 'text'; text: string }
+  | { type: 'json'; value: JsonValue }
+  | { type: 'table'; columns: string[]; rows: TableCell[][] };
+
+/** 在 index.mjs 中导出同步函数 run(input)，禁止返回 Promise。 */
+export type Run<Profile extends ScriptProfile = ScriptProfile> = (input: ScriptInput<Profile>) => ScriptResult;
+export interface Guest<Profile extends ScriptProfile = ScriptProfile> {
+  run: Run<Profile>;
+}
+
+/** WebAssembly run 的 i64 返回值高 32 位为输出偏移，低 32 位为字节数。 */
+export type WasmRun = (ptr: number, len: number) => bigint;
+export type ProtocolInput = { phase: 'encode' | 'decode'; text: string };
+export type ProtocolRequest = { type: 'json'; value: { hex: string } &
+  ({ untilHex: string; length?: never } | { length: number; untilHex?: never }) };
+export type ProtocolRun = (input: ProtocolInput) => ProtocolRequest | ScriptResult;
+export type PanelRequest = { type: 'connbase.run'; id: string; text: string };
+export type PanelReply = { type: 'connbase.result'; id: string } &
+  ({ result: ScriptResult; error?: never } | { result?: never; error: string });
+export type StdioRequest = { jsonrpc: '2.0'; id: string; method: 'run'; params: { text: string } };
+export type StdioResponse = { jsonrpc: '2.0'; id: string; result: ScriptResult };

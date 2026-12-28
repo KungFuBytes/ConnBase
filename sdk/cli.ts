@@ -1,0 +1,107 @@
+import { constants } from 'node:fs';
+import { copyFile, lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { createHash, createPrivateKey, sign } from 'node:crypto';
+import { join } from 'node:path';
+import { buildToolPackage } from '../src/main/tools/buildPackage';
+import { MAX_DRIVER, packageEntry, parseCbpBytes, parseManifestBytes, readCbpBytes, requireValid, isRecord } from '../src/main/tools/localToolPackage';
+import { inspectToolPackage } from '../src/main/tools/localTools';
+import { runScript } from '../src/main/plugins/scriptRunner';
+import { scriptInput } from '../src/main/plugins/scriptInput';
+import { frame } from '../src/main/plugins/protocolFrame';
+
+const templates = new Map([
+  ['', 'text-stats'], ['--binlog', 'event-stats'], ['--wasm', 'uppercase'], ['--panel', 'word-panel'],
+  ['--protocol', 'protocol'], ['--pipeline', 'pipeline'], ['--stdio', 'stdio'],
+]);
+const usage = `ConnBase SDK 1.2
+  node cli.cjs init <目录> [--binlog|--wasm|--panel|--protocol|--pipeline|--stdio]
+  node cli.cjs check <目录或 .cbp>
+  node cli.cjs pack <目录> <输出.cbp>
+  node cli.cjs run <目录或 .cbp> [输入.json]`;
+
+async function bounded(path:string, max=65536) {
+  const stat=await lstat(path);
+  requireValid(stat.isFile() && stat.size>0 && stat.size<=max,'文件缺失、为空、是链接或过大，请检查 '+path);
+  return readFile(path);
+}
+
+async function build(dir:string) {
+  requireValid((await lstat(dir)).isDirectory(),'请提供源文件目录');
+  const manifest=await bounded(join(dir,'manifest.json'));
+  const spec=parseManifestBytes(manifest);
+  const entry=packageEntry(spec);
+  const files=await readdir(dir);
+  for (const file of ['index.mjs','index.wasm','driver.cjs']) {
+    requireValid(!files.includes(file) || entry===file,'发现未声明的入口 '+file);
+  }
+  // Never interpret a manifest-supplied path or package supporting source files.
+  const code=entry && files.includes(entry) ? await bounded(join(dir,entry),entry === 'driver.cjs' ? MAX_DRIVER : undefined) : undefined;
+  const panel=files.includes('panel.html') ? await bounded(join(dir,'panel.html')) : undefined;
+  if (entry === 'driver.cjs') {
+    const path = process.env.CONNBASE_SIGNING_KEY;
+    requireValid(path && code, '连接器需提供 driver.cjs 和 CONNBASE_SIGNING_KEY 指定的签名密钥');
+    const key = createPrivateKey(await bounded(path, 4096));
+    requireValid(key.asymmetricKeyType === 'ed25519', '请使用 Ed25519 签名密钥');
+    return buildToolPackage(manifest,code,panel,sums => sign(null,sums,key));
+  }
+  return buildToolPackage(manifest,code,panel);
+}
+
+async function main() {
+  const [command,path,option,...rest]=process.argv.slice(2);
+  if (command === '--help' || !command) {console.log(usage);return;}
+  requireValid(path && !rest.length,usage);
+  if (command==='init') {
+    const name=templates.get(option ?? '');
+    requireValid(name,usage);
+    const template=join(__dirname,'templates',name);
+    const files=await readdir(template);
+    await mkdir(path);
+    for (const file of ['manifest.json','index.mjs','index.wasm','panel.html','uppercase.wat','main.go']) {
+      if (files.includes(file)) await copyFile(join(template,file),join(path,file),constants.COPYFILE_EXCL);
+    }
+    console.log('已创建 '+path+'，发布前请修改清单中的 id、名称和描述。');
+    return;
+  }
+  requireValid(command==='check' && !option || command==='run' ||
+    command==='pack' && option?.toLowerCase().endsWith('.cbp'),usage);
+  const archive=command!=='pack' && (await lstat(path)).isFile() ? await readCbpBytes(path) : await build(path);
+  const tool=inspectToolPackage(archive);
+  const runtime=tool.extension?.runtime.type;
+  if (command==='run') {
+    const code=parseCbpBytes(archive).code;
+    requireValid(runtime!=='pipeline','组合工具需在 ConnBase 桌面端安装同来源、指定版本的依赖后运行');
+    requireValid(runtime!=='stdio','本地服务需在 ConnBase 桌面端绑定可信程序并确认后运行');
+    requireValid(tool.script && code,'连接器与筛选器需在 ConnBase 桌面端使用');
+    let input:unknown={text:''};
+    if (option) {
+      const fixture=await bounded(option,512*1024);
+      try { input=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(fixture)); }
+      catch { throw new Error('请检查输入文件，应为 UTF-8 JSON'); }
+    }
+    requireValid(isRecord(input),'输入必须为 JSON 对象');
+    let data;
+    if (runtime==='protocol') {
+      const {phase,text}=input;
+      requireValid((phase==='encode' || phase==='decode') && typeof text==='string'
+        && Object.keys(input).every(key=>key==='text' || key==='phase'),'协议试跑只接受 phase（encode 或 decode）和 text');
+      if (phase==='decode') requireValid(/^(?:[0-9a-f]{2})+$/i.test(text),'decode 需要完整应答的十六进制字节串');
+      data={text:phase==='decode' ? text.toLowerCase() : text,phase} as const;
+    } else {
+      requireValid(Object.keys(input).every(key=>key==='text' || key==='events'),'仅允许 text 和 events');
+      data=scriptInput(tool.script,input.text === undefined ? '' : input.text,input.events);
+    }
+    const output=await runScript(join(__dirname,'sandbox.cjs'),runtime==='wasm' ? code : code.toString('utf8'),data);
+    if (runtime==='protocol' && input.phase==='encode') frame(output);
+    console.log(JSON.stringify(output,null,2));
+    return;
+  }
+  if (command==='pack' && option) await writeFile(option,archive,{flag:'wx'});
+  const sha256=createHash('sha256').update(archive).digest('hex');
+  console.log(JSON.stringify({id:tool.id,version:tool.version,profile:tool.script ?? (tool.connector?'connector':'binlog-filter'),
+    runtime,bytes:archive.byteLength,sha256},null,2));
+}
+main().catch((error: unknown)=>{
+  console.error(error instanceof Error ? error.message : '操作失败');
+  process.exitCode=1;
+});

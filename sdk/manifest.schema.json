@@ -1,0 +1,272 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ConnBase 插件清单",
+  "description": "CBP 1.2 清单。SDK 校验文件、摘要及组合步骤标识的唯一性。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "id", "name", "version", "description", "targets", "extension", "permissions"],
+  "properties": {
+    "schemaVersion": { "const": "1.2" },
+    "kind": { "enum": ["connector", "tool"] },
+    "id": {
+      "type": "string",
+      "maxLength": 100,
+      "pattern": "^(?!(?:builtin|connbase|binlog)(?:[.-]|$))[a-z0-9]+(?:[.-][a-z0-9]+)*$"
+    },
+    "name": { "$ref": "#/definitions/shortText" },
+    "author": { "type": "string", "maxLength": 100, "allOf": [{ "$ref": "#/definitions/text" }] },
+    "description": { "type": "string", "maxLength": 512, "allOf": [{ "$ref": "#/definitions/text" }] },
+    "version": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?!0[0-9]+(?:\\.|\\+|$))[A-Za-z0-9-]+(?:\\.(?!0[0-9]+(?:\\.|\\+|$))[A-Za-z0-9-]+)*)?(?:\\+[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)?$"
+    },
+    "targets": { "type": "array" },
+    "permissions": { "type": "array" },
+    "extension": {
+      "type": "object",
+      "required": ["runtime", "ui", "ai"],
+      "additionalProperties": false,
+      "properties": {
+        "runtime": { "type": "object" },
+        "ui": { "type": "boolean" },
+        "ai": { "type": "boolean" }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "title": "独立签名驱动",
+      "properties": {
+        "kind": { "const": "connector" },
+        "targets": { "const": [] },
+        "permissions": { "const": [] },
+        "extension": { "type": "object", "properties": {
+          "runtime": { "$ref": "#/definitions/connector" },
+          "ui": { "const": false }, "ai": { "const": false }
+        } }
+      }
+    },
+    {
+      "title": "MySQL Binlog 筛选",
+      "properties": {
+        "kind": { "const": "tool" },
+        "targets": { "const": ["mysql"] },
+        "permissions": { "const": ["connector:read:mysql"] },
+        "extension": { "type": "object", "properties": {
+          "runtime": { "$ref": "#/definitions/binlogFilter" },
+          "ui": { "const": false }, "ai": { "const": false }
+        } }
+      }
+    },
+    {
+      "title": "MySQL Binlog 脚本",
+      "properties": {
+        "kind": { "const": "tool" },
+        "targets": { "const": ["mysql"] },
+        "permissions": { "const": ["binlog:read:mysql"] },
+        "extension": { "type": "object", "properties": {
+          "runtime": { "const": { "type": "binlog", "entry": "index.mjs" } },
+          "ui": { "const": false }, "ai": { "const": false }
+        } }
+      }
+    },
+    {
+      "title": "协议连接器",
+      "properties": {
+        "kind": { "const": "connector" },
+        "targets": { "const": [] },
+        "permissions": { "const": ["network:connection"] },
+        "extension": { "type": "object", "properties": {
+          "runtime": { "$ref": "#/definitions/protocol" },
+          "ui": { "const": false }, "ai": { "const": false }
+        } }
+      }
+    },
+    {
+      "title": "本地服务",
+      "properties": {
+        "kind": { "const": "tool" },
+        "targets": { "const": [] },
+        "permissions": { "const": ["process:local"] },
+        "extension": { "type": "object", "properties": {
+          "runtime": { "$ref": "#/definitions/stdio" },
+          "ui": { "const": false }, "ai": { "const": false }
+        } }
+      }
+    },
+    {
+      "title": "带面板的本地服务",
+      "properties": {
+        "kind": { "const": "tool" },
+        "targets": { "const": [] },
+        "permissions": { "const": ["process:local", "ui:panel"] },
+        "extension": { "type": "object", "properties": {
+          "runtime": { "$ref": "#/definitions/stdio" },
+          "ui": { "const": true }, "ai": { "const": false }
+        } }
+      }
+    },
+    {
+      "title": "计算工具",
+      "properties": {
+        "kind": { "const": "tool" },
+        "targets": { "const": [] },
+        "permissions": { "const": [] },
+        "extension": { "type": "object", "properties": {
+          "runtime": { "$ref": "#/definitions/compute" },
+          "ui": { "const": false }, "ai": { "const": false }
+        } }
+      }
+    },
+    {
+      "title": "带面板的计算工具",
+      "properties": {
+        "kind": { "const": "tool" },
+        "targets": { "const": [] },
+        "permissions": { "const": ["ui:panel"] },
+        "extension": { "type": "object", "properties": {
+          "runtime": { "$ref": "#/definitions/compute" },
+          "ui": { "const": true }, "ai": { "const": false }
+        } }
+      }
+    },
+    {
+      "title": "可供 AI 调用的计算工具",
+      "properties": {
+        "kind": { "const": "tool" },
+        "targets": { "const": [] },
+        "permissions": { "const": ["ai:tool"] },
+        "extension": { "type": "object", "properties": {
+          "runtime": { "$ref": "#/definitions/compute" },
+          "ui": { "const": false }, "ai": { "const": true }
+        } }
+      }
+    },
+    {
+      "title": "带面板且可供 AI 调用的计算工具",
+      "properties": {
+        "kind": { "const": "tool" },
+        "targets": { "const": [] },
+        "permissions": { "const": ["ui:panel", "ai:tool"] },
+        "extension": { "type": "object", "properties": {
+          "runtime": { "$ref": "#/definitions/compute" },
+          "ui": { "const": true }, "ai": { "const": true }
+        } }
+      }
+    }
+  ],
+  "definitions": {
+    "connector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "driver", "defaultPort", "profile"],
+      "properties": {
+        "type": { "const": "connector" },
+        "driver": { "$ref": "#/definitions/driver" },
+        "profile": {
+          "type": "object",
+          "required": ["kind","transport","accentColor","capabilities"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["sql","mongodb","redis","elasticsearch","ssh"] },
+            "transport": { "enum": ["tcp","file","ssh"] },
+            "accentColor": { "type": "string", "pattern": "^#[a-fA-F0-9]{6}$" },
+            "defaults": {
+              "type": "object", "additionalProperties": false,
+              "properties": { "username":{"$ref":"#/definitions/shortText"}, "database":{"$ref":"#/definitions/shortText"} }
+            },
+            "capabilities": { "type":"array", "uniqueItems":true, "maxItems":16,
+              "items": { "type": "string", "pattern": "^[a-z][a-z0-9.-]{0,63}$" } }
+          },
+          "oneOf": [
+            {"properties":{"kind":{"const":"sql"},"transport":{"const":"file"}}},
+            {"properties":{"kind":{"const":"ssh"},"transport":{"const":"ssh"}}},
+            {"properties":{"kind":{"not":{"const":"ssh"}},"transport":{"const":"tcp"}}}
+          ]
+        },
+        "defaultPort": { "type": "integer", "maximum": 65535 }
+      },
+      "if": { "properties": { "profile": { "type":"object", "properties":{"transport":{"const":"file"}} } } },
+      "then": { "properties": { "defaultPort": { "const": 0 } } },
+      "else": { "properties": { "defaultPort": { "type": "integer", "minimum": 1 } } }
+    },
+    "filter": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "database": { "$ref": "#/definitions/shortText" },
+        "table": { "$ref": "#/definitions/shortText" },
+        "operation": { "enum": ["INSERT", "UPDATE", "DELETE"] }
+      }
+    },
+    "binlogFilter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "filter"],
+      "properties": {
+        "type": { "const": "binlog-filter" },
+        "filter": { "$ref": "#/definitions/filter" }
+      }
+    },
+    "protocol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "entry", "defaultPort", "tls"],
+      "properties": {
+        "type": { "const": "protocol" },
+        "entry": { "const": "index.mjs" },
+        "defaultPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "tls": { "type": "boolean" }
+      }
+    },
+    "stdio": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "service"],
+      "properties": {
+        "type": { "const": "stdio" },
+        "service": { "type": "string", "maxLength": 100, "pattern": "^[a-z0-9]+(?:[.-][a-z0-9]+)*$" }
+      }
+    },
+    "compute": {
+      "oneOf": [
+        { "const": { "type": "quickjs", "entry": "index.mjs" } },
+        { "const": { "type": "wasm", "entry": "index.wasm" } },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "steps"],
+          "properties": {
+            "type": { "const": "pipeline" },
+            "steps": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 8,
+              "uniqueItems": true,
+              "description": "每个 id 只能出现一次，不能引用自身。由 SDK 检查。",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "version"],
+                "properties": {
+                  "id": { "$ref": "#/properties/id" },
+                  "version": { "$ref": "#/properties/version" }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "text": {
+      "type": "string",
+      "pattern": "^(?!\\s)(?![\\s\\S]*\\s$)[^\\u0000-\\u001f\\u007f\\ud800-\\udfff\\u202a-\\u202e\\u2066-\\u2069\\ufeff]+$"
+    },
+    "shortText": { "type": "string", "maxLength": 64, "allOf": [{ "$ref": "#/definitions/text" }] },
+    "driver": {
+      "type":"string", "pattern":"^[a-z][a-z0-9_]{0,31}$"
+    }
+  }
+}

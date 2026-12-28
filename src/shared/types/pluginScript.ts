@@ -1,0 +1,65 @@
+import type { BinlogPage, BinlogRequest, BinlogEvent } from './binlog';
+import type { LocalTool } from './localTools';
+
+export type ScriptEvent = Pick<BinlogEvent, 'position' | 'endPosition' | 'serverId' | 'eventType' | 'operation' | 'database' | 'table'>;
+export type ScriptInput = { text: string; events?: ScriptEvent[] };
+export type ScriptResult =
+  | { type: 'text'; text: string }
+  | { type: 'json'; value: unknown }
+  | { type: 'table'; columns: string[]; rows: (string | number | boolean | null)[][] };
+
+export interface ProtocolProfile {
+  id:string;
+  pluginId:string;
+  name:string;
+  host:string;
+  port:number;
+  connected:boolean;
+}
+export type PluginChannel = 'ai' | 'mcp' | 'cli';
+
+/** Eligibility is determined by the host. It does not confer permission to run. */
+export function supportsChannel(tool:LocalTool, channel:PluginChannel): boolean {
+  if (!tool.scriptHash || tool.connector || !['ai','mcp','cli'].includes(channel)) return false;
+  if (tool.script==='mysql-binlog') return !tool.extension && channel!=='ai';
+  if (tool.script!=='extension' || !tool.extension) return false;
+  const runtime=tool.extension.runtime.type;
+  return (runtime==='quickjs' || runtime==='wasm' || runtime==='pipeline') &&
+    (channel!=='ai' || tool.extension.ai===true);
+}
+
+export interface ExtensionAccess { ai:boolean; mcp:boolean; cli:boolean; name?:string; program?:string }
+export interface ExtensionApi {
+  getAccess(id:string): Promise<ExtensionAccess>;
+  setAccess(id:string,channel:PluginChannel,enabled:boolean): Promise<void>;
+  bindProgram(id:string): Promise<void>;
+  unbindProgram(id:string): Promise<void>;
+  openPanel(id:string): Promise<void>;
+  protocolList(pluginId:string): Promise<ProtocolProfile[]>;
+  protocolCount(): Promise<number>;
+  onProtocolChange(listener:(pluginId:string,count:number)=>void): ()=>void;
+  protocolSave(config:Omit<ProtocolProfile,'id'|'connected'>): Promise<ProtocolProfile>;
+  protocolConnect(id:string): Promise<void>;
+  protocolDisconnect(id:string): Promise<void>;
+  protocolDelete(id:string): Promise<void>;
+  protocolSend(id:string,text:string,requestId:string): Promise<ScriptResult>;
+}
+
+export interface ScriptRequest {
+  id: string;
+  version: string;
+  scriptHash: string;
+  requestId: string;
+  text: string;
+  binlog?: BinlogRequest;
+}
+export interface ScriptResponse {
+  result: ScriptResult;
+  page?: BinlogPage;
+}
+
+export const scriptLimits = {
+  maxTextBytes: 65536, maxInputBytes: 512 * 1024, maxResultBytes: 256 * 1024,
+  maxColumns: 32, maxRows: 1000, maxDepth: 24, maxParallel: 2,
+  memoryBytes: 16 * 1024 * 1024, stackBytes: 512 * 1024, executionMs: 2000, processMs: 5000,
+} as const;

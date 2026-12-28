@@ -1,0 +1,155 @@
+import fs from 'node:fs';
+import type {
+  ServerSystemInfo,
+  SftpListResponse,
+  SftpTransferProgress,
+} from '../src/shared/types/ssh';
+import type { SSLConfig } from '../src/shared/types/connection';
+import type {
+  ApplyMutationsRequest,
+  ApplyMutationsResult,
+  DatabaseTree,
+  DDLChangeRequest,
+  QueryExecutionResponse,
+  TableDataRequest,
+  TableDataResponse,
+  TableStructure,
+} from '../src/shared/types/database';
+import type {
+  EsIndexMeta,
+  EsRestRequest,
+  EsRestResponse,
+  EsSearchRequest,
+  EsSearchResponse,
+  MongoCommandRequest,
+  MongoCommandResponse,
+  MongoDatabaseMeta,
+  MongoFindRequest,
+  MongoFindResponse,
+  RedisCliResult,
+  RedisDbMeta,
+  RedisKeyDetail,
+  RedisMutationRequest,
+  RedisScanRequest,
+  RedisScanResponse,
+} from '../src/shared/types/nosql';
+
+export interface BaseAdapter {
+  readonly capabilities?: Readonly<Record<string, unknown>>;
+  connect(signal?: AbortSignal): Promise<void>;
+  disconnect(): Promise<void>;
+  ping(): Promise<{ version: string; latencyMs: number }>;
+}
+
+export interface SqlAdapter extends BaseAdapter {
+  readonly kind: 'sql';
+  getSchemaTree(): Promise<DatabaseTree>;
+  getTableStructure(database: string, table: string, schema?: string): Promise<TableStructure>;
+  getTableData(req: TableDataRequest): Promise<TableDataResponse>;
+  executeQuery(sql: string, database?: string, signal?: AbortSignal): Promise<QueryExecutionResponse>;
+  applyMutations(req: ApplyMutationsRequest): Promise<ApplyMutationsResult>;
+  previewDDL(req: DDLChangeRequest): string[];
+  applyDDL(req: DDLChangeRequest): Promise<{ success: boolean; statements: string[]; error?: string }>;
+  getAllRows(database: string, table: string, schema?: string): Promise<Record<string, unknown>[]>;
+}
+
+export interface MongoAdapter extends BaseAdapter {
+  readonly kind: 'mongodb';
+  getDatabases(): Promise<MongoDatabaseMeta[]>;
+  findDocuments(req: MongoFindRequest): Promise<MongoFindResponse>;
+  insertDocument(
+    database: string,
+    collection: string,
+    docJson: string
+  ): Promise<{ success: boolean; insertedId?: string; error?: string }>;
+  updateDocument(
+    database: string,
+    collection: string,
+    idValue: unknown,
+    docJson: string
+  ): Promise<{ success: boolean; modifiedCount?: number; error?: string }>;
+  deleteDocument(
+    database: string,
+    collection: string,
+    idValue: unknown
+  ): Promise<{ success: boolean; deletedCount?: number; error?: string }>;
+  executeCommand(req: MongoCommandRequest): Promise<MongoCommandResponse>;
+  getAllDocuments(database: string, collection: string): Promise<Record<string, unknown>[]>;
+}
+
+export interface RedisAdapter extends BaseAdapter {
+  readonly kind: 'redis';
+  getDatabases(): Promise<RedisDbMeta[]>;
+  scanKeys(req: RedisScanRequest): Promise<RedisScanResponse>;
+  getKeyDetail(db: number, key: string): Promise<RedisKeyDetail>;
+  mutateKey(
+    mutation: RedisMutationRequest
+  ): Promise<{ success: boolean; message?: string; error?: string }>;
+  executeCommand(db: number, commandLine: string): Promise<RedisCliResult>;
+  deleteByPattern(
+    db: number,
+    pattern: string
+  ): Promise<{ success: boolean; deletedCount: number; error?: string }>;
+}
+
+export interface EsAdapter extends BaseAdapter {
+  readonly kind: 'elasticsearch';
+  getIndices(): Promise<EsIndexMeta[]>;
+  search(req: EsSearchRequest): Promise<EsSearchResponse>;
+  indexDocument(
+    index: string,
+    docJson: string,
+    id?: string
+  ): Promise<{ success: boolean; id?: string; error?: string }>;
+  deleteDocument(index: string, id: string): Promise<{ success: boolean; error?: string }>;
+  executeRest(req: EsRestRequest): Promise<EsRestResponse>;
+  getAllDocuments(index: string): Promise<Record<string, unknown>[]>;
+}
+
+export interface SshAdapter extends BaseAdapter {
+  readonly kind: 'ssh';
+  execCommand(command: string): Promise<{ stdout: string; stderr: string; code: number }>;
+  getServerInfo(): Promise<ServerSystemInfo>;
+  openShell(
+    cols: number,
+    rows: number,
+    onData: (sessionId: string, data: string) => void,
+    onClosed: (sessionId: string, reason?: string) => void
+  ): Promise<{ sessionId: string }>;
+  writeShell(sessionId: string, data: string): void;
+  resizeShell(sessionId: string, cols: number, rows: number): void;
+  closeShell(sessionId: string): void;
+  listDir(remotePath?: string): Promise<SftpListResponse>;
+  readFile(remotePath: string): Promise<{ content: string; size: number }>;
+  writeFile(remotePath: string, content: string): Promise<{ success: boolean; error?: string }>;
+  mkdir(remotePath: string): Promise<{ success: boolean; error?: string }>;
+  createFile(remotePath: string): Promise<{ success: boolean; error?: string }>;
+  rename(oldPath: string, newPath: string): Promise<{ success: boolean; error?: string }>;
+  chmod(remotePath: string, modeOctal: string): Promise<{ success: boolean; error?: string }>;
+  deleteEntry(remotePath: string, isDirectory: boolean): Promise<{ success: boolean; error?: string }>;
+  uploadFile(
+    localPath: string,
+    remoteDir: string,
+    onProgress?: (ev: SftpTransferProgress) => void
+  ): Promise<void>;
+  downloadFile(
+    remotePath: string,
+    localPath: string,
+    onProgress?: (ev: SftpTransferProgress) => void
+  ): Promise<void>;
+}
+
+export type AnyDatabaseAdapter = SqlAdapter | MongoAdapter | RedisAdapter | EsAdapter | SshAdapter;
+
+export function buildTlsOptions(ssl?: SSLConfig): Record<string, unknown> | undefined {
+  if (!ssl || !ssl.enabled) return undefined;
+  const opts: Record<string, unknown> = {
+    rejectUnauthorized: ssl.rejectUnauthorized,
+  };
+  try {
+    if(ssl.caPath) opts.ca=fs.readFileSync(ssl.caPath,'utf8');
+    if(ssl.certPath) opts.cert=fs.readFileSync(ssl.certPath,'utf8');
+    if(ssl.keyPath) opts.key=fs.readFileSync(ssl.keyPath,'utf8');
+  } catch { throw Object.assign(new Error('无法读取 TLS 证书文件'), {code:'TLS_FILE'}); }
+  return opts;
+}

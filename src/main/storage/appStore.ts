@@ -1,0 +1,316 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { v4 as uuidv4 } from 'uuid';
+import type { ConnectionConfig, ConnectionGroup } from '../../shared/types/connection';
+import type { AppSettings, HistoryEntry, SavedSnippet } from '../../shared/types/workspace';
+import { DEFAULT_GROUPS, isLabelName, labelKey, normalizeTagNames } from '../../shared/utils/connectionLabels';
+import { assertLocalSource, isConnection, isConnectionGroup, parseConnectionExport } from './exportConnection';
+import { CryptoStore } from '../security/cryptoStore';
+import {
+  type StoredConnection, isStoredConnection, openConnection, removeCredentials, sealConnection, viewConnection,
+} from './connectionVault';
+
+interface PersistedState {
+  version: number;
+  connections: StoredConnection[];
+  groups: ConnectionGroup[];
+  tagNames: string[];
+  history: HistoryEntry[];
+  snippets: SavedSnippet[];
+  settings: AppSettings;
+}
+
+const DEFAULT_SETTINGS: AppSettings = {
+  theme: 'light',
+  defaultPageSize: 100,
+  fontSize: 13,
+  confirmBeforeDestructive: true,
+};
+
+const STORE_VERSION = 2;
+const MAX_HISTORY_ENTRIES = 300;
+
+function validSettings(settings: AppSettings): boolean {
+  return !!settings && Object.keys(settings).every(key => Object.hasOwn(DEFAULT_SETTINGS, key)) &&
+    ['light', 'dark'].includes(settings.theme) && Number.isFinite(settings.fontSize) &&
+    Number.isFinite(settings.defaultPageSize) && typeof settings.confirmBeforeDestructive === 'boolean';
+}
+
+function validGroup(group: ConnectionGroup): boolean {
+  return isConnectionGroup(group) && Object.keys(group).every(key => ['id', 'name', 'order', 'color'].includes(key));
+}
+
+function prepareConnection(config: ConnectionConfig, tagNames: Set<string>): ConnectionConfig {
+  const now = new Date().toISOString();
+  const record: ConnectionConfig = {
+    ...config,
+    id: config.id || uuidv4(),
+    createdAt: config.createdAt || now,
+    updatedAt: now,
+  };
+  if (record.tags !== undefined) {
+    record.tags = normalizeTagNames(record.tags, [...tagNames]);
+    for (const tag of record.tags) tagNames.add(tag);
+  }
+  assertLocalSource(record);
+  if (!isConnection(record)) throw new Error('连接配置格式无效。');
+  return structuredClone(record);
+}
+
+export class AppStore {
+  private readonly filePath: string;
+  private readonly crypto: CryptoStore;
+  private current?: PersistedState;
+
+  suspend(): void { this.current = undefined; }
+
+  resume(): void {
+    if (this.crypto.status().locked) throw new Error('应用已锁定。');
+    if (this.current) return;
+    if (!fs.existsSync(this.filePath)) throw new Error('工作台文件缺失，无法恢复会话。');
+    this.current = this.load();
+  }
+
+  // In-flight background tasks may outlive the window or lock event.
+  private get state(): PersistedState {
+    if (!this.current || this.crypto.status().locked) throw new Error('应用已锁定。');
+    return this.current;
+  }
+
+  constructor(baseDir: string, cryptoStore: CryptoStore) {
+    this.filePath = path.join(baseDir, 'nexusdb-store.json');
+    this.crypto = cryptoStore;
+    if (!fs.existsSync(baseDir)) {
+      fs.mkdirSync(baseDir, { recursive: true });
+    }
+    this.current = this.load();
+  }
+
+  private load(): PersistedState {
+    if (!fs.existsSync(this.filePath)) {
+      const initial: PersistedState = {
+        version: STORE_VERSION,
+        connections: [],
+        groups: DEFAULT_GROUPS.map(group => ({ ...group })),
+        tagNames: [],
+        history: [],
+        snippets: [],
+        settings: { ...DEFAULT_SETTINGS },
+      };
+      this.persist(initial);
+      return initial;
+    }
+
+    try {
+      const raw = fs.readFileSync(this.filePath, 'utf8');
+      const parsed = JSON.parse(this.crypto.openWorkspace(raw)) as PersistedState;
+      if (parsed?.version !== STORE_VERSION ||
+          !Object.keys(parsed).every(key => ['version', 'connections', 'groups', 'tagNames', 'history', 'snippets', 'settings'].includes(key)) ||
+          !Array.isArray(parsed.connections) ||
+          !parsed.connections.every(isStoredConnection) ||
+          new Set(parsed.connections.map(c => c.config.id)).size !== parsed.connections.length ||
+          !Array.isArray(parsed.groups) ||
+          !parsed.groups.every(validGroup) ||
+          !Array.isArray(parsed.tagNames) || !parsed.tagNames.every(isLabelName) ||
+          !Array.isArray(parsed.history) || !Array.isArray(parsed.snippets) ||
+          !validSettings(parsed.settings)) {
+        throw new Error('工作台配置格式无效');
+      }
+      return parsed;
+    } catch {
+      throw new Error('无法读取 nexusdb-store.json，配置格式无效或凭据解密失败，原文件已保留。');
+    }
+  }
+
+  reseal(): void {
+    this.persist(this.state);
+  }
+
+  private persist(nextState: PersistedState): void {
+    const sealed = this.crypto.sealWorkspace(JSON.stringify(nextState));
+    const tmpPath = `${this.filePath}.${uuidv4()}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, sealed, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      fs.renameSync(tmpPath, this.filePath);
+    } catch (error) {
+      fs.rmSync(tmpPath, { force: true });
+      throw error;
+    }
+  }
+
+  getConnections(): ConnectionConfig[] {
+    return this.state.connections.map(viewConnection);
+  }
+
+  getConnectionById(id: string): ConnectionConfig | undefined {
+    const found = this.state.connections.find(c => c.config.id === id);
+    return found && viewConnection(found);
+  }
+
+  resolveConnection(config: ConnectionConfig): ConnectionConfig {
+    const prior = this.state.connections.find(c => c.config.id === config.id);
+    return openConnection(this.crypto, config, prior);
+  }
+
+  duplicateConnection(id: string): ConnectionConfig {
+    const found = this.state.connections.find(c => c.config.id === id);
+    if (!found) throw new Error('找不到要复制的连接。');
+    const duplicate = structuredClone(found);
+    const now = new Date().toISOString();
+    duplicate.config = {
+      ...duplicate.config, id: uuidv4(), name: found.config.name + ' (副本)', createdAt: now, updatedAt: now,
+    };
+    this.commit({ ...this.state, connections: [...this.state.connections, duplicate] });
+    return viewConnection(duplicate);
+  }
+
+  clearCredentials(): void {
+    this.commit({ ...this.state, connections: this.state.connections.map(removeCredentials) });
+  }
+
+  getTagNames(): string[] {
+    return [...this.state.tagNames];
+  }
+
+  // Keep the in-memory catalog unchanged if encryption, writing or replacing the file fails.
+  private commit(next: PersistedState): void {
+    this.persist(next);
+    this.current = next;
+  }
+
+  saveConnection(config: ConnectionConfig, groupName?: string): ConnectionConfig {
+    const groups = [...this.state.groups];
+    const tags = new Set(this.state.tagNames);
+    const record = prepareConnection(config, tags);
+    if (groupName === '') {
+      record.groupId = undefined;
+    } else if (groupName !== undefined) {
+      if (!isLabelName(groupName)) throw new Error('分组名称不能为空或包含控制字符。');
+      let group = groups.find(g => labelKey(g.name) === labelKey(groupName));
+      if (!group) {
+        const order = groups.reduce((next, g) => Math.max(next, g.order + 1), 0);
+        group = { id: uuidv4(), name: groupName.trim(), color: '#818CF8', order };
+        groups.push(group);
+      }
+      record.groupId = group.id;
+    }
+    const connections = [...this.state.connections];
+    const idx = connections.findIndex(c => c.config.id === record.id);
+    const stored = sealConnection(this.crypto, record, connections[idx]);
+    if (idx >= 0) connections[idx] = stored;
+    else connections.push(stored);
+    this.commit({ ...this.state, connections, groups, tagNames: [...tags] });
+    return viewConnection(stored);
+  }
+
+  importConnections(raw: string): number {
+    const file = parseConnectionExport(raw);
+    const groups = [...this.state.groups];
+    const groupIds = new Map<string, string>();
+    for (const item of file.groups) {
+      if (groupIds.has(item.id)) throw new Error('导入文件中的分组编号重复。');
+      const found = groups.find(g => labelKey(g.name) === labelKey(item.name));
+      const id = found?.id ?? (groups.some(g => g.id === item.id) ? uuidv4() : item.id);
+      if (!found) groups.push({ id, name: item.name.trim(), color: item.color, order: item.order });
+      groupIds.set(item.id, id);
+    }
+    const tags = new Set(this.state.tagNames);
+    const imported = file.connections.map(item => {
+      const groupId = item.groupId && groupIds.get(item.groupId);
+      if (item.groupId && !groupId) throw new Error('导入文件缺少连接引用的分组。');
+      return sealConnection(this.crypto, prepareConnection({ ...item, id: uuidv4(), groupId }, tags));
+    });
+    this.commit({ ...this.state, connections: [...this.state.connections, ...imported], groups, tagNames: [...tags] });
+    return imported.length;
+  }
+
+  deleteConnection(id: string): void {
+    this.commit({ ...this.state, connections: this.state.connections.filter(c => c.config.id !== id) });
+  }
+
+  getGroups(): ConnectionGroup[] {
+    return structuredClone(this.state.groups).sort((a, b) => a.order - b.order);
+  }
+
+  saveGroup(group: ConnectionGroup): ConnectionGroup {
+    const record: ConnectionGroup = {
+      ...group,
+      id: group.id || uuidv4(),
+    };
+    if (!validGroup(record)) throw new Error('连接分组格式无效。');
+    record.name = record.name.trim();
+    const groups = [...this.state.groups];
+    const idx = groups.findIndex(g => g.id === record.id);
+    const duplicate = groups.find(g => g.id !== record.id && labelKey(g.name) === labelKey(record.name));
+    if (duplicate) {
+      if (idx >= 0) throw new Error('已存在同名分组。');
+      return { ...duplicate };
+    }
+    if (idx >= 0) groups[idx] = record;
+    else groups.push(record);
+    this.commit({ ...this.state, groups });
+    return { ...record };
+  }
+
+  deleteGroup(id: string): void {
+    const groups = this.state.groups.filter((g) => g.id !== id);
+    const connections = this.state.connections.map((c) =>
+      c.config.groupId === id ? { ...c, config: { ...c.config, groupId: undefined } } : c
+    );
+    this.commit({ ...this.state, groups, connections });
+  }
+
+  getHistory(): HistoryEntry[] {
+    return [...this.state.history];
+  }
+
+  addHistory(entry: Omit<HistoryEntry, 'id' | 'executedAt'>): HistoryEntry {
+    const record: HistoryEntry = {
+      ...entry,
+      id: uuidv4(),
+      executedAt: new Date().toISOString(),
+    };
+    const history = [record, ...this.state.history].slice(0, MAX_HISTORY_ENTRIES);
+    this.commit({ ...this.state, history });
+    return record;
+  }
+
+  clearHistory(): void {
+    this.commit({ ...this.state, history: [] });
+  }
+
+  getSnippets(): SavedSnippet[] {
+    return [...this.state.snippets];
+  }
+
+  saveSnippet(snippet: SavedSnippet): SavedSnippet {
+    const now = new Date().toISOString();
+    const record: SavedSnippet = {
+      ...snippet,
+      id: snippet.id || uuidv4(),
+      createdAt: snippet.createdAt || now,
+      updatedAt: now,
+    };
+    const snippets = [...this.state.snippets];
+    const idx = snippets.findIndex(s => s.id === record.id);
+    if (idx >= 0) snippets[idx] = record;
+    else snippets.unshift(record);
+    this.commit({ ...this.state, snippets });
+    return record;
+  }
+
+  deleteSnippet(id: string): void {
+    this.commit({ ...this.state, snippets: this.state.snippets.filter(s => s.id !== id) });
+  }
+
+  getSettings(): AppSettings {
+    return { ...this.state.settings };
+  }
+
+  saveSettings(partial: Partial<AppSettings>): AppSettings {
+    const settings = { ...this.state.settings, ...partial };
+    if (!validSettings(settings)) throw new Error('工作台设置无效。');
+    this.commit({ ...this.state, settings });
+    return { ...this.state.settings };
+  }
+}

@@ -1,0 +1,125 @@
+# ConnBase SDK 1.2 开发契约
+
+桌面端和 SDK 只接受 `schemaVersion: "1.2"` 的清单。插件自身用 SemVer 独立编号。请按本文定义字段，用当前 SDK 校验和打包。
+
+## 清单与权限
+
+清单包括 schemaVersion、kind、id、version、name、description、可选 author、targets、permissions 和 extension。id 使用小写字母、数字、点和短横线，避开保留标识。extension 只含 runtime、布尔字段 ui、ai。connector 和 protocol 的 kind 为 connector，其他类型为 tool。仅 binlog-filter 和 binlog 要求 targets 为 ["mysql"]，其他类型填 []。permissions 按表中顺序列出所有适用项，没有权限时填 []。字段、顺序和入口文件受 SDK 校验。
+
+```json
+{
+  "schemaVersion":"1.2",
+  "kind":"tool",
+  "id":"example.char-count",
+  "version":"1.0.0",
+  "name":"字符统计",
+  "description":"计算输入文本的 Unicode 码点数。",
+  "targets":[],
+  "permissions":["ui:panel","ai:tool"],
+  "extension":{"runtime":{"type":"quickjs","entry":"index.mjs"},"ui":true,"ai":true}
+}
+```
+
+| 条件 | 权限 | 含义 |
+| --- | --- | --- |
+| binlog-filter | connector:read:mysql | 由宿主执行声明式筛选 |
+| binlog | binlog:read:mysql | 读取所选 MySQL 事件页的指定字段 |
+| protocol | network:connection | 用户创建和连接的单一 TCP 或 TLS 端点 |
+| stdio | process:local | 手动选择且确认过的本机程序 |
+| ui 为 true | ui:panel | 打开独立的自定义 HTML 面板 |
+| ai 为 true | ai:tool | 有资格单独申请注册给 ConnBase AI |
+
+connector、binlog-filter、binlog、protocol 的 ui 和 ai 都必须为 false。stdio 不得声明 ai。授权绑定插件标识、版本和脚本摘要，升级后重新授权。
+
+CBP 是 ZIP 文件。根目录包含 `manifest.json`、声明的固定入口、可选的 `panel.html` 和 SDK 生成的 `checksums.json`。普通插件的各文件上限 64 KiB，完整包和解压后总量的上限均为 256 KiB。签名连接器还必须有 `signature.ed25519`，其 `driver.cjs` 上限为 15 MiB，完整包和解压后总量上限均为 16 MiB。禁止使用任意文件路径或启动命令。
+
+`check` 和 `pack` 校验清单、摘要及签名，不执行驱动。已签名 CBP 的 `check` 无需私钥。普通工具的 `run` 示例见 SDK 的 README.md。
+
+## 执行接口
+
+| runtime.type | 固定声明 | 接口 |
+| --- | --- | --- |
+| connector | driver、defaultPort、profile | 独立 `driver.cjs` 导出 `createAdapter`，由桌面校验发布签名并按需加载 |
+| binlog-filter | filter | 指定库、表、操作类型进行筛选，不带脚本 |
+| binlog | entry 为 index.mjs | run({text,events})，读取当前 MySQL 会话的事件页 |
+| quickjs | entry 为 index.mjs | run({text}) 返回 ScriptResult |
+| wasm | entry 为 index.wasm | 跨语言纯计算，详见下文 |
+| protocol | entry 为 index.mjs，另有 defaultPort 整数与 tls 布尔值 | 只处理报文，请求和应答各调用一次 |
+| stdio | service 为小写标识 | 本机单次 JSON-RPC 2.0 调用，包内没有程序 |
+| pipeline | steps 为有序的 2 至 8 个 {id,version} | 串联指定版本的计算插件，包内没有程序 |
+
+### 签名连接器
+
+`runtime.driver` 为 1 至 32 位小写字母、数字和下划线组成的驱动标识，以字母开头。`runtime.defaultPort` 采用十进制整数格式。`profile` 规定适配器类型、传输方式和可选能力。
+
+| 字段 | 约束 |
+| --- | --- |
+| kind | `sql`、`mongodb`、`redis`、`elasticsearch` 或 `ssh`，与适配器返回的 kind 一致 |
+| transport | 文件型 SQL 使用 `file` 和端口 0。SSH 使用 `ssh`，其余网络连接使用 `tcp`，端口为 1 至 65535 |
+| accentColor | `#` 后跟 6 位十六进制颜色 |
+| capabilities | 最多 16 个不重复的能力名，每个以小写字母开头，后续可用小写字母、数字、点和短横线，最长 64 字符 |
+| defaults | 可选，允许 `username`、`database`，各为 1 至 64 字符的默认文本 |
+
+连接器将协议实现、第三方库和所需资源构建成单文件 CommonJS 入口，只允许外部引用 Node.js 内建模块。驱动导出 `createAdapter(config,host,port,tunneled)`。返回对象实现 SDK `driver.d.ts` 中的适配器契约。SSH 隧道服务额外声明 `ssh.tunnel` 并导出 `createSshTunnel`。
+
+签名是对 `checksums.json` 原始字节生成的 64 字节 Ed25519 签名。桌面使用固定公钥校验并复核归档摘要。驱动在桌面主进程中执行，能使用当前连接凭据和本机文件、网络权限。签名只验证来源和完整性，驱动没有沙箱隔离。具体开发、签名和验证步骤见[独立插件开发](独立插件开发.md)。
+
+### 脚本与输出
+
+QuickJS 使用同步命名导出，例如 `export function run({text}) { return {type:"json",value:{count:[...text].length}} }`。每次运行创建隔离环境，不提供 Node.js、网络、文件或数据库接口。文本上限 64 KiB，含事件的输入上限 512 KiB，内存 16 MiB，脚本执行 2 秒，单次进程最多 5 秒。
+
+binlog-filter 和 binlog 各自依赖已启用的 MySQL 连接器。签名清单须声明 `mysql.binlog.read`，当前适配器还须在 `capabilities` 中实际提供 `list`、`read`、`scan`。桌面运行时需选择有权读取日志的活动会话，无需安装其他日志工具。
+
+binlog 从用户选定的连接与位置读取最多 500 条事件。只传 position、endPosition、serverId、eventType 和可选 operation、database、table。凭据仅供连接组件使用，桌面事件详情可能含原始 SQL。分析脚本不会接收 `Info`、原始 SQL、文件名、连接标识或凭据。取消后丢弃当前计算结果，正在进行的驱动读取可能仍需等待返回。
+
+ScriptResult 序列化后上限 256 KiB。text 结果只有 type 和字符串 text。json 结果只有 type 和 value，最大嵌套深度 24。table 结果包含 type、columns 和 rows，最多 32 列、1000 行。列名为非空字符串，行长与列数一致。单元格限字符串、有限数字、布尔值或 null。HTML 只能通过声明过的面板提供。
+
+### WebAssembly
+
+模块仅导入 env.memory，宿主提供初始 32 页、上限 256 页的非共享内存。不得自带内存、表、启动段或系统调用。导出 run(ptr:i32,len:i32):i64。宿主将原始 UTF-8 文本写到偏移 1048576，长度不超过 65536 字节。返回值高 32 位为输出偏移，低 32 位为长度。结果须是有效 UTF-8，底座包装为 text。每次隔离运行，进程启动与执行总期限 5 秒。可使用能生成这一 ABI 的 C、Rust 或其他工具链。模板包含可读的 WAT 和生成的二进制。
+
+### 协议连接器
+
+导出 run({phase,text})。encode 阶段接收用户输入，返回 {type:"json",value:{hex:"...",untilHex:"0a"}}，或把 untilHex 换成 length 整数。hex 是原始请求字节的十六进制表示。请求最多 4096 字节，响应最多 32768 字节。响应结束符长 1 至 32 字节，不能与定长同时指定。decode 阶段的 text 为完整应答的十六进制串，返回标准 ScriptResult。脚本不获得主机地址、口令或 Socket 句柄。用户指定主机、端口并连接，TLS 由插件清单固定且必须通过系统证书检查。实际请求发送前由用户核对。单个连接一次处理一条请求。确认前取消不会发送报文。发送后取消、超时或帧异常会断开连接，已保存的端点保留。适用于逐次请求应答的协议，不支持主动推流或自动登录。
+
+### 本机程序
+
+绑定只接受用户亲自选择的可执行文件。程序具有本地用户权限，必须来自可信来源。插件包不能携带程序、路径、环境变量或参数。每次调用前核对程序摘要，禁止 shell 拼接。发送一行 UTF-8 JSON，形如 {"jsonrpc":"2.0","id":"随机标识","method":"run","params":{"text":"abc"}}。标准输出只写一行 {"jsonrpc":"2.0","id":"原标识","result":{"type":"text","text":"ABC"}} 后正常退出。失败或输出超限会丢弃结果。取消只终止本次启动的程序。用户需自行准备本机程序。
+
+### 自定义界面
+
+宿主在插件内容前注入 ConnBase 公共样式，按已保存的桌面主题设置 `html[data-cb-theme="light"]` 或 `html[data-cb-theme="dark"]`。切换主题只更新根属性，不重载插件、不清空输入。主题更新由宿主处理，插件不需要申请权限或订阅消息。若图表确需重绘，可以用 MutationObserver 监听根元素上的 `data-cb-theme`。
+
+在 body 上设置 `class="cbui-panel cbui-stack"`，布局、标题、输入框和主操作分别使用 `cbui-row`、`cbui-title`、`cbui-input` 和 `class="cbui-button" data-variant="primary"`。自定义布局可使用 `--cb-space-1` 至 `--cb-space-8` 的 4 px 间距刻度。颜色选用 `--cb-text`、`--cb-secondary`、`--cb-panel`、`--cb-border` 和 `--cb-danger` 等语义变量。样例由 `node cli.cjs init panel --panel` 生成。主题样式不计入 panel.html 的 64 KiB 上限，面板仍只允许一个 HTML 文件。
+
+ui 为 true 时必须包含 panel.html。由独立窗口中的隔离 iframe 承载，可使用内联 CSS 和 JavaScript，不加载外部资源。用 `parent.postMessage({type:"connbase.run",id:"run-1",text:"输入"},"*")` 发起本插件运行。id 长度 1 至 80，使用英文字母、数字、短横线和下划线。响应为 {type:"connbase.result",id,result} 或 {type:"connbase.result",id,error}。面板应核对 event.source === parent 和 id，用 textContent 显示结果。窗口关闭时取消任务。面板没有桌面 IPC、凭据或其他插件的接口。stdio 面板每次调用仍需用户确认。
+
+### 底座调用权限
+
+底座负责发现、鉴权、运行和审计。插件沿用现有运行接口和清单，不添加 MCP、CLI 字段，不启动自己的服务或安装命令。用户在「扩展中心」的「调用权限」中分别授权。底座调用时会复核授权、插件版本和组合依赖。撤销授权后，已缓存的工具名也不能继续用于该入口。
+
+| 运行类型 | ConnBase AI | MCP 与 CLI | 调用参数 |
+| --- | --- | --- | --- |
+| `quickjs`、`wasm`、`pipeline` | 需声明 `extension.ai: true` 和 `ai:tool` 并获授权 | 可分别授权，与 `extension.ai` 无关 | 仅 `text`，UTF-8 最多 64 KiB |
+| `binlog` 分析脚本 | 不提供 | 可分别授权 | 必填 `connectionId`、`file`、`position`、`limit`，可选 `text` |
+| `binlog-filter`、`connector`、`protocol`、`stdio` | 不提供 | 不提供插件调用入口 | — |
+
+内置 AI 无需桥接，下一轮请求重新获取工具。传回模型的结果上限为 32 KiB。客户端应将插件说明和输出视为不受信任的数据。
+
+MCP 与 CLI 必须经运行中的本机桥接访问，两者共用令牌。持有令牌的客户端可以访问两个入口，入口授权不隔离客户端身份。
+
+- MCP 每次 `tools/list` 重新列出可用工具，不推送列表变更。`tools/call` 的 `params.name` 使用列表中实际的 `cb_` 开头的名称，`params.arguments` 遵循对应 `inputSchema`。成功时 `result.content[0].text` 为 `ScriptResult` 序列化后的 JSON。
+- 桌面构建后，在仓库根目录运行 `node dist-electron/cli.cjs plugin list --json` 返回包含 `id`、`name`、`version`、`description`、`kind`、`inputSchema` 的对象数组。`node dist-electron/cli.cjs plugin run <id> --stdin --json` 从标准输入读取文本，输出 `ScriptResult`。也可用 `--text <文本>` 代替 `--stdin`。
+- Binlog 的 `connectionId` 可为已连接的 MySQL 连接 ID 或名称。`file` 为日志文件名，`position` 为 4 到 4294967295 的整数，`limit` 为 1 到 500 的整数。CLI 对应 `--connection`、`--file`、`--position`、`--limit`。连接须符合白名单和 PROD 策略，Schema-Only 结构保护须关闭。底座读取事件后只将元数据和可选文本交给脚本，外部仅返回分析结果。
+
+### 组合
+
+组合仅允许已启用、精确版本的独立 QuickJS 和 WebAssembly 工具。不得重复、引用自身、嵌套组合或隐式取得网络、数据库和本机程序权限。前一步的 text 原文、json 的 value 序列化文本或 table 的完整 JSON 作为下一步 text，最后一步保留原类型。缺失依赖时标记不可用。任一步失败、取消或版本切换时丢弃结果。
+
+## 安装和分发
+
+新工作台没有预装插件。用户从本地导入 CBP 或声明式筛选 JSON。桌面按安装记录加载连接器并管理会话。连接器缺失时，可恢复原插件，或在编辑连接时改用同驱动的连接器。
+
+1. 桌面在安装前校验文件、摘要和权限，确认后使用预览时的快照。安装签名驱动前，请确认信任签名者。
+2. 升级需保持标识、类型和执行配置，插件版本号必须更高。更换运行方式、协议、组合依赖或权限时请使用新 ID。更新连接器前先断开连接。
+3. 禁用、卸载或更换插件包会使相关运行失效。更新后请重新核对调用权限和本机程序绑定。

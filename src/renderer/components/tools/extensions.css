@@ -1,0 +1,24 @@
+.ex-header.cb-title { flex-wrap:wrap; gap:10px; margin-bottom:16px }
+.ex-dependency { flex-wrap:wrap; gap:9px; overflow-wrap:anywhere; margin:0 0 16px; padding:12px 16px; border-radius:var(--cb-radius-md); background:var(--cb-active) }
+.ex-dependency>div { flex:1 1 290px }
+.ex-dependency p { margin-top:4px; line-height:1.6; color:var(--cb-secondary) }
+.ex-missing { flex-wrap:wrap; margin:8px 0; font-size:13px }
+.ex-missing.ct-link,.ex-missing button { display:inline-flex; gap:4px; align-items:center; overflow-wrap:anywhere; text-align:left }
+.ct-empty.pl-empty {
+  background:none; border:0; padding:56px 16px; gap:8px; color:var(--cb-text);
+}
+.ct-empty.pl-empty b { font-size:14px; font-weight:600 }
+.ct-empty.pl-empty p { max-width:500px }
+.ex-line { gap:7px; flex-wrap:wrap }
+.ex-line code { color:var(--cb-muted); font-size:12px; font-family:var(--cb-mono) }
+.ex-details { user-select:text }
+.ex-tag {
+  --tag:var(--cb-secondary);
+  flex:none; padding:2px 8px; border-radius:5px; font-size:12px; font-weight:500;
+  color:var(--tag); background:color-mix(in srgb,var(--tag) 10%,transparent)
+}
+.ex-tag[data-kind=active] { --tag:var(--cb-accent) }
+.ct-error.cb-row .ct-link { flex:none }
+.ex-sha { font-size:12px; word-break:break-all; user-select:text }
+:is(.ex-header,.ex-dependency,.ct-review) :is(button,summary):focus-visible { outline:2px solid var(--cb-accent); outline-offset:2px }
+.ct-review label:has(input[type=checkbox]),.ct-review input[type=checkbox] { cursor:pointer }

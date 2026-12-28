@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.2",
+  "id": "example.upper-count",
+  "kind": "tool",
+  "name": "统一大小写后统计词频",
+  "description": "依次转换英文大小写并统计各单词出现次数。",
+  "version": "1.0.0",
+  "targets": [],
+  "permissions": [
+    "ai:tool"
+  ],
+  "extension": {
+    "runtime": {
+      "type": "pipeline",
+      "steps": [
+        {
+          "id": "example.uppercase",
+          "version": "1.0.0"
+        },
+        {
+          "id": "example.text-stats",
+          "version": "1.0.0"
+        }
+      ]
+    },
+    "ui": false,
+    "ai": true
+  }
+}

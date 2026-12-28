@@ -1,0 +1,98 @@
+@import "tailwindcss";
+@import "../../design-system/connbase.css";
+
+@theme inline {
+  --color-brand-50: var(--cb-brand-50);
+  --color-brand-100: var(--cb-brand-100);
+  --color-brand-200: var(--cb-brand-200);
+  --color-brand-300: var(--cb-brand-300);
+  --color-brand-400: var(--cb-brand-400);
+  --color-brand-500: var(--cb-brand-500);
+  --color-brand-600: var(--cb-brand-600);
+  --color-brand-700: var(--cb-brand-700);
+  --color-brand-950: var(--cb-brand-950);
+}
+@custom-variant dark (&:where([data-cb-theme="dark"], [data-cb-theme="dark"] *));
+
+::selection { color: var(--cb-text); background: var(--cb-selection); }
+:where(button, a, [role="button"], input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--cb-focus);
+  outline-offset: 2px;
+}
+:where(button, [role="button"]):focus-visible { outline-offset: -2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--cb-canvas);
+  color: var(--cb-text);
+  font-family: var(--cb-font);
+  font-size: var(--cb-font-body);
+  accent-color: var(--cb-primary);
+  line-height: 1.45;
+  overflow: hidden;
+}
+
+.font-mono-code {
+  font-family: var(--cb-mono);
+}
+
+/* Custom desktop titlebar drag regions */
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Crisp IDE scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.42);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* CodeMirror polish */
+.cm-editor {
+  height: 100%;
+  font-family: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', Consolas, monospace !important;
+  font-size: 13px;
+  outline: none !important;
+}
+
+.cm-editor.cm-focused {
+  outline: none !important;
+}
+
+.cm-scroller {
+  overflow: auto !important;
+  line-height: 1.55 !important;
+}

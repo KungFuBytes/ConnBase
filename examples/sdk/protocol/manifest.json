@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "1.2",
+  "id": "example.resp-ping",
+  "kind": "connector",
+  "name": "RESP 消息回显",
+  "description": "用 RESP PING 测试无认证回显服务，仅支持单行 ASCII 文本。",
+  "version": "1.0.0",
+  "targets": [],
+  "permissions": [
+    "network:connection"
+  ],
+  "extension": {
+    "runtime": {
+      "type": "protocol",
+      "entry": "index.mjs",
+      "defaultPort": 6379,
+      "tls": false
+    },
+    "ui": false,
+    "ai": false
+  }
+}

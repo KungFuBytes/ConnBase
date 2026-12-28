@@ -1,0 +1,143 @@
+/** Stable driver identifier from the installed connector. */
+export type DbType = string;
+
+export type DbCategory = 'sql' | 'nosql' | 'server';
+
+export type EnvTag = 'local' | 'dev' | 'staging' | 'prod';
+
+export interface SSHConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  username: string;
+  authMethod: 'password' | 'privateKey';
+  password?: string;
+  /** OpenSSH SHA256 fingerprint verified for this jump host by the user. */
+  hostFingerprint?: string;
+  privateKeyPath?: string;
+  privateKey?: string;
+  passphrase?: string;
+}
+
+export interface SSLConfig {
+  enabled: boolean;
+  rejectUnauthorized: boolean;
+  caPath?: string;
+  certPath?: string;
+  keyPath?: string;
+}
+
+export interface ConnectionGroup {
+  id: string;
+  name: string;
+  color: string;
+  order: number;
+}
+
+export const CONNECTION_SECRETS = [
+  'password', 'uri', 'apiKey', 'sshPrivateKey', 'sshPassphrase',
+  'ssh.password', 'ssh.privateKey', 'ssh.passphrase',
+] as const;
+
+export type ConnectionSecret = typeof CONNECTION_SECRETS[number];
+
+export interface ConnectionConfig {
+  id: string;
+  /** Opaque presence flags. Keep a saved secret by retaining its name; omit the name to erase it. */
+  savedSecrets?: ConnectionSecret[];
+  /** Unbound records remain editable but cannot connect until a plugin is selected. */
+  connectorId?: string;
+  /** Pins an imported plugin to its original distribution channel. */
+  connectorSource?: string;
+  name: string;
+  type: DbType;
+  groupId?: string;
+  /** User-defined labels, independent from the environment and its access rules. */
+  tags?: string[];
+  env: EnvTag;
+  color?: string;
+  // Network fields
+  host: string;
+  port: number;
+  username?: string;
+  password?: string;
+  database?: string;
+  // SQLite specific
+  filePath?: string;
+  // MongoDB / Elasticsearch specific
+  uri?: string;
+  authSource?: string;
+  apiKey?: string;
+  // Redis specific
+  redisDb?: number;
+  keySeparator?: string;
+  // Standalone SSH / SFTP specific
+  sshAuthMethod?: 'password' | 'privateKey';
+  sshPrivateKeyPath?: string;
+  sshPrivateKey?: string;
+  sshPassphrase?: string;
+  sftpHomePath?: string;
+  // Security & Tunnel
+  ssh: SSHConfig;
+  ssl: SSLConfig;
+  // Options
+  readOnly?: boolean;
+  connectionTimeoutMs?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ConnectionStep = 'plugin' | 'ssh' | 'connect' | 'ping';
+export interface ConnectionDiagnostic {
+  stage: ConnectionStep | 'dns' | 'tcp' | 'handshake' | 'tls' | 'auth' | 'database' | 'forward';
+  code: string;
+  hint: string;
+  fingerprint?: string;
+}
+
+export interface ConnectionTestResult {
+  diagnostic?: ConnectionDiagnostic;
+  success: boolean;
+  latencyMs: number;
+  serverVersion?: string;
+  message: string;
+}
+
+export interface ActiveConnectionState {
+  diagnostic?: ConnectionDiagnostic;
+  connectionId: string;
+  status: 'disconnected' | 'connecting' | 'connected' | 'error';
+  serverVersion?: string;
+  latencyMs?: number;
+  sshActive?: boolean;
+  sslActive?: boolean;
+  error?: string;
+  connectedAt?: string;
+}
+
+export const ENV_META: Record<EnvTag, { label: string; color: string; bg: string; border: string }> = {
+  local: {
+    label: 'LOCAL',
+    color: '#38BDF8',
+    bg: 'rgba(56, 189, 248, 0.14)',
+    border: 'rgba(56, 189, 248, 0.35)',
+  },
+  dev: {
+    label: 'DEV',
+    color: '#34D399',
+    bg: 'rgba(52, 211, 153, 0.14)',
+    border: 'rgba(52, 211, 153, 0.35)',
+  },
+  staging: {
+    label: 'STAGE',
+    color: '#FBBF24',
+    bg: 'rgba(251, 191, 36, 0.14)',
+    border: 'rgba(251, 191, 36, 0.35)',
+  },
+  prod: {
+    label: 'PROD',
+    color: '#FB7185',
+    bg: 'rgba(251, 113, 133, 0.16)',
+    border: 'rgba(251, 113, 133, 0.42)',
+  },
+};

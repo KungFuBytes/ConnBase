@@ -1,0 +1,26 @@
+{
+  "schemaVersion": "1.2",
+  "kind": "tool",
+  "id": "demo.orders.insert",
+  "name": "订单新增排查",
+  "version": "1.0.0",
+  "author": "ConnBase 示例",
+  "description": "从当前页 MySQL Binlog 事件中筛选 orders 表的新增操作。",
+  "targets": [
+    "mysql"
+  ],
+  "permissions": [
+    "connector:read:mysql"
+  ],
+  "extension": {
+    "runtime": {
+      "type": "binlog-filter",
+      "filter": {
+        "table": "orders",
+        "operation": "INSERT"
+      }
+    },
+    "ui": false,
+    "ai": false
+  }
+}

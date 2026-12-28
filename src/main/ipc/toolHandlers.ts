@@ -1,0 +1,251 @@
+import { join } from 'node:path';
+import type { CryptoStore } from '../security/cryptoStore';
+import { writeFile } from 'node:fs/promises';
+import { ScriptHost } from '../plugins/scriptHost';
+import { ExtensionGrants, identity, fingerprint } from '../plugins/extensionGrants';
+import { PluginPanels } from '../plugins/panels';
+import { ProtocolHost } from '../plugins/protocolHost';
+import { requireValid } from '../tools/localToolPackage';
+import { resolveMembers } from '../plugins/extensionProgram';
+import { supportsChannel, type PluginChannel, type ProtocolProfile, type ScriptRequest } from '../../shared/types/pluginScript';
+import { pluginCatalog } from '../../shared/plugins/catalog';
+import { app, dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import type { ConnectionRegistry } from '../drivers/registry';
+import { BinlogPlugin } from '../plugins/binlogPlugin';
+import { LocalToolStore } from '../tools/localTools';
+import type { LocalTool } from '../../shared/types/localTools';
+import type { AppSettings } from '../../shared/types/workspace';
+import type { BinlogRequest, BinlogReport, BinlogScanRequest } from '../../shared/types/binlog';
+import { redactedBinlogReport } from '../tools/binlogRange';
+
+export function registerToolHandlers(window: () => BrowserWindow | null, directory: string, registry: ConnectionRegistry,
+  theme: AppSettings['theme'], vault: CryptoStore) {
+  let generation = 0;
+  function ensureActive(epoch: number) {
+    requireValid(epoch === generation && !!window(), '工作空间已锁定或已切换，请重试');
+  }
+  const tools = new LocalToolStore(join(directory, 'plugins'));
+  function handle<A extends unknown[]>(channel: string, fn: (...args: A) => unknown) {
+    ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: A) => {
+      const owner = window();
+      if (!owner || event.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame) {
+        throw new Error('此窗口无工具调用权限');
+      }
+      const epoch = generation;
+      const result = fn(...args);
+      if (result instanceof Promise) return result.then(value => { ensureActive(epoch); return value; });
+      return result;
+    });
+  }
+
+  const worker=join(__dirname,'sandbox.cjs');
+  const grants=new ExtensionGrants(directory);
+  const scripts=new ScriptHost(registry,tools,worker,grants);
+  async function confirm(owner:BrowserWindow,message:string,detail:string,action:string) {
+    const epoch = generation;
+    ensureActive(epoch);
+    const answer=await dialog.showMessageBox(owner,{
+      type:'warning',title:'ConnBase · 插件权限',message,detail,
+      buttons:['取消',action],cancelId:0,defaultId:0,noLink:true,
+    });
+    return generation===epoch && !!window() && answer.response===1 && !owner.isDestroyed();
+  }
+  const protocols=new ProtocolHost(directory,tools,vault,worker,(peer,hex,tls)=>
+    confirm(window()!,'允许向 '+peer.host+' 端口 '+peer.port+' 发送报文？',
+      (tls?'TLS 加密连接':'TCP 明文连接')+' · '+(hex.length/2)+' 字节\n'+hex,'发送'),
+    (id,count)=>{
+      const target=window()?.webContents;
+      if (target && !target.isDestroyed()) target.send('protocol:changed',id,count);
+    });
+  function installed(id:string) {
+    const tool=tools.list().find(item=>item.id===id);
+    requireValid(tool?.extension && tool.scriptHash,'未找到已安装的扩展');
+    return tool;
+  }
+  function accessTarget(id:string) {
+    const tool=tools.list().find(item=>item.id===id);
+    requireValid(tool?.scriptHash && (tool.extension || tool.script==='mysql-binlog'),'未找到可管理的插件');
+    return tool;
+  }
+  function available(id:string) {
+    const tool=installed(id);
+    requireValid(tool.enabled,'插件未启用或已撤销');
+    return tool;
+  }
+  function recheck(tool:LocalTool) {
+    requireValid(identity(available(tool.id))===identity(tool),'插件已更换，请重新确认');
+    return tools.extensionFiles(tool);
+  }
+  const panels=new PluginPanels(scripts,available,theme,(owner,tool)=>
+    confirm(owner,'允许面板启动本机程序？',tool.name+'\n'+grants.executable(tool)+'\n该程序以当前用户权限运行。','运行'));
+  function invalidate() {
+    scripts.invalidate();
+    protocols.invalidate();
+    panels.invalidate();
+  }
+  const pendingAccess=new Map<string,symbol>();
+  function clearAccess(id:string,installedTools:LocalTool[]) {
+    pendingAccess.delete(id);
+    grants.clear(id);
+    for (const plugin of installedTools) {
+      const runtime=plugin.extension?.runtime;
+      if (runtime?.type==='pipeline' && runtime.steps.some(step=>step.id===id)) {
+        pendingAccess.delete(plugin.id);
+        grants.clear(plugin.id);
+      }
+    }
+  }
+  function reset(id:string) {
+    scripts.cancelPlugin(id);
+    clearAccess(id,tools.list());
+    invalidate();
+  }
+  const binlog = new BinlogPlugin(registry,tools);
+  function shutdown() { generation++; pendingAccess.clear(); panels.closeAll(); scripts.cancelAll(); protocols.close(); binlog.cancelAll(); }
+  app.on('before-quit',shutdown);
+  app.on('window-all-closed',shutdown);
+  handle('extensions:access',(id:string)=>grants.state(accessTarget(id)));
+  handle('extensions:setAccess',async (id:string,channel:PluginChannel,enabled:boolean)=>{
+    requireValid(typeof enabled==='boolean','授权状态无效');
+    const tool=accessTarget(id);
+    requireValid(supportsChannel(tool,channel),'该插件不支持此调用方式');
+    if (!enabled) {
+      pendingAccess.delete(id);
+      grants.grant(tool,channel,false);
+      scripts.invalidate();
+      return;
+    }
+    if (grants.state(tool)[channel]) return;
+    requireValid(!pendingAccess.has(id),'该插件正在等待授权确认');
+    const members=resolveMembers(tool,tools.list());
+    const pending=Symbol();
+    pendingAccess.set(id,pending);
+    const verify=()=>{
+      requireValid(pendingAccess.get(id)===pending,'授权请求已取消，请重新确认');
+      const current=tools.list();
+      const plugin=pluginCatalog(current).find(item=>item.id===id);
+      requireValid(plugin?.available,plugin?.reason || '插件已停用或卸载');
+      for (const item of [tool,...members]) {
+        const installedTool=current.find(p=>p.id===item.id);
+        requireValid(installedTool && identity(installedTool)===identity(item),'插件或组合依赖已更换，请重新确认');
+        if (item.script==='mysql-binlog') tools.scriptSource(item);
+        else tools.extensionFiles(item);
+      }
+    };
+    try {
+      verify();
+      const label={ai:'ConnBase AI',mcp:'MCP 客户端',cli:'ConnBase CLI'}[channel];
+      const detail=channel==='ai'
+        ? '模型可传入文本，执行结果会返回给当前模型。请先确认模型和插件可信。'
+        : '持有本机桥接令牌的调用方可通过此入口传入文本并获取执行结果，无需逐次确认。';
+      const scope=tool.script==='mysql-binlog'
+        ? '\n插件还可读取桥接允许的 MySQL 连接中指定页的 Binlog 事件元数据，包括库表名、操作和位置。'
+        : members.length ? '\n将按顺序调用 '+members.map(p=>p.id+' v'+p.version).join('、')+'。' : '';
+      if (!await confirm(window()!,'允许 '+label+' 调用此插件？',
+        tool.name+' · '+tool.id+' v'+tool.version+'\n'+detail+scope,'确认授权')) return;
+      verify();
+      grants.grant(tool,channel,true);
+    } finally {
+      if (pendingAccess.get(id)===pending) pendingAccess.delete(id);
+    }
+  });
+  handle('extensions:bind',async (id:string)=>{
+    const epoch = generation;
+    const tool=available(id);
+    requireValid(tool.extension?.runtime.type==='stdio','此插件不需要本机程序');
+    recheck(tool);
+    ensureActive(epoch);
+    const choice=await dialog.showOpenDialog(window()!,{
+      title:'选择受信任的本机程序',properties:['openFile'],
+      filters:process.platform==='win32'?[{name:'可执行程序',extensions:['exe']}]:[],
+    });
+    if (choice.canceled || !choice.filePaths[0]) return;
+    ensureActive(epoch);
+    const program=fingerprint(choice.filePaths[0]);
+    if (!await confirm(window()!,'允许 '+tool.name+' 使用此程序？',
+      '程序不在沙箱内，以当前用户权限运行，可读写文件和访问网络。请核对来源。\n'+program.path+'\nSHA-256 '+program.sha256,'信任并绑定')) return;
+    recheck(tool);
+    ensureActive(epoch);
+    scripts.cancelPlugin(id);
+    grants.bind(tool,program);
+  });
+  handle('extensions:unbind',(id:string)=>{
+    requireValid(installed(id).extension?.runtime.type==='stdio','此插件没有可解除的绑定');
+    grants.clear(id); scripts.cancelPlugin(id);
+  });
+  handle('extensions:panel',async (id:string)=>{
+    const epoch = generation;
+    const tool=available(id);
+    const {panel}=recheck(tool);
+    ensureActive(epoch);
+    requireValid(panel,'此插件没有自定义界面');
+    await panels.open(window()!,tool,panel);
+  });
+  handle('protocol:list',(id:string)=>protocols.list(id));
+  handle('protocol:count',()=>protocols.count());
+  handle('protocol:save',(config:Omit<ProtocolProfile,'id'|'connected'>)=>protocols.save(config));
+  handle('protocol:connect',(id:string)=>protocols.connect(id));
+  handle('protocol:disconnect',(id:string)=>protocols.disconnect(id));
+  handle('protocol:delete',(id:string)=>protocols.remove(id));
+  handle('protocol:send',(id:string,text:string,requestId:string)=>protocols.send(id,text,requestId));
+  handle('plugins:run',(request: ScriptRequest)=>scripts.run(request));
+  handle('plugins:cancel',(id: string)=>{ scripts.cancel(id); protocols.cancel(id); });
+  registry.plugins.attach(tools);
+  handle('tools:list', () => tools.list());
+  handle('tools:preview', async () => {
+    // Keep the path in the main process. Installation can only consume the reviewed snapshot.
+    const result = await dialog.showOpenDialog(window()!, {
+      title: '导入本地插件',
+      properties: ['openFile'],
+      filters: [{ name: 'ConnBase 插件包或清单', extensions: ['cbp', 'json'] }],
+    });
+    return result.canceled || !result.filePaths[0] ? null : tools.preview(result.filePaths[0]);
+  });
+  handle('tools:install', (token: string) => {
+    const pending = tools.pendingPlugin(token);
+    requireValid(pending, '预览已失效，请重新选择工具包');
+    registry.requireIdle(pending.id);
+    protocols.requireIdle(pending.id);
+    const rows = tools.install(token);
+    reset(pending.id);
+    return rows;
+  });
+  handle('tools:setEnabled', (id: string, enabled: boolean) => {
+    if (typeof enabled !== 'boolean') throw new Error('插件状态无效');
+    if (!enabled) { registry.requireIdle(id); protocols.requireIdle(id); }
+    tools.setEnabled(id, enabled);
+    if (!enabled) reset(id);
+    else invalidate();
+    return tools.list();
+  });
+  handle('tools:uninstall', (id: string) => {
+    registry.requireIdle(id);
+    protocols.requireIdle(id);
+    tools.uninstall(id);
+    reset(id);
+    return tools.list();
+  });
+  handle('binlog:files', (id: string, ref: Pick<LocalTool,'id'|'version'>) => binlog.files(id,ref));
+  handle('binlog:read', (request: BinlogRequest, ref: Pick<LocalTool, 'id' | 'version'>) =>
+    binlog.read(request, ref));
+  handle('binlog:scan', (request:BinlogScanRequest, ref:Pick<LocalTool,'id'|'version'>) => {
+    const target = window()!.webContents;
+    return binlog.scan(request,ref,progress=>{
+      if (target.isDestroyed() || window()?.webContents !== target) binlog.cancel(progress.requestId);
+      else target.send('binlog:progress',progress);
+    });
+  });
+  handle('binlog:cancel', (id:string) => binlog.cancel(id));
+  handle('binlog:export', async (report:BinlogReport) => {
+    const json = redactedBinlogReport(report);
+    const selected = await dialog.showSaveDialog(window()!, {
+      title:'导出脱敏 Binlog 摘要', defaultPath:'binlog-summary.json',
+      filters:[{name:'JSON',extensions:['json']}],
+    });
+    if (selected.canceled || !selected.filePath) return false;
+    if (!/\.json$/i.test(selected.filePath)) throw new Error('请将摘要保存为 JSON 文件。');
+    await writeFile(selected.filePath,json,{encoding:'utf8',mode:0o600});
+    return true;
+  });
+  return { scripts, panels, shutdown };
+}

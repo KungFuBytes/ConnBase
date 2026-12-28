@@ -1,0 +1,74 @@
+import { guestNotices } from './guest-notices.mjs';
+import { build } from 'esbuild';
+import ts from 'typescript';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../',import.meta.url));
+const out=join(root,'dist-sdk');
+await mkdir(out,{recursive:true});
+await guestNotices(root,out);
+await build({
+  absWorkingDir:root, entryPoints:{cli:'sdk/cli.ts',sandbox:'src/main/plugins/sandbox.ts'},
+  bundle:true, platform:'node', target:'node22', format:'cjs', outdir:out, outExtension:{'.js':'.cjs'},
+  external:['electron'], legalComments:'eof',
+});
+
+// The public helper modules have no driver implementations or external runtime dependencies.
+const entries = { driver:'sdk/driver.ts', binlog:'sdk/binlog.ts' };
+const helpers = await build({
+  absWorkingDir:root, entryPoints:entries, bundle:true, platform:'node', target:'node22',
+  format:'cjs', outdir:out, metafile:true, write:false,
+});
+function publicSource(path) {
+  return /^(?:sdk\/(?:driver|adapter|readOnlySql|binlog)|src\/shared\/(?:types\/(?:connection|database|nosql|ssh)|utils\/(?:sqlUtils|formatters|redisTree)))$/.test(path);
+}
+for (const input of Object.keys(helpers.metafile.inputs)) {
+  if (!publicSource(input.replace(/\.ts$/, ''))) throw new Error('SDK 引用了未公开的依赖 '+input);
+}
+const program = ts.createProgram(Object.values(entries).map(file=>join(root,file)), {
+  rootDir:root, outDir:out, declaration:true, emitDeclarationOnly:true, strict:true,
+  module:ts.ModuleKind.ESNext, moduleResolution:ts.ModuleResolutionKind.Bundler,
+  target:ts.ScriptTarget.ES2022, types:['node'], esModuleInterop:true, skipLibCheck:true,
+});
+const declarations = new Map();
+const result = program.emit(undefined,(file,source)=>{
+  const path = relative(out,file).split(sep).join('/');
+  if (!publicSource(path.replace(/\.d\.ts$/,''))) throw new Error('SDK 输出了未公开的声明 '+path);
+  const target = path.replace(/^(sdk|src)\//,'');
+  declarations.set(join(out,target), source.replaceAll('../src/shared/', './shared/'));
+});
+const diagnostics = [...ts.getPreEmitDiagnostics(program), ...result.diagnostics];
+if (result.emitSkipped || diagnostics.length) {
+  throw new Error(ts.formatDiagnostics(diagnostics, {
+    getCanonicalFileName:file=>file, getCurrentDirectory:()=>root, getNewLine:()=>'\n',
+  }));
+}
+for (const [path,source] of declarations) {
+  await mkdir(dirname(path),{recursive:true});
+  await writeFile(path,source);
+}
+for (const file of helpers.outputFiles) await writeFile(file.path,file.contents);
+const sources={
+  'event-stats':['index.mjs'], 'text-stats':['index.mjs'],
+  uppercase:['index.wasm','uppercase.wat'], 'word-panel':['index.mjs','panel.html'],
+  protocol:['index.mjs'], pipeline:[], stdio:['main.go'],
+};
+for (const [name,files] of Object.entries(sources)) {
+  const template=join(out,'templates',name);
+  await mkdir(template,{recursive:true});
+  for (const file of ['manifest.json',...files]) await copyFile(join(root,'examples/sdk',name,file),join(template,file));
+}
+const readme = await readFile(join(root, 'sdk/README.md'), 'utf8');
+await writeFile(join(out, 'README.md'), readme.replaceAll('](../docs/', ']('));
+for (const file of ['manifest.schema.json','index.d.ts']) {
+  await copyFile(join(root,'sdk',file),join(out,file));
+}
+for (const file of ['PLUGIN_API_1_2.md','独立插件开发.md']) {
+  await copyFile(join(root,'docs',file),join(out,file));
+}
+await writeFile(join(out,'package.json'), JSON.stringify({
+  name:'@connbase/sdk',version:'1.2.0',private:true,types:'./index.d.ts',engines:{node:'>=22.12.0'},
+},null,2)+'\n');
+console.log('SDK 1.2 → dist-sdk');

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.2",
+  "kind": "tool",
+  "id": "tools.json",
+  "version": "2.0.0",
+  "name": "JSON 格式化",
+  "description": "格式化或压缩 JSON，保留数字精度、键顺序和重复键。",
+  "author": "ConnBase",
+  "targets": [],
+  "permissions": [
+    "ui:panel"
+  ],
+  "extension": {
+    "runtime": {
+      "type": "quickjs",
+      "entry": "index.mjs"
+    },
+    "ui": true,
+    "ai": false
+  }
+}

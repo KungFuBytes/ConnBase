@@ -1,0 +1,107 @@
+// Test the distributable as an external author would, outside the repository.
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, cpSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import assert from 'node:assert/strict';
+
+const tmp = mkdtempSync(join(tmpdir(),'connbase-author-'));
+const sdk = join(tmp,'sdk');
+const cli = (...args) => execFileSync(process.execPath,[join(sdk,'cli.cjs'),...args],{
+  encoding:'utf8',cwd:tmp,timeout:12000,windowsHide:true,stdio:'pipe',
+});
+try {
+  cpSync(resolve('dist-sdk'),sdk,{recursive:true});
+  // Compile and run as an external driver author. No repository aliases, node_modules or sources.
+  writeFileSync(join(tmp,'driver.ts'),`
+    import type {ConnectorManifest} from './sdk';
+    import {assertReadOnlySql, type DriverModule, type SqlAdapter} from './sdk/driver';
+    import {BINLOG_READER, type BinlogReader} from './sdk/binlog';
+    declare const driver: DriverModule;
+    declare const adapter: SqlAdapter;
+    declare const reader: BinlogReader;
+    const kind: ConnectorManifest['extension']['runtime']['profile']['kind'] = adapter.kind;
+    const providers: NonNullable<SqlAdapter['capabilities']> = {[BINLOG_READER]: reader};
+    const factory: DriverModule['createAdapter'] = driver.createAdapter;
+    assertReadOnlySql('SELECT 1');
+  `);
+  writeFileSync(join(tmp,'tsconfig.json'),JSON.stringify({
+    compilerOptions:{module:'Node16',target:'ES2022',strict:true,noEmit:true,types:[]},
+    files:['driver.ts'],
+  }));
+  execFileSync(process.execPath,[resolve('node_modules/typescript/bin/tsc'),'--project',tmp],
+    {cwd:tmp,windowsHide:true,stdio:'inherit'});
+  execFileSync(process.execPath,['-e',`
+    const assert=require('node:assert/strict');
+    const {assertReadOnlySql,buildTlsOptions}=require('./sdk/driver');
+    assertReadOnlySql('SELECT 1');
+    assert.throws(()=>assertReadOnlySql('DELETE FROM tasks'));
+    assert.deepEqual(buildTlsOptions({enabled:true,rejectUnauthorized:true}),{rejectUnauthorized:true});
+    assert.equal(require('./sdk/binlog').BINLOG_READER,'mysql.binlog.read');
+  `],{cwd:tmp,windowsHide:true,stdio:'inherit'});
+  assert.ok(existsSync(join(sdk,'独立插件开发.md')));
+  assert.equal(readdirSync(sdk,{recursive:true}).some(name=>/node_modules|\.pem$|\.key$|\.cbp$/i.test(name)),false);
+  console.log('PASS external driver and Binlog capability declarations + runtime helpers');
+  cli('init','author');
+  cli('check','author');
+  writeFileSync(join(tmp,'author','index.mjs'),"export function run({text}) { return {type:'text', text:[...text].reverse().join('')} }");
+  cli('pack','author','test.cbp');
+  cli('check','test.cbp');
+  writeFileSync(join(tmp,'params.json'),JSON.stringify({text:'连接✨'}));
+  assert.deepEqual(JSON.parse(cli('run','test.cbp','params.json')),{type:'text',text:'✨接连'});
+  cli('init','reader','--binlog');
+  writeFileSync(join(tmp,'rows.json'),JSON.stringify({text:'orders',events:[{
+    table:'orders',database:'shop',operation:'INSERT',position:4,serverId:1,endPosition:24,eventType:'Write_rows',
+  }]}));
+  assert.deepEqual(JSON.parse(cli('run','reader','rows.json')).rows,[['shop.orders',1,0,0]]);
+  cli('pack','reader','event.cbp');
+  assert.ok(readFileSync(join(tmp,'event.cbp')).length>0);
+  assert.ok(existsSync(join(sdk,'PLUGIN_API_1_2.md')));
+  assert.equal(JSON.parse(readFileSync(join(sdk,'package.json'),'utf8')).version,'1.2.0');
+  assert.equal(readdirSync(sdk,{recursive:true}).some(name=>/\.(exe|cmd|bat|com|dll|so|dylib)$/i.test(name)),false);
+  const fixtures = {
+    wasm: ['uppercase',['index.wasm','uppercase.wat']],
+    panel: ['word-panel',['index.mjs','panel.html']],
+    protocol: ['protocol',['index.mjs']],
+    pipeline: ['pipeline',[]],
+    stdio: ['stdio',['main.go']],
+  };
+  for (const [runtime,[folder,files]] of Object.entries(fixtures)) {
+    cli('init',folder,'--'+runtime);
+    assert.deepEqual(readdirSync(join(tmp,folder)).sort(),['manifest.json',...files].sort());
+    const dir = JSON.parse(cli('check',folder));
+    const cbp = folder+'.cbp';
+    cli('pack',folder,cbp);
+    assert.deepEqual(JSON.parse(cli('check',cbp)),dir);
+    assert.throws(()=>cli('pack',folder,cbp));
+    if (runtime==='pipeline' || runtime==='stdio') {
+      assert.throws(()=>cli('run',cbp),/桌面/);
+      if (runtime==='stdio') assert.equal(readFileSync(join(tmp,cbp)).includes('main.go'),false);
+    }
+  }
+  writeFileSync(join(tmp,'params.json'),JSON.stringify({text:'abc XYZ 一'}));
+  assert.deepEqual(JSON.parse(cli('run','uppercase.cbp','params.json')),{type:'text',text:'ABC XYZ 一'});
+  assert.deepEqual(JSON.parse(cli('run','word-panel','params.json')).value,{words:3,characters:9,lines:1});
+  assert.throws(()=>cli('run','protocol','params.json'),/phase/);
+  writeFileSync(join(tmp,'params.json'),JSON.stringify({phase:'encode',text:'hello'}));
+  assert.deepEqual(JSON.parse(cli('run','protocol.cbp','params.json')).value,{
+    hex:Buffer.from('*2\r\n$4\r\nPING\r\n$5\r\nhello\r\n').toString('hex'),length:11,
+  });
+  writeFileSync(join(tmp,'params.json'),JSON.stringify({phase:'decode',text:'24350d0a68656c6c6f0d0a'}));
+  assert.deepEqual(JSON.parse(cli('run','protocol','params.json')),{type:'text',text:'hello'});
+  writeFileSync(join(tmp,'params.json'),JSON.stringify({phase:'encode',text:'hello'}));
+  for (const [invalid,message] of [
+    [{type:'text',text:'hello'},/JSON 帧/],
+    [{type:'json',value:{hex:'zzz',length:1}},/十六进制报文/],
+    [{type:'json',value:{hex:'01',length:1,untilHex:'0a'}},/响应字节数或结束符/],
+    [{type:'json',value:{hex:'01',length:32769}},/响应字节数或结束符/],
+  ]) {
+    writeFileSync(join(tmp,'protocol','index.mjs'),'export function run(){return '+JSON.stringify(invalid)+'}');
+    assert.throws(()=>cli('run','protocol','params.json'),message);
+  }
+  writeFileSync(join(tmp,'pipeline','index.mjs'),'export function run(){}');
+  assert.throws(()=>cli('check','pipeline'));
+  writeFileSync(join(tmp,'uppercase','index.mjs'),'export function run(){}');
+  assert.throws(()=>cli('check','uppercase'));
+  console.log('PASS isolated SDK 1.2 init, check, pack, QuickJS, Binlog, Wasm, panel, protocol and desktop-only extensions');
+} finally {rmSync(tmp,{recursive:true,force:true,maxRetries:5});}

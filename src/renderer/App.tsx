@@ -1,0 +1,235 @@
+import React, { useEffect, useState } from 'react';
+import { isSqlDb } from '../shared/utils/sqlUtils';
+import { ToolCenter } from './components/tools/ToolCenter';
+import { BinlogTab } from './components/tools/BinlogTab';
+import './components/tools/tools.css';
+import { AgentModelModal } from './components/agent/AgentModelModal';
+import { AgentPanel } from './components/agent/AgentPanel';
+import { ToastContainer } from './components/common/ToastContainer';
+import { ConnectionModal } from './components/connection/ConnectionModal';
+import { Sidebar } from './components/layout/Sidebar';
+import { StatusBar } from './components/layout/StatusBar';
+import { TabBar } from './components/layout/TabBar';
+import { TitleBar } from './components/layout/TitleBar';
+import { CommandPalette } from './components/modals/CommandPalette';
+import { SecurityGate } from './components/security/SecurityGate';
+import { SecurityDialog } from './components/security/SecurityDialog';
+import { ElasticsearchIndexTab } from './components/workbench/ElasticsearchIndexTab';
+import { ErDiagramTab } from './components/workbench/ErDiagramTab';
+import { MongoCollectionTab } from './components/workbench/MongoCollectionTab';
+import { RedisBrowserTab } from './components/workbench/RedisBrowserTab';
+import { SftpBrowserTab } from './components/workbench/SftpBrowserTab';
+import { SqlQueryTab } from './components/workbench/SqlQueryTab';
+import { SshSftpSplitTab } from './components/workbench/SshSftpSplitTab';
+import { SshTerminalTab } from './components/workbench/SshTerminalTab';
+import { TableDataTab } from './components/workbench/TableDataTab';
+import { TableDesignerTab } from './components/workbench/TableDesignerTab';
+import { TerminalTab } from './components/workbench/TerminalTab';
+import { WelcomeView } from './components/workbench/WelcomeView';
+import { useAppStore } from './store/useAppStore';
+import { getApi } from './services/api';
+
+// Do not mount any workspace effects, subscriptions or keyboard shortcuts
+// until the main process confirms that this profile is unlocked.
+export const App: React.FC = () => (
+  <SecurityGate><Workspace /></SecurityGate>
+);
+
+function Workspace() {
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const sidebarVisible = useAppStore((s) => s.sidebarVisible);
+  const agentPanelOpen = useAppStore((s) => s.agentPanelOpen);
+  const toggleAgentPanel = useAppStore((s) => s.toggleAgentPanel);
+  const tabs = useAppStore((s) => s.tabs);
+  const activeTabId = useAppStore((s) => s.activeTabId);
+  const openConnectionModal = useAppStore((s) => s.openConnectionModal);
+  const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
+  const openTab = useAppStore((s) => s.openTab);
+  const connections = useAppStore((s) => s.connections);
+  const statuses = useAppStore((s) => s.statuses);
+  const selectedConnectionId = useAppStore((s) => s.selectedConnectionId);
+  const sqlTrees = useAppStore((s) => s.sqlTrees);
+
+  const [sidebarWidth, setSidebarWidth] = useState(244);
+  const [securityOpen, setSecurityOpen] = useState(false);
+  const page = useAppStore(s => s.page);
+  const working = !agentPanelOpen && page === 'workbench';
+
+  useEffect(() => {
+    bootstrap();
+  }, [bootstrap]);
+
+  const electron = useAppStore(s => s.electronMode);
+  useEffect(() => {
+    if (!electron) return;
+    return getApi().connections.onTunnelLost((id,connectedAt)=>{
+      const store=useAppStore.getState();
+      if (!connectedAt || store.statuses[id]?.connectedAt !== connectedAt) return;
+      store.forgetConnectionSession(id);
+      store.pushToast({level:'warning',title:'SSH 隧道已断开',detail:'请检查跳板机网络后重新连接。'});
+    });
+  },[electron]);
+  // Global IDE Keyboard Shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+
+      const key = e.key.toLowerCase();
+      if (key === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen(true);
+      } else if (key === 'l') {
+        e.preventDefault();
+        toggleAgentPanel();
+      } else if (key === 'n') {
+        e.preventDefault();
+        openConnectionModal(null);
+      } else if (key === 't') {
+        const conn = connections.find((c) => c.id === selectedConnectionId);
+        if (conn && statuses[conn.id]?.status === 'connected') {
+          e.preventDefault();
+          if (isSqlDb(conn.type)) {
+            openTab(
+              {
+                kind: 'sql-query',
+                title: `SQL 查询 ${tabs.length + 1}`,
+                connectionId: conn.id,
+                dbType: conn.type,
+                database: sqlTrees[conn.id]?.databases[0]?.name || conn.database,
+                initialSql: '',
+              },
+              false
+            );
+          } else if (conn.type === 'ssh') {
+            openTab(
+              {
+                kind: 'ssh-terminal',
+                title: `SSH · ${conn.name}`,
+                connectionId: conn.id,
+                dbType: 'ssh',
+              },
+              false
+            );
+          } else {
+            openTab(
+              {
+                kind: 'terminal',
+                title:
+                  conn.type === 'redis'
+                    ? `Redis CLI · ${conn.name}`
+                    : conn.type === 'elasticsearch'
+                      ? `ES Console · ${conn.name}`
+                      : `Mongo Shell · ${conn.name}`,
+                connectionId: conn.id,
+                dbType: conn.type,
+                database: conn.database,
+                redisDb: conn.redisDb ?? 0,
+              },
+              false
+            );
+          }
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    connections,
+    statuses,
+    selectedConnectionId,
+    sqlTrees,
+    tabs.length,
+    openConnectionModal,
+    setCommandPaletteOpen,
+    toggleAgentPanel,
+    openTab,
+  ]);
+
+  const startSidebarResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    const onMove = (ev: MouseEvent) => {
+      setSidebarWidth(Math.max(210, Math.min(480, window.innerWidth * .4, startW + (ev.clientX - startX))));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  return (
+    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[var(--cb-canvas)] text-[var(--cb-text)]">
+      <TitleBar onSecurityOpen={() => setSecurityOpen(true)} />
+
+      <div className={working ? 'flex-1 flex min-h-0 overflow-hidden' : 'hidden'}>
+        {sidebarVisible && (
+          <>
+            <Sidebar width={sidebarWidth} />
+            <div
+              role="separator" aria-orientation="vertical" aria-label="调整侧栏宽度"
+              aria-valuenow={sidebarWidth} aria-valuemin={210} aria-valuemax={480} tabIndex={0}
+              onMouseDown={startSidebarResize} onDoubleClick={() => setSidebarWidth(244)}
+              onKeyDown={event => {
+                if (!['ArrowLeft','ArrowRight','Home'].includes(event.key)) return;
+                event.preventDefault();
+                setSidebarWidth(w => event.key === 'Home' ? 244 : Math.max(210, Math.min(480, window.innerWidth * .4, w + (event.key === 'ArrowRight' ? 12 : -12))));
+              }}
+              className="cb-splitter"
+            />
+          </>
+        )}
+
+        <main className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          <TabBar />
+
+          <div className="flex-1 min-h-0 relative overflow-hidden">
+            {tabs.length === 0 ? (
+              <WelcomeView />
+            ) : (
+              tabs.map((tab) => {
+                const isActive = tab.id === activeTabId;
+                return (
+                  <div
+                    key={tab.id}
+                    className={`h-full w-full ${isActive ? 'block' : 'hidden'}`}
+                  >
+                    {tab.kind === 'binlog' && <BinlogTab tab={tab} />}
+                    {tab.kind === 'sql-query' && <SqlQueryTab tab={tab} />}
+                    {tab.kind === 'sql-table' && <TableDataTab tab={tab} />}
+                    {tab.kind === 'sql-designer' && <TableDesignerTab tab={tab} />}
+                    {tab.kind === 'er-diagram' && <ErDiagramTab tab={tab} />}
+                    {tab.kind === 'mongo-collection' && <MongoCollectionTab tab={tab} />}
+                    {tab.kind === 'redis-browser' && <RedisBrowserTab tab={tab} />}
+                    {tab.kind === 'es-index' && <ElasticsearchIndexTab tab={tab} />}
+                    {tab.kind === 'ssh-terminal' && <SshTerminalTab tab={tab} />}
+                    {tab.kind === 'sftp-browser' && <SftpBrowserTab tab={tab} />}
+                    {tab.kind === 'ssh-sftp' && <SshSftpSplitTab tab={tab} />}
+                    {tab.kind === 'terminal' && <TerminalTab tab={tab} />}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </main>
+
+      </div>
+      {!agentPanelOpen && page !== 'workbench' && <ToolCenter page={page} />}
+      <div className={agentPanelOpen ? 'flex flex-1 min-h-0 overflow-hidden' : 'hidden'}>
+        <AgentPanel width={520} workspace />
+      </div>
+
+      <StatusBar />
+      <ConnectionModal />
+      <AgentModelModal />
+      {securityOpen && <SecurityDialog onClose={() => setSecurityOpen(false)} />}
+      <CommandPalette />
+      <ToastContainer />
+    </div>
+  );
+}
+
+export default App;

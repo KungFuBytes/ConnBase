@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.2",
+  "id": "example.uppercase",
+  "kind": "tool",
+  "name": "英文大写",
+  "description": "通过 WebAssembly 将英文小写字母转为大写。",
+  "version": "1.0.0",
+  "targets": [],
+  "permissions": [
+    "ai:tool"
+  ],
+  "extension": {
+    "runtime": {
+      "type": "wasm",
+      "entry": "index.wasm"
+    },
+    "ui": false,
+    "ai": true
+  }
+}

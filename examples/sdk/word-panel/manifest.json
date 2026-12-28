@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.2",
+  "id": "example.word-panel",
+  "kind": "tool",
+  "name": "字词面板",
+  "description": "统计当前输入的词数、字符数和非空行数。",
+  "version": "1.0.0",
+  "targets": [],
+  "permissions": [
+    "ui:panel",
+    "ai:tool"
+  ],
+  "extension": {
+    "runtime": {
+      "type": "quickjs",
+      "entry": "index.mjs"
+    },
+    "ui": true,
+    "ai": true
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.2",
+  "kind": "tool",
+  "id": "example.text-stats",
+  "version": "1.0.0",
+  "name": "词频统计",
+  "description": "按空白分隔文本并统计每个词出现的次数。",
+  "targets": [],
+  "permissions": [
+    "ai:tool"
+  ],
+  "extension": {
+    "runtime": {
+      "type": "quickjs",
+      "entry": "index.mjs"
+    },
+    "ui": false,
+    "ai": true
+  }
+}

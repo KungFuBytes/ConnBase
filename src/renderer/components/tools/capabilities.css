@@ -1,0 +1,61 @@
+/* 1.2 runtime disclosures and authorizations */
+.px-info,.px-actions,.px-workspace {overflow-wrap:anywhere}
+.px-info {display:grid;gap:6px;line-height:1.6;color:var(--cb-secondary);font-size:12px;min-width:0}
+.px-info .ex-tag {max-width:100%}
+.px-info code,.px-actions code {user-select:text;color:var(--cb-text)}
+.px-actions>.cb-row {flex-wrap:wrap;gap:8px;color:var(--cb-secondary);font-size:12px}
+.px-actions button.cbui-button {font-size:12px;padding:0 10px;height:var(--cb-control-sm)}
+.ct-summary>.px-info,.px-actions {margin-top:10px}
+.px-run-access {background:var(--cb-canvas);border-radius:8px;padding:12px 14px;margin:0 0 15px}
+.px-actions p.ct-error {color:color-mix(in srgb,#df5039 75%,var(--cb-text))}
+.px-channel-summary {color:var(--cb-muted)}
+.px-channel-summary[data-granted=true],.px-channel span[data-granted=true] {color:var(--cb-success)}
+.px-channels {font-size:var(--cb-font-body);line-height:1.6}
+.px-channel {display:flex;align-items:center;gap:16px;padding:12px 0;border-bottom:1px solid var(--cb-border)}
+.px-channel:first-child {padding-top:0}
+.px-channel>div {flex:1;min-width:0}
+.px-channel b {font-weight:600}
+.px-channel span,.px-channel p,.px-channel code,.px-channel-note,.px-bridge-state {font-size:var(--cb-font-sm);color:var(--cb-secondary)}
+.px-channel span {margin-left:10px}
+.px-channel p,.px-channel code {display:block;margin-top:3px}
+.px-channel code {user-select:text;font-family:var(--cb-mono)}
+.px-channel-note,.px-channels .cbui-alert {margin-top:12px}
+.px-channel-note p+p {margin-top:6px}
+.px-bridge-state {margin-right:auto}
+.px-warning,.ct-summary p.px-warning,.px-form p.px-warning {color:color-mix(in srgb,#c77811 72%,var(--cb-text))}
+.ct-review .px-info .ex-tag {color:var(--tag)}
+.px-workspace>.ct-symbol,.px-workspace>.cb-title .ct-symbol {margin-top:3px}
+.px-workspace>.px-actions {margin-bottom:16px}
+.px-layout {display:grid;grid-template-columns:minmax(220px,26%) minmax(0,1fr);gap:16px;align-items:start}
+.px-layout aside,.px-detail {min-width:0;background:var(--cb-panel);border:1px solid var(--cb-border);border-radius:12px;padding:20px}
+.px-layout aside {padding:16px;display:grid;gap:8px;max-height:70vh;overflow:auto}
+.px-layout aside>.cbui-button {margin:7px 0}
+.px-layout aside p,.px-form p,.px-send p,.px-send span,.px-profile span {font-size:12px;color:var(--cb-secondary);line-height:1.7}
+.px-layout aside p {padding:15px 0;text-align:center}
+.px-profile {display:grid;gap:4px;grid-template-columns:minmax(0,1fr) auto;align-items:center;text-align:left;padding:12px;border-radius:8px;border:1px solid transparent}
+.px-profile[aria-pressed=true] {background:var(--cb-active);border-color:var(--cb-accent)}
+.px-profile:not(:disabled):not([aria-pressed=true]):hover {background:var(--cb-hover)}
+.px-profile span.ex-tag {grid-column:2;grid-row:1 / span 2;font-size:11px;color:var(--tag)}
+.px-profile>span:not(.ex-tag) {grid-column:1}
+.px-workspace h2 {margin:0;font-size:17px}
+.px-form {display:grid;gap:15px}
+.px-form label,.px-send label {min-width:0;font-weight:560}
+.px-form em {font-style:normal;color:color-mix(in srgb,#df5039 75%,var(--cb-text))}
+.px-form input,.px-send textarea {
+  display:block;width:100%;margin-top:6px;min-width:0;border-radius:7px;padding:0 10px;height:36px;
+  color:var(--cb-text);font-weight:400;background:var(--cb-input);border:1px solid var(--cb-border-strong)
+}
+.px-form input:focus,.px-send textarea:focus,.px-workspace button:focus-visible,.px-actions button:focus-visible {outline:2px solid var(--cb-accent);outline-offset:2px}
+.px-form .cb-row label:first-child {flex:1}
+.px-form .cb-row label:last-child {width:min(32%,145px)}
+.px-form .cbui-button {justify-self:start}
+.px-send {border-block:1px solid var(--cb-border);margin:18px 0;padding:17px 0}
+.px-send textarea {min-height:98px;height:auto;resize:vertical;padding:10px 12px;margin-bottom:9px;line-height:1.6}
+.px-send>div>span.px-warning {color:color-mix(in srgb,#e05230 80%,var(--cb-text))}
+.px-response {max-height:34vh;overflow:auto;margin-top:10px;border-radius:8px;border:1px solid var(--cb-border);background:var(--cb-canvas)}
+.px-confirm {margin-top:14px;padding:10px 12px;border-radius:7px;flex-wrap:wrap;background:#de503a12}
+@media (max-width:850px) {
+  .px-layout {grid-template-columns:1fr}
+  .px-layout aside {max-height:220px}
+  .px-layout aside p {padding:2px}
+}

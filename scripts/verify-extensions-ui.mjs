@@ -1,0 +1,268 @@
+// Desktop 1.2 smoke. Run after pnpm build and pnpm build:sdk. CONNBASE_TEST_EXE selects a packaged executable.
+// Only Electron's native file and confirmation dialogs are replaced. Use the bundled SDK examples.
+import offlineProfile from '../dist-fixtures/offline-profile.cjs';
+import { checkPanelTheme, packPanel } from '../tests/fixtures/panelTheme.mjs';
+import { _electron } from 'playwright';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const { createOfflineProfile } = offlineProfile;
+const project = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const packaged = process.env.CONNBASE_TEST_EXE || process.env.CONNBASE_ELECTRON_EXE;
+const executablePath = packaged ? resolve(packaged) : createRequire(import.meta.url)('electron');
+const samples = join(project, 'examples', 'sdk');
+const evidence = join(project, 'release', 'qa', 'sdk12');
+const env = { ...process.env };
+for (const key of Object.keys(env)) {
+  if (/^(CONNBASE_|NEXUS_|ELECTRON_RUN_AS_NODE|VITE_DEV_SERVER_URL)/i.test(key)) delete env[key];
+}
+const profile = await mkdtemp(join(tmpdir(), 'connbase-extensions-'));
+let desktop, page;
+const sockets = new Set();
+const packet = '*2\r\n$4\r\nPING\r\n$5\r\nhello\r\n';
+let received = '';
+const server = createServer(socket => {
+  sockets.add(socket);
+  socket.on('close', () => sockets.delete(socket));
+  socket.on('error', () => socket.destroy());
+  socket.on('data', bytes => {
+    received += bytes.toString('latin1');
+    if (received === packet) socket.write('$5\r\nhello\r\n');
+    else if (!packet.startsWith(received)) socket.destroy();
+  });
+});
+const button = (name, root = page) => root.getByRole('button', { name, exact:true });
+const click = (name, root) => button(name, root).click();
+const card = id => page.locator('[data-plugin="' + id + '"]');
+const shot = (name, window = page) => window.screenshot({
+  path:join(evidence, 'desktop-' + name + '.png'), animations:'disabled', scale:'css',
+});
+async function pick(path) {
+  await desktop.evaluate(({ dialog }, file) => {
+    dialog.showOpenDialog = async () => ({ canceled:false, filePaths:[file] });
+  }, path);
+}
+async function install(example, id, check) {
+  console.log('Installing', example);
+  await pick(example === 'word-panel' ? packPanel(project,profile,example,env) : join(samples, example + '.cbp'));
+  await click('导入本地插件');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText(id, {exact:true}).waitFor();
+  const preview = await dialog.innerText();
+  for (const pattern of check) assert.match(preview, pattern);
+  await dialog.getByRole('checkbox').check();
+  if (example === 'pipeline') await shot('pipeline-preview');
+  await click('确认安装', dialog);
+  await dialog.waitFor({state:'hidden'});
+  await card(id).waitFor();
+}
+async function openLibrary() {
+  await click('扩展中心');
+  await page.getByRole('region', { name: '已安装插件', exact: true }).waitFor();
+}
+async function run(text) {
+  await page.getByLabel('输入文本', {exact:true}).fill(text);
+  await click('运行');
+}
+
+try {
+  await mkdir(evidence, { recursive:true });
+  let program = join(evidence, 'reverse.exe');
+  if (!existsSync(program) || process.platform !== 'win32') {
+    program = join(profile, process.platform === 'win32' ? 'reverse.exe' : 'reverse');
+    execFileSync('go', ['build', '-o', program, join(samples, 'stdio', 'main.go')],
+      { cwd:project, env:{ ...env, GOPROXY:'off', GOTOOLCHAIN:'local' }, windowsHide:true });
+  } else {
+    const tempProgram = join(profile, 'reverse.exe');
+    await copyFile(program, tempProgram);
+    program = tempProgram;
+  }
+  createOfflineProfile(profile);
+  desktop = await _electron.launch({
+    executablePath, env, cwd:project, timeout:35000,
+    args:['--user-data-dir=' + profile, ...(packaged ? [] : [project])],
+  });
+  assert.equal(resolve(await desktop.evaluate(({ app }) => app.getPath('userData'))), resolve(profile));
+  await desktop.evaluate(()=>{globalThis.fetch=async()=>{throw new Error('Offline test');};});
+  page = await desktop.firstWindow({timeout:20000});
+  page.setDefaultTimeout(15000);
+  await page.context().setOffline(true);
+  await desktop.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => ({ response:1, checkboxChecked:false });
+  });
+
+  await openLibrary();
+  await install('pipeline', 'example.upper-count', [/组合工具/, /example.uppercase v1\.0\.0/, /example.text-stats v1\.0\.0/]);
+  const combo = card('example.upper-count');
+  assert.equal(await button('打开',combo).count(),0);
+  await click('处理 example.uppercase v1.0.0',combo);
+  await pick(join(samples,'text-stats.cbp'));
+  await click('导入本地插件');
+  const wrongMember=page.getByRole('dialog');
+  await wrongMember.getByRole('alert').filter({hasText:'example.uppercase'}).waitFor();
+  await wrongMember.getByRole('checkbox').check();
+  assert.ok(await button('确认安装',wrongMember).isDisabled());
+  await click('取消',wrongMember);
+  await install('uppercase', 'example.uppercase', [/WebAssembly/i, /ai:tool/]);
+  await click('返回原任务');
+  await click('处理 example.text-stats v1.0.0',combo);
+  await install('text-stats', 'example.text-stats', [/QuickJS/]);
+  await click('返回原任务');
+  console.log('PASS — local pipeline, blocked mismatched file, explicit dependency confirmation, resume');
+  await click('打开', card('example.upper-count'));
+  await run('One one Two');
+  const table = page.getByRole('table', {name:'插件输出'});
+  await table.waitFor();
+  const rows = await table.locator('tbody tr').evaluateAll(items =>
+    items.map(row => Array.from(row.cells, cell => cell.textContent)));
+  assert.deepEqual(rows.sort(), [['ONE', '2'], ['TWO', '1']]);
+  await shot('pipeline');
+  console.log('PASS — WASM → QuickJS pipeline, table output');
+
+  await openLibrary();
+  await install('word-panel', 'example.word-panel', [/QuickJS/, /ui:panel/, /ai:tool/]);
+  const words = card('example.word-panel');
+  await desktop.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:0,checkboxChecked:false});});
+  await page.evaluate(()=>window.nexusApi.plugins.setAccess('example.word-panel','ai', true));
+  assert.equal(await page.evaluate(async()=> (await window.nexusApi.plugins.getAccess('example.word-panel')).ai),false);
+  await desktop.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1,checkboxChecked:false});});
+  const bridge = await page.evaluate(()=>window.nexusApi.mcp.updateConfig({enabled:true,port:0}));
+  assert.ok(bridge.running && existsSync(bridge.cliScriptPath));
+  assert.equal(resolve(bridge.bridgeFilePath), resolve(profile, 'bridge.json'));
+  const cli = (args, input='') => execFileSync(process.execPath,[bridge.cliScriptPath,...args,'--bridge-file',bridge.bridgeFilePath],
+    {env, windowsHide:true, input, encoding:'utf8', timeout:15000, stdio:'pipe'});
+  const list = () => JSON.parse(cli(['plugin','list','--json']));
+  const rpc = async(method,params) => {
+    const reply = await fetch(bridge.mcpEndpoint, {method:'POST',
+      headers:{Authorization:'Bearer '+bridge.token,'Content-Type':'application/json'},
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+    assert.equal(reply.status,200);
+    return reply.json();
+  };
+  assert.deepEqual(list(),[]);
+  await click('调用权限', words);
+  const permissions = page.getByRole('dialog',{name:'调用权限',exact:true});
+  for (const channel of ['AI', 'MCP', 'CLI']) {
+    await click('授权 '+channel, permissions);
+    await button('撤销 '+channel, permissions).waitFor();
+  }
+  await shot('ai');
+  const [plugin] = list();
+  assert.equal(plugin.id, 'example.word-panel');
+  const {name} = await page.evaluate(()=>window.nexusApi.plugins.getAccess('example.word-panel'));
+  assert.equal((await rpc('tools/list')).result.tools.length,bridge.exposedToolCount+1);
+  const input = '本地 test';
+  const mcpArgs = {name,arguments:{text:input}};
+  const out = JSON.parse(cli(['plugin','run',plugin.id,'--stdin','--json'],input));
+  assert.equal(out.value.words,2);
+  assert.deepEqual(JSON.parse((await rpc('tools/call',mcpArgs)).result.content[0].text),out);
+  const stdio = JSON.parse(cli(['mcp'],JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:mcpArgs})+'\n'));
+  assert.deepEqual(JSON.parse(stdio.result.content[0].text),out);
+  console.log('PASS — CLI, MCP HTTP and MCP stdio use the same authorized plugin in this desktop profile');
+  for (const channel of ['AI', 'MCP', 'CLI']) {
+    await click('撤销 '+channel, permissions);
+    await button('授权 '+channel, permissions).waitFor();
+    if (channel==='MCP') {
+      assert.equal((await rpc('tools/call',mcpArgs)).error.code,-32601);
+      assert.equal(list()[0].id,plugin.id);
+    }
+  }
+  assert.deepEqual(list(),[]);
+  await page.evaluate(()=>window.nexusApi.mcp.updateConfig({enabled:false}));
+  assert.equal(existsSync(bridge.bridgeFilePath),false);
+  assert.throws(()=>list());
+  await page.keyboard.press('Escape');
+  await permissions.waitFor({state:'hidden'});
+  const [panel] = await Promise.all([desktop.waitForEvent('window', {timeout:15000}), click('打开面板', words)]);
+  panel.setDefaultTimeout(15000);
+  const frame = panel.frameLocator('iframe');
+  const light = await checkPanelTheme(page,frame,'light');
+  assert.equal(await panel.locator('iframe').getAttribute('sandbox'),'allow-scripts');
+  assert.equal(await panel.evaluate(()=>typeof window.nexusApi),'undefined');
+  const isolation = await frame.locator('body').evaluate(()=>{
+    let parentAccess=false;
+    try { parentAccess=!!parent.document.body; } catch {}
+    return [typeof window.nexusApi, typeof window.require, typeof window.process, parentAccess];
+  });
+  assert.deepEqual(isolation,['undefined','undefined','undefined',false]);
+  await frame.getByLabel('统计文本', {exact:true}).fill('one two');
+  await click('开始统计', frame);
+  await frame.getByText('统计完成', {exact:true}).waitFor();
+  assert.deepEqual(await frame.locator('strong').allTextContents(), ['2','7','1']);
+  await shot('panel', panel);
+  await page.locator('button[title="切换深色主题"]').click();
+  const dark = await checkPanelTheme(page,frame,'dark');
+  assert.notEqual(dark,light);
+  assert.deepEqual(await frame.locator('strong').allTextContents(), ['2','7','1']);
+  assert.equal(await frame.getByLabel('统计文本', {exact:true}).inputValue(),'one two');
+  await shot('panel-dark', panel);
+  await page.locator('button[title="切换浅色主题"]').click();
+  assert.equal(await checkPanelTheme(page,frame,'light'), light);
+  console.log('PASS — SDK template inherits shared tokens and keeps text and counts on both theme switches');
+  await panel.close();
+  console.log('PASS — opt-in, revoke AI and independent panel');
+
+  await install('protocol', 'example.resp-ping', [/network:connection/, /6379/, /TCP/]);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  await click('工作台');
+  await page.locator('.cb-engines [data-connector]').first().waitFor();
+  assert.equal(await page.locator('.cb-engines [data-connector]').count(), 1);
+  await page.locator('.cb-engines [data-connector="example.resp-ping"]').click();
+  await page.getByLabel('连接名称', {exact:true}).fill('RESP 本机回显');
+  await page.getByLabel('主机', {exact:true}).fill('127.0.0.1');
+  const port = page.getByLabel('端口', {exact:true});
+  assert.equal(await port.inputValue(), '6379');
+  await port.fill(String(server.address().port));
+  await click('保存连接');
+  await click('连接');
+  await page.locator('footer').getByText('1 个活跃连接', {exact:true}).waitFor();
+  await page.getByLabel('发送文本', {exact:true}).fill('hello');
+  await click('发送');
+  await page.locator('.px-response').getByText('hello', {exact:true}).waitFor();
+  assert.equal(received, packet);
+  await shot('protocol');
+  await click('断开');
+  await page.locator('footer').getByText('就绪', {exact:true}).waitFor();
+  await click('删除');
+  await click('确认删除');
+  await page.getByText('暂无保存的连接', {exact:true}).waitFor();
+  console.log('PASS — protocol profile and verified loopback RESP PING');
+
+  await openLibrary();
+  await install('stdio', 'example.go-reverse', [/process:local/, /本机用户权限/]);
+  const reverse = card('example.go-reverse');
+  await pick(program);
+  await click('绑定程序', reverse);
+  await button('解除绑定', reverse).waitFor();
+  await click('打开', reverse);
+  await run('abc');
+  await page.getByText('cba', {exact:true}).waitFor();
+  await shot('stdio');
+  await writeFile(program, 'changed binary');
+  await run('abc');
+  await page.getByText(/本机程序已变化/).waitFor();
+  await click('解除绑定');
+  await button('绑定程序').waitFor();
+  assert.ok(await button('运行').isDisabled());
+  console.log('PASS — bind, run Go stdio, unbind');
+} catch (error) {
+  if (page && !page.isClosed()) {
+    console.error((await page.locator('body').innerText().catch(() => '')).slice(-1600));
+    await shot('failure').catch(() => {});
+  }
+  throw error;
+} finally {
+  for (const socket of sockets) socket.destroy();
+  if (server.listening) server.close();
+  await desktop?.close();
+  await rm(profile, { recursive:true, force:true, maxRetries:5, retryDelay:400 });
+}

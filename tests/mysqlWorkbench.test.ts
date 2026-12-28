@@ -1,0 +1,94 @@
+import mysql from 'mysql2/promise';
+import {join} from 'node:path';
+import {writeFile} from 'node:fs/promises';
+import {describe,it,expect,vi} from 'vitest';
+import {ConnectionRegistry} from '../src/main/drivers/registry';
+import {attachTestDriver} from './fixtures/connector';
+import {exportDatasetToFile,importDatasetFromFile} from '../src/main/io/importExport';
+import type {ConnectionConfig} from '../src/shared/types/connection';
+
+describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台',()=>{
+  it('测试、只读、分页、结构预览、提交回滚、导入导出、取消和重连',async()=>{
+    const path='./fixtures/isolatedMysql.mjs';
+    const db=await (await import(path)).startIsolatedMysql();
+    const registry=new ConnectionRegistry();
+    const conf=(id:string,readOnly:boolean,options=db.options):ConnectionConfig=>({
+      id,name:id,type:'mysql',env:'local',...binding,readOnly,host:options.host,port:options.port,username:options.user,
+      password:options.password,database:'shop',createdAt:'',updatedAt:'',ssl:{enabled:false,rejectUnauthorized:true},
+      ssh:{enabled:false,host:'',username:'',port:22,authMethod:'privateKey'},
+    });
+    const binding=attachTestDriver(registry,'mysql');
+    try{
+      const writer=conf('writer',false);
+      expect((await registry.testConnection(writer)).success).toBe(true);
+      expect((await registry.testConnection({...writer,database:'missing_db'})).diagnostic?.stage).toMatch(/database/);
+      expect((await registry.testConnection({...writer,ssl:{enabled:true,rejectUnauthorized:true}})).diagnostic?.stage).toBe('tls');
+      expect((await registry.connect(writer)).status).toBe('connected');
+      const adapter=registry.getSqlAdapter('writer');
+      const table={connectionId:writer.id,database:'shop',table:'items'};
+      const ddl={...table,isNewTable:true,columns:[
+        {name:'id',type:'INT',primaryKey:true,nullable:false,defaultValue:null},
+        {name:'label',type:'VARCHAR(64)',primaryKey:false,nullable:false,defaultValue:null},
+      ]};
+      expect(adapter.previewDDL(ddl)[0]).toMatch(/CREATE TABLE/);
+      expect((await adapter.getSchemaTree()).databases[0].tables).toHaveLength(0);
+      expect((await adapter.applyDDL(ddl)).success).toBe(true);
+      expect((await adapter.getTableStructure('shop','items')).columns).toHaveLength(2);
+      expect((await adapter.getSchemaTree()).databases[0].tables?.[0]?.name).toBe('items');
+      const insert=(id:number)=>({type:'insert' as const,values:{id,label:'商品'+id}});
+      expect((await adapter.applyMutations({...table,mutations:[insert(1),insert(2)]})).affectedRows).toBe(2);
+      const failed=await adapter.applyMutations({...table,mutations:[insert(3),insert(1)]});
+      expect(failed.success).toBe(false);
+      const page=await adapter.getTableData({...table,page:2,pageSize:1,sortColumn:'id'});
+      expect(page.totalRows).toBe(2);
+      expect(page.rows).toEqual([{id:2,label:'商品2'}]);
+      const io={connectionId:'writer',database:'shop',dbType:'mysql' as const,tableOrCollection:'items'};
+      for(const format of ['csv','json','sql'] as const){
+        const file=join(db.dataDir,'items.'+format);
+        expect((await exportDatasetToFile(file,{...io,format,exportWholeTable:true},registry)).rowCount).toBe(2);
+        expect((await adapter.executeQuery('DELETE FROM items','shop')).hasError).toBe(false);
+        expect((await importDatasetFromFile(file,{...io,format},registry)).importedCount).toBe(2);
+      }
+      for(const c of [conf('ui-read',true),conf('db-read',false,db.limited)]){
+        expect((await registry.connect(c)).status).toBe('connected');
+        const read=registry.getSqlAdapter(c.id);
+        expect((await read.executeQuery('SELECT COUNT(*) AS total FROM items')).results[0].rows[0].total).toBe(2);
+        expect((await read.executeQuery('/* check */ DELETE FROM items')).hasError).toBe(true);
+        expect((await read.applyMutations({...table,connectionId:c.id,mutations:[insert(7)]})).success).toBe(false);
+        expect((await read.applyDDL({...ddl,connectionId:c.id,table:'other'})).success).toBe(false);
+        const file=join(db.dataDir,'blocked.sql');
+        await writeFile(file,'INSERT INTO items VALUES(100, "blocked")');
+        await expect(importDatasetFromFile(file,{...io,connectionId:c.id,format:'sql'},registry)).rejects.toThrow();
+      }
+      expect((await adapter.getAllRows('shop','items'))).toHaveLength(2);
+      // The next editor run must not inherit a different schema or an uncommitted transaction.
+      const other=await adapter.executeQuery('SELECT DATABASE() AS db','information_schema');
+      expect(other.results[0].rows[0].db).toBe('information_schema');
+      const reset=await adapter.executeQuery('SELECT DATABASE() AS db');
+      expect(reset.results[0].rows[0].db).toBe('shop');
+      const batch=await adapter.executeQuery("BEGIN; INSERT INTO items VALUES(9,'pending'); INSERT INTO items VALUES(1,'duplicate'); COMMIT;");
+      expect(batch.hasError).toBe(true);
+      for(let n=0;n<7;n++){
+        const fail=await adapter.applyMutations({...table,mutations:[{type:'delete',primaryKeys:{}}]});
+        expect(fail.success).toBe(false);
+      }
+      expect((await adapter.applyMutations({...table,mutations:[insert(4)]})).success).toBe(true);
+      expect(await adapter.getAllRows('shop','items')).toHaveLength(3);
+      const monitor=await mysql.createConnection(db.options);
+      const running=async()=>Number((await monitor.query<mysql.RowDataPacket[]>(
+        "SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE INFO LIKE 'SELECT SLEEP(12)%'"))[0][0].n);
+      try {
+        const controller=new AbortController();
+        const long=adapter.executeQuery('SELECT SLEEP(12)',undefined,controller.signal);
+        await vi.waitFor(async()=>expect(await running()).toBe(1),{timeout:3500});
+        controller.abort();
+        expect((await long).results[0].error).toContain('取消');
+        await vi.waitFor(async()=>expect(await running()).toBe(0),{timeout:2500});
+        expect((await adapter.executeQuery('SELECT 1')).hasError).toBe(false);
+      }finally{await monitor.end();}
+      await registry.disconnect(writer.id);
+      expect((await registry.connect(writer)).status).toBe('connected');
+      expect(await registry.getSqlAdapter(writer.id).getAllRows('shop','items')).toHaveLength(3);
+    }finally{await registry.disconnectAll();await db.close();}
+  },90000);
+});

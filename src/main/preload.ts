@@ -1,0 +1,242 @@
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
+import type { AgentStreamEvent } from '../shared/types/agent';
+import type { BinlogScanProgress } from '../shared/types/binlog';
+import type { NexusApi } from '../shared/types/ipc';
+import type {
+  SftpTransferProgress,
+  SshShellClosedEvent,
+  SshShellDataEvent,
+} from '../shared/types/ssh';
+
+let lastActivity = 0;
+function reportActivity(event: Event) {
+  if (!event.isTrusted || Date.now() - lastActivity < 1000) return;
+  lastActivity = Date.now();
+  ipcRenderer.send('security:activity');
+}
+for (const name of ['pointerdown', 'pointermove', 'wheel']) {
+  window.addEventListener(name, reportActivity, { passive: true, capture: true });
+}
+
+const api: NexusApi = {
+  security: {
+    status: () => ipcRenderer.invoke('security:status'),
+    unlock: password => ipcRenderer.invoke('security:unlock', password),
+    configure: (current, next, idleMinutes, confirmProduction) =>
+      ipcRenderer.invoke('security:configure', current, next, idleMinutes, confirmProduction),
+    lock: () => ipcRenderer.invoke('security:lock'),
+    clearCredentials: password => ipcRenderer.invoke('security:clearCredentials', password),
+  },
+  plugins: {
+    getAccess: id=>ipcRenderer.invoke('extensions:access',id),
+    setAccess:(id,channel,enabled)=>ipcRenderer.invoke('extensions:setAccess',id,channel,enabled),
+    bindProgram:id=>ipcRenderer.invoke('extensions:bind',id),
+    unbindProgram:id=>ipcRenderer.invoke('extensions:unbind',id),
+    openPanel:id=>ipcRenderer.invoke('extensions:panel',id),
+    protocolList:id=>ipcRenderer.invoke('protocol:list',id),
+    protocolCount:()=>ipcRenderer.invoke('protocol:count'),
+    onProtocolChange:listener=>{
+      const handler=(_event:IpcRendererEvent,id:string,count:number)=>listener(id,count);
+      ipcRenderer.on('protocol:changed',handler);
+      return ()=>{ipcRenderer.removeListener('protocol:changed',handler);};
+    },
+    protocolSave:config=>ipcRenderer.invoke('protocol:save',config),
+    protocolConnect:id=>ipcRenderer.invoke('protocol:connect',id),
+    protocolDisconnect:id=>ipcRenderer.invoke('protocol:disconnect',id),
+    protocolDelete:id=>ipcRenderer.invoke('protocol:delete',id),
+    protocolSend:(id,text,requestId)=>ipcRenderer.invoke('protocol:send',id,text,requestId),
+    run: request => ipcRenderer.invoke('plugins:run', request),
+    cancel: requestId => ipcRenderer.invoke('plugins:cancel', requestId),
+  },
+  tools: {
+    list: () => ipcRenderer.invoke('tools:list'),
+    preview: () => ipcRenderer.invoke('tools:preview'),
+    install: (token) => ipcRenderer.invoke('tools:install', token),
+    setEnabled: (id, enabled) => ipcRenderer.invoke('tools:setEnabled', id, enabled),
+    uninstall: (id) => ipcRenderer.invoke('tools:uninstall', id),
+    listBinlogs: (id, tool) => ipcRenderer.invoke('binlog:files', id, tool),
+    readBinlog: (request, tool) => ipcRenderer.invoke('binlog:read', request, tool),
+    scanBinlog: (request, tool) => ipcRenderer.invoke('binlog:scan', request, tool),
+    cancelBinlogScan: id => ipcRenderer.invoke('binlog:cancel', id),
+    onBinlogProgress: listener => {
+      const handler = (_event:IpcRendererEvent, value:BinlogScanProgress) => listener(value);
+      ipcRenderer.on('binlog:progress',handler);
+      return () => { ipcRenderer.removeListener('binlog:progress',handler); };
+    },
+    exportBinlogReport: report => ipcRenderer.invoke('binlog:export', report),
+  },
+  window: {
+    minimize: () => ipcRenderer.invoke('window:minimize'),
+    maximizeToggle: () => ipcRenderer.invoke('window:maximizeToggle'),
+    close: () => ipcRenderer.invoke('window:close'),
+    isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
+    pickFile: (options) => ipcRenderer.invoke('window:pickFile', options),
+    getPathForFile: (file: File) => webUtils.getPathForFile(file),
+    saveFeedback: text=>ipcRenderer.invoke('window:feedback',text),
+    getSystemEnv: () => ipcRenderer.invoke('window:getSystemEnv'),
+  },
+  connections: {
+    duplicate: id => ipcRenderer.invoke('conn:duplicate', id),
+    list: () => ipcRenderer.invoke('conn:list'),
+    save: (config, groupName) => ipcRenderer.invoke('conn:save', config, groupName),
+    delete: (id) => ipcRenderer.invoke('conn:delete', id),
+    saveGroup: (group) => ipcRenderer.invoke('conn:saveGroup', group),
+    deleteGroup: (id) => ipcRenderer.invoke('conn:deleteGroup', id),
+    test: (config,requestId) => ipcRenderer.invoke('conn:test', config,requestId),
+    cancelTest: id => ipcRenderer.invoke('conn:cancelTest',id),
+    onTestProgress: listener => {
+      const handler=(_e:IpcRendererEvent,...args:Parameters<typeof listener>)=>listener(...args);
+      ipcRenderer.on('conn:progress',handler);
+      return ()=>{ipcRenderer.removeListener('conn:progress',handler);};
+    },
+    onTunnelLost: listener => {
+      const handler=(_e:IpcRendererEvent,...args:Parameters<typeof listener>)=>listener(...args);
+      ipcRenderer.on('conn:tunnelLost',handler);
+      return ()=>{ipcRenderer.removeListener('conn:tunnelLost',handler);};
+    },
+    connect: (id) => ipcRenderer.invoke('conn:connect', id),
+    disconnect: (id) => ipcRenderer.invoke('conn:disconnect', id),
+    getStatuses: () => ipcRenderer.invoke('conn:getStatuses'),
+    exportConfigs: () => ipcRenderer.invoke('conn:exportConfigs'),
+    importConfigs: () => ipcRenderer.invoke('conn:importConfigs'),
+  },
+  sql: {
+    getSchemaTree: (connectionId) => ipcRenderer.invoke('sql:getSchemaTree', connectionId),
+    getTableStructure: (connectionId, database, table, schema) =>
+      ipcRenderer.invoke('sql:getTableStructure', connectionId, database, table, schema),
+    getErDiagram: (connectionId, database, schema) =>
+      ipcRenderer.invoke('sql:getErDiagram', connectionId, database, schema),
+    getTableData: (req) => ipcRenderer.invoke('sql:getTableData', req),
+    executeQuery: (connectionId, sql, database,requestId) =>
+      ipcRenderer.invoke('sql:executeQuery', connectionId, sql, database,requestId),
+    cancelQuery: id=>ipcRenderer.invoke('sql:cancelQuery',id),
+    applyMutations: (req) => ipcRenderer.invoke('sql:applyMutations', req),
+    previewDDL: (req) => ipcRenderer.invoke('sql:previewDDL', req),
+    applyDDL: (req) => ipcRenderer.invoke('sql:applyDDL', req),
+  },
+  mongo: {
+    getDatabases: (connectionId) => ipcRenderer.invoke('mongo:getDatabases', connectionId),
+    findDocuments: (req) => ipcRenderer.invoke('mongo:findDocuments', req),
+    insertDocument: (connectionId, database, collection, docJson) =>
+      ipcRenderer.invoke('mongo:insertDocument', connectionId, database, collection, docJson),
+    updateDocument: (connectionId, database, collection, idValue, docJson) =>
+      ipcRenderer.invoke(
+        'mongo:updateDocument',
+        connectionId,
+        database,
+        collection,
+        idValue,
+        docJson
+      ),
+    deleteDocument: (connectionId, database, collection, idValue) =>
+      ipcRenderer.invoke('mongo:deleteDocument', connectionId, database, collection, idValue),
+    executeCommand: (req) => ipcRenderer.invoke('mongo:executeCommand', req),
+  },
+  redis: {
+    getDatabases: (connectionId) => ipcRenderer.invoke('redis:getDatabases', connectionId),
+    scanKeys: (req) => ipcRenderer.invoke('redis:scanKeys', req),
+    getKeyDetail: (connectionId, db, key) =>
+      ipcRenderer.invoke('redis:getKeyDetail', connectionId, db, key),
+    mutateKey: (connectionId, mutation) =>
+      ipcRenderer.invoke('redis:mutateKey', connectionId, mutation),
+    executeCommand: (connectionId, db, commandLine) =>
+      ipcRenderer.invoke('redis:executeCommand', connectionId, db, commandLine),
+    deleteByPattern: (connectionId, db, pattern) =>
+      ipcRenderer.invoke('redis:deleteByPattern', connectionId, db, pattern),
+  },
+  es: {
+    getIndices: (connectionId) => ipcRenderer.invoke('es:getIndices', connectionId),
+    search: (req) => ipcRenderer.invoke('es:search', req),
+    indexDocument: (connectionId, index, docJson, id) =>
+      ipcRenderer.invoke('es:indexDocument', connectionId, index, docJson, id),
+    deleteDocument: (connectionId, index, id) =>
+      ipcRenderer.invoke('es:deleteDocument', connectionId, index, id),
+    executeRest: (req) => ipcRenderer.invoke('es:executeRest', req),
+  },
+  ssh: {
+    openShell: (connectionId, cols, rows) =>
+      ipcRenderer.invoke('ssh:openShell', connectionId, cols, rows),
+    writeShell: (sessionId, data) => ipcRenderer.invoke('ssh:writeShell', sessionId, data),
+    resizeShell: (sessionId, cols, rows) =>
+      ipcRenderer.invoke('ssh:resizeShell', sessionId, cols, rows),
+    closeShell: (sessionId) => ipcRenderer.invoke('ssh:closeShell', sessionId),
+    execCommand: (connectionId, command) =>
+      ipcRenderer.invoke('ssh:execCommand', connectionId, command),
+    getServerInfo: (connectionId) => ipcRenderer.invoke('ssh:getServerInfo', connectionId),
+    onShellData: (listener) => {
+      const wrapped = (_e: IpcRendererEvent, ev: SshShellDataEvent) => listener(ev);
+      ipcRenderer.on('ssh:shell:data', wrapped);
+      return () => ipcRenderer.removeListener('ssh:shell:data', wrapped);
+    },
+    onShellClosed: (listener) => {
+      const wrapped = (_e: IpcRendererEvent, ev: SshShellClosedEvent) => listener(ev);
+      ipcRenderer.on('ssh:shell:closed', wrapped);
+      return () => ipcRenderer.removeListener('ssh:shell:closed', wrapped);
+    },
+  },
+  sftp: {
+    listDir: (connectionId, remotePath) =>
+      ipcRenderer.invoke('sftp:listDir', connectionId, remotePath),
+    readFile: (connectionId, remotePath) =>
+      ipcRenderer.invoke('sftp:readFile', connectionId, remotePath),
+    writeFile: (connectionId, remotePath, content) =>
+      ipcRenderer.invoke('sftp:writeFile', connectionId, remotePath, content),
+    mkdir: (connectionId, remotePath) => ipcRenderer.invoke('sftp:mkdir', connectionId, remotePath),
+    createFile: (connectionId, remotePath) =>
+      ipcRenderer.invoke('sftp:createFile', connectionId, remotePath),
+    rename: (connectionId, oldPath, newPath) =>
+      ipcRenderer.invoke('sftp:rename', connectionId, oldPath, newPath),
+    deleteEntry: (connectionId, remotePath, isDirectory) =>
+      ipcRenderer.invoke('sftp:deleteEntry', connectionId, remotePath, isDirectory),
+    chmod: (connectionId, remotePath, modeOctal) =>
+      ipcRenderer.invoke('sftp:chmod', connectionId, remotePath, modeOctal),
+    uploadFiles: (connectionId, remoteDir, localPaths) =>
+      ipcRenderer.invoke('sftp:uploadFiles', connectionId, remoteDir, localPaths),
+    downloadFile: (connectionId, remotePath) =>
+      ipcRenderer.invoke('sftp:downloadFile', connectionId, remotePath),
+    onProgress: (listener) => {
+      const wrapped = (_e: IpcRendererEvent, ev: SftpTransferProgress) => listener(ev);
+      ipcRenderer.on('sftp:progress', wrapped);
+      return () => ipcRenderer.removeListener('sftp:progress', wrapped);
+    },
+  },
+  workspace: {
+    getHistory: () => ipcRenderer.invoke('workspace:getHistory'),
+    addHistory: (entry) => ipcRenderer.invoke('workspace:addHistory', entry),
+    clearHistory: () => ipcRenderer.invoke('workspace:clearHistory'),
+    getSnippets: () => ipcRenderer.invoke('workspace:getSnippets'),
+    saveSnippet: (snippet) => ipcRenderer.invoke('workspace:saveSnippet', snippet),
+    deleteSnippet: (id) => ipcRenderer.invoke('workspace:deleteSnippet', id),
+    getSettings: () => ipcRenderer.invoke('workspace:getSettings'),
+    saveSettings: (settings) => ipcRenderer.invoke('workspace:saveSettings', settings),
+  },
+  io: {
+    exportData: (req) => ipcRenderer.invoke('io:exportData', req),
+    importData: (req) => ipcRenderer.invoke('io:importData', req),
+  },
+  agent: {
+    getConfig: () => ipcRenderer.invoke('agent:getConfig'),
+    saveConfig: (patch) => ipcRenderer.invoke('agent:saveConfig', patch),
+    saveProfile: (profile) => ipcRenderer.invoke('agent:saveProfile', profile),
+    deleteProfile: (profileId) => ipcRenderer.invoke('agent:deleteProfile', profileId),
+    testProfile: (profile) => ipcRenderer.invoke('agent:testProfile', profile),
+    run: (req) => ipcRenderer.invoke('agent:run', req),
+    abort: (runId) => ipcRenderer.invoke('agent:abort', runId),
+    resolveApproval: (approvalId, approved, editedArgs) =>
+      ipcRenderer.invoke('agent:resolveApproval', approvalId, approved, editedArgs),
+    getAuditLogs: () => ipcRenderer.invoke('agent:getAuditLogs'),
+    clearAuditLogs: () => ipcRenderer.invoke('agent:clearAuditLogs'),
+    onStream: (listener) => {
+      const wrapped = (_e: IpcRendererEvent, ev: AgentStreamEvent) => listener(ev);
+      ipcRenderer.on('agent:stream', wrapped);
+      return () => ipcRenderer.removeListener('agent:stream', wrapped);
+    },
+  },
+  mcp: {
+    getStatus: () => ipcRenderer.invoke('mcp:getStatus'),
+    updateConfig: (patch) => ipcRenderer.invoke('mcp:updateConfig', patch),
+    regenerateToken: () => ipcRenderer.invoke('mcp:regenerateToken'),
+  },
+};
+
+contextBridge.exposeInMainWorld('nexusApi', api);

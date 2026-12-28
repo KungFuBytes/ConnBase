@@ -1,0 +1,78 @@
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ShieldCheck } from 'lucide-react';
+import type { LocalTool } from '../../../shared/types/localTools';
+import type { ExtensionAccess, PluginChannel } from '../../../shared/types/pluginScript';
+import { Alert, Button, Dialog, DialogBody, DialogFooter } from '../../design-system';
+import { useAppStore } from '../../store/useAppStore';
+
+interface Props {
+  tool: LocalTool;
+  channels: PluginChannel[];
+  access?: ExtensionAccess;
+  busy: boolean;
+  disabled: boolean;
+  error: string;
+  onChange: (channel: PluginChannel, enabled: boolean) => Promise<void>;
+  onRetry: () => void;
+  onClose: () => void;
+}
+
+export function PluginAccessDialog({tool, channels, access, busy, disabled, error, onChange, onRetry, onClose}: Props) {
+  const refresh = useAppStore(s => s.refreshMcpStatus);
+  const bridge = useAppStore(s => s.mcpStatus);
+  const settings = useAppStore(s => s.setAgentModalOpen);
+  const [pending, setPending] = useState<PluginChannel>();
+  const binlog = tool.script === 'mysql-binlog';
+  const command = 'connbase plugin run ' + tool.id + (binlog
+    ? ' --connection "连接名称" --file "mysql-bin.000001" --position 4 --limit 100'
+    : ' --stdin');
+
+  useEffect(() => { void refresh(); }, [refresh]);
+  async function change(channel: PluginChannel, enabled: boolean) {
+    setPending(channel);
+    try {
+      await onChange(channel, enabled);
+      if (channel === 'mcp') void refresh();
+    } finally {
+      setPending(undefined);
+    }
+  }
+
+  return createPortal(<Dialog open title="调用权限" width={550} icon={<ShieldCheck size={19}/>}
+    description={tool.name + ' · ' + tool.id + ' · v' + tool.version} onClose={onClose}>
+    <DialogBody>
+      <div className="px-channels">
+        {access && channels.map(channel => {
+          const enabled = access[channel];
+          const label = channel.toUpperCase();
+          return <div className="px-channel" key={channel}>
+            <div>
+              <b>{channel === 'ai' ? 'ConnBase AI' : label}</b>
+              <span role="status" data-granted={enabled}>{enabled ? '已授权' : '未授权'}</span>
+              {channel === 'ai' && <p>当前模型可以向插件发送文本并读取结果。</p>}
+              {channel === 'mcp' && (enabled ? <code>{access.name}</code> : <p>允许外部 MCP 客户端发现并调用此工具。</p>)}
+              {channel === 'cli' && (enabled ? <code>{command}</code> : <p>允许通过 connbase 命令行调用此工具。</p>)}
+            </div>
+            <Button size="sm" disabled={busy || (disabled && !enabled)} busy={pending === channel}
+              aria-label={(enabled ? '撤销 ' : '授权 ') + label}
+              onClick={() => void change(channel, !enabled)}>{enabled ? '撤销' : '授权'}</Button>
+          </div>;
+        })}
+        {error && <Alert tone="danger">{error}</Alert>}
+        {!access && (error
+          ? <Button size="sm" disabled={busy} onClick={onRetry}>重试</Button>
+          : <span role="status">读取授权状态…</span>)}
+        <div className="px-channel-note">
+          {binlog && <p>仅分析工作台已连接的 MySQL 单页事件元数据。连接白名单和 PROD 屏蔽仍然生效，开启 Schema-Only 结构保护会阻止分析。</p>}
+          <p>MCP 与 CLI 共用本机桥接令牌。权限按调用入口分别生效。关闭桥接服务后，两者都无法调用插件。</p>
+        </div>
+      </div>
+    </DialogBody>
+    <DialogFooter>
+      <span className="px-bridge-state">本机桥接{bridge ? bridge.running ? '运行中' : '已停止' : '状态未知'}</span>
+      <Button variant="ghost" disabled={busy} onClick={() => { onClose(); settings(true, 'mcp'); }}>桥接设置</Button>
+      <Button disabled={busy} onClick={onClose}>完成</Button>
+    </DialogFooter>
+  </Dialog>, document.body);
+}

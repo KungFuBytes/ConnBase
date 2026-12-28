@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.2",
+  "kind": "tool",
+  "id": "tools.url",
+  "version": "2.0.0",
+  "name": "URL 编解码",
+  "description": "编码或解码单个 URL 参数值。空格编码为 %20，加号保持为加号。",
+  "author": "ConnBase",
+  "targets": [],
+  "permissions": [
+    "ui:panel"
+  ],
+  "extension": {
+    "runtime": {
+      "type": "quickjs",
+      "entry": "index.mjs"
+    },
+    "ui": true,
+    "ai": false
+  }
+}

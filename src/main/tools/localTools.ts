@@ -1,0 +1,369 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { extensionPermissions, isScriptProfile, type ConnectorSummary, type DriverDescriptor, type LocalTool, type ToolPreview } from '../../shared/types/localTools';
+import { isToolVersion, newer } from '../../shared/utils/toolVersion';
+import { isRecord, MAX_PACKAGE, parseCbpBytes, readLocalPackage, requireValid } from './localToolPackage';
+import { checkExtensionFiles, isPluginId, requireUtf8File, validateExtension } from './localToolExtension';
+export { isPluginId } from './localToolExtension';
+
+const MAX_TOOLS = 200;
+const MAX_STORE_BYTES = 1024 * 1024;
+const PREVIEW_TTL = 5 * 60 * 1000;
+const TOOL_KEYS = ['id', 'name', 'author', 'description', 'version'];
+const LOCAL_FIELDS = [...TOOL_KEYS, 'filter', 'connector', 'enabled', 'script', 'scriptHash', 'extension'];
+const MANIFEST_KEYS = [...TOOL_KEYS, 'schemaVersion', 'kind', 'extension', 'targets', 'permissions'];
+type Installed = LocalTool & { archiveHash?: string };
+const SHA256 = /^[0-9a-f]{64}$/;
+const digest = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
+
+function publicTool({ archiveHash, ...tool }: Installed): LocalTool {
+  return tool;
+}
+
+function text(input: unknown, limit: number, field: string): string {
+  requireValid(typeof input === 'string' && input.length > 0 && input.length <= limit
+    && input.trim() === input && !/[\x00-\x1f\x7f\ud800-\udfff\u202a-\u202e\u2066-\u2069\ufeff]/u.test(input),
+    '请检查 ' + field + '，需为 1 至 ' + limit + ' 个字符的有效文本');
+  return input;
+}
+
+function onlyKeys(record: Record<string, unknown>, keys: string[], field: string) {
+  requireValid(Object.keys(record).every(k => keys.includes(k)), field + ' 中有不支持的字段');
+}
+
+function validateFilter(input: unknown): LocalTool['filter'] {
+  requireValid(isRecord(input) && Object.keys(input).length, 'filter 至少需要一个数据库、表名或操作条件');
+  onlyKeys(input, ['database', 'table', 'operation'], 'filter');
+  const result: LocalTool['filter'] = {};
+  if (input.table !== undefined) result.table = text(input.table, 64, 'filter.table');
+  if (input.database !== undefined) result.database = text(input.database, 64, 'filter.database');
+  if (input.operation !== undefined) {
+    requireValid(input.operation === 'INSERT' || input.operation === 'UPDATE' || input.operation === 'DELETE',
+      'filter.operation 仅支持 INSERT、UPDATE、DELETE');
+    result.operation = input.operation;
+  }
+  return result;
+}
+
+/** 校验驱动名称和默认端口，完整能力声明由 isDriver 校验。 */
+function isConnectorSummary(value: unknown): value is ConnectorSummary {
+  if (!isRecord(value) || Object.keys(value).length !== 2) return false;
+  const { driver, defaultPort } = value;
+  return typeof driver === 'string' && /^[a-z][a-z0-9_]{0,31}$/.test(driver) &&
+    typeof defaultPort === 'number' && Number.isInteger(defaultPort) && defaultPort >= 0 && defaultPort <= 65535;
+}
+
+function isDriver(value: unknown): value is DriverDescriptor {
+  if (!isRecord(value) || Object.keys(value).length !== 3 ||
+      !isConnectorSummary({driver:value.driver,defaultPort:value.defaultPort})) return false;
+  const p = value.profile;
+  if (!isRecord(p) || Object.keys(p).some(k=>!['kind','transport','capabilities','accentColor','defaults'].includes(k))) return false;
+  if (p.defaults !== undefined && (!isRecord(p.defaults) || Object.entries(p.defaults).some(([key, val]) =>
+    !['username','database'].includes(key) || !text(val,64,'defaults.'+key)))) return false;
+  return typeof p.kind === 'string' && ['sql','mongodb','redis','elasticsearch','ssh'].includes(p.kind)
+    && (p.transport === 'file' ? value.defaultPort === 0 && p.kind === 'sql'
+      : (p.transport === 'tcp' || p.transport === 'ssh') && value.defaultPort !== 0)
+    && (p.kind === 'ssh') === (p.transport === 'ssh')
+    && typeof p.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(p.accentColor)
+    && Array.isArray(p.capabilities) && p.capabilities.length <= 16
+    && new Set(p.capabilities).size === p.capabilities.length
+    && p.capabilities.every(cap => typeof cap === 'string' && /^[a-z][a-z0-9.-]{0,63}$/.test(cap));
+}
+
+function validateTool(input: Record<string, unknown>, enabled: unknown): LocalTool {
+  const id = text(input.id, 100, 'id');
+  requireValid(isPluginId(id, input.connector !== undefined),
+    '工具标识仅支持小写字母、数字和分隔符 . 或 -，请避开内置标识');
+  const version = text(input.version, 64, 'version');
+  requireValid(isToolVersion(version), '版本号需符合 SemVer，例如 1.0.0');
+  requireValid(typeof enabled === 'boolean', '工具启用状态无效');
+  const tool: LocalTool = {
+    id,
+    version,
+    name: text(input.name, 64, 'name'),
+    description: text(input.description, 512, 'description'),
+    author: input.author === undefined ? '未署名' : text(input.author, 100, 'author'),
+    filter: {},
+    enabled,
+  };
+  if (input.script === 'extension') tool.extension = validateExtension(input.extension, id);
+  else requireValid(input.extension === undefined, '该插件不允许附加扩展配置');
+  if (input.script !== undefined || input.scriptHash !== undefined) {
+    requireValid(input.connector === undefined && isRecord(input.filter) && !Object.keys(input.filter).length,
+      '脚本插件不能同时声明连接器或筛选条件');
+    requireValid(isScriptProfile(input.script) && typeof input.scriptHash === 'string' && SHA256.test(input.scriptHash),
+      '脚本权限或摘要无效');
+    tool.script = input.script;
+    tool.scriptHash = input.scriptHash;
+  } else if (input.connector !== undefined) {
+    requireValid(isRecord(input.filter) && !Object.keys(input.filter).length, '连接器不能包含筛选条件');
+    requireValid(isDriver(input.connector) && input.connector.driver !== id, '连接器的 driver、defaultPort 或 profile 声明无效');
+    tool.connector = { ...input.connector };
+  } else {
+    tool.filter = validateFilter(input.filter);
+  }
+  return tool;
+}
+
+function requireCompatibleUpgrade(current: LocalTool, incoming: LocalTool) {
+  requireValid(!!current.connector === !!incoming.connector && !!current.script === !!incoming.script, '升级不能更改插件类型');
+  requireValid(current.script === incoming.script, '升级不能更改脚本权限');
+  requireValid(JSON.stringify(current.extension) === JSON.stringify(incoming.extension), '升级不能更改运行方式或扩展配置');
+  requireValid(current.connector?.driver === incoming.connector?.driver, '升级不能更改连接器驱动');
+}
+
+export function parsePublishManifest(m: Record<string, unknown>, code?: Buffer, panel?: Buffer, archiveHash?: string): LocalTool {
+  requireValid(isRecord(m) && m.schemaVersion === '1.2', '请使用 1.2 版插件清单');
+  onlyKeys(m, MANIFEST_KEYS, '插件清单');
+  const { extension, ...metadata } = m;
+  requireValid(isRecord(extension) && isRecord(extension.runtime), '缺少 extension.runtime 声明');
+  const { runtime } = extension;
+  const { type } = runtime;
+  const connector = type === 'connector' || type === 'protocol';
+  const mysql = type === 'binlog-filter' || type === 'binlog';
+  requireValid(m.kind === (connector ? 'connector' : 'tool'), '插件类型与运行方式不符');
+  requireValid(Array.isArray(m.targets) && (mysql ? m.targets.length === 1 && m.targets[0] === 'mysql' : !m.targets.length),
+    mysql ? '工具仅支持 MySQL 连接' : 'targets 必须为空数组');
+  requireValid(Array.isArray(m.permissions), '请提供 permissions');
+  if (type === 'connector' || mysql) {
+    onlyKeys(extension, ['runtime', 'ui', 'ai'], 'extension');
+    requireValid(extension.ui === false && extension.ai === false && panel === undefined, '该插件不允许申请面板和 AI 权限');
+    if (type === 'connector') {
+      requireValid(!m.permissions.length, '连接器的 permissions 必须为空数组');
+      requireValid(archiveHash && SHA256.test(archiveHash) && code && code.length && !code.includes(0),
+        '请安装包含 driver.cjs 的签名连接器包，已停止支持旧的声明式连接器');
+      try { requireValid(new TextDecoder('utf-8',{fatal:true}).decode(code).trim(), '空驱动'); }
+      catch { throw new Error('driver.cjs 必须为非空 UTF-8 源码'); }
+      onlyKeys(runtime, ['type', 'driver', 'defaultPort', 'profile'], 'runtime');
+      const { driver, defaultPort, profile } = runtime;
+      return validateTool({ ...metadata, filter: {}, connector: {driver, defaultPort, profile} }, true);
+    }
+    const permission = type === 'binlog' ? 'binlog:read:mysql' : 'connector:read:mysql';
+    requireValid(m.permissions.length === 1 && m.permissions[0] === permission, '仅允许 ' + permission + ' 权限');
+    if (type === 'binlog-filter') {
+      onlyKeys(runtime, ['type', 'filter'], 'runtime');
+      requireValid(code === undefined, '声明式筛选器禁止运行外部代码');
+      return validateTool({ ...metadata, filter: runtime.filter }, true);
+    }
+    onlyKeys(runtime, ['type', 'entry'], 'runtime');
+    requireValid(runtime.entry === 'index.mjs', 'Binlog 脚本入口必须为 index.mjs');
+    requireUtf8File(code, 'index.mjs');
+    return validateTool({ ...metadata, filter: {}, script: 'mysql-binlog', scriptHash: digest(code) }, true);
+  }
+  const config = validateExtension(extension, text(m.id, 100, 'id'));
+  requireValid(JSON.stringify(m.permissions) === JSON.stringify(extensionPermissions(config)), '权限清单或顺序与扩展声明不符');
+  requireValid(archiveHash && SHA256.test(archiveHash), '扩展必须从完整的 .cbp 工具包安装');
+  checkExtensionFiles(config, code, panel);
+  return validateTool({ ...metadata, extension: config, filter: {}, script: 'extension', scriptHash: archiveHash }, true);
+}
+
+export function inspectToolPackage(content: Uint8Array): LocalTool {
+  const { manifest, code, panel, archiveHash } = parseCbpBytes(content);
+  return parsePublishManifest(manifest, code, panel, archiveHash);
+}
+
+function samePackage(a: LocalTool, b: LocalTool) {
+  return a.id === b.id && a.version === b.version && a.script === b.script && a.scriptHash === b.scriptHash
+    && JSON.stringify(a.connector) === JSON.stringify(b.connector)
+    && JSON.stringify(a.extension) === JSON.stringify(b.extension)
+    && a.name === b.name && a.description === b.description && a.author === b.author;
+}
+
+function atomicWrite(path: string, content: string | Buffer) {
+  const tmp = path + '.' + randomUUID() + '.tmp';
+  try {
+    writeFileSync(tmp, content, { flag: 'wx', mode: 0o600 });
+    renameSync(tmp, path);
+  } catch (error) {
+    try { unlinkSync(tmp); } catch { /* No temporary file was created. */ }
+    throw error;
+  }
+}
+
+export class LocalToolStore {
+  private readonly filePath: string;
+  private pending?: { token: string; tool: LocalTool; expires: number; archive?: Buffer };
+  private revision = 0;
+
+  constructor(private readonly directory: string) {
+    this.filePath = join(directory, 'plugins.json');
+  }
+
+  list(): LocalTool[] {
+    return this.installed().map(publicTool);
+  }
+
+  private installed(): Installed[] {
+    if (!existsSync(this.filePath)) return [];
+    try {
+      requireValid(statSync(this.filePath).size <= MAX_STORE_BYTES, '配置过大');
+      const rows: unknown = JSON.parse(readFileSync(this.filePath, 'utf8'));
+      requireValid(Array.isArray(rows) && rows.length <= MAX_TOOLS, '配置无效');
+      const ids = new Set<string>();
+      return rows.map(row => {
+        requireValid(isRecord(row), '配置无效');
+        onlyKeys(row, [...LOCAL_FIELDS, 'archiveHash'], '配置');
+        const tool: Installed = validateTool(row, row.enabled);
+        if (tool.script || tool.connector) {
+          requireValid(typeof row.archiveHash === 'string' && SHA256.test(row.archiveHash), '脚本归档摘要无效');
+          requireValid(!tool.extension || tool.scriptHash === row.archiveHash, '扩展归档摘要无效');
+          tool.archiveHash = row.archiveHash;
+        } else {
+          requireValid(row.archiveHash === undefined, '非脚本插件不能声明脚本归档');
+        }
+        requireValid(!ids.has(tool.id), '工具标识重复');
+        ids.add(tool.id);
+        return tool;
+      });
+    } catch {
+      throw new Error('本地工具配置 plugins.json 读取失败，请备份并检查该文件。原文件已保留。');
+    }
+  }
+
+  // 归档按插件标识、版本及摘要隔离，索引中不能传入路径。
+  private archivePath(tool: Installed) {
+    const key = digest(JSON.stringify([tool.id, tool.version,
+      tool.script, tool.scriptHash, tool.archiveHash]));
+    return join(this.directory, 'script-' + key + '.cbp');
+  }
+
+  private discardArchive(tool?: Installed) {
+    if (!tool?.script && !tool?.connector) return;
+    try { unlinkSync(this.archivePath(tool)); } catch { /* An unreferenced file cannot be loaded. */ }
+  }
+
+  /** 主进程专用。重新读取当前安装记录和快照，拒绝过期引用、来源变化和内容篡改。 */
+  scriptSource(tool: LocalTool): string {
+    requireValid(tool.script === 'mysql-binlog', '只允许读取 Binlog 版脚本源码');
+    return this.readArchive(tool).code!.toString('utf8');
+  }
+
+  extensionFiles(tool: LocalTool): { code?: Buffer; panel?: string } {
+    requireValid(tool.script === 'extension' && tool.extension, '只允许读取 1.2 扩展文件');
+    const { code, panel } = this.readArchive(tool);
+    return { code, panel: panel?.toString('utf8') };
+  }
+
+  driverSource(tool: LocalTool): Buffer {
+    requireValid(tool.connector && !tool.script, '需要签名连接器');
+    return this.readArchive(tool).code!;
+  }
+
+  private readArchive(tool: LocalTool) {
+    const current = this.installed().find(entry => entry.id === tool.id);
+    requireValid((current?.script || current?.connector) && current.enabled && tool.enabled
+      && Object.keys(tool).every(key => LOCAL_FIELDS.includes(key))
+      && isRecord(tool.filter) && Object.keys(tool.filter).length === 0
+      && samePackage(current, tool),
+      '脚本插件已变更、停用或卸载，请重新打开');
+    const path = this.archivePath(current);
+    try {
+      const file = lstatSync(path);
+      requireValid(file.isFile() && file.size > 0 && file.size <= MAX_PACKAGE, '脚本归档无效');
+      const { manifest, code, panel, archiveHash } = parseCbpBytes(readFileSync(path), current.archiveHash);
+      requireValid(samePackage(current, parsePublishManifest(manifest, code, panel, archiveHash)), '脚本清单不匹配');
+      return { code, panel };
+    } catch {
+      throw new Error(current.connector ? '连接器快照缺失或签名无效，请重新安装该插件' : '脚本快照缺失或校验失败，请重新安装该插件');
+    }
+  }
+
+  async preview(filePath: string): Promise<ToolPreview> {
+    const revision = ++this.revision;
+    this.pending = undefined;
+    const { manifest, code, panel, archiveHash, content } = await readLocalPackage(filePath);
+    const tool = parsePublishManifest(manifest, code, panel, archiveHash);
+    requireValid(revision === this.revision, '工具列表已变化，请重新选择工具包');
+    return this.review(tool, content);
+  }
+
+  /** 供安装前二次核对使用，调用方不能通过修改返回值改变已确认的快照。 */
+  pendingPlugin(token: string): LocalTool | undefined {
+    const pending = this.pending;
+    if (pending && pending.token === token && Date.now() < pending.expires) {
+      return structuredClone(pending.tool);
+    }
+  }
+
+  private review(tool: LocalTool, content?: Uint8Array): ToolPreview {
+    const rows = this.list();
+    const installed = rows.find(t => t.id === tool.id);
+    const notices: string[] = [];
+    if (installed) {
+      requireCompatibleUpgrade(installed, tool);
+      requireValid(newer(tool.version, installed.version), '请提供高于当前版本 ' + installed.version + ' 的工具包');
+      tool.enabled = installed.enabled;
+      if (tool.author !== installed.author) notices.push('作者信息与已安装版本不同，请确认来源。');
+      if (!tool.enabled) notices.push('更新后仍会保持停用。');
+      const affected = rows.filter(parent => parent.extension?.runtime.type === 'pipeline' &&
+        parent.extension.runtime.steps.some(step => step.id === installed.id && step.version === installed.version));
+      if (affected.length) notices.push('升级后下列组合工具将缺少 v' + installed.version + ' 依赖，请先核对可用版本。' +
+        affected.map(parent => parent.name).join('、'));
+    } else {
+      requireValid(rows.length < MAX_TOOLS, '本地工具数量已达上限');
+    }
+    const token = randomUUID();
+    const archive = (tool.script || tool.connector) && content ? Buffer.from(content) : undefined;
+    this.pending = { token, tool, expires: Date.now() + PREVIEW_TTL, archive };
+    return { token, tool: structuredClone(tool), warning: notices.join(' ') || undefined };
+  }
+
+  install(token: string): LocalTool[] {
+    const pending = this.pending;
+    requireValid(pending && pending.token === token && Date.now() < pending.expires, '预览已失效，请重新选择工具包');
+    this.pending = undefined;
+    const rows = this.installed();
+    const current = rows.find(t => t.id === pending.tool.id);
+    if (current) {
+      requireCompatibleUpgrade(current, pending.tool);
+      requireValid(newer(pending.tool.version, current.version), '已安装版本发生变化，请重新导入');
+      pending.tool.enabled = current.enabled;
+    }
+    const next: Installed = pending.tool;
+    if (next.script || next.connector) {
+      requireValid(pending.archive && samePackage(next, inspectToolPackage(pending.archive)),
+        '脚本快照与预览不一致');
+      next.archiveHash = digest(pending.archive);
+      mkdirSync(this.directory, { recursive: true });
+      atomicWrite(this.archivePath(next), pending.archive);
+    }
+    // 归档先就绪，再用一次索引替换提交新版本。写入失败时旧版本和原包均保留。
+    try {
+      const result = this.persist([next, ...rows.filter(t => t.id !== next.id)]);
+      this.discardArchive(current);
+      return result;
+    } catch (error) {
+      this.discardArchive(next);
+      throw error;
+    }
+  }
+
+  setEnabled(id: string, enabled: boolean): LocalTool[] {
+    requireValid(typeof enabled === 'boolean', '工具启用状态无效');
+    const rows = this.installed();
+    const tool = rows.find(t => t.id === id);
+    requireValid(tool, '本地工具不存在');
+    tool.enabled = enabled;
+    return this.persist(rows);
+  }
+
+  uninstall(id: string): LocalTool[] {
+    const rows = this.installed();
+    const current = rows.find(t => t.id === id);
+    requireValid(current, '本地工具不存在');
+    const result = this.persist(rows.filter(t => t.id !== id));
+    this.discardArchive(current);
+    return result;
+  }
+
+  private persist(rows: Installed[]): LocalTool[] {
+    const json = JSON.stringify(rows, null, 2);
+    requireValid(rows.length <= MAX_TOOLS && Buffer.byteLength(json) <= MAX_STORE_BYTES, '本地工具配置已达上限');
+    mkdirSync(this.directory, { recursive: true });
+    atomicWrite(this.filePath, json);
+    this.pending = undefined;
+    this.revision++;
+    return rows.map(publicTool);
+  }
+}

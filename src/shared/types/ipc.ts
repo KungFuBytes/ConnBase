@@ -1,0 +1,332 @@
+import type { BinlogFile, BinlogPage, BinlogRequest, BinlogReport, BinlogScanProgress, BinlogScanRequest } from './binlog';
+import type { LocalTool, ToolPreview } from './localTools';
+import type {
+  AgentAuditEntry,
+  AgentConfig,
+  AgentRunRequest,
+  AgentStreamEvent,
+  McpBridgeConfig,
+  McpBridgeStatus,
+  ModelProfile,
+  SystemEnvInfo,
+} from './agent';
+import type {
+  ActiveConnectionState,
+  ConnectionConfig,
+  ConnectionGroup,
+  ConnectionTestResult,
+  ConnectionStep,
+} from './connection';
+import type {
+  ApplyMutationsRequest,
+  ApplyMutationsResult,
+  DatabaseTree,
+  DDLChangeRequest,
+  ErDiagramData,
+  QueryExecutionResponse,
+  TableDataRequest,
+  TableDataResponse,
+  TableStructure,
+} from './database';
+import type {
+  EsIndexMeta,
+  EsRestRequest,
+  EsRestResponse,
+  EsSearchRequest,
+  EsSearchResponse,
+  MongoCommandRequest,
+  MongoCommandResponse,
+  MongoDatabaseMeta,
+  MongoFindRequest,
+  MongoFindResponse,
+  RedisCliResult,
+  RedisDbMeta,
+  RedisKeyDetail,
+  RedisMutationRequest,
+  RedisScanRequest,
+  RedisScanResponse,
+} from './nosql';
+import type {
+  ServerSystemInfo,
+  SftpListResponse,
+  SftpTransferProgress,
+  SshShellClosedEvent,
+  SshShellDataEvent,
+} from './ssh';
+import type {
+  AppSettings,
+  ExportRequest,
+  ExportResult,
+  HistoryEntry,
+  ImportRequest,
+  ImportResult,
+  SavedSnippet,
+} from './workspace';
+
+import type { ExtensionApi, ScriptRequest, ScriptResponse } from './pluginScript';
+
+export interface NexusApi {
+  security: import('./security').SecurityApi;
+  plugins: ExtensionApi & {
+    run(request: ScriptRequest): Promise<ScriptResponse>;
+    cancel(requestId: string): Promise<void>;
+  };
+  tools: {
+    list: () => Promise<LocalTool[]>;
+    preview: () => Promise<ToolPreview | null>;
+    install: (token: string) => Promise<LocalTool[]>;
+    setEnabled: (id: string, enabled: boolean) => Promise<LocalTool[]>;
+    uninstall: (id: string) => Promise<LocalTool[]>;
+    listBinlogs: (connectionId: string, tool: Pick<LocalTool, 'id' | 'version'>) => Promise<BinlogFile[]>;
+    readBinlog: (request: BinlogRequest, tool: Pick<LocalTool, 'id' | 'version'>) => Promise<BinlogPage & { scanned: number }>;
+    scanBinlog: (request:BinlogScanRequest, tool:Pick<LocalTool,'id'|'version'>) => Promise<BinlogReport>;
+    cancelBinlogScan: (requestId:string) => Promise<void>;
+    onBinlogProgress: (listener:(value:BinlogScanProgress)=>void) => () => void;
+    exportBinlogReport: (report:BinlogReport) => Promise<boolean>;
+  };
+  // Window & System
+  window: {
+    minimize: () => Promise<void>;
+    maximizeToggle: () => Promise<void>;
+    close: () => Promise<void>;
+    isMaximized: () => Promise<boolean>;
+    pickFile: (options: {
+      title?: string;
+      filters?: Array<{ name: string; extensions: string[] }>;
+      mode?: 'open' | 'save' | 'directory';
+      defaultPath?: string;
+    }) => Promise<string | null>;
+    getPathForFile: (file: File) => string;
+    getSystemEnv: () => Promise<SystemEnvInfo>;
+    saveFeedback: (text:string) => Promise<boolean>;
+  };
+
+  // Connections & Groups (Encrypted storage)
+  connections: {
+    duplicate: (id: string) => Promise<ConnectionConfig>;
+    list: () => Promise<{ connections: ConnectionConfig[]; groups: ConnectionGroup[]; tagNames: string[] }>;
+    save: (config: ConnectionConfig, groupName?: string) => Promise<ConnectionConfig>;
+    delete: (id: string) => Promise<void>;
+    saveGroup: (group: ConnectionGroup) => Promise<ConnectionGroup>;
+    deleteGroup: (id: string) => Promise<void>;
+    test: (config: ConnectionConfig, requestId?: string) => Promise<ConnectionTestResult>;
+    cancelTest: (requestId:string) => Promise<void>;
+    onTestProgress: (listener:(id:string,step:ConnectionStep)=>void) => () => void;
+    onTunnelLost: (listener:(id:string,connectedAt?:string)=>void) => () => void;
+    connect: (id: string) => Promise<ActiveConnectionState>;
+    disconnect: (id: string) => Promise<void>;
+    getStatuses: () => Promise<Record<string, ActiveConnectionState>>;
+    exportConfigs: () => Promise<{ success: boolean; canceled?: boolean; filePath?: string; count?: number; error?: string }>;
+    importConfigs: () => Promise<{ success: boolean; canceled?: boolean; importedCount?: number; error?: string }>;
+  };
+
+  // SQL Operations
+  sql: {
+    getSchemaTree: (connectionId: string) => Promise<DatabaseTree>;
+    getTableStructure: (
+      connectionId: string,
+      database: string,
+      table: string,
+      schema?: string
+    ) => Promise<TableStructure>;
+    getErDiagram: (
+      connectionId: string,
+      database: string,
+      schema?: string
+    ) => Promise<ErDiagramData>;
+    getTableData: (req: TableDataRequest) => Promise<TableDataResponse>;
+    executeQuery: (
+      connectionId: string,
+      sql: string,
+      database?: string,
+      requestId?: string
+    ) => Promise<QueryExecutionResponse>;
+    cancelQuery: (requestId:string) => Promise<void>;
+    applyMutations: (req: ApplyMutationsRequest) => Promise<ApplyMutationsResult>;
+    previewDDL: (req: DDLChangeRequest) => Promise<string[]>;
+    applyDDL: (req: DDLChangeRequest) => Promise<{ success: boolean; statements: string[]; error?: string }>;
+  };
+
+  // MongoDB Operations
+  mongo: {
+    getDatabases: (connectionId: string) => Promise<MongoDatabaseMeta[]>;
+    findDocuments: (req: MongoFindRequest) => Promise<MongoFindResponse>;
+    insertDocument: (
+      connectionId: string,
+      database: string,
+      collection: string,
+      docJson: string
+    ) => Promise<{ success: boolean; insertedId?: string; error?: string }>;
+    updateDocument: (
+      connectionId: string,
+      database: string,
+      collection: string,
+      idValue: unknown,
+      docJson: string
+    ) => Promise<{ success: boolean; modifiedCount?: number; error?: string }>;
+    deleteDocument: (
+      connectionId: string,
+      database: string,
+      collection: string,
+      idValue: unknown
+    ) => Promise<{ success: boolean; deletedCount?: number; error?: string }>;
+    executeCommand: (req: MongoCommandRequest) => Promise<MongoCommandResponse>;
+  };
+
+  // Redis Operations
+  redis: {
+    getDatabases: (connectionId: string) => Promise<RedisDbMeta[]>;
+    scanKeys: (req: RedisScanRequest) => Promise<RedisScanResponse>;
+    getKeyDetail: (connectionId: string, db: number, key: string) => Promise<RedisKeyDetail>;
+    mutateKey: (
+      connectionId: string,
+      mutation: RedisMutationRequest
+    ) => Promise<{ success: boolean; message?: string; error?: string }>;
+    executeCommand: (
+      connectionId: string,
+      db: number,
+      commandLine: string
+    ) => Promise<RedisCliResult>;
+    deleteByPattern: (
+      connectionId: string,
+      db: number,
+      pattern: string
+    ) => Promise<{ success: boolean; deletedCount: number; error?: string }>;
+  };
+
+  // Elasticsearch Operations
+  es: {
+    getIndices: (connectionId: string) => Promise<EsIndexMeta[]>;
+    search: (req: EsSearchRequest) => Promise<EsSearchResponse>;
+    indexDocument: (
+      connectionId: string,
+      index: string,
+      docJson: string,
+      id?: string
+    ) => Promise<{ success: boolean; id?: string; error?: string }>;
+    deleteDocument: (
+      connectionId: string,
+      index: string,
+      id: string
+    ) => Promise<{ success: boolean; error?: string }>;
+    executeRest: (req: EsRestRequest) => Promise<EsRestResponse>;
+  };
+
+  // SSH Terminal Operations
+  ssh: {
+    openShell: (
+      connectionId: string,
+      cols: number,
+      rows: number
+    ) => Promise<{ sessionId: string }>;
+    writeShell: (sessionId: string, data: string) => Promise<void>;
+    resizeShell: (sessionId: string, cols: number, rows: number) => Promise<void>;
+    closeShell: (sessionId: string) => Promise<void>;
+    execCommand: (
+      connectionId: string,
+      command: string
+    ) => Promise<{ stdout: string; stderr: string; code: number }>;
+    getServerInfo: (connectionId: string) => Promise<ServerSystemInfo>;
+    onShellData: (listener: (ev: SshShellDataEvent) => void) => () => void;
+    onShellClosed: (listener: (ev: SshShellClosedEvent) => void) => () => void;
+  };
+
+  // SFTP File Operations
+  sftp: {
+    listDir: (connectionId: string, remotePath?: string) => Promise<SftpListResponse>;
+    readFile: (
+      connectionId: string,
+      remotePath: string
+    ) => Promise<{ content: string; size: number }>;
+    writeFile: (
+      connectionId: string,
+      remotePath: string,
+      content: string
+    ) => Promise<{ success: boolean; error?: string }>;
+    mkdir: (
+      connectionId: string,
+      remotePath: string
+    ) => Promise<{ success: boolean; error?: string }>;
+    createFile: (
+      connectionId: string,
+      remotePath: string
+    ) => Promise<{ success: boolean; error?: string }>;
+    rename: (
+      connectionId: string,
+      oldPath: string,
+      newPath: string
+    ) => Promise<{ success: boolean; error?: string }>;
+    deleteEntry: (
+      connectionId: string,
+      remotePath: string,
+      isDirectory: boolean
+    ) => Promise<{ success: boolean; error?: string }>;
+    chmod: (
+      connectionId: string,
+      remotePath: string,
+      modeOctal: string
+    ) => Promise<{ success: boolean; error?: string }>;
+    uploadFiles: (
+      connectionId: string,
+      remoteDir: string,
+      localPaths?: string[]
+    ) => Promise<{ success: boolean; canceled?: boolean; uploaded: number; error?: string }>;
+    downloadFile: (
+      connectionId: string,
+      remotePath: string
+    ) => Promise<{ success: boolean; canceled?: boolean; localPath?: string; error?: string }>;
+    onProgress: (listener: (ev: SftpTransferProgress) => void) => () => void;
+  };
+
+  // History, Snippets, Settings
+  workspace: {
+    getHistory: () => Promise<HistoryEntry[]>;
+    addHistory: (entry: Omit<HistoryEntry, 'id' | 'executedAt'>) => Promise<HistoryEntry>;
+    clearHistory: () => Promise<void>;
+    getSnippets: () => Promise<SavedSnippet[]>;
+    saveSnippet: (snippet: SavedSnippet) => Promise<SavedSnippet>;
+    deleteSnippet: (id: string) => Promise<void>;
+    getSettings: () => Promise<AppSettings>;
+    saveSettings: (settings: Partial<AppSettings>) => Promise<AppSettings>;
+  };
+
+  // Data Import / Export
+  io: {
+    exportData: (req: ExportRequest) => Promise<ExportResult>;
+    importData: (req: ImportRequest) => Promise<ImportResult>;
+  };
+
+  // AI Agent & Model Hub
+  agent: {
+    getConfig: () => Promise<AgentConfig>;
+    saveConfig: (patch: Partial<AgentConfig>) => Promise<AgentConfig>;
+    saveProfile: (profile: ModelProfile) => Promise<AgentConfig>;
+    deleteProfile: (profileId: string) => Promise<AgentConfig>;
+    testProfile: (
+      profile: ModelProfile
+    ) => Promise<{ success: boolean; latencyMs: number; message: string }>;
+    run: (req: AgentRunRequest) => Promise<void>;
+    abort: (runId: string) => Promise<void>;
+    resolveApproval: (
+      approvalId: string,
+      approved: boolean,
+      editedArgs?: Record<string, unknown>
+    ) => Promise<void>;
+    getAuditLogs: () => Promise<AgentAuditEntry[]>;
+    clearAuditLogs: () => Promise<void>;
+    onStream: (listener: (ev: AgentStreamEvent) => void) => () => void;
+  };
+
+  // Local MCP Server & CLI Bridge
+  mcp: {
+    getStatus: () => Promise<McpBridgeStatus>;
+    updateConfig: (patch: Partial<McpBridgeConfig>) => Promise<McpBridgeStatus>;
+    regenerateToken: () => Promise<McpBridgeStatus>;
+  };
+}
+
+declare global {
+  interface Window {
+    nexusApi?: NexusApi;
+  }
+}
