@@ -41,7 +41,19 @@ export interface BaseAdapter {
   ping(): Promise<{ version: string; latencyMs: number }>;
 }
 
+/** Only the owner of a single live tab may use the returned dedicated backend. */
+export interface SqlTransaction {
+  active(): boolean;
+  execute(sql: string, signal?: AbortSignal): Promise<QueryExecutionResponse>;
+  finish(commit: boolean): Promise<void>;
+}
+
 export interface SqlAdapter extends BaseAdapter {
+  readonly capabilities?: Readonly<Record<string, unknown> & {
+    'sql.safe-mutations'?: boolean;
+    'sql.cancel-query'?: boolean;
+    'sql.manual-transaction'?: (database?: string) => Promise<SqlTransaction>;
+  }>;
   readonly kind: 'sql';
   getSchemaTree(): Promise<DatabaseTree>;
   getTableStructure(database: string, table: string, schema?: string): Promise<TableStructure>;

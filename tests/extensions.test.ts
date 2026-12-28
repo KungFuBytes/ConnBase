@@ -40,13 +40,13 @@ describe('Extended SQL dialects & sqlFormatter', () => {
     expect(qualifyTable('events', 'clickhouse', 'analytics')).toBe('`analytics`.`events`');
 
     const mssqlUpd = buildMutationSql(
-      { type: 'update', primaryKeys: { id: 9 }, changes: { active: true } },
+      { type: 'update', primaryKeys: { id: 9 }, originalValues: { active: false }, changes: { active: true } },
       'users',
       'mssql',
       'Shop',
       'dbo'
     );
-    expect(mssqlUpd).toBe('UPDATE [Shop].[dbo].[users] SET [active] = 1 WHERE [id] = 9');
+    expect(mssqlUpd).toBe('UPDATE [Shop].[dbo].[users] SET [active] = 1 WHERE [id] = 9 AND [active] = 0');
 
     const dmCreate = buildDDLStatements({
       dialect: 'dameng',

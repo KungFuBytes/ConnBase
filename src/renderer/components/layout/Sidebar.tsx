@@ -381,7 +381,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
         <button aria-pressed={sidebarTab === 'history'} onClick={() => setSidebarTab('history')} title="查询与工具历史"><Clock /></button>
         <button aria-pressed={sidebarTab === 'snippets'} onClick={() => setSidebarTab('snippets')} title="收藏查询片段"><Bookmark /></button>
         <div className="flex-1" />
-        <button onClick={importConnections} title="导入连接配置 JSON"><Upload /></button>
+        <button onClick={importConnections} title="导入连接配置"><Upload /></button>
         <button onClick={exportConnections} title="导出连接配置（脱敏 JSON）" disabled={!connections.length}><Download /></button>
       </div>
       {/* Main Drawer */}

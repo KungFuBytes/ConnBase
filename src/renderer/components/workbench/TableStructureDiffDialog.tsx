@@ -1,0 +1,166 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ConnectionConfig } from '../../../shared/types/connection';
+import { formatError } from '../../../shared/utils/formatters';
+import type { SqlDialect } from '../../../shared/utils/sqlUtils';
+import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Select } from '../../design-system';
+import { getApi } from '../../services/api';
+import { useAppStore } from '../../store/useAppStore';
+import {
+  availableTables, diffStructures, reviewScript, sameTable, validateStructure, type DiffTable, type StructureChange,
+} from './tableStructureDiff';
+
+interface PickerProps {
+  label: string;
+  connections: ConnectionConfig[];
+  value: DiffTable;
+  tables: DiffTable[];
+  update: (entry: DiffTable) => void;
+}
+function TablePicker({ label, connections, value, tables, update }: PickerProps) {
+  const dbs = Array.from(new Set(tables.map(t => t.database)));
+  const inDb = tables.filter(t => t.database === value.database);
+  const schemas = Array.from(new Set(inDb.map(t => t.schema)));
+  const inSchema = inDb.filter(t => t.schema === value.schema);
+  const schemaValue = schemas.indexOf(value.schema);
+  return <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+    <Field label={label + '连接 *'}>
+      <Select size="sm" value={value.connectionId} onChange={e => update({ connectionId: e.target.value, database: '', table: '' })}>
+        <option value="">请选择</option>
+        {connections.map(c => <option key={c.id} value={c.id}>{c.name} · {c.env}</option>)}
+      </Select>
+    </Field>
+    <Field label={label + '数据库 *'}>
+      <Select size="sm" value={value.database} disabled={!dbs.length}
+        onChange={e => update({ connectionId: value.connectionId, database: e.target.value, table: '' })}>
+        <option value="">{value.connectionId && !dbs.length ? '无可见表' : '请选择'}</option>
+        {dbs.map(db => <option key={db} value={db}>{db}</option>)}
+      </Select>
+    </Field>
+    {schemas.some(Boolean) && <Field label={label + ' Schema *'}>
+      <Select size="sm" value={schemaValue} onChange={e => update({ ...value, schema: schemas[Number(e.target.value)], table: '' })}>
+        <option value={-1} disabled>请选择</option>
+        {schemas.map((s, i) => <option key={i} value={i}>{s ?? '无 Schema'}</option>)}
+      </Select>
+    </Field>}
+    <Field label={label + '表 *'} className={schemas.some(Boolean) ? '' : 'sm:col-span-2'}>
+      <Select size="sm" value={value.table} disabled={!inSchema.length} onChange={e => update({ ...value, table: e.target.value })}>
+        <option value="">请选择</option>
+        {inSchema.map(t => <option key={t.table} value={t.table}>{t.table}</option>)}
+      </Select>
+    </Field>
+  </div>;
+}
+
+interface Props { initial: DiffTable; dialect: SqlDialect; close: () => void }
+export function TableStructureDiffDialog({ initial, dialect, close }: Props) {
+  const connections = useAppStore(s => s.connections);
+  const statuses = useAppStore(s => s.statuses);
+  const trees = useAppStore(s => s.sqlTrees);
+  const active = connections.filter(c => c.type === dialect && statuses[c.id]?.status === 'connected');
+  const [source, setSource] = useState(initial);
+  const [target, setTarget] = useState<DiffTable>({ ...initial, table: '' });
+  const [result, setResult] = useState<StructureChange[]>();
+  const [selected, setSelected] = useState(new Set<number>());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const request = useRef(0);
+  const sourceTables = useMemo(() => availableTables(trees[source.connectionId], source.connectionId), [trees, source.connectionId]);
+  const targetTables = useMemo(() => availableTables(trees[target.connectionId], target.connectionId), [trees, target.connectionId]);
+  const connected = [source, target].every(t => active.some(c => c.id === t.connectionId));
+  const issue = !connected ? '请选择两个已连接的同引擎数据表。'
+    : !sourceTables.some(t => sameTable(t, source)) || !targetTables.some(t => sameTable(t, target))
+      ? '请选齐参考表和目标表。缺少对象时请先刷新对象树。'
+      : sameTable(source, target) ? '参考表与目标表不能是同一对象。' : '';
+  const script = reviewScript(result ?? [], selected);
+  const revision = () => {
+    const state = useAppStore.getState();
+    return JSON.stringify([source, target].map(t => [
+      state.connections.find(c => c.id === t.connectionId)?.updatedAt,
+      state.statuses[t.connectionId]?.status, state.statuses[t.connectionId]?.connectedAt,
+    ]));
+  };
+  const session = revision();
+  useEffect(() => {
+    setResult(undefined);
+    setSelected(new Set());
+    setError('');
+    setBusy(false);
+    return () => { request.current++; };
+  }, [source, target, session]);
+
+  const compare = async (open = false) => {
+    if (issue || busy) return;
+    const id = ++request.current;
+    setBusy(true);
+    setError('');
+    try {
+      const [left, right] = await Promise.all([source, target].map(async t =>
+        validateStructure(t, await getApi().sql.getTableStructure(t.connectionId, t.database, t.table, t.schema))));
+      if (id !== request.current || revision() !== session) return;
+      const current = diffStructures(dialect, left, right);
+      if (open && script && JSON.stringify(result) === JSON.stringify(current)) {
+        useAppStore.getState().openTab({
+          kind: 'sql-query', connectionId: target.connectionId, dbType: dialect,
+          database: target.database, schema: target.schema, title: '结构审阅 · ' + target.table, initialSql: script,
+        }, false);
+        close();
+        return;
+      }
+      setSelected(new Set());
+      setResult(current);
+      if (open) setError('结构差异已发生变化，请重新核对并勾选。');
+    } catch (err) {
+      if (id === request.current) {
+        setError('对比失败，请核对连接、对象和权限。' + formatError(err));
+        setResult(undefined);
+      }
+    } finally { if (id === request.current) setBusy(false); }
+  };
+  return <Dialog open onClose={close} title="对比表结构" width={890}>
+    <DialogBody>
+      <div className="cbui-stack">
+        <p>以参考表为准，检查目标表。仅显示当前已连接的 {dialect} 数据表。</p>
+        <fieldset disabled={busy} className="cbui-stack">
+          <TablePicker label="参考" connections={active} value={source} tables={sourceTables} update={setSource}/>
+          <TablePicker label="目标" connections={active} value={target} tables={targetTables} update={setTarget}/>
+        </fieldset>
+        {issue && <p className="text-[var(--cb-secondary)]">{issue}</p>}
+        {error && <Alert tone="danger">{error}</Alert>}
+        {result && !issue && <>
+          <p role="status">{result.length ? result.length + ' 项差异' : '未发现差异'} · 仅比较连接器返回的列、主键和索引元数据。</p>
+          {!!result.length && <>
+            <div className="overflow-auto max-h-[32vh]">
+              <table className="cbui-table table-fixed min-w-[600px]">
+                <thead className="sticky top-0"><tr><th>对象</th><th>参考表</th><th>目标表</th><th>风险与审阅</th></tr></thead>
+                <tbody>{result.map((row, i) => <tr key={i}>
+                  <td>{row.object}</td><td>{row.source}</td><td>{row.target}</td>
+                  <td>{row.risk}{row.sql && <label className="cbui-row">
+                    <input type="checkbox" checked={selected.has(i)} disabled={busy}
+                      aria-label={'加入脚本 ' + row.object} onChange={e => {
+                        const next = new Set(selected);
+                        if (e.target.checked) next.add(i); else next.delete(i);
+                        setSelected(next);
+                      }} />
+                    加入脚本
+                  </label>}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>
+            <p className="text-[var(--cb-secondary)]">
+              仅 MySQL、PostgreSQL 和 SQLite 可勾选末尾新增的普通可空列。默认值、约束、索引和其他改动需手工审阅。
+            </p>
+          </>}
+          {script && <pre className="whitespace-pre-wrap select-text font-mono text-xs">{script}</pre>}
+        </>}
+      </div>
+    </DialogBody>
+    <DialogFooter>
+      <span className="mr-auto text-xs text-[var(--cb-secondary)]">仅打开目标库的新查询标签，不执行脚本。</span>
+      <Button variant="ghost" onClick={close}>关闭</Button>
+      <Button variant={script ? 'secondary' : 'primary'} busy={busy} disabled={!!issue} onClick={() => compare()}>
+        {result ? '重新对比' : '对比结构'}
+      </Button>
+      {script && <Button variant="primary" disabled={!!issue || busy} onClick={() => compare(true)}>在目标库审阅 SQL</Button>}
+    </DialogFooter>
+  </Dialog>;
+}

@@ -19,6 +19,8 @@ export interface IndexMeta {
 export interface ForeignKeyMeta {
   name: string;
   column: string;
+  /** Schema of the referenced table, or the referenced database on MySQL. */
+  referencedSchema?: string;
   referencedTable: string;
   referencedColumn: string;
   onDelete?: string;
@@ -94,6 +96,8 @@ export interface TableDataRequest {
 }
 
 export interface TableDataResponse {
+  /** Set by the host when this snapshot cannot safely be written from the grid. */
+  mutationReadOnlyReason?: string;
   columns: ColumnMeta[];
   rows: Record<string, unknown>[];
   totalRows: number;
@@ -111,11 +115,15 @@ export type RowMutation =
   | {
       type: 'update';
       primaryKeys: Record<string, unknown>;
+      /** Old values of exactly the columns in changes. */
+      originalValues: Record<string, unknown>;
       changes: Record<string, unknown>;
     }
   | {
       type: 'delete';
       primaryKeys: Record<string, unknown>;
+      /** Snapshot of every non-key column, including nulls. */
+      originalValues: Record<string, unknown>;
     };
 
 export interface ApplyMutationsRequest {
@@ -160,26 +168,4 @@ export interface DDLChangeRequest {
   isNewTable?: boolean;
   columns: ColumnDraft[];
   indexes?: IndexDraft[];
-}
-
-export interface ErTableNode {
-  table: string;
-  schema?: string;
-  columns: ColumnMeta[];
-}
-
-export interface ErEdge {
-  id: string;
-  name: string;
-  fromTable: string;
-  fromColumn: string;
-  toTable: string;
-  toColumn: string;
-}
-
-export interface ErDiagramData {
-  database: string;
-  schema?: string;
-  tables: ErTableNode[];
-  edges: ErEdge[];
 }

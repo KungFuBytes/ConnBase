@@ -116,7 +116,7 @@ function JumpDialog() {
         icon: <Plug/>, run: () => setAgentModalOpen(true, 'mcp') },
       { id: 'theme', group: '设置', label: settings.theme === 'dark' ? '切换浅色主题' : '切换深色主题',
         keywords: '外观 theme', icon: settings.theme === 'dark' ? <Sun/> : <Moon/>, run: toggleTheme },
-      { id: 'import', group: '操作', label: '导入连接配置', sublabel: 'JSON', keywords: 'import', icon: <Upload/>, run: importConnections },
+      { id: 'import', group: '操作', label: '导入连接配置', sublabel: 'ConnBase、DBeaver、Navicat、DataGrip', keywords: 'import json ncx xml', icon: <Upload/>, run: importConnections },
       { id: 'export', group: '操作', label: '导出连接配置', sublabel: '脱敏 JSON', keywords: 'export', icon: <Download/>, run: exportConnections },
     ];
 

@@ -15,8 +15,10 @@ import {
   placeholder as cmPlaceholder,
 } from '@codemirror/view';
 import type { SqlDialect } from '../../../shared/utils/sqlUtils';
+import { sqlAtCursor } from '../../../shared/utils/sqlExecution';
 
 export interface CodeEditorHandle {
+  getSelectedOrCurrentSql: () => string;
   getSelectedOrAllText: () => string;
   getSelectedText: () => string;
   insertText: (text: string) => void;
@@ -33,6 +35,7 @@ interface CodeEditorProps {
   readOnly?: boolean;
   placeholder?: string;
   onExecute?: (selectedOrAll: string) => void;
+  onExecuteAll?: (script: string) => void;
   className?: string;
 }
 
@@ -60,6 +63,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
       readOnly = false,
       placeholder,
       onExecute,
+      onExecuteAll,
       className = '',
     },
     ref
@@ -68,12 +72,14 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
     const viewRef = useRef<EditorView | null>(null);
     const onChangeRef = useRef(onChange);
     const onExecuteRef = useRef(onExecute);
+    const onExecuteAllRef = useRef(onExecuteAll);
     const langCompRef = useRef(new Compartment());
     const themeCompRef = useRef(new Compartment());
     const readOnlyCompRef = useRef(new Compartment());
 
     onChangeRef.current = onChange;
     onExecuteRef.current = onExecute;
+    onExecuteAllRef.current = onExecuteAll;
 
     const getLangExtension = (): Extension => {
       if (language === 'json') return json();
@@ -100,6 +106,12 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
     };
 
     useImperativeHandle(ref, () => ({
+      getSelectedOrCurrentSql: () => {
+        const state = viewRef.current?.state;
+        if (!state) return '';
+        const { from, to } = state.selection.main;
+        return sqlAtCursor(state.doc.toString(), from, to);
+      },
       getSelectedOrAllText: () => {
         const view = viewRef.current;
         if (!view) return value;
@@ -133,11 +145,21 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
 
       const execKeymap = keymap.of([
         {
+          key: 'Mod-Shift-Enter',
+          run: (view) => {
+            if (!onExecuteAllRef.current) return false;
+            onExecuteAllRef.current(view.state.doc.toString());
+            return true;
+          },
+        },
+        {
           key: 'Mod-Enter',
           run: (view) => {
             if (onExecuteRef.current) {
               const { from, to } = view.state.selection.main;
-              const text = from !== to ? view.state.sliceDoc(from, to) : view.state.doc.toString();
+              const text = onExecuteAllRef.current
+                ? sqlAtCursor(view.state.doc.toString(), from, to)
+                : from !== to ? view.state.sliceDoc(from, to) : view.state.doc.toString();
               onExecuteRef.current(text);
               return true;
             }

@@ -58,6 +58,22 @@ export const TabBar: React.FC = () => {
   const statuses = useAppStore((s) => s.statuses);
   const sqlTrees = useAppStore((s) => s.sqlTrees);
 
+  const pending = tabs.some(t => t.transactionOpen || (t.kind === 'sql-table' && t.dirty));
+  React.useLayoutEffect(() => {
+    window.nexusApi?.window.reportGridDrafts(pending);
+  }, [pending]);
+  React.useLayoutEffect(() => window.nexusApi?.window.onReviewGridDrafts(target => {
+    const state = useAppStore.getState();
+    const tx = state.tabs.find(t=>t.transactionOpen);
+    if (tx) {
+      state.setActiveTab(tx.id);
+      state.pushToast({level:'warning',title:'请先提交或回滚手动事务。'});
+      return;
+    }
+    const dirty = state.tabs.find(t => t.kind === 'sql-table' && t.dirty);
+    if (dirty) state.requestGridClose(dirty.id, target);
+  }), []);
+
   if (tabs.length === 0) return null;
 
   const activeConn = connections.find((c) => c.id === selectedConnectionId);
@@ -144,6 +160,7 @@ export const TabBar: React.FC = () => {
               <DbIcon type={tab.dbType} size={13} className="shrink-0 opacity-85" />
               <TabKindIcon kind={tab.kind} />
               <span className="text-xs font-medium truncate">{tab.title}</span>
+              {tab.transactionOpen && <span className="text-[10px] text-[var(--cb-warning)]">事务中</span>}
               {tab.dirty && (
                 <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" title="有未提交变更" />
               )}
@@ -154,6 +171,7 @@ export const TabBar: React.FC = () => {
                 }}
                 className="ml-1 p-0.5 rounded opacity-60 group-hover:opacity-100 hover:bg-[var(--cb-hover)] text-[var(--cb-secondary)] hover:text-[var(--cb-text)]"
                 title="关闭标签页"
+                aria-label={`关闭标签页 ${tab.title}`}
               >
                 <X className="w-3 h-3" />
               </button>

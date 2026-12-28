@@ -1,5 +1,6 @@
 import type { DbType } from '../../shared/types/connection';
 import type { BinlogLocation } from '../../shared/types/workspace';
+import type { BinlogTable } from '../components/tools/binlogScope';
 import { pluginCatalog, supportsRequirements, type Plugin, type ToolRequirements } from '../../shared/plugins/catalog';
 import type { LocalTool } from '../../shared/types/localTools';
 import type { DesktopPage } from './useAppStore';
@@ -13,7 +14,7 @@ export interface DependencyRequest {
   binlogTool?: boolean;
   reason?: string;
   parentId?: string;
-  binlog?: { connectionId: string; toolId: string; at?: BinlogLocation };
+  binlog?: { connectionId: string; toolId: string; at?: BinlogLocation; target?: BinlogTable };
 }
 export interface DependencyTask extends DependencyRequest {
   back: DesktopPage;

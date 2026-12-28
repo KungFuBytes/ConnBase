@@ -23,8 +23,14 @@ export function transportLabel({ profile, defaultPort }: DriverDescriptor) {
 }
 
 export function capabilityLabel({ driver, profile }: DriverDescriptor) {
-  const capabilities = profile.capabilities.map(cap =>
-    cap === BINLOG_READER && driver === 'mysql' ? 'Binlog 读取' : cap === 'ssh.tunnel' ? 'SSH 隧道' : cap);
+  const capabilities = profile.capabilities.map(cap => {
+    if (cap === BINLOG_READER && driver === 'mysql') return 'Binlog 读取';
+    if (cap === 'ssh.tunnel') return 'SSH 隧道';
+    if (cap === 'sql.safe-mutations') return '表格写入冲突校验';
+    if (cap === 'sql.cancel-query') return '取消查询';
+    if (cap === 'sql.manual-transaction') return '手动事务';
+    return cap;
+  });
   const labels = capabilities.length ? ['提供 ' + capabilities.join('、')] : [];
   if (driver === 'mysql' && !profile.capabilities.includes(BINLOG_READER)) labels.push('未声明 Binlog 读取能力');
   return labels.join(' · ');

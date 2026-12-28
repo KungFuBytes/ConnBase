@@ -158,6 +158,16 @@ export class ConnectionRegistry {
     try {
       task.adapter = driver.createAdapter(settings, effectiveHost, effectivePort, viaTunnel);
       if (task.adapter.kind !== plugin.profile.kind) throw new Error('连接器类型与签名清单不符');
+      for (const name of ['sql.safe-mutations','sql.cancel-query','sql.manual-transaction']) {
+        const declared = plugin.profile.capabilities.includes(name);
+        const capability = task.adapter.capabilities?.[name];
+        const sessionOnly = name === 'sql.manual-transaction';
+        const available = sessionOnly ? typeof capability === 'function' : capability === true;
+        if ((declared && plugin.profile.kind !== 'sql') ||
+            (available && !declared) || (declared && !available && !(sessionOnly && settings.readOnly))) {
+          throw Error(`连接器实际能力与签名清单不一致：${name}`);
+        }
+      }
     } catch (error) {
       if (!task.cancelled) reportPluginFailure('driver_failed',plugin);
       throw error;

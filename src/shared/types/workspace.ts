@@ -1,4 +1,5 @@
 import type { DbType } from './connection';
+import type { ColumnMeta } from './database';
 
 export type TabKind =
   | 'binlog'
@@ -31,6 +32,7 @@ export interface WorkspaceTab {
   sftpInitialPath?: string;
   initialSql?: string;
   dirty?: boolean;
+  transactionOpen?: boolean;
 }
 
 export interface BinlogLocation {
@@ -72,18 +74,37 @@ export interface SavedSnippet {
 }
 
 export type ExportFormat = 'csv' | 'json' | 'sql';
-export type ImportFormat = 'csv' | 'json' | 'sql';
+export type ImportFormat = 'csv' | 'json' | 'sql' | 'xlsx';
 
-export interface ExportRequest {
+interface DatasetTarget {
   connectionId: string;
   dbType: DbType;
   database: string;
   schema?: string;
   tableOrCollection: string;
-  format: ExportFormat;
-  rows?: Record<string, unknown>[];
-  exportWholeTable?: boolean;
 }
+
+export interface ExportFilter {
+  whereClause: string;
+  sortColumn?: string;
+  sortDirection: 'ASC' | 'DESC';
+  totalRows: number;
+}
+
+export type DatasetExportRequest = DatasetTarget & { format: ExportFormat } & (
+  | { scope: 'page' | 'selected'; rows: Record<string, unknown>[] }
+  | { scope: 'matching'; filter: ExportFilter }
+  | { scope: 'table' }
+);
+
+export type ExportRequest = DatasetExportRequest | {
+  scope: 'review';
+  format: 'xlsx';
+  connectionId: string;
+  tableOrCollection: string;
+  token: string;
+  selection: ImportSelection[];
+};
 
 export interface ExportResult {
   success: boolean;
@@ -93,14 +114,50 @@ export interface ExportResult {
   error?: string;
 }
 
-export interface ImportRequest {
-  connectionId: string;
-  dbType: DbType;
-  database: string;
-  schema?: string;
-  tableOrCollection: string;
+export interface ImportTarget extends DatasetTarget {
   format: ImportFormat;
-  filePath?: string;
+}
+
+export interface ImportMapping {
+  source: string;
+  /** null skips the field explicitly. */
+  target: string | null;
+  conversion: 'preserve' | 'text' | 'integer' | 'empty-null' | 'empty-default';
+}
+
+export type ImportMode = 'append' | 'update';
+export interface ImportSelection {
+  position: number;
+  fields: string[];
+}
+
+export type ImportRequest = ImportTarget & (
+  | { action: 'preview'; mode: ImportMode }
+  | { action: 'apply' | 'compare'; token: string; mapping: ImportMapping[] }
+  | { action: 'recheck' | 'update'; token: string; selection: ImportSelection[] }
+);
+
+export interface ImportDifference {
+  position: number;
+  primaryKeys: Record<string, unknown>;
+  status: 'changed' | 'unchanged' | 'unmatched' | 'duplicate' | 'missing' | 'conflict' | 'invalid';
+  cells: { field: string; original: unknown; proposed: unknown }[];
+  reason?: string;
+}
+
+export interface ImportReview {
+  token: string;
+  rows: ImportDifference[];
+  writeRestriction?: string;
+}
+
+export interface ImportPreview {
+  token: string;
+  total: number;
+  sample: { position: number; values: Record<string, unknown> }[];
+  mapping: ImportMapping[];
+  columns?: ColumnMeta[];
+  script?: string;
 }
 
 export interface ImportResult {
@@ -108,6 +165,9 @@ export interface ImportResult {
   canceled?: boolean;
   filePath?: string;
   importedCount?: number;
+  preview?: ImportPreview;
+  review?: ImportReview;
+  canRemap?: boolean;
   error?: string;
 }
 

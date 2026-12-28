@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ConnectionConfig } from '../src/shared/types/connection';
+import type { SqlAdapter } from '../sdk/adapter';
 import { SqliteAdapter } from '../plugins/connectors/sqlite/adapter';
 import { createDemoSqliteFile } from './fixtures/demoSqlite';
 
@@ -43,7 +44,7 @@ describe('SqliteAdapter end-to-end', () => {
     const dbPath = makeTmpDbPath();
     await createDemoSqliteFile(dbPath);
 
-    const adapter = new SqliteAdapter(makeConfig(dbPath));
+    const adapter: SqlAdapter = new SqliteAdapter(makeConfig(dbPath));
     await adapter.connect();
 
     const ping = await adapter.ping();
@@ -102,6 +103,7 @@ describe('SqliteAdapter end-to-end', () => {
         {
           type: 'update',
           primaryKeys: { id: 1 },
+          originalValues: { city: '上海' },
           changes: { city: '苏州' },
         },
       ],
@@ -143,7 +145,7 @@ describe('SqliteAdapter end-to-end', () => {
   it('enforces read-only mode on write queries and mutations', async () => {
     const dbPath = makeTmpDbPath();
     await createDemoSqliteFile(dbPath);
-    const roAdapter = new SqliteAdapter(makeConfig(dbPath, true));
+    const roAdapter: SqlAdapter = new SqliteAdapter(makeConfig(dbPath, true));
     await roAdapter.connect();
 
     const qRes = await roAdapter.executeQuery('DELETE FROM customers WHERE id = 1');
@@ -154,7 +156,7 @@ describe('SqliteAdapter end-to-end', () => {
       connectionId: 'sqlite-test',
       database: 'demo.sqlite',
       table: 'customers',
-      mutations: [{ type: 'delete', primaryKeys: { id: 1 } }],
+      mutations: [{ type: 'delete', primaryKeys: { id: 1 }, originalValues: {} }],
     });
     expect(mRes.success).toBe(false);
     await roAdapter.disconnect();

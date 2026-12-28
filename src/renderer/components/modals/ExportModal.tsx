@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
-import { Download, Loader2, X } from 'lucide-react';
+import React, { useId, useState } from 'react';
+import { Download } from 'lucide-react';
 import type { DbType } from '../../../shared/types/connection';
-import type { ExportFormat } from '../../../shared/types/workspace';
+import type { DatasetExportRequest, ExportFilter, ExportFormat } from '../../../shared/types/workspace';
+import { formatError } from '../../../shared/utils/formatters';
 import { isSqlDb } from '../../../shared/utils/sqlUtils';
+import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Select } from '../../design-system';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 
@@ -14,138 +16,91 @@ interface ExportModalProps {
   schema?: string;
   tableOrCollection: string;
   currentRows?: Record<string, unknown>[];
+  selectedRows?: Record<string, unknown>[];
+  matching?: ExportFilter;
   allowWholeTable?: boolean;
   onClose: () => void;
 }
 
-export const ExportModal: React.FC<ExportModalProps> = ({
-  open,
-  connectionId,
-  dbType,
-  database,
-  schema,
-  tableOrCollection,
-  currentRows,
-  allowWholeTable = true,
-  onClose,
-}) => {
-  const pushToast = useAppStore((s) => s.pushToast);
-  const [format, setFormat] = useState<ExportFormat>('csv');
-  const [exportWholeTable, setExportWholeTable] = useState(
-    allowWholeTable && (!currentRows || currentRows.length === 0)
-  );
+// Mount a fresh choice each time. A previous whole-table export is never a default.
+export const ExportModal = (props: ExportModalProps) => props.open ? <ExportDialog {...props} /> : null;
+
+function ExportDialog({
+  connectionId, dbType, database, schema, tableOrCollection, currentRows, selectedRows,
+  matching, allowWholeTable = true, onClose,
+}: ExportModalProps) {
+  const pushToast = useAppStore(s => s.pushToast);
+  const [format, setFormat] = useState<ExportFormat>(isSqlDb(dbType) ? 'csv' : 'json');
+  const [scope, setScope] = useState<DatasetExportRequest['scope']>(selectedRows?.length ? 'selected' : 'page');
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const name = useId();
+  const choices: { scope: DatasetExportRequest['scope']; label: string; count?: number }[] = [
+    { scope: 'page', label: allowWholeTable ? '当前页' : '当前结果集', count: currentRows?.length ?? 0 },
+  ];
+  if (selectedRows) choices.unshift({ scope: 'selected', label: '选中行', count: selectedRows.length });
+  if (allowWholeTable && matching) choices.push({ scope: 'matching', label: '全部匹配行', count: matching.totalRows });
+  if (allowWholeTable) choices.push({
+    scope: 'table',
+    label: isSqlDb(dbType) ? '整表（忽略筛选）' : dbType === 'mongodb' ? '整个集合（忽略筛选）' : '整个索引（忽略筛选）',
+  });
+  const choice = choices.find(c => c.scope === scope);
 
-  if (!open) return null;
-
-  const formats: ExportFormat[] = isSqlDb(dbType) ? ['csv', 'json', 'sql'] : ['json', 'csv'];
-
-  const handleExport = async () => {
+  async function handleExport() {
+    if (busy || !choice || choice.count === 0) return;
+    const base = { connectionId, dbType, database, schema, tableOrCollection, format };
+    const request: DatasetExportRequest = scope === 'table' ? { ...base, scope }
+      : scope === 'matching' ? { ...base, scope, filter: matching! }
+      : { ...base, scope, rows: (scope === 'selected' ? selectedRows : currentRows)! };
     setBusy(true);
+    setError('');
     try {
-      const res = await getApi().io.exportData({
-        connectionId,
-        dbType,
-        database,
-        schema,
-        tableOrCollection,
-        format,
-        rows: exportWholeTable ? undefined : currentRows,
-        exportWholeTable,
-      });
+      const res = await getApi().io.exportData(request);
       if (res.canceled) return;
-      if (res.success) {
-        pushToast({
-          level: 'success',
-          title: `导出成功 (${res.rowCount ?? 0} 行)`,
-          detail: res.filePath,
-        });
-        onClose();
-      } else {
-        pushToast({ level: 'error', title: '导出失败', detail: res.error });
-      }
+      if (!res.success) throw new Error(res.error || '导出失败，请检查文件路径。');
+      pushToast({ level: 'success', title: `已导出${choice.label} · ${res.rowCount} 行`, detail: res.filePath });
+      onClose();
+    } catch (err) {
+      setError(formatError(err));
     } finally {
       setBusy(false);
     }
-  };
+  }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
-      <div className="w-full max-w-md rounded-xl border border-[var(--cb-border-strong)] bg-[var(--cb-panel)] shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--cb-border)] bg-[var(--cb-sidebar)]">
-          <div className="flex items-center gap-2 text-xs font-semibold">
-            <Download className="w-4 h-4 text-sky-400" />
-            导出数据 · {tableOrCollection}
-          </div>
-          <button onClick={onClose} className="p-1 text-[var(--cb-muted)] hover:text-[var(--cb-text)]">
-            <X className="w-4 h-4" />
-          </button>
+    <Dialog open title={`导出数据 · ${tableOrCollection}`} description={[database, schema].filter(Boolean).join(' / ')}
+      icon={<Download size={16} />} onClose={() => { if (!busy) onClose(); }}>
+      <DialogBody>
+        <div className="cbui-stack text-[13px]">
+          <Field label="导出格式">
+            <Select value={format} disabled={busy} onChange={e => setFormat(e.target.value as ExportFormat)}>
+              <option value="csv">CSV</option>
+              <option value="json">JSON</option>
+              {isSqlDb(dbType) && <option value="sql">SQL</option>}
+            </Select>
+          </Field>
+          <fieldset disabled={busy} className="space-y-2">
+            <legend className="cbui-label mb-2">数据范围</legend>
+            {choices.map(c => (
+              <label key={c.scope} className="cbui-row">
+                <input type="radio" name={name} value={c.scope} checked={scope === c.scope}
+                  className="accent-[var(--cb-primary)]" onChange={() => { setScope(c.scope); setError(''); }} />
+                {c.label}{c.count !== undefined && `（${c.count} 行）`}
+              </label>
+            ))}
+          </fieldset>
+          {scope === 'matching' && matching && <pre className="cbui-code">WHERE {matching.whereClause}</pre>}
+          {(scope === 'matching' || scope === 'table') && <Alert>将重新查询并在内存中加载全部结果。数据量大时请缩小筛选范围。</Alert>}
+          {choice?.count === 0 && <Alert>此范围没有数据，请调整筛选或选择其他范围。</Alert>}
+          {error && <Alert tone="danger">{error}</Alert>}
         </div>
-
-        <div className="p-4 space-y-4">
-          <div className="space-y-1.5">
-            <label className="text-[11px] font-medium text-[var(--cb-secondary)]">导出格式</label>
-            <div className="grid grid-cols-3 gap-2">
-              {formats.map((f) => (
-                <button
-                  key={f}
-                  onClick={() => setFormat(f)}
-                  className={`py-2 rounded-lg border text-xs font-semibold uppercase transition-colors ${
-                    format === f
-                      ? 'border-brand-500 bg-brand-500/15 text-[var(--cb-accent)]'
-                      : 'border-[var(--cb-border)] hover:border-[var(--cb-border-strong)] text-[var(--cb-secondary)]'
-                  }`}
-                >
-                  {f}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {allowWholeTable && currentRows && currentRows.length > 0 && (
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-medium text-[var(--cb-secondary)]">数据范围</label>
-              <div className="space-y-1.5 text-xs">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="radio"
-                    checked={!exportWholeTable}
-                    onChange={() => setExportWholeTable(false)}
-                    className="accent-brand-500"
-                  />
-                  <span>仅导出当前结果集 ({currentRows.length} 行)</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="radio"
-                    checked={exportWholeTable}
-                    onChange={() => setExportWholeTable(true)}
-                    className="accent-brand-500"
-                  />
-                  <span>导出整张表 / 集合全量数据</span>
-                </label>
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div className="flex justify-end gap-2 px-4 py-3 border-t border-[var(--cb-border)] bg-[var(--cb-sidebar)]">
-          <button
-            onClick={onClose}
-            className="px-3 py-1.5 text-xs rounded-md text-[var(--cb-secondary)] hover:bg-[var(--cb-hover)]"
-          >
-            取消
-          </button>
-          <button
-            onClick={handleExport}
-            disabled={busy}
-            className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-md bg-[var(--cb-primary)] hover:bg-[var(--cb-primary-hover)] text-white disabled:opacity-50"
-          >
-            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-            选择路径并导出
-          </button>
-        </div>
-      </div>
-    </div>
+      </DialogBody>
+      <DialogFooter>
+        <Button onClick={onClose} disabled={busy}>取消</Button>
+        <Button variant="primary" onClick={handleExport} busy={busy} disabled={!choice || choice.count === 0}>
+          {busy ? '正在导出…' : '选择路径并导出'}
+        </Button>
+      </DialogFooter>
+    </Dialog>
   );
-};
+}

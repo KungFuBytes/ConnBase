@@ -1,6 +1,7 @@
 import mysql from 'mysql2/promise';
+import {checkWorkbench} from './fixtures/workbenchContract';
 import {join} from 'node:path';
-import {writeFile} from 'node:fs/promises';
+import {readFile, writeFile} from 'node:fs/promises';
 import {describe,it,expect,vi} from 'vitest';
 import {ConnectionRegistry} from '../src/main/drivers/registry';
 import {attachTestDriver} from './fixtures/connector';
@@ -25,6 +26,7 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台'
       expect((await registry.testConnection({...writer,ssl:{enabled:true,rejectUnauthorized:true}})).diagnostic?.stage).toBe('tls');
       expect((await registry.connect(writer)).status).toBe('connected');
       const adapter=registry.getSqlAdapter('writer');
+      if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkWorkbench(registry,writer.id,'shop');
       const table={connectionId:writer.id,database:'shop',table:'items'};
       const ddl={...table,isNewTable:true,columns:[
         {name:'id',type:'INT',primaryKey:true,nullable:false,defaultValue:null},
@@ -45,10 +47,30 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台'
       const io={connectionId:'writer',database:'shop',dbType:'mysql' as const,tableOrCollection:'items'};
       for(const format of ['csv','json','sql'] as const){
         const file=join(db.dataDir,'items.'+format);
-        expect((await exportDatasetToFile(file,{...io,format,exportWholeTable:true},registry)).rowCount).toBe(2);
+        expect((await exportDatasetToFile(file,{...io,format,scope:'table'},registry)).rowCount).toBe(2);
         expect((await adapter.executeQuery('DELETE FROM items','shop')).hasError).toBe(false);
         expect((await importDatasetFromFile(file,{...io,format},registry)).importedCount).toBe(2);
       }
+      const jsonFile=join(db.dataDir,'filtered.json');
+      const json={...io,format:'json' as const};
+      await exportDatasetToFile(jsonFile,{...json,scope:'page',rows:[]},registry);
+      expect(JSON.parse(await readFile(jsonFile,'utf8'))).toEqual([]);
+      await exportDatasetToFile(jsonFile,{...json,scope:'matching',filter:{
+        whereClause:'id IN (1, 2)',sortColumn:'id',sortDirection:'DESC',totalRows:2,
+      }},registry);
+      expect(JSON.parse(await readFile(jsonFile,'utf8'))).toEqual([{id:2,label:'商品2'},{id:1,label:'商品1'}]);
+      const csvFile=join(db.dataDir,'codes.csv');
+      const csv={...io,format:'csv' as const};
+      await writeFile(csvFile,'id,label\n3,00123\n4\n');
+      await expect(importDatasetFromFile(csvFile,csv,registry)).rejects.toThrow(/第 3 行/);
+      await writeFile(jsonFile,'[{"id":3,"label":"00123"},null,4]');
+      await expect(importDatasetFromFile(jsonFile,json,registry)).rejects.toThrow(/第 2 项.*第 3 项/);
+      expect(await adapter.getAllRows('shop','items')).toHaveLength(2);
+      await writeFile(csvFile,'id,label\n3,00123\n4,12345678901234567890.012300\n5,2026-12-28\n');
+      expect((await importDatasetFromFile(csvFile,csv,registry)).importedCount).toBe(3);
+      expect((await adapter.executeQuery('SELECT label FROM items WHERE id>=3 ORDER BY id')).results[0].rows)
+        .toEqual([{label:'00123'},{label:'12345678901234567890.012300'},{label:'2026-12-28'}]);
+      expect((await adapter.executeQuery('DELETE FROM items WHERE id>=3')).hasError).toBe(false);
       for(const c of [conf('ui-read',true),conf('db-read',false,db.limited)]){
         expect((await registry.connect(c)).status).toBe('connected');
         const read=registry.getSqlAdapter(c.id);
@@ -69,7 +91,7 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台'
       const batch=await adapter.executeQuery("BEGIN; INSERT INTO items VALUES(9,'pending'); INSERT INTO items VALUES(1,'duplicate'); COMMIT;");
       expect(batch.hasError).toBe(true);
       for(let n=0;n<7;n++){
-        const fail=await adapter.applyMutations({...table,mutations:[{type:'delete',primaryKeys:{}}]});
+        const fail=await adapter.applyMutations({...table,mutations:[{type:'delete',primaryKeys:{},originalValues:{}}]});
         expect(fail.success).toBe(false);
       }
       expect((await adapter.applyMutations({...table,mutations:[insert(4)]})).success).toBe(true);

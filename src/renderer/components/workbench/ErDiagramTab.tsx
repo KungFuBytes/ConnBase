@@ -1,588 +1,299 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Copy,
-  Download,
-  KeyRound,
-  LayoutGrid,
-  Link2,
-  Loader2,
-  Maximize2,
-  RefreshCw,
-  Search,
-  Table2,
-  Wrench,
-  ZoomIn,
-  ZoomOut,
-} from 'lucide-react';
-import type { ErDiagramData, ErTableNode } from '../../../shared/types/database';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, Copy, Download, KeyRound, LayoutGrid, Link2, Maximize2, RefreshCw, Table2, Wrench, ZoomIn, ZoomOut } from 'lucide-react';
 import type { WorkspaceTab } from '../../../shared/types/workspace';
 import { formatError } from '../../../shared/utils/formatters';
+import { Alert, Button, Input, Select } from '../../design-system';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
+import {
+  CARD_WIDTH, ER_BATCH, HEADER_HEIGHT, ROW_HEIGHT, cardHeight, erCatalog, erGraph, erLayout, erLine,
+  readErTables, type ErResults, type ErTable, type Point,
+} from './erDiagram';
+import { graphSummary, mermaidEr, svgEr } from './erDiagramExport';
 
-interface ErDiagramTabProps {
-  tab: WorkspaceTab;
-}
+type Props = { tab: WorkspaceTab };
+const origin = { x: 0, y: 0 };
+const clampZoom = (value: number) => Math.min(1.8, Math.max(0.2, value));
 
-interface NodePos {
-  x: number;
-  y: number;
-}
+export const ErDiagramTab = ({ tab }: Props) =>
+  <Diagram key={JSON.stringify([tab.connectionId, tab.database, tab.schema])} tab={tab} />;
 
-const CARD_WIDTH = 240;
-const HEADER_HEIGHT = 34;
-const ROW_HEIGHT = 24;
-
-function calcCardHeight(node: ErTableNode): number {
-  return HEADER_HEIGHT + Math.max(1, node.columns.length) * ROW_HEIGHT + 10;
-}
-
-function autoLayout(tables: ErTableNode[]): Record<string, NodePos> {
-  const cols = Math.max(2, Math.ceil(Math.sqrt(tables.length)));
-  const positions: Record<string, NodePos> = {};
-  const colHeights = new Array<number>(cols).fill(48);
-
-  tables.forEach((tbl, idx) => {
-    const colIdx = idx % cols;
-    const x = 52 + colIdx * (CARD_WIDTH + 96);
-    const y = colHeights[colIdx];
-    positions[tbl.table] = { x, y };
-    colHeights[colIdx] = y + calcCardHeight(tbl) + 56;
-  });
-
-  return positions;
-}
-
-function buildMermaidEr(data: ErDiagramData): string {
-  const lines: string[] = ['erDiagram'];
-  for (const t of data.tables) {
-    lines.push(`  ${t.table.replace(/[^A-Za-z0-9_]/g, '_')} {`);
-    for (const c of t.columns) {
-      const safeType = (c.type || 'TEXT').replace(/\s+/g, '_').replace(/[^A-Za-z0-9_(),]/g, '');
-      const safeName = c.name.replace(/[^A-Za-z0-9_]/g, '_');
-      const pk = c.primaryKey ? ' PK' : '';
-      lines.push(`    ${safeType || 'TEXT'} ${safeName}${pk}`);
-    }
-    lines.push('  }');
-  }
-  for (const e of data.edges) {
-    const from = e.fromTable.replace(/[^A-Za-z0-9_]/g, '_');
-    const to = e.toTable.replace(/[^A-Za-z0-9_]/g, '_');
-    lines.push(`  ${to} ||--o{ ${from} : "${e.fromColumn}"`);
-  }
-  return lines.join('\n');
-}
-
-export const ErDiagramTab: React.FC<ErDiagramTabProps> = ({ tab }) => {
-  const openTab = useAppStore((s) => s.openTab);
-  const pushToast = useAppStore((s) => s.pushToast);
-
-  const database = tab.database || '';
-  const [data, setData] = useState<ErDiagramData | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [positions, setPositions] = useState<Record<string, NodePos>>({});
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+function Diagram({ tab }: Props) {
+  const { connectionId, database = '' } = tab;
+  const pushToast = useAppStore(s => s.pushToast);
+  const openTab = useAppStore(s => s.openTab);
+  const [catalog, setCatalog] = useState<ErTable[]>([]);
+  const [results, setResults] = useState<ErResults>(new Map());
+  const [schema, setSchema] = useState(tab.schema ?? '');
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
   const [search, setSearch] = useState('');
-  const [hoveredTable, setHoveredTable] = useState<string | null>(null);
-
-  const dragRef = useRef<
-    | { mode: 'node'; table: string; startMouseX: number; startMouseY: number; origX: number; origY: number }
-    | { mode: 'pan'; startMouseX: number; startMouseY: number; origPanX: number; origPanY: number }
-    | null
-  >(null);
-
-  const loadDiagram = useCallback(async () => {
-    setLoading(true);
+  const [hit, setHit] = useState('');
+  const [hovered, setHovered] = useState('');
+  const [pan, setPan] = useState(origin);
+  const [zoom, setZoom] = useState(1);
+  const [moved, setMoved] = useState(new Map<string, Point>());
+  const [viewport, setViewport] = useState({ width: 1, height: 1 });
+  const board = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ id?: string; start: Point; initial: Point } | null>(null);
+  const active = useRef<AbortController | null>(null);
+  const marker = useId();
+  const selected = useMemo(() => catalog.filter(t => !schema || t.schema === schema), [schema, catalog]);
+  const schemas = useMemo(() => Array.from(new Set(catalog.flatMap(t => t.schema ? [t.schema] : []))), [catalog]);
+  const graph = useMemo(() => erGraph(database, catalog, selected, results), [database, catalog, selected, results]);
+  const layout = useMemo(() => erLayout(graph, moved), [graph, moved]);
+  const scope = schema ? database + '.' + schema : database;
+  const pending = graph.pending;
+  const busy = !!status;
+  const reset = () => { setPan(origin); setZoom(1); setHit(''); setHovered(''); };
+  const load = useCallback(async (requested?: ErTable[]) => {
+    const run = new AbortController();
+    active.current?.abort();
+    active.current = run;
+    setError('');
     try {
-      const res = await getApi().sql.getErDiagram(tab.connectionId, database, tab.schema);
-      setData(res);
-      setPositions(autoLayout(res.tables));
-      setZoom(1);
-      setPan({ x: 0, y: 0 });
-    } catch (err) {
-      pushToast({ level: 'error', title: '加载 ER 关系图失败', detail: formatError(err) });
-    } finally {
-      setLoading(false);
-    }
-  }, [tab.connectionId, database, tab.schema]);
-
-  useEffect(() => {
-    loadDiagram();
-  }, [loadDiagram]);
-
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      const d = dragRef.current;
-      if (!d) return;
-      if (d.mode === 'node') {
-        const dx = (e.clientX - d.startMouseX) / zoom;
-        const dy = (e.clientY - d.startMouseY) / zoom;
-        setPositions((prev) => ({
-          ...prev,
-          [d.table]: { x: Math.round(d.origX + dx), y: Math.round(d.origY + dy) },
-        }));
-      } else {
-        setPan({
-          x: d.origPanX + (e.clientX - d.startMouseX),
-          y: d.origPanY + (e.clientY - d.startMouseY),
-        });
+      const read = getApi().sql;
+      let batch = requested;
+      if (!batch) {
+        setStatus('正在读取表目录…');
+        const tree = await read.getSchemaTree(connectionId);
+        if (active.current !== run) return;
+        const entries = erCatalog(tree, database);
+        if (tab.schema && !tree.databases.find(d => d.name === database)?.schemas?.some(s => s.name === tab.schema))
+          throw new Error('找不到指定 Schema，请刷新对象树后重新打开。');
+        setCatalog(entries);
+        setResults(new Map());
+        setSchema(tab.schema ?? '');
+        setMoved(new Map());
+        reset();
+        batch = entries.filter(t => !tab.schema || t.schema === tab.schema).slice(0, ER_BATCH);
       }
-    };
-    const onUp = () => {
-      dragRef.current = null;
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-  }, [zoom]);
-
-  const fkColumnSet = useMemo(() => {
-    const set = new Set<string>();
-    if (!data) return set;
-    for (const e of data.edges) {
-      set.add(`${e.fromTable}.${e.fromColumn}`);
+      if (!batch.length) return;
+      const total = batch.length;
+      const report = (count: number) => {
+        if (count === total || count % Math.ceil(total / 100) === 0) setStatus(`读取表结构 ${count} / ${total}`);
+      };
+      report(0);
+      const updates = await readErTables(database, batch,
+        t => read.getTableStructure(connectionId, database, t.table, t.schema), run.signal, report);
+      if (active.current === run) setResults(old => new Map([...old, ...updates]));
+    } catch (err) {
+      if (active.current === run) setError(formatError(err));
+    } finally {
+      if (active.current === run) { setStatus(''); active.current = null; }
     }
-    return set;
-  }, [data]);
+  }, [connectionId, database, tab.schema]);
 
-  const canvasBounds = useMemo(() => {
-    if (!data || data.tables.length === 0) return { width: 1400, height: 900 };
-    let maxX = 1200;
-    let maxY = 800;
-    for (const t of data.tables) {
-      const p = positions[t.table] || { x: 0, y: 0 };
-      maxX = Math.max(maxX, p.x + CARD_WIDTH + 160);
-      maxY = Math.max(maxY, p.y + calcCardHeight(t) + 160);
+  useEffect(() => {
+    void load();
+    return () => { active.current?.abort(); active.current = null; };
+  }, [load]);
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setViewport({
+      width: entry.contentRect.width, height: entry.contentRect.height,
+    }));
+    observer.observe(board.current!);
+    return () => observer.disconnect();
+  }, []);
+
+  const query = search.trim().toLowerCase();
+  const matches = useMemo(() => {
+    if (!query) return [];
+    return selected.filter(t => t.label.toLowerCase().includes(query) ||
+      graph.nodes.get(t.id)?.columns.some(c => c.name.toLowerCase().includes(query)));
+  }, [query, selected, graph]);
+  const hitIndex = matches.findIndex(entry => entry.id === hit);
+  const locate = async (step: number) => {
+    if (!matches.length || busy) return;
+    const entry = matches[(hitIndex < 0 ? (step > 0 ? 0 : matches.length - 1)
+      : (hitIndex + step + matches.length) % matches.length)];
+    if (!graph.nodes.has(entry.id)) await load([entry]);
+    setHit(entry.id);
+    const position = layout.positions.get(entry.id);
+    if (position) center(entry.id, position);
+  };
+  function center(id: string, position: Point) {
+    const node = graph.nodes.get(id);
+    const row = node && !node.label.toLowerCase().includes(query)
+      ? node.columns.findIndex(c => c.name.toLowerCase().includes(query)) : -1;
+    const offset = Math.max(0, HEADER_HEIGHT + (row + 1) * ROW_HEIGHT - viewport.height / 2);
+    setHovered('');
+    setZoom(1);
+    setPan({ x: Math.round((viewport.width - CARD_WIDTH) / 2) - position.x, y: 40 - position.y - offset });
+  }
+  useEffect(() => {
+    if (hit && !busy) {
+      const position = layout.positions.get(hit);
+      if (position) center(hit, position);
     }
-    return { width: maxX, height: maxY };
-  }, [data, positions]);
+  }, [hit, graph, busy]);
 
-  const handleCopyMermaid = async () => {
-    if (!data) return;
-    await navigator.clipboard.writeText(buildMermaidEr(data));
-    pushToast({ level: 'success', title: '已复制 Mermaid ER 图代码到剪贴板' });
+  const changeZoom = (next: number, x = viewport.width / 2, y = viewport.height / 2) => {
+    const ratio = clampZoom(next) / zoom;
+    setPan({ x: x - (x - pan.x) * ratio, y: y - (y - pan.y) * ratio });
+    setZoom(clampZoom(next));
+  };
+  const exportGraph = async (format: 'Mermaid' | 'SVG') => {
+    try {
+      if (format === 'Mermaid') {
+        await navigator.clipboard.writeText(mermaidEr(graph, scope));
+        pushToast({ level: 'success', title: '已复制当前图的 Mermaid 代码' });
+      } else {
+        const theme = getComputedStyle(board.current!);
+        const color = (name: string) => theme.getPropertyValue('--cb-' + name).trim();
+        const svg = svgEr(graph, scope, layout, {
+          canvas: color('canvas'), panel: color('panel'), heading: color('surface'), text: color('text'),
+          secondary: color('secondary'), border: color('border-strong'), accent: color('accent'),
+        });
+        const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = scope.replace(/[^\p{L}\p{N}._-]/gu, '_') + '-er-diagram.svg';
+        try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+      }
+    } catch (err) { pushToast({ level: 'error', title: format + ' 导出失败', detail: formatError(err) }); }
   };
 
-  const handleExportSvg = () => {
-    if (!data) return;
-    const { width, height } = canvasBounds;
-    const parts: string[] = [
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" style="background:#0B0E14;font-family:Segoe UI,sans-serif">`,
-    ];
-
-    for (const edge of data.edges) {
-      const fromNode = data.tables.find((t) => t.table === edge.fromTable);
-      const toNode = data.tables.find((t) => t.table === edge.toTable);
-      if (!fromNode || !toNode) continue;
-      const p1 = positions[fromNode.table] || { x: 0, y: 0 };
-      const p2 = positions[toNode.table] || { x: 0, y: 0 };
-      const y1 =
-        p1.y + HEADER_HEIGHT + Math.max(0, fromNode.columns.findIndex((c) => c.name === edge.fromColumn)) * ROW_HEIGHT + 12;
-      const y2 =
-        p2.y + HEADER_HEIGHT + Math.max(0, toNode.columns.findIndex((c) => c.name === edge.toColumn)) * ROW_HEIGHT + 12;
-      const leftToRight = p1.x + CARD_WIDTH < p2.x;
-      const x1 = leftToRight ? p1.x + CARD_WIDTH : p1.x;
-      const x2 = leftToRight ? p2.x : p2.x + CARD_WIDTH;
-      const cx = (x1 + x2) / 2;
-      parts.push(
-        `<path d="M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}" fill="none" stroke="#6366F1" stroke-width="2" opacity="0.8"/>`
-      );
-    }
-
-    for (const t of data.tables) {
-      const p = positions[t.table] || { x: 0, y: 0 };
-      const h = calcCardHeight(t);
-      parts.push(`<g transform="translate(${p.x},${p.y})">`);
-      parts.push(
-        `<rect width="${CARD_WIDTH}" height="${h}" rx="8" fill="#141B2A" stroke="#313E59" stroke-width="1.2"/>`
-      );
-      parts.push(
-        `<rect width="${CARD_WIDTH}" height="${HEADER_HEIGHT}" rx="8" fill="#1E2940"/>`
-      );
-      parts.push(
-        `<text x="12" y="21" fill="#F1F5F9" font-size="12" font-weight="600">${t.table}</text>`
-      );
-      t.columns.forEach((col, i) => {
-        const cy = HEADER_HEIGHT + i * ROW_HEIGHT + 17;
-        const badge = col.primaryKey ? '[PK] ' : '';
-        parts.push(
-          `<text x="12" y="${cy}" fill="${col.primaryKey ? '#FBBF24' : '#CBD5E1'}" font-size="11">${badge}${col.name}</text>`
-        );
-        parts.push(
-          `<text x="${CARD_WIDTH - 10}" y="${cy}" text-anchor="end" fill="#64748B" font-size="10">${col.type}</text>`
-        );
-      });
-      parts.push('</g>');
-    }
-
-    parts.push('</svg>');
-    const blob = new Blob([parts.join('\n')], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${database || 'schema'}-er-diagram.svg`;
-    a.click();
-    URL.revokeObjectURL(url);
-    pushToast({ level: 'success', title: '已导出 ER 关系图 SVG 文件' });
-  };
-
-  const q = search.trim().toLowerCase();
-
+  const hasData = graph.nodes.size > 0;
+  const canExport = hasData && !busy && !error;
+  const remaining = pending.length;
+  const summary = graphSummary(graph, scope);
+  const related = new Set([hovered]);
+  const left = -pan.x / zoom, top = -pan.y / zoom;
+  const right = left + viewport.width / zoom, bottom = top + viewport.height / zoom;
+  const lines = graph.links.map((link, index) => {
+    const { path, x1, x2, y1, y2, dx, title } = erLine(link, layout);
+    const highlighted = hovered === link.from.id || hovered === link.to.id;
+    if (highlighted) { related.add(link.from.id); related.add(link.to.id); }
+    if (Math.max(x1, x2, dx) < left || Math.min(x1, x2, dx) > right ||
+      Math.max(y1, y2) < top - 32 || Math.min(y1, y2) > bottom + 32) return null;
+    return <path key={index} d={path} fill="none" stroke="var(--cb-accent)"
+      strokeOpacity={hovered && !highlighted ? 0.2 : 0.85} strokeWidth={highlighted ? 2.5 : 1.6}
+      markerEnd={'url(#' + marker + ')'} pointerEvents="stroke"><title>{title}</title></path>;
+  });
   return (
-    <div className="h-full flex flex-col bg-[var(--cb-canvas)] select-none">
-      {/* Toolbar */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[var(--cb-border)] bg-[var(--cb-panel)]">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-semibold text-[var(--cb-text)]">
-            ER 关系图 · {database}
-            {tab.schema ? `.${tab.schema}` : ''}
-          </span>
-          {data && (
-            <span className="text-[11px] text-[var(--cb-muted)]">
-              {data.tables.length} 张表 · {data.edges.length} 条外键关系
-            </span>
-          )}
-          <div className="relative ml-2">
-            <Search className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-[var(--cb-muted)]" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="高亮定位表名..."
-              className="w-44 pl-7 pr-2 py-1 text-xs rounded bg-[var(--cb-input)] border border-[var(--cb-border)] focus:border-brand-500 outline-none"
-            />
-          </div>
+    <div className="flex h-full flex-col bg-[var(--cb-canvas)] select-none">
+      <div className="shrink-0 max-h-[48%] overflow-auto px-3 py-2 border-b border-[var(--cb-border)] bg-[var(--cb-panel)] text-xs">
+        <div className="cbui-row">
+          {schemas.length > 0 && <Select aria-label="关系图 Schema" className="max-w-44" size="sm" disabled={busy}
+            value={schema} onChange={e => { setSchema(e.target.value); reset(); setMoved(new Map()); }}>
+            <option value="">全部 Schema</option>
+            {schemas.map(value => <option key={value} value={value}>{value}</option>)}
+          </Select>}
+          <Input size="sm" className="max-w-48" value={search} type="search" aria-label="关系图搜索"
+            placeholder="表名、Schema 或已读取列" onChange={e => { setSearch(e.target.value); setHit(''); }}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void locate(e.shiftKey ? -1 : 1); }} />
+          {!!search.trim() && <>
+            <span role="status">{matches.length ? (hitIndex + 1) + ' / ' + matches.length : '无匹配'}</span>
+            <Button size="sm" disabled={busy || !matches.length} aria-label="上一个匹配" onClick={() => locate(-1)}><ArrowUp/></Button>
+            <Button size="sm" disabled={busy || !matches.length} aria-label="下一个匹配" onClick={() => locate(1)}><ArrowDown/></Button>
+          </>}
+          <Button size="sm" className="ml-auto" aria-label="缩小" onClick={() => changeZoom(zoom - 0.12)}><ZoomOut/></Button>
+          <span className="w-10 text-center">{Math.round(zoom * 100)}%</span>
+          <Button size="sm" aria-label="放大" onClick={() => changeZoom(zoom + 0.12)}><ZoomIn/></Button>
+          <Button size="sm" title="重置视图" aria-label="重置视图" onClick={reset}><Maximize2/></Button>
+          <Button size="sm" onClick={() => { setMoved(new Map()); reset(); }}><LayoutGrid/>自动排布</Button>
+          <Button size="sm" disabled={!canExport} onClick={() => exportGraph('Mermaid')}><Copy/>Mermaid</Button>
+          <Button size="sm" disabled={!canExport} onClick={() => exportGraph('SVG')}><Download/>导出 SVG</Button>
+          <Button size="sm" title="刷新全部表目录" aria-label="刷新全部表目录" disabled={busy} onClick={() => load()}><RefreshCw/></Button>
         </div>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            onClick={() => setZoom((z) => Math.max(0.4, +(z - 0.12).toFixed(2)))}
-            title="缩小"
-            className="p-1.5 rounded border border-[var(--cb-border)] hover:bg-[var(--cb-hover)] text-[var(--cb-secondary)]"
-          >
-            <ZoomOut className="w-3.5 h-3.5" />
-          </button>
-          <span className="text-[11px] font-mono-code w-11 text-center text-[var(--cb-secondary)]">
-            {Math.round(zoom * 100)}%
-          </span>
-          <button
-            onClick={() => setZoom((z) => Math.min(1.8, +(z + 0.12).toFixed(2)))}
-            title="放大"
-            className="p-1.5 rounded border border-[var(--cb-border)] hover:bg-[var(--cb-hover)] text-[var(--cb-secondary)]"
-          >
-            <ZoomIn className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() => {
-              setZoom(1);
-              setPan({ x: 0, y: 0 });
-            }}
-            title="重置视图"
-            className="p-1.5 rounded border border-[var(--cb-border)] hover:bg-[var(--cb-hover)] text-[var(--cb-secondary)]"
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() => data && setPositions(autoLayout(data.tables))}
-            className="flex items-center gap-1 px-2.5 py-1 rounded text-xs border border-[var(--cb-border)] hover:bg-[var(--cb-hover)] text-[var(--cb-secondary)]"
-          >
-            <LayoutGrid className="w-3.5 h-3.5" />
-            自动排布
-          </button>
-          <button
-            onClick={handleCopyMermaid}
-            disabled={!data}
-            className="flex items-center gap-1 px-2.5 py-1 rounded text-xs border border-[var(--cb-border)] hover:bg-[var(--cb-hover)] text-[var(--cb-secondary)]"
-          >
-            <Copy className="w-3.5 h-3.5" />
-            Mermaid
-          </button>
-          <button
-            onClick={handleExportSvg}
-            disabled={!data}
-            className="flex items-center gap-1 px-2.5 py-1 rounded text-xs border border-brand-500/40 bg-brand-500/15 text-[var(--cb-accent)] hover:bg-brand-500/25"
-          >
-            <Download className="w-3.5 h-3.5" />
-            导出 SVG
-          </button>
-          <button
-            onClick={loadDiagram}
-            disabled={loading}
-            className="p-1.5 rounded border border-[var(--cb-border)] hover:bg-[var(--cb-hover)] text-[var(--cb-secondary)]"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </button>
+        <div className="cbui-row mt-2">
+          <span role="status" className="break-all text-[var(--cb-secondary)]">{busy ? status : summary}</span>
+          {busy ? <Button size="sm" disabled={!catalog.length || status === '等待当前读取完成…'}
+            onClick={() => { active.current?.abort(); setStatus('等待当前读取完成…'); }}>停止后续读取</Button> : <>
+            {!!remaining && <Button size="sm" onClick={() => load(pending.slice(0, ER_BATCH))}>继续读取 {Math.min(ER_BATCH, remaining)} 张</Button>}
+            {remaining > ER_BATCH && <Button size="sm" onClick={() => load(pending)}>读取剩余 {remaining} 张</Button>}
+            {!!graph.failed.length && <Button size="sm" onClick={() => load(graph.failed.map(f => f.entry))}>重试失败项</Button>}
+          </>}
         </div>
+        {error && <Alert className="mt-2" tone="danger">加载失败，请刷新表目录。{error}</Alert>}
+        {!busy && (remaining > 0 || graph.failed.length > 0 || graph.unresolved.length > 0) && <details className="mt-2 text-[var(--cb-warning)]">
+          <summary className="cursor-pointer">图中仅含已读取的表和已解析的关系，导出范围相同。查看遗漏明细</summary>
+          <ul className="my-1 select-text break-all">
+            {graph.failed.map(({ entry, error }) => <li key={entry.id}>{entry.label} · {error}</li>)}
+            {graph.unresolved.map((label, i) => <li key={i}>{label}</li>)}
+            {!!remaining && <li>待读取 {remaining} 张，可按表名搜索并按回车读取目标表。</li>}
+          </ul>
+        </details>}
       </div>
-
-      {/* Interactive Pan/Zoom Canvas */}
-      <div
-        onMouseDown={(e) => {
-          if ((e.target as HTMLElement).closest('[data-er-card="true"]')) return;
-          dragRef.current = {
-            mode: 'pan',
-            startMouseX: e.clientX,
-            startMouseY: e.clientY,
-            origPanX: pan.x,
-            origPanY: pan.y,
-          };
-        }}
-        onWheel={(e) => {
+      <div ref={board} className="flex-1 min-h-0 relative overflow-hidden cursor-grab active:cursor-grabbing"
+        onWheel={e => {
+          setHovered('');
           if (e.ctrlKey) {
-            e.preventDefault();
-            setZoom((z) =>
-              Math.max(0.4, Math.min(1.8, +(z + (e.deltaY < 0 ? 0.08 : -0.08)).toFixed(2)))
-            );
-          }
+            const rect = e.currentTarget.getBoundingClientRect();
+            changeZoom(zoom + (e.deltaY < 0 ? 0.1 : -0.1), e.clientX - rect.left, e.clientY - rect.top);
+          } else setPan({ x: pan.x - e.deltaX, y: pan.y - e.deltaY });
         }}
-        className="flex-1 min-h-0 relative overflow-hidden cursor-grab active:cursor-grabbing"
-        style={{
-          backgroundImage:
-            'radial-gradient(circle, rgba(148,163,184,0.16) 1px, transparent 1px)',
-          backgroundSize: `${22 * zoom}px ${22 * zoom}px`,
-          backgroundPosition: `${pan.x}px ${pan.y}px`,
+        onPointerDown={e => {
+          if (e.button !== 0 || (e.target as Element).closest('button')) return;
+          const id = (e.target as Element).closest<HTMLElement>('[data-handle]')?.dataset.handle;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = { id, start: { x: e.clientX, y: e.clientY }, initial: id ? layout.positions.get(id)! : pan };
         }}
-      >
-        {loading ? (
-          <div className="h-full flex items-center justify-center gap-2 text-xs text-[var(--cb-muted)]">
-            <Loader2 className="w-5 h-5 animate-spin text-[var(--cb-accent)]" />
-            正在解析表结构与外键关系...
-          </div>
-        ) : data && data.tables.length === 0 ? (
-          <div className="h-full flex items-center justify-center text-xs text-[var(--cb-muted)]">
-            当前数据库下没有可用于生成 ER 图的数据表
-          </div>
-        ) : data ? (
-          <div
-            style={{
-              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-              transformOrigin: '0 0',
-              width: canvasBounds.width,
-              height: canvasBounds.height,
-            }}
-            className="relative"
-          >
-            {/* SVG Relationship Edges Layer */}
-            <svg
-              width={canvasBounds.width}
-              height={canvasBounds.height}
-              className="absolute inset-0 pointer-events-none"
-            >
-              <defs>
-                <marker
-                  id="er-arrow"
-                  viewBox="0 0 10 10"
-                  refX="8"
-                  refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#6366F1" />
-                </marker>
-                <marker
-                  id="er-arrow-hi"
-                  viewBox="0 0 10 10"
-                  refX="8"
-                  refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#22D3EE" />
-                </marker>
-              </defs>
-
-              {data.edges.map((edge) => {
-                const fromNode = data.tables.find((t) => t.table === edge.fromTable);
-                const toNode = data.tables.find((t) => t.table === edge.toTable);
-                if (!fromNode || !toNode) return null;
-
-                const p1 = positions[fromNode.table] || { x: 0, y: 0 };
-                const p2 = positions[toNode.table] || { x: 0, y: 0 };
-                const fromColIdx = Math.max(
-                  0,
-                  fromNode.columns.findIndex((c) => c.name === edge.fromColumn)
-                );
-                const toColIdx = Math.max(
-                  0,
-                  toNode.columns.findIndex((c) => c.name === edge.toColumn)
-                );
-                const y1 = p1.y + HEADER_HEIGHT + fromColIdx * ROW_HEIGHT + ROW_HEIGHT / 2;
-                const y2 = p2.y + HEADER_HEIGHT + toColIdx * ROW_HEIGHT + ROW_HEIGHT / 2;
-
-                const leftToRight = p1.x + CARD_WIDTH / 2 <= p2.x + CARD_WIDTH / 2;
-                const x1 = leftToRight ? p1.x + CARD_WIDTH : p1.x;
-                const x2 = leftToRight ? p2.x : p2.x + CARD_WIDTH;
-                const dx = Math.max(45, Math.abs(x2 - x1) * 0.45);
-                const c1x = leftToRight ? x1 + dx : x1 - dx;
-                const c2x = leftToRight ? x2 - dx : x2 + dx;
-
-                const highlighted =
-                  hoveredTable === edge.fromTable || hoveredTable === edge.toTable;
-
-                return (
-                  <g key={edge.id}>
-                    <path
-                      d={`M ${x1} ${y1} C ${c1x} ${y1}, ${c2x} ${y2}, ${x2} ${y2}`}
-                      fill="none"
-                      stroke={highlighted ? '#22D3EE' : '#6366F1'}
-                      strokeWidth={highlighted ? 2.4 : 1.6}
-                      strokeOpacity={hoveredTable && !highlighted ? 0.25 : 0.85}
-                      markerEnd={highlighted ? 'url(#er-arrow-hi)' : 'url(#er-arrow)'}
-                    />
-                    <circle cx={x1} cy={y1} r={3.5} fill={highlighted ? '#22D3EE' : '#818CF8'} />
-                  </g>
-                );
+        onLostPointerCapture={() => { drag.current = null; }}
+        onPointerMove={e => {
+          const move = drag.current;
+          if (!move) return;
+          const scale = move.id ? zoom : 1;
+          const x = Math.round(move.initial.x + (e.clientX - move.start.x) / scale);
+          const y = Math.round(move.initial.y + (e.clientY - move.start.y) / scale);
+          if (!move.id) setPan({ x, y });
+          else setMoved(new Map(moved).set(move.id, { x: Math.max(8, x), y: Math.max(40, y) }));
+        }}>
+        {!hasData && <div className="flex h-full items-center justify-center text-[var(--cb-secondary)] text-sm">
+          {busy ? status : error ? '未能读取关系图' : graph.failed.length ? '请查看失败明细并重试。'
+            : remaining ? '继续读取表结构，或搜索表名后按回车。' : '当前范围没有可见的数据表。'}
+        </div>}
+        {hasData && <div className="absolute origin-top-left" style={{
+          transform: `translate(${pan.x}px,${pan.y}px) scale(${zoom})`,
+          width: layout.width, height: layout.height,
+        }}>
+          <svg width={layout.width} height={layout.height} className="absolute inset-0">
+            <defs><marker id={marker} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0 0 L10 5 L0 10Z" fill="var(--cb-accent)" />
+            </marker></defs>
+            {lines}
+          </svg>
+          {Array.from(graph.nodes.values(), node => {
+            const pos = layout.positions.get(node.id)!;
+            if (pos.x + CARD_WIDTH < left || pos.x > right || pos.y + cardHeight(node) < top || pos.y > bottom) return null;
+            const focused = hit === node.id;
+            const match = query && node.label.toLowerCase().includes(query);
+            const firstRow = Math.max(0, Math.floor((top - pos.y - HEADER_HEIGHT) / ROW_HEIGHT));
+            const lastRow = Math.max(0, Math.ceil((bottom - pos.y - HEADER_HEIGHT) / ROW_HEIGHT));
+            const foreign = new Set(node.foreignKeys.map(fk => fk.column));
+            const open = (kind: 'sql-table' | 'sql-designer') => openTab({
+              kind, title: (kind === 'sql-designer' ? '设计 · ' : '') + node.label,
+              connectionId, dbType: tab.dbType, database, schema: node.schema, table: node.table,
+            }, true);
+            return <div key={node.id} data-er-card="true" onMouseEnter={() => setHovered(node.id)}
+              onMouseLeave={() => setHovered('')}
+              style={{ left: pos.x, top: pos.y, width: CARD_WIDTH, height: cardHeight(node),
+                opacity: hovered && !related.has(node.id) ? 0.5 : 1,
+                borderColor: focused || match || hovered === node.id ? 'var(--cb-accent)' : 'var(--cb-border-strong)',
+                outline: focused ? '2px solid var(--cb-accent)' : undefined }}
+              className="absolute rounded-md border bg-[var(--cb-panel)] overflow-hidden text-xs">
+              <div data-handle={node.id} style={{ height: HEADER_HEIGHT }}
+                className="flex items-center gap-1 px-2 bg-[var(--cb-surface)] border-b border-[var(--cb-border)] cursor-move">
+                <strong className="truncate mr-auto" title={node.label}>{node.label}</strong>
+                <Button size="sm" variant="ghost" title="打开表数据" aria-label={'打开表数据 ' + node.label} onClick={() => open('sql-table')}><Table2/></Button>
+                <Button size="sm" variant="ghost" title="设计表结构" aria-label={'设计表结构 ' + node.label} onClick={() => open('sql-designer')}><Wrench/></Button>
+              </div>
+              {node.columns.slice(firstRow, lastRow).map((column, i) => {
+                return <div key={column.name} title={column.name + ' · ' + column.type}
+                  style={{ height: ROW_HEIGHT, top: HEADER_HEIGHT + (firstRow + i) * ROW_HEIGHT,
+                    background: query && column.name.toLowerCase().includes(query) ? 'var(--cb-active)' : undefined }}
+                  className="absolute inset-x-0 flex items-center gap-1.5 px-2 hover:bg-[var(--cb-hover)]">
+                  {column.primaryKey && <KeyRound aria-label="主键" size={13} className="shrink-0 text-[var(--cb-warning)]"/>}
+                  {foreign.has(column.name) && <Link2 aria-label="外键" size={13} className="shrink-0 text-[var(--cb-accent)]"/>}
+                  <span className="truncate mr-auto">{column.name}</span>
+                  <span className="max-w-[44%] truncate text-[var(--cb-secondary)]">{column.type}</span>
+                </div>;
               })}
-            </svg>
-
-            {/* Draggable Table Cards */}
-            {data.tables.map((tbl) => {
-              const pos = positions[tbl.table] || { x: 0, y: 0 };
-              const matchesSearch = q && tbl.table.toLowerCase().includes(q);
-              const isRelated =
-                hoveredTable === tbl.table ||
-                data.edges.some(
-                  (e) =>
-                    (e.fromTable === hoveredTable && e.toTable === tbl.table) ||
-                    (e.toTable === hoveredTable && e.fromTable === tbl.table)
-                );
-
-              return (
-                <div
-                  key={tbl.table}
-                  data-er-card="true"
-                  onMouseEnter={() => setHoveredTable(tbl.table)}
-                  onMouseLeave={() => setHoveredTable(null)}
-                  style={{
-                    left: pos.x,
-                    top: pos.y,
-                    width: CARD_WIDTH,
-                  }}
-                  className={`absolute rounded-lg border bg-[var(--cb-panel)] shadow-xl overflow-hidden transition-opacity ${
-                    matchesSearch
-                      ? 'border-cyan-400 ring-2 ring-cyan-400/30'
-                      : hoveredTable === tbl.table
-                        ? 'border-brand-400 shadow-brand-950/50'
-                        : 'border-[var(--cb-border-strong)]'
-                  } ${hoveredTable && !isRelated ? 'opacity-45' : 'opacity-100'}`}
-                >
-                  {/* Card Header (drag handle) */}
-                  <div
-                    onMouseDown={(e) => {
-                      e.stopPropagation();
-                      dragRef.current = {
-                        mode: 'node',
-                        table: tbl.table,
-                        startMouseX: e.clientX,
-                        startMouseY: e.clientY,
-                        origX: pos.x,
-                        origY: pos.y,
-                      };
-                    }}
-                    style={{ height: HEADER_HEIGHT }}
-                    className="flex items-center justify-between px-2.5 bg-[var(--cb-surface)] border-b border-[var(--cb-border)] cursor-move"
-                  >
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <Table2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      <span className="text-xs font-semibold font-mono-code truncate text-[var(--cb-text)]">
-                        {tbl.table}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      <button
-                        title="打开表数据"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openTab(
-                            {
-                              kind: 'sql-table',
-                              title: tbl.table,
-                              connectionId: tab.connectionId,
-                              dbType: tab.dbType,
-                              database,
-                              schema: tbl.schema,
-                              table: tbl.table,
-                            },
-                            true
-                          );
-                        }}
-                        className="p-1 rounded hover:bg-[var(--cb-hover)] text-[var(--cb-muted)] hover:text-emerald-400"
-                      >
-                        <Table2 className="w-3 h-3" />
-                      </button>
-                      <button
-                        title="设计表结构"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openTab(
-                            {
-                              kind: 'sql-designer',
-                              title: `设计 · ${tbl.table}`,
-                              connectionId: tab.connectionId,
-                              dbType: tab.dbType,
-                              database,
-                              schema: tbl.schema,
-                              table: tbl.table,
-                            },
-                            true
-                          );
-                        }}
-                        className="p-1 rounded hover:bg-[var(--cb-hover)] text-[var(--cb-muted)] hover:text-amber-400"
-                      >
-                        <Wrench className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Columns */}
-                  <div className="py-1">
-                    {tbl.columns.map((col) => {
-                      const isFk = fkColumnSet.has(`${tbl.table}.${col.name}`);
-                      return (
-                        <div
-                          key={col.name}
-                          style={{ height: ROW_HEIGHT }}
-                          className="flex items-center justify-between gap-2 px-2.5 text-[11px] font-mono-code hover:bg-[var(--cb-hover)]/60"
-                        >
-                          <span className="flex items-center gap-1.5 min-w-0 truncate">
-                            {col.primaryKey ? (
-                              <KeyRound className="w-3 h-3 text-amber-400 shrink-0" />
-                            ) : isFk ? (
-                              <Link2 className="w-3 h-3 text-cyan-400 shrink-0" />
-                            ) : (
-                              <span className="w-3 shrink-0" />
-                            )}
-                            <span
-                              className={`truncate ${
-                                col.primaryKey
-                                  ? 'font-semibold text-amber-500 dark:text-amber-300'
-                                  : isFk
-                                    ? 'text-cyan-600 dark:text-cyan-300'
-                                    : 'text-[var(--cb-text)]'
-                              }`}
-                            >
-                              {col.name}
-                            </span>
-                          </span>
-                          <span className="text-[10px] text-[var(--cb-muted)] shrink-0">
-                            {col.type}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
+            </div>;
+          })}
+        </div>}
       </div>
     </div>
   );
-};
+}

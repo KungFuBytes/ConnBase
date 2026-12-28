@@ -6,6 +6,7 @@ import { AgentStore } from './agent/agentStore';
 import { AgentOrchestrator } from './agent/orchestrator';
 import { ConnectionRegistry } from './drivers/registry';
 import { registerIpcHandlers } from './ipc/registerHandlers';
+import { protectGridDrafts } from './ipc/tableGrid';
 import { registerUpdates } from './updates/register';
 import { registerDiagnostics } from './diagnostics/register';
 import { registerToolHandlers } from './ipc/toolHandlers';
@@ -64,6 +65,7 @@ function createMainWindow(): void {
   });
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  protectGridDrafts(mainWindow);
   mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
 
   mainWindow.once('ready-to-show', () => {
@@ -200,7 +202,7 @@ app.on('window-all-closed', () => {
   }
 });
 
-app.on('before-quit', async () => {
+app.on('will-quit', async () => {
   await Promise.all([
     registry.disconnectAll().catch(() => {}),
     mcpBridge?.stop().catch(() => {}),

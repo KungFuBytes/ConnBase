@@ -1,6 +1,8 @@
 import { once } from 'node:events';
+import {checkWorkbench, driverPath} from './fixtures/workbenchContract';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
 import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer as httpServer } from 'node:http';
 import { createServer as tcpServer, type Server } from 'node:net';
@@ -26,7 +28,7 @@ async function exercise(
     list: () => tools.list(), driverSource: tool => tools.driverSource(tool),
   });
   try {
-    const {token} = await tools.preview(join('examples','optional',type+'.cbp'));
+    const {token} = await tools.preview(driverPath(type));
     const [tool] = tools.install(token);
     expect(tool.connector?.driver).toBe(type);
     let port = 0;
@@ -87,6 +89,7 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
         const query = await db.executeQuery('SELECT current_database() AS db, 6 * 7 AS n');
         expect(query.results[0].rows).toEqual([{db:'postgres',n:42}]);
         if(driver==='postgresql') {
+          if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkWorkbench(registry,id,'postgres');
           const schema=await db.getSchemaTree();
           expect(schema.databases[0].name).toBe('postgres');
         }
@@ -95,12 +98,14 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
   } finally {
     // initdb can create a temporary postmaster.pid before a user server is launched.
     if (launching && existsSync(join(data,'postmaster.pid'))) cli('pg_ctl','-w','-t','35','-m','fast','stop');
-    rmSync(directory,{recursive:true,force:true,maxRetries:4});
+    // pg_ctl can report shutdown just before Windows releases the final server file handle.
+    await rm(directory,{recursive:true,force:true,maxRetries:10,retryDelay:150});
   }
 },150000);
 
 it('SQLite 包可创建临时文件，在重连后通过只读会话查询持久记录',async()=>{
   await exercise('sqlite',undefined,async(registry,config)=>{
+    if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkWorkbench(registry,config.id,'main');
     const response = await registry.getSqlAdapter(config.id).executeQuery(
       "CREATE TABLE demo(id INTEGER); INSERT INTO demo VALUES (7);"
     );

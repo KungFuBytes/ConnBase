@@ -1,12 +1,19 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import Papa from 'papaparse';
-import type { ExportFormat, ExportRequest, ImportFormat, ImportRequest } from '../../shared/types/workspace';
+import { assertReadOnlySql } from '../../../sdk/readOnlySql';
+import { assertGridFilter } from '../../shared/utils/gridFilters';
+import type { DatasetExportRequest, ExportFormat, ExportRequest } from '../../shared/types/workspace';
+import { reviewForExport } from './importDataset';
+import { reviewWorkbook } from './reviewWorkbook';
 import {
-  buildInsertSqlExport,
-  isSqlDb,
-  type SqlDialect,
+  buildInsertSqlExport, isSqlDb, qualifyTable, quoteIdent, type SqlDialect,
 } from '../../shared/utils/sqlUtils';
 import type { ConnectionRegistry } from '../drivers/registry';
+
+export { parseImportRecords } from './importRecords';
+export { handleImportRequest, importDatasetFromFile } from './importDataset';
 
 export function serializeExportContent(params: {
   rows: Record<string, unknown>[];
@@ -17,61 +24,89 @@ export function serializeExportContent(params: {
   schema?: string;
 }): string {
   const { rows, format, tableOrCollection, dialect, database, schema } = params;
+  if (format === 'json') return JSON.stringify(rows, null, 2) + '\n';
+  if (format === 'sql') return buildInsertSqlExport(rows, tableOrCollection, dialect, database, schema);
+  if (format !== 'csv') throw new Error('不支持的导出格式。');
 
-  if (format === 'json') {
-    return JSON.stringify(rows, null, 2) + '\n';
-  }
-
-  if (format === 'sql') {
-    return buildInsertSqlExport(rows, tableOrCollection, dialect, database, schema);
-  }
-
-  // CSV with UTF-8 BOM for clean Excel compatibility
-  const flatRows = rows.map((row) => {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(row)) {
-      if (v !== null && typeof v === 'object') {
-        out[k] = JSON.stringify(v);
-      } else {
-        out[k] = v;
-      }
-    }
-    return out;
-  });
-
-  const csv = Papa.unparse(flatRows);
-  return `\uFEFF${csv}\n`;
+  // Include fields introduced by later documents. The BOM keeps Excel in UTF-8.
+  if (!rows.length) return '\uFEFF';
+  const columns = new Set<string>();
+  for (const row of rows) for (const field of Object.keys(row)) columns.add(field);
+  const fields = [...columns];
+  const data = rows.map(row => fields.map(field => {
+    const value = Object.hasOwn(row, field) ? row[field] : undefined;
+    return value !== null && typeof value === 'object' ? JSON.stringify(value) : value;
+  }));
+  return `\uFEFF${Papa.unparse({ fields, data })}\r\n`;
 }
 
-export function parseImportRecords(
-  content: string,
-  format: Exclude<ImportFormat, 'sql'>
-): Record<string, unknown>[] {
-  const cleaned = content.replace(/^\uFEFF/, '').trim();
-  if (!cleaned) return [];
-
-  if (format === 'json') {
-    const parsed = JSON.parse(cleaned);
-    if (Array.isArray(parsed)) {
-      return parsed.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object');
-    }
-    if (parsed && typeof parsed === 'object') {
-      return [parsed as Record<string, unknown>];
-    }
-    throw new Error('JSON file must contain an object or an array of objects.');
+async function readMatches(req: Extract<ExportRequest, { scope: 'matching' }>, registry: ConnectionRegistry) {
+  const { dbType, filter, database, schema, tableOrCollection } = req;
+  if (!isSqlDb(dbType) || typeof filter?.whereClause !== 'string' || !filter.whereClause.trim()
+      || !Number.isSafeInteger(filter.totalRows) || filter.totalRows < 0
+      || !['ASC', 'DESC'].includes(filter.sortDirection)) {
+    throw new Error('导出范围需要已应用的筛选和有效的排序。');
   }
-
-  const parsedCsv = Papa.parse<Record<string, unknown>>(cleaned, {
-    header: true,
-    skipEmptyLines: true,
-    dynamicTyping: true,
-  });
-
-  if (parsedCsv.errors.length > 0 && parsedCsv.data.length === 0) {
-    throw new Error(`CSV parse error: ${parsedCsv.errors[0].message}`);
+  const { whereClause, sortColumn, sortDirection, totalRows } = filter;
+  // Validate the fragment by itself, so it cannot close the outer WHERE group.
+  assertGridFilter(whereClause, dbType);
+  const adapter = registry.getSqlAdapter(req.connectionId);
+  const { columns } = await adapter.getTableStructure(database, tableOrCollection, schema);
+  if (sortColumn !== undefined && !columns.some(c => c.name === sortColumn)) {
+    throw new Error('排序字段已变化，请刷新表格后重试。');
   }
+  // One SELECT avoids offset drift. Primary keys resolve ties in the requested order.
+  const order = columns.filter(c => c.primaryKey && c.name !== sortColumn).map(c => quoteIdent(c.name, dbType));
+  if (sortColumn !== undefined) order.unshift(`${quoteIdent(sortColumn, dbType)} ${sortDirection}`);
+  const sql = `SELECT * FROM ${qualifyTable(tableOrCollection, dbType, database, schema)} WHERE (${whereClause})` +
+    (order.length ? ` ORDER BY ${order.join(', ')}` : '');
+  assertReadOnlySql(sql, dbType);
+  const result = await adapter.executeQuery(sql, database);
+  const [set] = result.results;
+  if (result.hasError || result.results.length !== 1 || set.error || set.cancelled) {
+    throw new Error(set?.error || '筛选结果读取中断，未写入文件。');
+  }
+  if (set.rows.length !== totalRows) throw new Error('匹配行数已变化或结果不完整，请刷新表格后重试。');
+  return set.rows;
+}
 
-  return parsedCsv.data;
+async function readExportRows(req: DatasetExportRequest, registry: ConnectionRegistry) {
+  const invalidScope = '请明确选择导出范围。';
+  if ('exportWholeTable' in req) throw new Error(invalidScope);
+  if (req.scope === 'page' || req.scope === 'selected') {
+    if (!Array.isArray(req.rows) || 'filter' in req || req.rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+      throw new Error(invalidScope);
+    }
+    return req.rows;
+  }
+  if ('rows' in req || (req.scope !== 'matching' && (req.scope !== 'table' || 'filter' in req))) {
+    throw new Error(invalidScope);
+  }
+  const { connectionId, dbType, database, tableOrCollection, schema } = req;
+  if (registry.getSession(connectionId).config.type !== dbType) throw new Error('连接类型已变化，请重新选择。');
+  if (req.scope === 'matching') return readMatches(req, registry);
+  if (isSqlDb(dbType)) return registry.getSqlAdapter(connectionId).getAllRows(database, tableOrCollection, schema);
+  if (dbType === 'mongodb') return registry.getMongoAdapter(connectionId).getAllDocuments(database, tableOrCollection);
+  if (dbType === 'elasticsearch') return registry.getEsAdapter(connectionId).getAllDocuments(tableOrCollection);
+  throw new Error('该连接不支持整表导出。');
+}
+
+async function publishFile(filePath: string, content: string | Uint8Array) {
+  // Same-directory rename only. Never unlink the destination or fall back to copying.
+  const temp = path.join(path.dirname(filePath), `.connbase-${randomUUID()}.tmp`);
+  const handle = await fs.promises.open(temp, 'wx', 0o600);
+  try {
+    try {
+      await handle.writeFile(content);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await fs.promises.rename(temp, filePath);
+  } catch (error) {
+    await fs.promises.rm(temp, { force: true });
+    throw error;
+  }
 }
 
 export async function exportDatasetToFile(
@@ -79,98 +114,27 @@ export async function exportDatasetToFile(
   req: ExportRequest,
   registry: ConnectionRegistry
 ): Promise<{ rowCount: number }> {
-  let rows = req.rows ?? [];
-
-  if (req.exportWholeTable || rows.length === 0) {
-    if (isSqlDb(req.dbType)) {
-      const adapter = registry.getSqlAdapter(req.connectionId);
-      rows = await adapter.getAllRows(req.database, req.tableOrCollection, req.schema);
-    } else if (req.dbType === 'mongodb') {
-      const adapter = registry.getMongoAdapter(req.connectionId);
-      rows = await adapter.getAllDocuments(req.database, req.tableOrCollection);
-    } else if (req.dbType === 'elasticsearch') {
-      const adapter = registry.getEsAdapter(req.connectionId);
-      rows = await adapter.getAllDocuments(req.tableOrCollection);
+  if (req.scope === 'review') {
+    if (req.format !== 'xlsx' || !Array.isArray(req.selection) || 'rows' in req || 'exportWholeTable' in req) {
+      throw new Error('差异报告需要有效的核对结果。');
     }
-  }
-
-  const dialect: SqlDialect = isSqlDb(req.dbType) ? req.dbType : 'sqlite';
-  const content = serializeExportContent({
-    rows,
-    format: req.format,
-    tableOrCollection: req.tableOrCollection,
-    dialect,
-    database: req.database,
-    schema: req.schema,
-  });
-
-  fs.writeFileSync(filePath, content, 'utf8');
-  return { rowCount: rows.length };
-}
-
-export async function importDatasetFromFile(
-  filePath: string,
-  req: ImportRequest,
-  registry: ConnectionRegistry
-): Promise<{ importedCount: number }> {
-  if (registry.getSession(req.connectionId).config.readOnly) throw new Error('连接已启用只读模式，无法导入文件。');
-  const content = fs.readFileSync(filePath, 'utf8');
-
-  if (req.format === 'sql') {
-    if (!isSqlDb(req.dbType)) {
-      throw new Error('SQL script import is only supported for SQL databases.');
-    }
-    const adapter = registry.getSqlAdapter(req.connectionId);
-    const res = await adapter.executeQuery(content, req.database);
-    if (res.hasError) {
-      const firstErr = res.results.find((r) => r.error)?.error || 'SQL import failed';
-      throw new Error(firstErr);
-    }
-    const count = res.results.reduce((acc, r) => acc + (r.affectedRows ?? 1), 0);
-    return { importedCount: count };
-  }
-
-  const records = parseImportRecords(content, req.format);
-  if (records.length === 0) {
-    return { importedCount: 0 };
-  }
-
-  if (isSqlDb(req.dbType)) {
-    const adapter = registry.getSqlAdapter(req.connectionId);
-    const result = await adapter.applyMutations({
-      connectionId: req.connectionId,
-      database: req.database,
-      schema: req.schema,
-      table: req.tableOrCollection,
-      mutations: records.map((rec) => ({
-        type: 'insert',
-        values: rec,
-      })),
+    const { source, review } = reviewForExport(registry, req.connectionId, req.token);
+    const destination = await fs.promises.realpath(filePath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return path.resolve(filePath);
     });
-    if (!result.success) {
-      throw new Error(result.error || 'Failed to insert imported rows.');
+    if (destination.toLowerCase() === (await fs.promises.realpath(source)).toLowerCase()) {
+      throw new Error('差异报告不能覆盖源文件，请另选路径。');
     }
-    return { importedCount: records.length };
+    await publishFile(filePath, reviewWorkbook(review, req.selection));
+    return { rowCount: review.rows.length };
   }
-
-  if (req.dbType === 'mongodb') {
-    const adapter = registry.getMongoAdapter(req.connectionId);
-    let inserted = 0;
-    for (const rec of records) {
-      const copy = { ...rec };
-      delete copy._id;
-      const res = await adapter.insertDocument(
-        req.database,
-        req.tableOrCollection,
-        JSON.stringify(copy)
-      );
-      if (!res.success) {
-        throw new Error(res.error || 'MongoDB import failed');
-      }
-      inserted++;
-    }
-    return { importedCount: inserted };
+  if (!['csv', 'json', 'sql'].includes(req.format) || (req.format === 'sql' && !isSqlDb(req.dbType))) {
+    throw new Error('不支持的导出格式。');
   }
-
-  throw new Error(`Import is not supported for database type "${req.dbType}".`);
+  const rows = await readExportRows(req, registry);
+  const dialect: SqlDialect = isSqlDb(req.dbType) ? req.dbType : 'sqlite';
+  const content = serializeExportContent({ ...req, rows, dialect });
+  await publishFile(filePath, content);
+  return { rowCount: rows.length };
 }

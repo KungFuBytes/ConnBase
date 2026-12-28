@@ -90,7 +90,19 @@
 }
 ```
 
-`driver` 使用小写字母开头的驱动标识。PostgreSQL 使用 `postgresql`，`pg` 只是搜索词。MySQL 驱动不支持日志读取时将 `capabilities` 设为 `[]`。声明 `mysql.binlog.read` 必须同时满足 `driver: "mysql"` 和 `profile.kind: "sql"`，适配器还须实现 `probe`、`list`、`read`、`scan`。只有清单无法构成可安装的驱动，还需要驱动实现和受信任的签名。
+`driver` 使用小写字母开头的驱动标识。PostgreSQL 使用 `postgresql`，`pg` 只是搜索词。MySQL 驱动不支持日志读取时，省略能力列表中的 `mysql.binlog.read`。声明它必须同时满足 `driver: "mysql"` 和 `profile.kind: "sql"`，适配器还须实现 `probe`、`list`、`read`、`scan`。驱动包必须包含实现并通过签名验证。
+
+#### SQL 工作台能力（开发版）
+
+把支持的能力名写入 `extension.runtime.profile.capabilities`，并在 `SqlAdapter.capabilities` 提供同名实现。连接时核对清单和实现。工具只能通过宿主已授权的入口访问数据。
+
+| 能力 | 运行时约定 |
+| --- | --- |
+| `sql.safe-mutations` | 值为 `true`。修改必须带完整主键和 `originalValues`，更新含每个变更字段的旧值，删除含全部非主键列的旧值。缺失原值要拒绝。原值条件和写入在同一条参数化语句内执行，每条影响行数必须为 1，否则回滚整批。缺少此能力时表格禁止写入。 |
+| `sql.cancel-query` | 值为 `true`。处理 `executeQuery` 的第三个参数 `AbortSignal`，取消后不得继续执行脚本，结果标记 `cancelled`。 |
+| `sql.manual-transaction` | 函数 `(database?: string) => Promise<SqlTransaction>`，只读连接不开放。独占事务会话提供 `active()`、`execute(sql, signal?)` 和 `finish(commit)`。执行失败、取消或失联时禁止继续提交，关闭会话不得带着事务回池。提交未获确认必须报错。 |
+
+例如更新一行可传入 `{ "type":"update", "primaryKeys":{"id":7}, "originalValues":{"city":null}, "changes":{"city":"苏州"} }`。不要把真实数据、密码或会话标识写入清单和日志。
 
 ### 示例三 · 声明适配 ESP32 的网络协议
 

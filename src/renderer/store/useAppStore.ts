@@ -1,6 +1,7 @@
 import { connectorFor, matchingConnectors, toolRequirements, enabledConnectors, pluginCatalog, type Plugin, type ToolPlugin } from '../../shared/plugins/catalog';
 import type { LocalTool } from '../../shared/types/localTools';
 import type { BinlogLocation } from '../../shared/types/workspace';
+import type { BinlogTable } from '../components/tools/binlogScope';
 import { create } from 'zustand';
 import { v4 as uuidv4 } from 'uuid';
 import type {
@@ -56,7 +57,7 @@ interface AppStoreState {
   requestedConnector: string | null;
   localTools: LocalTool[];
   setLocalTools: (tools: LocalTool[]) => void;
-  openBinlog: (connectionId: string, toolId?: string, at?: BinlogLocation) => void;
+  openBinlog: (connectionId: string, toolId?: string, at?: BinlogLocation, target?: BinlogTable) => void;
   ready: boolean;
   electronMode: boolean;
   connections: ConnectionConfig[];
@@ -71,6 +72,9 @@ interface AppStoreState {
   loadingSchemas: Record<string, boolean>;
 
   tabs: WorkspaceTab[];
+  gridCloseRequest?: { id: string; target: 'tab' | 'window' | 'reload' };
+  requestGridClose: (id: string, target: 'tab' | 'window' | 'reload') => void;
+  cancelGridClose: () => void;
   activeTabId: string | null;
   selectedConnectionId: string | null;
 
@@ -81,6 +85,7 @@ interface AppStoreState {
   sidebarTab: 'explorer' | 'history' | 'snippets';
   sidebarVisible: boolean;
   connectionModalOpen: boolean;
+  connectionImportOpen: boolean;
   editingConnection: ConnectionConfig | null;
   commandPaletteOpen: boolean;
   agentPanelOpen: boolean;
@@ -114,7 +119,8 @@ interface AppStoreState {
   duplicateConnection: (conn: ConnectionConfig) => Promise<void>;
   deleteConnection: (id: string) => Promise<void>;
   exportConnections: () => Promise<void>;
-  importConnections: () => Promise<void>;
+  importConnections: () => void;
+  importConnectionBackup: () => Promise<void>;
   saveGroup: (group: ConnectionGroup) => Promise<ConnectionGroup>;
   deleteGroup: (id: string) => Promise<void>;
 
@@ -157,6 +163,24 @@ export function structureCacheKey(
   return `${connectionId}::${database}::${schema || ''}::${table}`;
 }
 
+function pendingGrid(state: AppStoreState, connectionId: string) {
+  return state.tabs.find(t => t.connectionId === connectionId && t.kind === 'sql-table' && t.dirty);
+}
+
+function protectConnection(state: AppStoreState, connectionId: string) {
+  const active = state.tabs.find(t => t.connectionId === connectionId && t.transactionOpen);
+  if (active) {
+    state.setActiveTab(active.id);
+    state.pushToast({level:'warning', title:'请先提交或回滚当前手动事务。'});
+    return true;
+  }
+  const tab = pendingGrid(state, connectionId);
+  if (!tab) return false;
+  state.setActiveTab(tab.id);
+  state.pushToast({ level: 'warning', title: `请先提交或放弃「${tab.title}」的表格变更。` });
+  return true;
+}
+
 export const useAppStore = create<AppStoreState>((set, get) => ({
   ready: false,
   electronMode: isElectronAvailable(),
@@ -187,6 +211,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   sidebarTab: 'explorer',
   sidebarVisible: false,
   connectionModalOpen: false,
+  connectionImportOpen: false,
   editingConnection: null,
   commandPaletteOpen: false,
   agentPanelOpen: false,
@@ -217,8 +242,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (!dependency || (!cancel && dependencyStatus(dependency, localTools, plugins))) return;
     set({ dependency: undefined, page: dependency.back, focusPlugin:dependency.parentId });
     if (!cancel && dependency.binlog) {
-      const { connectionId, toolId, at } = dependency.binlog;
-      openBinlog(connectionId, toolId, at);
+      const { connectionId, toolId, at, target } = dependency.binlog;
+      openBinlog(connectionId, toolId, at, target);
     }
   },
   localTools: [],
@@ -241,7 +266,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ requestedConnector:pluginId, editingConnection:null, connectionModalOpen:true,
       connectionTool:tool && {id:tool.id, version:tool.version} });
   },
-  openBinlog: (connectionId, toolId, at) => {
+  openBinlog: (connectionId, toolId, at, target) => {
     const { connections, plugins, openTab, pushToast } = get();
     const connection = connections.find(c => c.id === connectionId && c.type === 'mysql');
     if (!connection) {
@@ -255,12 +280,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().resolveDependency({
         id: connection.connectorId, driver:'mysql', taskName: tool?.name ?? 'Binlog',
         requirements:tool?.kind === 'tool' ? toolRequirements(tool) : undefined,
-        binlog: { connectionId, toolId, at },
+        binlog: { connectionId, toolId, at, target },
       });
       return;
     }
     if (connector?.available && toolId && (!tool?.available || !tool.targets.includes('mysql'))) {
-      get().resolveDependency({ id:toolId, taskName:'Binlog', binlogTool:true, binlog:{connectionId,toolId,at} });
+      get().resolveDependency({ id:toolId, taskName:'Binlog', binlogTool:true, binlog:{connectionId,toolId,at,target} });
       return;
     }
     if (!connector || tool?.kind !== 'tool' || !tool.targets.includes('mysql') ||
@@ -271,7 +296,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
     openTab({
       kind: 'binlog', connectionId, dbType: 'mysql', toolId, binlog: at,
-      title: tool.name + ' · ' + connection.name,
+      database: target?.database, table: target?.table,
+      title: tool.name + ' · ' + connection.name + (target ? ' · ' + target.database + '.' + target.table : ''),
     }, !at);
   },
   agentPendingPrompt: null,
@@ -421,6 +447,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   selectConnection: (id) => set({ selectedConnectionId: id }),
 
   saveConnection: async (config, groupName) => {
+    if (get().tabs.some(t=>t.connectionId === config.id && t.transactionOpen)) {
+      throw Error('连接上仍有手动事务，请先提交或回滚。');
+    }
+    const pending = pendingGrid(get(), config.id);
+    if (pending) throw new Error(`请先提交或放弃「${pending.title}」的表格变更。`);
     const api = getApi();
     const saved = await api.connections.save(config, groupName);
     if (get().statuses[saved.id]) get().forgetConnectionSession(saved.id);
@@ -441,12 +472,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   deleteConnection: async (id) => {
+    if (protectConnection(get(), id)) return;
     const api = getApi();
     await api.connections.delete(id);
     set((s) => {
       const nextStatuses = { ...s.statuses };
       delete nextStatuses[id];
-      const remainingTabs = s.tabs.filter((t) => t.connectionId !== id);
+      // A new edit may have started while deletion was in flight.
+      const remainingTabs = s.tabs.filter(t => t.connectionId !== id || (t.kind === 'sql-table' && t.dirty));
       const nextActive =
         s.activeTabId && remainingTabs.some((t) => t.id === s.activeTabId)
           ? s.activeTabId
@@ -480,7 +513,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  importConnections: async () => {
+  importConnections: () => set({ connectionImportOpen: true }),
+  importConnectionBackup: async () => {
     try {
       const res = await getApi().connections.importConfigs();
       if (res.canceled) return;
@@ -571,6 +605,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   disconnect: async (id) => {
+    if (protectConnection(get(), id)) return;
     const api = getApi();
     const previous = get().statuses[id];
     await api.connections.disconnect(id);
@@ -690,7 +725,25 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     return id;
   },
 
+  requestGridClose: (id, target) => {
+    const tab = get().tabs.find(t => t.id === id && t.kind === 'sql-table' && t.dirty);
+    if (!tab) return;
+    set({ page: 'workbench', agentPanelOpen: false, activeTabId: id, selectedConnectionId: tab.connectionId,
+      gridCloseRequest: { id, target } });
+  },
+
+  cancelGridClose: () => set({ gridCloseRequest: undefined }),
+
   closeTab: (id) => {
+    if (get().tabs.some(t=>t.id === id && t.transactionOpen)) {
+      get().setActiveTab(id);
+      get().pushToast({level:'warning', title:'关闭前请先提交或回滚手动事务。'});
+      return;
+    }
+    if (get().tabs.some(t => t.id === id && t.kind === 'sql-table' && t.dirty)) {
+      get().requestGridClose(id, 'tab');
+      return;
+    }
     set((s) => {
       const idx = s.tabs.findIndex((t) => t.id === id);
       if (idx < 0) return s;
@@ -705,6 +758,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   closeOtherTabs: (id) => {
+    const tx = get().tabs.find(t=>t.id !== id && t.transactionOpen);
+    if (tx) {
+      get().setActiveTab(tx.id);
+      get().pushToast({level:'warning', title:'请先提交或回滚手动事务。'});
+      return;
+    }
+    const dirty = get().tabs.find(t => t.id !== id && t.kind === 'sql-table' && t.dirty);
+    if (dirty) {
+      get().setActiveTab(dirty.id);
+      get().pushToast({ level: 'warning', title: `请先提交或放弃「${dirty.title}」的表格变更。` });
+      return;
+    }
     set((s) => ({
       tabs: s.tabs.filter((t) => t.id === id),
       activeTabId: id,

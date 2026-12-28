@@ -1,688 +1,564 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Code2,
-  Download,
-  Filter,
-  KeyRound,
-  Loader2,
-  Plus,
-  RefreshCw,
-  RotateCcw,
-  Trash2,
-  Upload,
-  Wrench,
+  ArrowDown, ArrowLeftRight, ArrowUp, Check, ChevronLeft, ChevronRight, Code2, Copy, Download, Filter,
+  KeyRound, ListFilter, Loader2, Plus, Redo2, RefreshCw, RotateCcw, Trash2, Undo2, Upload, Wrench,
 } from 'lucide-react';
-import type { ColumnMeta, RowMutation, TableDataResponse } from '../../../shared/types/database';
+import type { TableDataResponse } from '../../../shared/types/database';
 import type { WorkspaceTab } from '../../../shared/types/workspace';
 import { formatCellValue, formatDuration, formatError } from '../../../shared/utils/formatters';
-import { buildMutationSql, isSqlDb, type SqlDialect } from '../../../shared/utils/sqlUtils';
+import { buildMutationSql, isSqlDb } from '../../../shared/utils/sqlUtils';
+import type { FilterGroup } from '../../../shared/utils/gridFilters';
+import { Alert, Button, Dialog, DialogBody, DialogFooter } from '../../design-system';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { ExportModal } from '../modals/ExportModal';
 import { ImportModal } from '../modals/ImportModal';
-import { SqlPreviewModal } from '../modals/SqlPreviewModal';
+import { GridChangeDialog } from './GridChangeDialog';
+import { GridFilterDialog } from './GridFilterDialog';
+import { RowComparisonDialog } from './RowComparisonDialog';
+import {
+  applyCellEdit, editDraft, emptyDraftHistory, gridChanges, hasCellEdit, redoDraft, revertChange, undoDraft,
+  type CellEditor, type GridDraft,
+} from './gridDraft';
 
-interface TableDataTabProps {
-  tab: WorkspaceTab;
+interface View {
+  page: number;
+  pageSize: number;
+  sortCol?: string;
+  sortDir: 'ASC' | 'DESC';
+  appliedWhere: string;
+  filters?: FilterGroup;
 }
 
-export const TableDataTab: React.FC<TableDataTabProps> = ({ tab }) => {
-  const settings = useAppStore((s) => s.settings);
-  const openTab = useAppStore((s) => s.openTab);
-  const updateTab = useAppStore((s) => s.updateTab);
-  const refreshSchema = useAppStore((s) => s.refreshSchema);
-  const pushToast = useAppStore((s) => s.pushToast);
+type NextAction =
+  | { kind: 'load'; label: string; view: View }
+  | { kind: 'discard' | 'import' | 'tab' | 'window' | 'reload'; label: string };
 
-  const dialect: SqlDialect = isSqlDb(tab.dbType) ? tab.dbType : 'sqlite';
+export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
+  const settings = useAppStore(s => s.settings);
+  const openTab = useAppStore(s => s.openTab);
+  const updateTab = useAppStore(s => s.updateTab);
+  const refreshSchema = useAppStore(s => s.refreshSchema);
+  const pushToast = useAppStore(s => s.pushToast);
+  const closeRequest = useAppStore(s => s.gridCloseRequest?.id === tab.id ? s.gridCloseRequest : undefined);
+  const cancelGridClose = useAppStore(s => s.cancelGridClose);
+  const connection = useAppStore(s => s.connections.find(c => c.id === tab.connectionId));
+  const connected = useAppStore(s => s.statuses[tab.connectionId]?.status === 'connected');
   const database = tab.database || '';
   const table = tab.table || '';
-
-  const [data, setData] = useState<TableDataResponse | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(settings.defaultPageSize || 100);
-  const [sortCol, setSortCol] = useState<string | undefined>(undefined);
-  const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('ASC');
+  const initialView = useRef<View>({
+    page: 1, pageSize: settings.defaultPageSize || 100, appliedWhere: '', sortDir: 'ASC',
+  });
+  const [snapshot, setSnapshot] = useState<{
+    data: TableDataResponse; view: View; revision?: string;
+  }>();
+  const data = snapshot?.data;
+  const view = snapshot?.view ?? initialView.current;
+  const { page, pageSize, sortCol, sortDir, appliedWhere } = view;
   const [whereInput, setWhereInput] = useState('');
-  const [appliedWhere, setAppliedWhere] = useState('');
-
-  // Staging state for inline edits, inserts, deletes
-  const [editedCells, setEditedCells] = useState<Record<number, Record<string, unknown>>>({});
-  const [newRows, setNewRows] = useState<Record<string, unknown>[]>([]);
-  const [deletedRowIdxs, setDeletedRowIdxs] = useState<Set<number>>(new Set());
+  const [history, setHistory] = useState(emptyDraftHistory);
+  const draft = history.current;
+  const { editedCells, newRows, deletedRowIdxs } = draft;
   const [selectedRowIdxs, setSelectedRowIdxs] = useState<Set<number>>(new Set());
-
-  // Inline active cell editor
-  const [editingCell, setEditingCell] = useState<{
-    isNew: boolean;
-    rowIdx: number;
-    colName: string;
-    draft: string;
-  } | null>(null);
-
+  const [editingCell, setEditingCell] = useState<CellEditor | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [committing, setCommitting] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [committing, setCommitting] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [commitError, setCommitError] = useState('');
+  const [next, setNext] = useState<NextAction>();
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const request = useRef(0);
+  const saving = useRef(false);
+  const busy = loading || committing;
+  const changedConnection = snapshot && snapshot.revision !== connection?.updatedAt;
+  const readOnlyReason = !connected ? '连接已断开，请先重新连接'
+    : changedConnection ? '连接配置已更改，请重新加载'
+    : connection?.readOnly ? '连接已启用只读模式'
+    : data?.mutationReadOnlyReason || (data && !data.columns.some(c => c.primaryKey) ? '缺少可靠的主键' : '');
+  const editable = Boolean(data && !busy && !readOnlyReason && !loadError);
+  const setDraft = (update: (current: GridDraft) => GridDraft) => {
+    setHistory(prev => editDraft(prev, update));
+    setCommitError('');
+  };
+  const moveHistory = useCallback((redo: boolean) => {
+    setHistory(redo ? redoDraft : undoDraft);
+    setCommitError('');
+  }, []);
 
-  const loadData = useCallback(async () => {
+  useEffect(() => {
+    if (busy || previewOpen || editingCell || (!history.past.length && !history.future.length)) return;
+    const handleKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.defaultPrevented ||
+          document.querySelector('dialog[open]') ||
+          (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable]'))) return;
+      const state = useAppStore.getState();
+      if (state.activeTabId !== tab.id || state.page !== 'workbench' || state.agentPanelOpen) return;
+      const key = event.key.toLowerCase();
+      if (key !== 'z' && key !== 'y') return;
+      event.preventDefault();
+      moveHistory(key === 'y' || event.shiftKey);
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [busy, previewOpen, editingCell, history.past.length, history.future.length, tab.id, moveHistory]);
+
+  // Never publish new page numbers or export filters until the matching rows arrive.
+  const loadData = useCallback(async (target: View, replaceWhere = false) => {
+    const ticket = ++request.current;
+    const revision = useAppStore.getState().connections.find(c => c.id === tab.connectionId)?.updatedAt;
     setLoading(true);
     try {
-      const res = await getApi().sql.getTableData({
-        connectionId: tab.connectionId,
-        database,
-        schema: tab.schema,
-        table,
-        page,
-        pageSize,
-        sortColumn: sortCol,
-        sortDirection: sortDir,
-        whereClause: appliedWhere || undefined,
+      const result = await getApi().sql.getTableData({
+        connectionId: tab.connectionId, database, schema: tab.schema, table,
+        page: target.page, pageSize: target.pageSize, sortColumn: target.sortCol,
+        sortDirection: target.sortDir, whereClause: target.appliedWhere || undefined,
       });
-      setData(res);
-      setEditedCells({});
-      setNewRows([]);
-      setDeletedRowIdxs(new Set());
+      if (ticket !== request.current) return;
+      initialView.current = target;
+      setSnapshot({ data: result, view: target, revision });
+      if (replaceWhere) setWhereInput(target.appliedWhere);
+      setHistory(emptyDraftHistory());
       setSelectedRowIdxs(new Set());
-      setEditingCell(null);
+      setLoadError('');
     } catch (err) {
-      pushToast({ level: 'error', title: `加载表 ${table} 失败`, detail: formatError(err) });
+      if (ticket === request.current) setLoadError(formatError(err));
     } finally {
-      setLoading(false);
+      if (ticket === request.current) setLoading(false);
     }
-  }, [tab.connectionId, database, tab.schema, table, page, pageSize, sortCol, sortDir, appliedWhere]);
+  }, [tab.connectionId, database, tab.schema, table]);
 
   useEffect(() => {
-    loadData();
+    void loadData(initialView.current);
+    return () => { request.current++; };
   }, [loadData]);
 
-  const pkColumns = useMemo(() => {
-    if (!data) return [];
-    const pks = data.columns.filter((c) => c.primaryKey).map((c) => c.name);
-    return pks.length > 0 ? pks : data.columns.map((c) => c.name);
-  }, [data]);
-
-  const stagedMutations = useMemo<RowMutation[]>(() => {
-    if (!data) return [];
-    const muts: RowMutation[] = [];
-
-    for (const rowIdx of deletedRowIdxs) {
-      const row = data.rows[rowIdx];
-      if (!row) continue;
-      const pkObj: Record<string, unknown> = {};
-      for (const pk of pkColumns) pkObj[pk] = row[pk];
-      muts.push({ type: 'delete', primaryKeys: pkObj });
-    }
-
-    for (const [idxStr, changes] of Object.entries(editedCells)) {
-      const rowIdx = Number(idxStr);
-      if (deletedRowIdxs.has(rowIdx)) continue;
-      if (Object.keys(changes).length === 0) continue;
-      const row = data.rows[rowIdx];
-      if (!row) continue;
-      const pkObj: Record<string, unknown> = {};
-      for (const pk of pkColumns) pkObj[pk] = row[pk];
-      muts.push({ type: 'update', primaryKeys: pkObj, changes });
-    }
-
-    for (const nr of newRows) {
-      muts.push({ type: 'insert', values: nr });
-    }
-
-    return muts;
-  }, [data, deletedRowIdxs, editedCells, newRows, pkColumns]);
+  const changes = useMemo(() => data ? gridChanges(data, draft) : [], [data, draft]);
+  const stagedMutations = useMemo(() => changes.map(c => c.mutation), [changes]);
+  const hasPending = stagedMutations.length > 0;
+  const dirty = hasPending || Boolean(editingCell && hasCellEdit(editingCell));
+  useLayoutEffect(() => {
+    updateTab(tab.id, { dirty });
+    if (!dirty && useAppStore.getState().gridCloseRequest?.id === tab.id) cancelGridClose();
+  }, [dirty, tab.id, updateTab, cancelGridClose]);
 
   const stagedSqlPreview = useMemo(() => {
-    return stagedMutations.map((m) =>
-      buildMutationSql(m, table, dialect, database, tab.schema)
-    );
-  }, [stagedMutations, table, dialect, database, tab.schema]);
+    const dialect = tab.dbType;
+    if (!previewOpen || !isSqlDb(dialect)) return [];
+    return stagedMutations.map(m => buildMutationSql(m, table, dialect, database, tab.schema));
+  }, [previewOpen, stagedMutations, table, tab.dbType, database, tab.schema]);
 
-  const hasPending = stagedMutations.length > 0;
+  const cancelAction = () => {
+    if (saving.current) return;
+    setNext(undefined);
+    if (closeRequest) cancelGridClose();
+  };
+  const action: NextAction | undefined = dirty && closeRequest
+    ? { kind: closeRequest.target, label: { window: '关闭窗口', tab: '关闭标签页', reload: '重新加载工作台' }[closeRequest.target] }
+    : next;
 
-  useEffect(() => {
-    updateTab(tab.id, { dirty: hasPending });
-  }, [hasPending, tab.id]);
+  function clearDraft() {
+    setHistory(emptyDraftHistory());
+    setEditingCell(null);
+    setCommitError('');
+    setPreviewOpen(false);
+    updateTab(tab.id, { dirty: false });
+  }
 
-  const handleSort = (colName: string) => {
-    if (sortCol !== colName) {
-      setSortCol(colName);
-      setSortDir('ASC');
-    } else if (sortDir === 'ASC') {
-      setSortDir('DESC');
-    } else {
-      setSortCol(undefined);
+  function proceed(target: NextAction) {
+    setNext(undefined);
+    if (closeRequest) cancelGridClose();
+    if (target.kind === 'load') void loadData(target.view, target.view.appliedWhere !== appliedWhere);
+    if (target.kind === 'import') setImportOpen(true);
+    if (target.kind === 'tab') useAppStore.getState().closeTab(tab.id);
+    if (target.kind === 'window' || target.kind === 'reload') {
+      const state = useAppStore.getState();
+      const transaction = state.tabs.find(t => t.transactionOpen);
+      if (transaction) {
+        state.setActiveTab(transaction.id);
+        state.pushToast({level:'warning',title:'请先提交或回滚手动事务。'});
+        return;
+      }
+      const remaining = state.tabs.find(t => t.kind === 'sql-table' && t.dirty);
+      if (remaining) state.requestGridClose(remaining.id, target.kind);
+      else {
+        getApi().window.reportGridDrafts(false);
+        if (target.kind === 'window') void getApi().window.close();
+        else window.location.reload();
+      }
     }
-    setPage(1);
+  }
+
+  const navigate = (target: NextAction) => {
+    if (busy || saving.current) return;
+    if (dirty) setNext(target);
+    else proceed(target);
+  };
+  const reload = (label: string, patch: Partial<View> = {}) =>
+    navigate({ kind: 'load', view: { ...view, ...patch }, label });
+  const filter = () => reload('筛选', {
+    page: 1, appliedWhere: whereInput.trim(), filters: appliedWhere === whereInput.trim() ? view.filters : undefined,
+  });
+  const handleSort = (name: string) => {
+    const same = name === sortCol;
+    reload('排序', {
+      page: 1, sortCol: same && sortDir === 'DESC' ? undefined : name,
+      sortDir: same && sortDir === 'ASC' ? 'DESC' : 'ASC',
+    });
   };
 
   const handleAddRow = () => {
-    if (!data) return;
-    const blank: Record<string, unknown> = {};
-    for (const c of data.columns) {
-      if (!c.autoIncrement) {
-        blank[c.name] = c.nullable ? null : '';
-      }
-    }
-    setNewRows((prev) => [...prev, blank]);
+    if (!editable || !data) return;
+    const blank = Object.fromEntries(data.columns.filter(c => !c.autoIncrement)
+      .map(c => [c.name, c.nullable ? null : '']));
+    setDraft(prev => ({ ...prev, newRows: [...prev.newRows, blank] }));
   };
 
   const handleMarkDeleteSelected = () => {
-    if (selectedRowIdxs.size === 0) return;
-    setDeletedRowIdxs((prev) => {
-      const next = new Set(prev);
-      for (const idx of selectedRowIdxs) {
-        if (next.has(idx)) next.delete(idx);
-        else next.add(idx);
+    if (!editable || !selectedRowIdxs.size) return;
+    setDraft(prev => {
+      const deleted = new Set(prev.deletedRowIdxs);
+      const restore = [...selectedRowIdxs].every(i => deleted.has(i));
+      for (const i of selectedRowIdxs) {
+        if (restore) deleted.delete(i);
+        else deleted.add(i);
       }
-      return next;
+      return { ...prev, deletedRowIdxs: deleted };
     });
     setSelectedRowIdxs(new Set());
   };
 
-  const parseDraftValue = (raw: string, col?: ColumnMeta): unknown => {
-    if (raw === '' || raw.toUpperCase() === 'NULL') {
-      if (raw.toUpperCase() === 'NULL' && col?.nullable) return null;
-      if (raw === '' && col?.nullable) return null;
+  const copySelection = async () => {
+    if (!data || !selectedRowIdxs.size) return;
+    const rows = data.rows.filter((_, i) => selectedRowIdxs.has(i));
+    try {
+      await navigator.clipboard.writeText(rows.map(row =>
+        data.columns.map(col => formatCellValue(row[col.name]).text).join('\t')
+      ).join('\n'));
+      pushToast({ level: 'info', title: `已复制 ${rows.length} 行原始数据` });
+    } catch (err) {
+      pushToast({ level: 'error', title: '复制失败', detail: formatError(err) });
     }
-    if (col && /INT|REAL|FLOAT|DOUBLE|NUMERIC|DECIMAL/i.test(col.type) && raw.trim() !== '') {
-      const n = Number(raw);
-      if (Number.isFinite(n)) return n;
-    }
-    return raw;
   };
 
-  const commitInlineEdit = () => {
-    if (!editingCell || !data) return;
-    const colMeta = data.columns.find((c) => c.name === editingCell.colName);
-    const parsed = parseDraftValue(editingCell.draft, colMeta);
-
-    if (editingCell.isNew) {
-      setNewRows((prev) =>
-        prev.map((row, idx) =>
-          idx === editingCell.rowIdx ? { ...row, [editingCell.colName]: parsed } : row
-        )
-      );
-    } else {
-      const origVal = data.rows[editingCell.rowIdx]?.[editingCell.colName];
-      setEditedCells((prev) => {
-        const rowEdits = { ...(prev[editingCell.rowIdx] || {}) };
-        if (parsed === origVal) {
-          delete rowEdits[editingCell.colName];
-        } else {
-          rowEdits[editingCell.colName] = parsed;
-        }
-        return { ...prev, [editingCell.rowIdx]: rowEdits };
-      });
-    }
+  const commitInlineEdit = (setNull = false) => {
+    if (!editingCell || !data || saving.current) return;
+    setDraft(prev => applyCellEdit(data, prev, editingCell, setNull));
     setEditingCell(null);
   };
 
-  const handleCommitChanges = async () => {
-    if (stagedMutations.length === 0) return;
+  const editorInput = (editor: CellEditor, nullable: boolean) => (
+    <input
+      autoFocus value={editor.draft} aria-label={`编辑 ${editor.colName}`}
+      title={nullable ? 'Ctrl+Delete 设为 NULL，Esc 取消' : 'Esc 取消'}
+      onChange={e => setEditingCell({ ...editor, draft: e.target.value, touched: true })}
+      onBlur={() => commitInlineEdit()}
+      onKeyDown={e => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === 'Enter') commitInlineEdit();
+        if (e.key === 'Escape') setEditingCell(null);
+        if (nullable && e.ctrlKey && e.key === 'Delete') {
+          e.preventDefault();
+          commitInlineEdit(true);
+        }
+      }}
+      className="w-full min-w-20 px-1.5 py-0.5 rounded bg-[var(--cb-input)] border border-[var(--cb-focus)] text-xs text-[var(--cb-text)]"
+    />
+  );
+
+  const handleCommitChanges = async (after?: NextAction) => {
+    if (!editable || saving.current || !stagedMutations.length) return;
+    saving.current = true;
     setCommitting(true);
+    setCommitError('');
     try {
-      const res = await getApi().sql.applyMutations({
-        connectionId: tab.connectionId,
-        database,
-        schema: tab.schema,
-        table,
-        mutations: stagedMutations,
+      const result = await getApi().sql.applyMutations({
+        connectionId: tab.connectionId, database, schema: tab.schema, table, mutations: stagedMutations,
       });
-      if (res.success) {
-        pushToast({
-          level: 'success',
-          title: `已提交 ${stagedMutations.length} 项变更`,
-          detail: `影响 ${res.affectedRows} 行`,
-        });
-        setPreviewOpen(false);
-        await loadData();
-        refreshSchema(tab.connectionId);
-      } else {
-        pushToast({ level: 'error', title: '提交变更失败（已回滚）', detail: res.error });
-      }
+      if (!result.success) throw new Error(result.error || '提交失败，请核对原值后再试。');
+      if (result.affectedRows !== stagedMutations.length) throw new Error('影响行数与预期不符，请先核对数据库记录。');
+      // Invalidate the old snapshot immediately. A failed readback must never resubmit committed rows.
+      clearDraft();
+      setSnapshot(undefined);
+      setSelectedRowIdxs(new Set());
+      pushToast({ level: 'success', title: `已提交 ${stagedMutations.length} 项变更，影响 ${result.affectedRows} 行` });
+      void refreshSchema(tab.connectionId);
+      if (after) proceed(after);
+      if (!after || after.kind === 'import' || after.kind === 'window' || after.kind === 'reload') void loadData(view);
+    } catch (err) {
+      setCommitError(formatError(err));
+      setPreviewOpen(false);
+      setNext(undefined);
+      if (useAppStore.getState().gridCloseRequest?.id === tab.id) cancelGridClose();
     } finally {
+      saving.current = false;
       setCommitting(false);
     }
-  };
-
-  const handleDiscard = () => {
-    setEditedCells({});
-    setNewRows([]);
-    setDeletedRowIdxs(new Set());
-    setEditingCell(null);
   };
 
   const totalPages = data ? Math.max(1, Math.ceil(data.totalRows / pageSize)) : 1;
 
   return (
     <div className="h-full flex flex-col bg-[var(--cb-canvas)]">
-      {/* Toolbar */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[var(--cb-border)] bg-[var(--cb-panel)]">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <button
-            onClick={loadData}
-            disabled={loading}
-            className="p-1.5 rounded-md border border-[var(--cb-border)] hover:bg-[var(--cb-hover)] text-[var(--cb-secondary)] hover:text-[var(--cb-text)]"
-            title="刷新数据"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[var(--cb-accent)]' : ''}`} />
-          </button>
-
-          {/* WHERE Filter Bar */}
-          <div className="flex items-center rounded-md bg-[var(--cb-input)] border border-[var(--cb-border)] focus-within:border-brand-500 overflow-hidden">
-            <span className="px-2 text-[11px] font-mono-code text-[var(--cb-accent)] select-none flex items-center gap-1 border-r border-[var(--cb-border)]">
-              <Filter className="w-3 h-3" />
-              WHERE
-            </span>
-            <input
-              value={whereInput}
-              onChange={(e) => setWhereInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  setPage(1);
-                  setAppliedWhere(whereInput);
-                }
-              }}
-              placeholder="例如: status = 'completed' AND total_amount > 1000"
-              className="w-64 px-2.5 py-1 text-xs font-mono-code bg-transparent outline-none text-[var(--cb-text)] placeholder:text-[var(--cb-muted)]"
-            />
-            <button
-              onClick={() => {
-                setPage(1);
-                setAppliedWhere(whereInput);
-              }}
-              className="px-2.5 py-1 text-[11px] font-medium bg-[var(--cb-surface)] hover:bg-[var(--cb-primary)] hover:text-white text-[var(--cb-secondary)] border-l border-[var(--cb-border)] transition-colors"
-            >
-              筛选
-            </button>
+      <div className="shrink-0 flex flex-wrap items-center gap-1.5 px-3 py-2 border-b border-[var(--cb-border)] bg-[var(--cb-panel)]">
+        <Button size="sm" disabled={busy} onClick={() => reload('刷新数据')} title="刷新数据" aria-label="刷新数据">
+          <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+        </Button>
+        <form onSubmit={e => { e.preventDefault(); filter(); }}
+          className="flex items-center min-w-0 rounded-md bg-[var(--cb-input)] border border-[var(--cb-border)] focus-within:border-[var(--cb-focus)] overflow-hidden">
+          <label className="min-w-0 flex items-center gap-1 pl-2 font-mono-code text-xs text-[var(--cb-accent)]">
+            <Filter size={13} /> WHERE
+            <input aria-label="WHERE" value={whereInput} disabled={busy} onChange={e => setWhereInput(e.target.value)}
+              placeholder="status = 'completed' AND total > 1000"
+              className="w-56 min-w-0 px-2 py-1 bg-transparent text-[var(--cb-text)] placeholder:text-[var(--cb-muted)]" />
+          </label>
+          <Button type="submit" variant="ghost" size="sm" disabled={busy}>筛选</Button>
+        </form>
+        <Button size="sm" onClick={() => setFilterOpen(true)} disabled={busy || !data?.columns.length}
+          aria-label="组合筛选" title="组合筛选">
+          <ListFilter size={14} />{view.filters?.rules.length}
+        </Button>
+        <Button size="sm" disabled={!editable} onClick={handleAddRow}><Plus size={14} />新增行</Button>
+        <Button size="sm" disabled={!editable || !selectedRowIdxs.size} onClick={handleMarkDeleteSelected}>
+          <Trash2 size={14} />
+          {selectedRowIdxs.size && [...selectedRowIdxs].every(i => deletedRowIdxs.has(i)) ? '撤销删除' : '标记删除'}
+          {selectedRowIdxs.size > 0 && ` (${selectedRowIdxs.size})`}
+        </Button>
+        <Button size="sm" disabled={busy || !selectedRowIdxs.size} onClick={copySelection}
+          title="复制选中行的原始数据" aria-label="复制选中行">
+          <Copy size={14} />
+        </Button>
+        {!!(history.past.length || history.future.length) && (
+          <div className="flex items-center gap-1">
+            <Button size="sm" variant="ghost" disabled={busy || !history.past.length}
+              aria-label="撤销" title="撤销 (Ctrl+Z)" onClick={() => moveHistory(false)}><Undo2 size={14} /></Button>
+            <Button size="sm" variant="ghost" disabled={busy || !history.future.length}
+              aria-label="重做" title="重做 (Ctrl+Y)" onClick={() => moveHistory(true)}><Redo2 size={14} /></Button>
           </div>
-
-          <button
-            onClick={handleAddRow}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            新增行
-          </button>
-
-          <button
-            onClick={handleMarkDeleteSelected}
-            disabled={selectedRowIdxs.size === 0}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 disabled:opacity-40"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            标记删除 ({selectedRowIdxs.size})
-          </button>
-
-          {hasPending && (
-            <>
-              <button
-                onClick={() => setPreviewOpen(true)}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-300 hover:bg-sky-500/25"
-              >
-                <Code2 className="w-3.5 h-3.5" />
-                预览 SQL ({stagedMutations.length})
-              </button>
-              <button
-                onClick={handleCommitChanges}
-                disabled={committing}
-                className="flex items-center gap-1 px-3 py-1 rounded-md text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white"
-              >
-                <Check className="w-3.5 h-3.5" />
-                提交变更
-              </button>
-              <button
-                onClick={handleDiscard}
-                className="flex items-center gap-1 px-2 py-1 rounded-md text-xs text-[var(--cb-secondary)] hover:bg-[var(--cb-hover)]"
-                title="放弃所有未提交的更改"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-              </button>
-            </>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            onClick={() =>
-              openTab(
-                {
-                  kind: 'sql-designer',
-                  title: `设计 · ${table}`,
-                  connectionId: tab.connectionId,
-                  dbType: tab.dbType,
-                  database,
-                  schema: tab.schema,
-                  table,
-                },
-                true
-              )
-            }
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md text-xs text-[var(--cb-secondary)] hover:text-amber-300 hover:bg-[var(--cb-hover)]"
-          >
-            <Wrench className="w-3.5 h-3.5" />
-            表结构 / DDL
-          </button>
-          <button
-            onClick={() => setImportOpen(true)}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md text-xs text-[var(--cb-secondary)] hover:text-emerald-300 hover:bg-[var(--cb-hover)]"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            导入
-          </button>
-          <button
-            onClick={() => setExportOpen(true)}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md text-xs text-[var(--cb-secondary)] hover:text-sky-300 hover:bg-[var(--cb-hover)]"
-          >
-            <Download className="w-3.5 h-3.5" />
-            导出
-          </button>
+        )}
+        {hasPending && (
+          <>
+            <Button size="sm" disabled={busy} onClick={() => setPreviewOpen(true)}>
+              <Code2 size={14} />预览 SQL ({stagedMutations.length})
+            </Button>
+            <Button size="sm" variant="primary" busy={committing} disabled={!editable} onClick={() => handleCommitChanges()}>
+              <Check size={14} />提交变更
+            </Button>
+            <Button size="sm" variant="ghost" disabled={busy} title="放弃所有未提交的更改" aria-label="放弃所有未提交的更改"
+              onClick={() => navigate({ kind: 'discard', label: '放弃变更' })}>
+              <RotateCcw size={14} />
+            </Button>
+          </>
+        )}
+        <div className="flex items-center ml-auto">
+          <Button variant="ghost" size="sm" onClick={() => openTab({
+            kind: 'sql-designer', title: `设计 · ${table}`, connectionId: tab.connectionId,
+            dbType: tab.dbType, database, schema: tab.schema, table,
+          }, true)}>
+            <Wrench size={14} />表结构 / DDL
+          </Button>
+          <Button size="sm" variant="ghost" disabled={busy || !connected || Boolean(changedConnection)}
+            onClick={() => setCompareOpen(true)}>
+            <ArrowLeftRight size={14} />对比表数据
+          </Button>
+          <Button variant="ghost" size="sm" disabled={busy || !connected || Boolean(changedConnection)}
+            onClick={() => navigate({ kind: 'import', label: '导入数据' })}>
+            <Upload size={14} />{connection?.readOnly ? '核对' : '导入'}
+          </Button>
+          <Button variant="ghost" size="sm" disabled={busy || !data || !!loadError || !connected || Boolean(changedConnection)}
+            onClick={() => setExportOpen(true)}>
+            <Download size={14} />导出
+          </Button>
         </div>
       </div>
 
-      {/* Data Grid */}
-      <div className="flex-1 min-h-0 overflow-auto relative">
+      {readOnlyReason && <Alert tone="info">只读 · {readOnlyReason}。可选择行复制。</Alert>}
+      {loadError && <Alert tone="danger">加载失败，{loadError}。{data ? '当前仍显示上次读取的记录。' : ''}请刷新重试。</Alert>}
+      {commitError && <Alert tone="danger">变更未确认，草稿已保留。{commitError}</Alert>}
+
+      <div className="flex-1 min-h-0 overflow-auto relative" aria-busy={loading}>
         {loading && !data ? (
           <div className="h-full flex items-center justify-center gap-2 text-xs text-[var(--cb-muted)]">
-            <Loader2 className="w-4 h-4 animate-spin text-[var(--cb-accent)]" />
-            读取表数据中...
+            <Loader2 className="w-4 h-4 animate-spin text-[var(--cb-accent)]" />读取表数据中…
           </div>
         ) : data ? (
           <table className="w-full border-collapse text-xs font-mono-code">
             <thead className="sticky top-0 z-10 bg-[var(--cb-surface)]">
               <tr>
                 <th className="w-9 px-2 py-2 border-b border-r border-[var(--cb-border)] text-center">
-                  <input
-                    type="checkbox"
-                    checked={
-                      data.rows.length > 0 && selectedRowIdxs.size === data.rows.length
-                    }
-                    onChange={(e) => {
-                      if (e.target.checked) {
-                        setSelectedRowIdxs(new Set(data.rows.map((_, i) => i)));
-                      } else {
-                        setSelectedRowIdxs(new Set());
-                      }
-                    }}
-                    className="accent-brand-500"
-                  />
+                  <input type="checkbox" aria-label="选择当前页全部行"
+                    checked={data.rows.length > 0 && selectedRowIdxs.size === data.rows.length}
+                    onChange={e => setSelectedRowIdxs(new Set(e.target.checked ? data.rows.map((_, i) => i) : []))} />
                 </th>
-                <th className="w-10 px-2 py-2 text-right text-[10px] font-medium text-[var(--cb-muted)] border-b border-r border-[var(--cb-border)]">
-                  #
-                </th>
-                {data.columns.map((col) => (
-                  <th
-                    key={col.name}
-                    onClick={() => handleSort(col.name)}
-                    className="px-3 py-1.5 text-left border-b border-r border-[var(--cb-border)] cursor-pointer hover:bg-[var(--cb-hover)] select-none whitespace-nowrap"
-                  >
-                    <div className="flex items-center gap-1.5">
-                      {col.primaryKey && <KeyRound className="w-3 h-3 text-amber-400 shrink-0" />}
+                <th className="w-10 px-2 py-1 text-right text-[var(--cb-muted)] border-b border-r border-[var(--cb-border)]">#</th>
+                {data.columns.map(col => (
+                  <th key={col.name} aria-sort={sortCol === col.name ? sortDir === 'ASC' ? 'ascending' : 'descending' : 'none'}
+                    className="border-b border-r border-[var(--cb-border)] hover:bg-[var(--cb-hover)] whitespace-nowrap">
+                    <button className="w-full px-3 py-1.5 flex items-center gap-1.5" disabled={busy} onClick={() => handleSort(col.name)}>
+                      {col.primaryKey && <KeyRound size={13} className="text-[var(--cb-warning)] shrink-0" aria-label="主键" />}
                       <span className="font-semibold text-[var(--cb-text)]">{col.name}</span>
-                      <span className="text-[10px] font-normal text-[var(--cb-muted)]">
-                        {col.type}
-                      </span>
-                      {sortCol === col.name &&
-                        (sortDir === 'ASC' ? (
-                          <ArrowUp className="w-3 h-3 text-[var(--cb-accent)] ml-auto" />
-                        ) : (
-                          <ArrowDown className="w-3 h-3 text-[var(--cb-accent)] ml-auto" />
-                        ))}
-                    </div>
+                      <span className="text-[10px] font-normal text-[var(--cb-muted)]">{col.type}</span>
+                      {sortCol === col.name && (sortDir === 'ASC' ? <ArrowUp size={14} /> : <ArrowDown size={14} />)}
+                    </button>
                   </th>
                 ))}
               </tr>
             </thead>
-
             <tbody>
-              {/* Newly Added Uncommitted Rows */}
               {newRows.map((nr, nrIdx) => (
-                <tr key={`new-${nrIdx}`} className="bg-emerald-500/12">
+                <tr key={`new-${nrIdx}`} className="bg-[var(--cb-success-bg)]">
                   <td className="px-2 py-1 border-b border-r border-[var(--cb-border)] text-center">
-                    <button
-                      onClick={() => setNewRows((p) => p.filter((_, i) => i !== nrIdx))}
-                      title="移除新增行"
-                      className="text-rose-400 hover:text-rose-300"
-                    >
-                      <Trash2 className="w-3 h-3 mx-auto" />
+                    <button disabled={busy} onClick={() => setDraft(prev => ({
+                      ...prev, newRows: prev.newRows.filter((_, i) => i !== nrIdx),
+                    }))} title="移除新增行" aria-label="移除新增行" className="text-[var(--cb-danger)]">
+                      <Trash2 size={13} />
                     </button>
                   </td>
-                  <td className="px-2 py-1 text-right text-[10px] text-emerald-400 font-semibold border-b border-r border-[var(--cb-border)]">
-                    NEW
-                  </td>
-                  {data.columns.map((col) => {
-                    const isEditing =
-                      editingCell?.isNew &&
-                      editingCell.rowIdx === nrIdx &&
-                      editingCell.colName === col.name;
+                  <td className="px-2 py-1 text-right text-[10px] text-[var(--cb-success)] font-semibold border-b border-r border-[var(--cb-border)]">NEW</td>
+                  {data.columns.map(col => {
+                    const isEditing = editingCell?.isNew && editingCell.rowIdx === nrIdx && editingCell.colName === col.name;
                     const cell = formatCellValue(nr[col.name]);
+                    const text = cell.isNull ? '' : cell.text;
                     return (
-                      <td
-                        key={col.name}
-                        onDoubleClick={() =>
-                          setEditingCell({
-                            isNew: true,
-                            rowIdx: nrIdx,
-                            colName: col.name,
-                            draft: cell.isNull ? '' : cell.text,
-                          })
-                        }
-                        className="px-3 py-1 border-b border-r border-[var(--cb-border)] max-w-[300px] truncate cursor-text"
-                      >
-                        {isEditing ? (
-                          <input
-                            autoFocus
-                            value={editingCell.draft}
-                            onChange={(e) =>
-                              setEditingCell({ ...editingCell, draft: e.target.value })
-                            }
-                            onBlur={commitInlineEdit}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') commitInlineEdit();
-                              if (e.key === 'Escape') setEditingCell(null);
-                            }}
-                            className="w-full px-1.5 py-0.5 rounded bg-[var(--cb-input)] border border-brand-500 text-xs outline-none"
-                          />
-                        ) : col.autoIncrement && nr[col.name] === undefined ? (
-                          <span className="text-[10px] italic text-emerald-400/80">(AUTO)</span>
+                      <td key={col.name} onDoubleClick={() => {
+                        if (editable) setEditingCell({ isNew: true, rowIdx: nrIdx, colName: col.name, draft: text, initialText: cell.isNull ? null : text });
+                      }} className="px-3 py-1 border-b border-r border-[var(--cb-border)] max-w-[300px] truncate cursor-text">
+                        {isEditing ? editorInput(editingCell, col.nullable) : col.autoIncrement && nr[col.name] === undefined ? (
+                          <span className="text-[10px] italic text-[var(--cb-success)]">(AUTO)</span>
                         ) : cell.isNull ? (
                           <span className="text-[10px] italic text-[var(--cb-muted)]">NULL</span>
-                        ) : (
-                          cell.text
-                        )}
+                        ) : cell.text}
                       </td>
                     );
                   })}
                 </tr>
               ))}
-
-              {/* Existing Rows */}
               {data.rows.map((row, rIdx) => {
                 const isDeleted = deletedRowIdxs.has(rIdx);
                 const rowEdits = editedCells[rIdx] || {};
-                const isSelected = selectedRowIdxs.has(rIdx);
-
+                const selected = selectedRowIdxs.has(rIdx);
+                const number = (page - 1) * pageSize + rIdx + 1;
                 return (
-                  <tr
-                    key={rIdx}
-                    className={`transition-colors ${
-                      isDeleted
-                        ? 'bg-rose-500/15 line-through opacity-65'
-                        : isSelected
-                          ? 'bg-[var(--cb-active)]'
-                          : 'hover:bg-[var(--cb-hover)]/70 even:bg-[var(--cb-stripe)]'
-                    }`}
-                  >
+                  <tr key={rIdx} className={isDeleted ? 'bg-[var(--cb-danger-bg)] line-through'
+                    : selected ? 'bg-[var(--cb-active)]' : 'hover:bg-[var(--cb-hover)] even:bg-[var(--cb-stripe)]'}>
                     <td className="px-2 py-1 border-b border-r border-[var(--cb-border)] text-center">
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onChange={(e) => {
-                          setSelectedRowIdxs((prev) => {
-                            const next = new Set(prev);
-                            if (e.target.checked) next.add(rIdx);
-                            else next.delete(rIdx);
-                            return next;
-                          });
-                        }}
-                        className="accent-brand-500"
-                      />
+                      <input type="checkbox" aria-label={`选择第 ${number} 行`} checked={selected} onChange={e => {
+                        const selection = new Set(selectedRowIdxs);
+                        if (e.target.checked) selection.add(rIdx);
+                        else selection.delete(rIdx);
+                        setSelectedRowIdxs(selection);
+                      }} />
                     </td>
-                    <td className="px-2 py-1 text-right text-[10px] text-[var(--cb-muted)] border-b border-r border-[var(--cb-border)] select-none">
-                      {(page - 1) * pageSize + rIdx + 1}
-                    </td>
-
-                    {data.columns.map((col) => {
-                      const isEdited = Object.prototype.hasOwnProperty.call(rowEdits, col.name);
-                      const val = isEdited ? rowEdits[col.name] : row[col.name];
-                      const cell = formatCellValue(val);
-                      const isEditing =
-                        editingCell &&
-                        !editingCell.isNew &&
-                        editingCell.rowIdx === rIdx &&
-                        editingCell.colName === col.name;
-
+                    <td className="px-2 py-1 text-right text-[10px] text-[var(--cb-muted)] border-b border-r border-[var(--cb-border)] select-none">{number}</td>
+                    {data.columns.map(col => {
+                      const isEdited = Object.hasOwn(rowEdits, col.name);
+                      const cell = formatCellValue(isEdited ? rowEdits[col.name] : row[col.name]);
+                      const isEditing = editingCell && !editingCell.isNew && editingCell.rowIdx === rIdx && editingCell.colName === col.name;
+                      const canEdit = editable && !isDeleted && !col.primaryKey;
+                      const text = cell.isNull ? '' : cell.text;
+                      const title = isEdited ? `原值：${formatCellValue(row[col.name]).text}\n新值：${cell.text}`
+                        : col.primaryKey ? '主键列只读' : canEdit ? '双击行内编辑' : cell.text;
                       return (
-                        <td
-                          key={col.name}
-                          onDoubleClick={() => {
-                            if (isDeleted) return;
-                            setEditingCell({
-                              isNew: false,
-                              rowIdx: rIdx,
-                              colName: col.name,
-                              draft: cell.isNull ? '' : cell.text,
-                            });
-                          }}
-                          title="双击行内编辑"
-                          className={`px-3 py-1 border-b border-r border-[var(--cb-border)] max-w-[320px] truncate whitespace-nowrap cursor-text ${
-                            isEdited ? 'bg-amber-500/20 text-amber-200' : ''
-                          }`}
-                        >
-                          {isEditing ? (
-                            <input
-                              autoFocus
-                              value={editingCell.draft}
-                              onChange={(e) =>
-                                setEditingCell({ ...editingCell, draft: e.target.value })
-                              }
-                              onBlur={commitInlineEdit}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') commitInlineEdit();
-                                if (e.key === 'Escape') setEditingCell(null);
-                              }}
-                              className="w-full px-1.5 py-0.5 rounded bg-[var(--cb-input)] border border-brand-500 text-xs outline-none text-[var(--cb-text)]"
-                            />
-                          ) : cell.isNull ? (
-                            <span className="text-[10px] italic px-1 py-0.2 rounded bg-slate-500/15 text-[var(--cb-muted)]">
-                              NULL
-                            </span>
-                          ) : (
-                            <span className={cell.isJson ? 'text-cyan-300' : ''}>{cell.text}</span>
-                          )}
+                        <td key={col.name} title={title} onDoubleClick={() => {
+                          if (canEdit) setEditingCell({ isNew: false, rowIdx: rIdx, colName: col.name, draft: text, initialText: cell.isNull ? null : text });
+                        }}
+                          className={`px-3 py-1 border-b border-r border-[var(--cb-border)] max-w-[320px] truncate whitespace-nowrap cursor-text select-text ${
+                            isEdited ? 'bg-[var(--cb-warning-bg)] text-[var(--cb-warning)]' : ''
+                          }`}>
+                          {isEditing ? editorInput(editingCell, col.nullable) : cell.isNull ? (
+                            <span className="text-[10px] italic px-1 rounded bg-[var(--cb-surface)] text-[var(--cb-muted)]">NULL</span>
+                          ) : <span className={cell.isJson ? 'text-[var(--cb-info)]' : ''}>{cell.text}</span>}
                         </td>
                       );
                     })}
                   </tr>
                 );
               })}
-
               {data.rows.length === 0 && newRows.length === 0 && (
-                <tr>
-                  <td
-                    colSpan={data.columns.length + 2}
-                    className="py-12 text-center text-xs text-[var(--cb-muted)]"
-                  >
-                    暂无数据记录
-                  </td>
-                </tr>
+                <tr><td colSpan={data.columns.length + 2} className="py-12 text-center text-xs text-[var(--cb-muted)]">暂无数据记录</td></tr>
               )}
             </tbody>
           </table>
         ) : null}
       </div>
 
-      {/* Pagination Footer */}
       <div className="h-9 shrink-0 flex items-center justify-between px-3 border-t border-[var(--cb-border)] bg-[var(--cb-panel)] text-[11px] text-[var(--cb-secondary)]">
-        <div className="flex items-center gap-3">
-          <span>共 {data?.totalRows ?? 0} 行</span>
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="shrink-0">共 {data?.totalRows ?? 0} 行</span>
           {data && <span className="text-[var(--cb-muted)]">耗时 {formatDuration(data.durationMs)}</span>}
-          <span className="text-[var(--cb-muted)] hidden md:inline">提示：双击单元格即可行内编辑</span>
+          {editable && <span className="text-[var(--cb-muted)] truncate hidden md:inline">双击编辑非主键列，Ctrl+Delete 设为 NULL</span>}
         </div>
-
-        <div className="flex items-center gap-2">
-          <select
-            value={pageSize}
-            onChange={(e) => {
-              setPageSize(Number(e.target.value));
-              setPage(1);
-            }}
-            className="px-2 py-0.5 rounded bg-[var(--cb-input)] border border-[var(--cb-border)] text-[11px] outline-none"
-          >
-            {[50, 100, 200, 500].map((n) => (
-              <option key={n} value={n}>
-                {n} 行/页
-              </option>
-            ))}
+        <div className="flex items-center gap-2 shrink-0">
+          <select value={pageSize} aria-label="每页行数" disabled={busy}
+            onChange={e => reload('更改每页行数', { pageSize: Number(e.target.value), page: 1 })}
+            className="px-2 py-0.5 rounded bg-[var(--cb-input)] border border-[var(--cb-border)] text-[11px]">
+            {[50, 100, 200, 500].map(n => <option key={n} value={n}>{n} 行/页</option>)}
           </select>
-
-          <button
-            disabled={page <= 1}
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-            className="p-1 rounded hover:bg-[var(--cb-hover)] disabled:opacity-35"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-          <span>
-            {page} / {totalPages}
-          </span>
-          <button
-            disabled={page >= totalPages}
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            className="p-1 rounded hover:bg-[var(--cb-hover)] disabled:opacity-35"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
+          <Button variant="ghost" size="sm" disabled={busy || page <= 1} aria-label="上一页"
+            onClick={() => reload('翻页', { page: page - 1 })}><ChevronLeft size={16} /></Button>
+          <span>{page} / {totalPages}</span>
+          <Button variant="ghost" size="sm" disabled={busy || page >= totalPages} aria-label="下一页"
+            onClick={() => reload('翻页', { page: page + 1 })}><ChevronRight size={16} /></Button>
         </div>
       </div>
 
-      <SqlPreviewModal
-        open={previewOpen}
-        title={`待提交变更 · ${table}`}
-        statements={stagedSqlPreview}
-        onClose={() => setPreviewOpen(false)}
-        onConfirm={handleCommitChanges}
-        confirmLabel="事务提交执行"
-        executing={committing}
-      />
-
-      <ExportModal
-        open={exportOpen}
-        connectionId={tab.connectionId}
-        dbType={tab.dbType}
-        database={database}
-        schema={tab.schema}
-        tableOrCollection={table}
-        currentRows={data?.rows}
-        onClose={() => setExportOpen(false)}
-      />
-
-      <ImportModal
-        open={importOpen}
-        connectionId={tab.connectionId}
-        dbType={tab.dbType}
-        database={database}
-        schema={tab.schema}
-        tableOrCollection={table}
-        onImported={loadData}
-        onClose={() => setImportOpen(false)}
-      />
+      <Dialog open={!!action} title={`${action?.label} · ${table}`} width={470} onClose={cancelAction} initialFocusRef={cancelRef}>
+        <DialogBody>
+          <p className="break-all">{[connection?.name, database, tab.schema, table].filter(Boolean).join(' / ')}</p>
+          <p>有 {stagedMutations.length} 项未提交的变更。放弃后无法恢复。</p>
+          {readOnlyReason && <Alert tone="warning">{readOnlyReason}</Alert>}
+        </DialogBody>
+        <DialogFooter>
+          <Button ref={cancelRef} disabled={committing} onClick={cancelAction}>取消</Button>
+          <Button variant="danger" disabled={committing} onClick={() => {
+            if (!action || saving.current) return;
+            clearDraft();
+            proceed(action);
+          }}>放弃变更</Button>
+          {action?.kind !== 'discard' && (
+            <Button variant="primary" busy={committing} disabled={!editable || !hasPending}
+              onClick={() => handleCommitChanges(action)}>提交并继续</Button>
+          )}
+        </DialogFooter>
+      </Dialog>
+      {previewOpen && hasPending && (
+        <GridChangeDialog target={[connection?.name, database, tab.schema, table].filter(Boolean).join(' / ')}
+          changes={changes} statements={stagedSqlPreview} busy={committing}
+          onRevert={(change, column) => {
+            if (saving.current) return;
+            setDraft(prev => revertChange(prev, change, column));
+            if (changes.length === 1 && column === undefined) setPreviewOpen(false);
+          }}
+          onClose={() => setPreviewOpen(false)} onCommit={editable ? () => handleCommitChanges() : undefined} />
+      )}
+      {filterOpen && data && isSqlDb(tab.dbType) && (
+        <GridFilterDialog columns={data.columns} dialect={tab.dbType} initial={view.filters}
+          currentWhere={appliedWhere} onClose={() => setFilterOpen(false)}
+          onApply={(where, filters) => {
+            setFilterOpen(false);
+            reload('组合筛选', { page: 1, appliedWhere: where, filters });
+          }} />
+      )}
+      {compareOpen && connection && isSqlDb(tab.dbType) && (
+        <RowComparisonDialog source={{
+          connectionId: tab.connectionId, connectionName: connection.name,
+          database, schema: tab.schema, table, dialect: tab.dbType,
+        }} onClose={() => setCompareOpen(false)} />
+      )}
+      <ExportModal open={exportOpen} connectionId={tab.connectionId} dbType={tab.dbType} database={database}
+        schema={tab.schema} tableOrCollection={table} currentRows={data?.rows}
+        selectedRows={data?.rows.filter((_, i) => selectedRowIdxs.has(i))}
+        matching={data && appliedWhere ? {
+          whereClause: appliedWhere, sortColumn: sortCol, sortDirection: sortDir, totalRows: data.totalRows,
+        } : undefined}
+        onClose={() => setExportOpen(false)} />
+      <ImportModal open={importOpen} connectionId={tab.connectionId} dbType={tab.dbType} database={database}
+        readOnly={connection?.readOnly}
+        schema={tab.schema} tableOrCollection={table} onImported={() => reload('重新加载')} onClose={() => setImportOpen(false)} />
     </div>
   );
 };

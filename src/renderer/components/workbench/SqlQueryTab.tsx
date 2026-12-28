@@ -6,22 +6,23 @@ import {
   Bot,
   CheckCircle2,
   Copy,
-  Download,
   Gauge,
   Loader2,
   Minimize2,
   Play,
   AlignLeft,
 } from 'lucide-react';
-import type { QueryExecutionResponse } from '../../../shared/types/database';
+import type { QueryExecutionResponse, QueryResultSet } from '../../../shared/types/database';
 import type { WorkspaceTab } from '../../../shared/types/workspace';
-import { formatCellValue, formatDuration, formatError } from '../../../shared/utils/formatters';
-import { buildExplainStatement, formatSqlPro, minifySql } from '../../../shared/utils/sqlFormatter';
-import { isDestructiveSql, isSqlDb, type SqlDialect } from '../../../shared/utils/sqlUtils';
+import { formatDuration, formatError } from '../../../shared/utils/formatters';
+import { formatSqlPro, minifySql } from '../../../shared/utils/sqlFormatter';
+import { hasSql } from '../../../shared/utils/sqlExecution';
+import { isDestructiveSql, isSqlDb, splitSqlStatements, type SqlDialect } from '../../../shared/utils/sqlUtils';
 import { getApi } from '../../services/api';
 import { structureCacheKey, useAppStore } from '../../store/useAppStore';
 import { CodeEditor, type CodeEditorHandle } from '../common/CodeEditor';
-import { ExportModal } from '../modals/ExportModal';
+import { QueryResults } from './QueryResults';
+import { useSqlTransaction } from './useSqlTransaction';
 import { SaveSnippetModal } from '../modals/SaveSnippetModal';
 
 interface SqlQueryTabProps {
@@ -46,7 +47,15 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
   const [database, setDatabase] = useState(tab.database || sqlTree?.databases[0]?.name || '');
   const [running, setRunning] = useState(false);
   const queryId=useRef<string | undefined>(undefined);
-  const supportsCancel=tab.dbType==='mysql' || tab.dbType==='oceanbase';
+  const tx = useSqlTransaction(tab, database, running);
+  const busy = running || tx.changing || !!tx.notice;
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    if (!running) return;
+    const start = performance.now();
+    const timer = setInterval(() => setElapsed(performance.now() - start), 250);
+    return () => clearInterval(timer);
+  }, [running, tab.connectionId]);
   const cancelQuery=()=>{
     if(queryId.current)void getApi().sql.cancelQuery(queryId.current).catch(()=>{});
   };
@@ -55,15 +64,18 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
   const [activeResultIdx, setActiveResultIdx] = useState(0);
   const [editorHeightPct, setEditorHeightPct] = useState(44);
   const [saveSnippetOpen, setSaveSnippetOpen] = useState(false);
-  const [exportOpen, setExportOpen] = useState(false);
+  const [execution, setExecution] = useState({ id: "", plan: false, database: "" });
+  const [pinned, setPinned] = useState<Array<{key:string; data: QueryResultSet; plan:boolean; database:string}>>([]);
+  const [pinKey,setPinKey] = useState('');
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Build CodeMirror SQL schema completion map from known tables & cached columns
   const completionSchema = useMemo(() => {
-    const map: Record<string, string[]> = {};
+    const map: Record<string, string[]> = Object.create(null);
     if (!sqlTree) return map;
     for (const db of sqlTree.databases) {
+      if (database && db.name !== database) continue;
       const allTables = [
         ...(db.tables || []),
         ...(db.views || []),
@@ -71,33 +83,56 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
       ];
       for (const tbl of allTables) {
         const st = tableStructures[structureCacheKey(tab.connectionId, db.name, tbl.name, tbl.schema)];
-        map[tbl.name] = st ? st.columns.map((c) => c.name) : [];
+        const columns = st ? st.columns.map((c) => c.name) : [];
+        if (tbl.schema) map[`${tbl.schema}.${tbl.name}`] = columns;
+        if (!(tbl.name in map) || tbl.schema === 'public') map[tbl.name] = columns;
       }
     }
     return map;
-  }, [sqlTree, tableStructures, tab.connectionId]);
+  }, [sqlTree, tableStructures, tab.connectionId, database]);
 
-  const runSql = async (targetSql?: string) => {
-    const toRun = (targetSql ?? editorRef.current?.getSelectedOrAllText() ?? sqlText).trim();
-    if (!toRun || queryId.current) return;
+  const runSql = async (targetSql?: string, plan = false) => {
+    if (queryId.current || busy || (plan && tx.token)) return;
+    const toRun = (targetSql ?? editorRef.current?.getSelectedOrCurrentSql() ?? '').trim();
+    if (!hasSql(toRun)) {
+      pushToast({ level: 'info', title: '请选中 SQL 或将光标放在要运行的语句中' });
+      return;
+    }
 
+    if (tx.token && splitSqlStatements(toRun).length !== 1) {
+      pushToast({ level: 'warning', title: '手动事务中请一次执行一条语句' });
+      return;
+    }
     if (
-      settings.confirmBeforeDestructive &&
+      !plan && settings.confirmBeforeDestructive &&
       conn?.env === 'prod' &&
-      isDestructiveSql(toRun) &&
-      !confirm('检测到生产环境 (PROD) 包含高危语句 (DROP/DELETE/TRUNCATE/ALTER)，确认执行？')
+      isDestructiveSql(toRun, dialect) &&
+      !confirm(`生产环境 · ${conn.name} / ${database || '默认库'}\n共 ${splitSqlStatements(toRun).filter(hasSql).length} 条语句，包含写入或无法确认只读的操作。确认执行？`)
     ) {
       return;
     }
 
     queryId.current=crypto.randomUUID();
+    setElapsed(0);
     setRunning(true);
     try {
-      const res = await getApi().sql.executeQuery(tab.connectionId, toRun, database || undefined, supportsCancel?queryId.current:undefined);
+      const api = getApi().sql;
+      const execute = plan ? api.explainQuery : api.executeQuery;
+      const res = tx.token ? await tx.execute(toRun,queryId.current)
+        : await execute(tab.connectionId, toRun, database || undefined, queryId.current);
+      if (!res.results.length) throw Error('未收到语句执行结果。');
+      for (const result of res.results) {
+        if (new Set(result.columns.map(c => c.name)).size !== result.columns.length) {
+          throw Error('当前连接器返回了重复列名，无法确认各列的值。请用 AS 设置不同别名。');
+        }
+      }
+      setExecution({ id: queryId.current, plan, database });
+      setPinKey('');
       setResponse(res);
       const firstTableIdx = res.results.findIndex((r) => r.columns.length > 0);
       const stopped=res.results.findIndex(r=>r.cancelled);
-      setActiveResultIdx(stopped>=0 ? stopped : Math.max(0,firstTableIdx));
+      const failed = res.results.findIndex(r => r.cancelled || r.error);
+      setActiveResultIdx(failed >= 0 ? failed : Math.max(0, firstTableIdx));
 
       const firstErr = res.results.find((r) => r.error)?.error;
       await recordHistory({
@@ -105,18 +140,18 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
         connectionName: conn?.name || tab.connectionId,
         dbType: tab.dbType,
         database,
-        statement: toRun,
+        statement: plan ? res.results[0].sql : toRun,
         durationMs: res.totalDurationMs,
         status: stopped>=0 ? 'cancelled' : res.hasError ? 'error' : 'success',
         rowCount: res.results.reduce((acc, r) => acc + r.rowCount, 0),
         errorMessage: firstErr,
       });
 
-      if (!res.hasError && /\b(CREATE|ALTER|DROP)\b/i.test(toRun)) {
+      if (!plan && res.results.some(r => !r.error && /\b(CREATE|ALTER|DROP)\b/i.test(r.sql))) {
         refreshSchema(tab.connectionId);
       }
     } catch (err) {
-      pushToast({ level: 'error', title: '执行 SQL 异常', detail: formatError(err) });
+      pushToast({ level: 'error', title: plan ? '未能获取执行计划' : '执行 SQL 异常', detail: formatError(err) });
     } finally {
       queryId.current=undefined;
       setRunning(false);
@@ -129,15 +164,9 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
   };
 
   const handleMinify = () => {
-    setSqlText(minifySql(sqlText));
+    setSqlText(minifySql(sqlText, dialect));
   };
 
-  const handleExplain = () => {
-    const target = (editorRef.current?.getSelectedOrAllText() ?? sqlText).trim();
-    if (!target) return;
-    const explainSql = buildExplainStatement(target, dialect);
-    if (explainSql) runSql(explainSql);
-  };
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -157,18 +186,34 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
     window.addEventListener('mouseup', onUp);
   };
 
-  const activeResult = response?.results[activeResultIdx];
+  const pin = pinned.find(p=>p.key===pinKey);
+  const activeResult = pin?.data ?? response?.results[activeResultIdx];
+  const currentKey = execution.id + '-' + activeResultIdx;
+  const alreadyPinned = pinned.some(item=>item.key === currentKey);
+
+  function togglePin() {
+    if (pin || alreadyPinned) {
+      setPinned(pinned.filter(p=>p.key !== (pin?.key || currentKey)));
+      setPinKey('');
+    } else if (activeResult && !activeResult.error && activeResult.columns.length) {
+      if (pinned.length>=4 || activeResult.rows.length>10000) {
+        pushToast({level:'warning', title:'最多固定 4 个结果，每个最多 10,000 行。请先缩小查询范围。'});
+        return;
+      }
+      setPinned([...pinned,{key:currentKey,data:activeResult,plan:execution.plan,database:execution.database}]);
+    }
+  }
 
   return (
     <div className="h-full flex flex-col bg-[var(--cb-canvas)]">
       {/* Toolbar */}
-      <div className="h-10 shrink-0 flex items-center justify-between px-3 border-b border-[var(--cb-border)] bg-[var(--cb-panel)] gap-2">
+      <div className="min-h-10 shrink-0 flex items-center justify-between px-3 border-b border-[var(--cb-border)] bg-[var(--cb-panel)] gap-2 overflow-x-auto whitespace-nowrap">
         <div className="flex items-center gap-2">
           <button
             onClick={() => runSql()}
-            disabled={running}
+            disabled={busy}
             className="flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50 transition-colors"
-            title="执行全部或选中语句 (Ctrl+Enter)"
+            title="执行选区或光标所在语句 (Ctrl+Enter)"
           >
             {running ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -177,28 +222,29 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
             )}
             运行
           </button>
-          {running && supportsCancel && <Button type="button" onClick={cancelQuery}
+          {running && <span className="text-xs text-[var(--cb-secondary)] tabular-nums">{formatDuration(elapsed)}</span>}
+          {running && tx.options.cancel && <Button type="button" onClick={cancelQuery}
             title="停止当前查询，已提交的写入不会自动回滚">取消查询</Button>}
 
           <button
-            onClick={() => {
-              const sel = editorRef.current?.getSelectedText();
-              if (!sel) {
-                pushToast({ level: 'info', title: '请先在编辑器中选中一段 SQL' });
-                return;
-              }
-              runSql(sel);
-            }}
-            disabled={running}
+            onClick={() => runSql(sqlText)}
+            title="执行整个脚本 (Ctrl+Shift+Enter)"
+            disabled={busy || !!tx.token || !sqlText.trim()}
             className="px-2.5 py-1 rounded-md text-xs text-[var(--cb-secondary)] hover:text-[var(--cb-text)] hover:bg-[var(--cb-hover)] border border-[var(--cb-border)]"
           >
-            执行选中
+            运行全部
           </button>
 
+          {conn?.env === 'prod' && <strong className="text-xs text-[var(--cb-danger)]">生产环境</strong>}
           {sqlTree && sqlTree.databases.length > 0 && (
             <select
+              disabled={busy || !!tx.token}
+              aria-label="当前数据库"
               value={database}
-              onChange={(e) => setDatabase(e.target.value)}
+              onChange={(e) => {
+                if (pinned.length && !confirm('切换数据库将清除当前标签内的固定结果，继续？')) return;
+                setDatabase(e.target.value); setResponse(null); setPinned([]); setPinKey('');
+              }}
               className="px-2 py-1 text-xs rounded-md bg-[var(--cb-input)] border border-[var(--cb-border)] text-[var(--cb-text)] outline-none"
             >
               {sqlTree.databases.map((d) => (
@@ -208,12 +254,14 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
               ))}
             </select>
           )}
+          {tx.options.manual && !tx.token && <Button size="sm" disabled={busy} onClick={tx.begin}
+            title="固定本标签的连接，每次执行一条读写语句，空闲 5 分钟后回滚">手动事务</Button>}
         </div>
 
         <div className="flex items-center gap-1.5">
           <button
             onClick={() => {
-              const target = (editorRef.current?.getSelectedOrAllText() ?? sqlText).trim();
+              const target = editorRef.current?.getSelectedOrCurrentSql() ?? '';
               if (!target) {
                 openAgentWithPrompt(
                   `请结合当前数据库 ${database || ''} 的表结构，帮我生成常用业务查询 SQL。`,
@@ -236,10 +284,10 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
           </button>
 
           <button
-            onClick={handleExplain}
-            disabled={running || !sqlText.trim()}
+            onClick={() => runSql(undefined, true)}
+            disabled={busy || !!tx.token || !sqlText.trim()}
             className="flex items-center gap-1 px-2.5 py-1 rounded-md text-xs text-[var(--cb-secondary)] hover:text-cyan-400 hover:bg-[var(--cb-hover)] disabled:opacity-40"
-            title="运行 EXPLAIN 执行计划分析"
+            title="仅分析一条 SELECT 或 WITH 查询，不执行脚本"
           >
             <Gauge className="w-3.5 h-3.5 text-cyan-400" />
             执行计划
@@ -272,17 +320,20 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
             收藏
           </button>
 
-          <button
-            onClick={() => setExportOpen(true)}
-            disabled={!activeResult || activeResult.rows.length === 0}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md text-xs text-[var(--cb-secondary)] hover:text-[var(--cb-text)] hover:bg-[var(--cb-hover)] disabled:opacity-40"
-          >
-            <Download className="w-3.5 h-3.5 text-sky-400" />
-            导出结果
-          </button>
         </div>
       </div>
 
+      {(tx.token || tx.notice) && <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-1 text-xs bg-[var(--cb-surface)] border-b border-[var(--cb-border)]">
+        {tx.notice ? <>
+          <span role="alert" className="text-[var(--cb-warning)]">{tx.notice}</span>
+          <Button size="sm" onClick={tx.acknowledge}>返回普通执行</Button>
+        </> : <>
+          <strong className="text-[var(--cb-warning)]">事务中 · {database || '默认库'}</strong>
+          <span className="text-[var(--cb-secondary)]">{running?'正在执行':'空闲 '+tx.remaining+' 秒后回滚'} · 仅单条查询或增删改，出错会结束事务</span>
+          <Button size="sm" onClick={()=>tx.finish(false)} disabled={busy}>回滚</Button>
+          <Button size="sm" variant="primary" onClick={()=>tx.finish(true)} disabled={busy}>提交事务</Button>
+        </>}
+      </div>}
       {/* Resizable Split Pane */}
       <div ref={splitContainerRef} className="flex-1 flex flex-col min-h-0">
         {/* Top Editor */}
@@ -295,8 +346,9 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
             dialect={dialect}
             schema={completionSchema}
             theme={settings.theme}
-            placeholder="-- 输入 SQL 语句，支持多语句分号分隔，按 Ctrl+Enter 执行..."
+            placeholder="-- Ctrl+Enter 运行选区或当前语句，Ctrl+Shift+Enter 运行全部"
             onExecute={(txt) => runSql(txt)}
+            onExecuteAll={(txt) => { if (!tx.token) void runSql(txt); }}
           />
         </div>
 
@@ -316,13 +368,16 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
             <>
               {/* Result Tabs Header */}
               <div className="h-8 shrink-0 flex items-center justify-between px-2 border-b border-[var(--cb-border)] bg-[var(--cb-sidebar)] text-xs">
-                <div className="flex items-center gap-1 overflow-x-auto">
+                <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap">
+                  {pinned.map((p,i)=><Button size="sm" key={p.key} title={p.data.sql} aria-pressed={p.key===pinKey}
+                    variant={p.key===pinKey?'primary':'secondary'} onClick={()=>setPinKey(p.key)}>固定 {i+1} ({p.data.rowCount})</Button>)}
                   {response.results.map((r, idx) => (
                     <button
                       key={idx}
-                      onClick={() => setActiveResultIdx(idx)}
+                      title={r.sql}
+                      onClick={() => {setPinKey('');setActiveResultIdx(idx);}}
                       className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
-                        activeResultIdx === idx
+                        !pin && activeResultIdx === idx
                           ? 'bg-[var(--cb-active)] text-[var(--cb-text)]'
                           : 'text-[var(--cb-secondary)] hover:bg-[var(--cb-hover)]'
                       }`}
@@ -337,8 +392,10 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
                   ))}
                 </div>
 
-                <div className="text-[11px] text-[var(--cb-muted)] shrink-0 pr-2">
-                  总耗时 {formatDuration(response.totalDurationMs)}
+                <div className="flex items-center gap-2 text-[11px] text-[var(--cb-muted)] shrink-0 pr-2">
+                  {activeResult && !activeResult.error && !!activeResult.columns.length &&
+                    <Button variant="ghost" size="sm" onClick={togglePin}>{pin || alreadyPinned?'取消固定':'固定结果'}</Button>}
+                  {pin ? '已固定 · ' + formatDuration(pin.data.durationMs) : '总耗时 ' + formatDuration(response.totalDurationMs)}
                 </div>
               </div>
 
@@ -379,59 +436,8 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
                     </div>
                   </div>
                 ) : activeResult && activeResult.columns.length > 0 ? (
-                  <table className="w-full border-collapse text-xs font-mono-code">
-                    <thead className="sticky top-0 z-10 bg-[var(--cb-surface)]">
-                      <tr>
-                        <th className="w-10 px-2 py-1.5 text-right text-[10px] font-medium text-[var(--cb-muted)] border-b border-r border-[var(--cb-border)]">
-                          #
-                        </th>
-                        {activeResult.columns.map((col, ci) => (
-                          <th
-                            key={`${col.name}-${ci}`}
-                            className="px-3 py-1.5 text-left font-semibold text-[var(--cb-text)] border-b border-r border-[var(--cb-border)] whitespace-nowrap"
-                          >
-                            {col.name}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {activeResult.rows.map((row, rIdx) => (
-                        <tr
-                          key={rIdx}
-                          className="hover:bg-[var(--cb-hover)]/70 even:bg-[var(--cb-stripe)]"
-                        >
-                          <td className="px-2 py-1 text-right text-[10px] text-[var(--cb-muted)] border-b border-r border-[var(--cb-border)] select-none">
-                            {rIdx + 1}
-                          </td>
-                          {activeResult.columns.map((col, ci) => {
-                            const cell = formatCellValue(row[col.name]);
-                            return (
-                              <td
-                                key={`${col.name}-${ci}`}
-                                onDoubleClick={() => {
-                                  navigator.clipboard.writeText(cell.isNull ? '' : cell.text);
-                                  pushToast({ level: 'info', title: '已复制单元格内容' });
-                                }}
-                                title="双击复制值"
-                                className="px-3 py-1 border-b border-r border-[var(--cb-border)] max-w-[340px] truncate whitespace-nowrap"
-                              >
-                                {cell.isNull ? (
-                                  <span className="text-[10px] italic px-1 py-0.2 rounded bg-slate-500/15 text-[var(--cb-muted)]">
-                                    NULL
-                                  </span>
-                                ) : (
-                                  <span className={cell.isJson ? 'text-cyan-300' : ''}>
-                                    {cell.text}
-                                  </span>
-                                )}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                  <QueryResults key={pin?.key ?? currentKey} data={activeResult}
+                    plan={pin?.plan ?? execution.plan} dialect={dialect} connectionId={tab.connectionId} database={pin?.database ?? execution.database} />
                 ) : activeResult ? (
                   <div className="p-4 text-xs text-emerald-400 flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4" />
@@ -462,16 +468,6 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
         onClose={() => setSaveSnippetOpen(false)}
       />
 
-      <ExportModal
-        open={exportOpen}
-        connectionId={tab.connectionId}
-        dbType={tab.dbType}
-        database={database}
-        tableOrCollection="query_result"
-        currentRows={activeResult?.rows}
-        allowWholeTable={false}
-        onClose={() => setExportOpen(false)}
-      />
     </div>
   );
 };

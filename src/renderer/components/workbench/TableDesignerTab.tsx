@@ -298,6 +298,8 @@ export const TableDesignerTab: React.FC<TableDesignerTabProps> = ({ tab }) => {
       } else {
         pushToast({ level: 'error', title: '应用 DDL 变更失败', detail: res.error });
       }
+    } catch (err) {
+      pushToast({ level: 'error', title: '表结构未确认更新', detail: formatError(err) });
     } finally {
       setApplying(false);
     }

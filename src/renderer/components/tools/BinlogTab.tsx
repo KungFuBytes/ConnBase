@@ -13,6 +13,7 @@ import { getApi } from '../../services/api';
 import { filterLabel } from './PluginInfo';
 import { ScriptOutput, TEXT_LIMIT, textBytes, useScriptRun } from './ScriptRunner';
 import { BinlogRange, useBinlogScan } from './BinlogRange';
+import { matchesTable } from './binlogScope';
 import { BINLOG_SCAN_MAX_EVENTS } from '../../../shared/types/binlog';
 
 type Result = BinlogPage & {scanned: number; file: string; position: number; duration: number};
@@ -81,8 +82,9 @@ function Events({conn,tool,tab,plugin}: {conn: ConnectionConfig; tool: LocalTool
   const [check, setCheck] = useState<BinlogCheck>();
   const files: BinlogFile[] = check?.ok ? check.files : [];
   const [file, setFile] = useState(tab.binlog?.file ?? '');
+  const target = tab.database && tab.table ? { database: tab.database, table: tab.table } : undefined;
   const [pos, setPos] = useState(String(tab.binlog?.position ?? 4));
-  const [range,setRange] = useState(Boolean(tab.binlog?.endPosition));
+  const [range,setRange] = useState(tab.binlog ? Boolean(tab.binlog.endPosition) : !!target);
   const [end,setEnd] = useState<string|undefined>(tab.binlog?.endPosition?.toString());
   const [max,setMax] = useState(String(tab.binlog?.maxEvents??5000));
   const [focus,setFocus] = useState(tab.binlog?.focusPosition);
@@ -175,7 +177,11 @@ function Events({conn,tool,tab,plugin}: {conn: ConnectionConfig; tool: LocalTool
       const duration = Math.round(performance.now() - start);
       setPrev(trail);
       setResult({...page, file, position, duration});
-      if (focus) select(page.events.find(e=>e.position===focus && e.operation));
+      if (focus) {
+        const found = page.events.find(e => e.position === focus && e.operation && matchesTable(e, target));
+        select(found);
+        if (!found) setError('本页未能核对指定位置的事件。请检查文件是否轮换、表映射是否完整或继续翻页。');
+      }
       void record({...entry, status: 'success', durationMs: duration, rowCount: page.events.length});
     } catch (err) {
       if (id !== seq.current) return;
@@ -185,7 +191,7 @@ function Events({conn,tool,tab,plugin}: {conn: ConnectionConfig; tool: LocalTool
   }
 
   const term = query.toLowerCase().trim();
-  const events = result?.events.filter(e => (!operation || e.operation === operation) &&
+  const events = result?.events.filter(e => matchesTable(e, target) && (!operation || e.operation === operation) &&
     [e.eventType,subject(e),e.info,String(e.position)].some(v => v.toLowerCase().includes(term))) ?? [];
   function handoff() {
     if (!result) return;
@@ -237,6 +243,10 @@ function Events({conn,tool,tab,plugin}: {conn: ConnectionConfig; tool: LocalTool
     <div className="bl-mode" role="group" aria-label="读取方式">
       <button aria-pressed={!range} disabled={busy} onClick={()=>setRange(false)}>逐页读取</button>
       <button aria-pressed={range} disabled={busy} onClick={()=>setRange(true)}>范围扫描</button>
+      {target && <span className="break-all">仅显示已识别的 <b>{target.database}.{target.table}</b>，未知库表不计入匹配。
+        <button className="ct-link" disabled={busy}
+          onClick={() => useAppStore.getState().openBinlog(conn.id, tool.id)}>打开全部库表</button>
+      </span>}
       <span>{range?'按事件起始位置统计，结束位置不包含在内。':focus?'核对位置 '+focus+' 的变更。读取后可查看事件详情。':'按文件位置查看原始事件。'}</span>
       {!failure && <span className="bl-verified" role="status" title="已验证 MySQL 连接、Binlog 能力、日志列表和事件读取权限">
         <ShieldCheck size={14}/>检测通过</span>}
@@ -273,7 +283,7 @@ function Events({conn,tool,tab,plugin}: {conn: ConnectionConfig; tool: LocalTool
       {tooLong && <p role="alert" className="qs-limit">分析参数不能超过 64 KiB。</p>}
       <p>读取或翻页时运行脚本，仅提供输入文本和当前页的事件元数据，不含 Info、SQL 正文或连接凭据。禁止访问网络和文件。</p>
       {result && <p>重新分析将按原位置读取整页。下方筛选仅影响事件列表。</p>}
-      {report && <details open><summary>分析结果 · {result?.events.length} 个事件</summary>
+      {report && <details open={!target}><summary>{target ? '整页脚本分析（含其他库表）' : '分析结果'} · {result?.events.length} 个事件</summary>
         <div className="qs-report"><ScriptOutput value={report}/></div></details>}
     </section>}
     {failure && <div className="ct-error bl-error-actions" role="alert"><span>{failure}</span>
@@ -284,7 +294,7 @@ function Events({conn,tool,tab,plugin}: {conn: ConnectionConfig; tool: LocalTool
         <button className="ct-link" onClick={()=>openTab({kind:'sql-query',connectionId:conn.id,dbType:'mysql',title:'SQL 查询',database:conn.database},false)}>打开 SQL 查询</button>
       </>}
     </div>}
-    {range ? <BinlogRange scan={scan} position={Number(pos)} endPosition={Number(endValue)} file={file}
+    {range ? <BinlogRange scan={scan} position={Number(pos)} endPosition={Number(endValue)} file={file} target={target}
       connectionId={conn.id} toolId={tool.id} resume={position=>{setPos(String(position));setFocus(undefined);clear();}}/>
     : !result ? <div className="bl-state">
       {busy ? <><Loader2 className="animate-spin"/>{running ? '正在读取并分析当前页…' : '正在读取日志…'}</> : stopped

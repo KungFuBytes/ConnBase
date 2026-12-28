@@ -39,22 +39,23 @@ describe('sqlUtils', () => {
     );
 
     const updPg = buildMutationSql(
-      { type: 'update', primaryKeys: { id: 7 }, changes: { tier: 'enterprise', note: null } },
+      { type: 'update', primaryKeys: { id: 7 }, originalValues: { tier: 'basic', note: null }, changes: { tier: 'enterprise', note: null } },
       'customers',
       'postgresql',
       'main',
       'public'
     );
     expect(updPg).toBe(
-      `UPDATE "public"."customers" SET "tier" = 'enterprise', "note" = NULL WHERE "id" = 7`
+      `UPDATE "public"."customers" SET "tier" = 'enterprise', "note" = NULL WHERE "id" = 7 AND "tier" = 'basic' AND "note" IS NULL`
     );
 
     const delSqlite = buildMutationSql(
-      { type: 'delete', primaryKeys: { id: 12 } },
+      { type: 'delete', primaryKeys: { id: 12 }, originalValues: { payment: null } },
       'orders',
       'sqlite'
     );
-    expect(delSqlite).toBe('DELETE FROM "orders" WHERE "id" = 12');
+    expect(delSqlite).toBe('DELETE FROM "orders" WHERE "id" = 12 AND "payment" IS NULL');
+    expect(() => buildMutationSql({type:'delete', primaryKeys:{id:12}} as never, 'orders','sqlite')).toThrow(/原值/);
   });
 
   it('builds CREATE TABLE and ALTER TABLE DDL statements', () => {

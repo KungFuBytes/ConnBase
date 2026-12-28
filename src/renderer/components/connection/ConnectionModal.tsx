@@ -1,6 +1,8 @@
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input, Select } from '../../design-system';
 import './connection.css';
 import { ConnectionFeedback } from './ConnectionFeedback';
+import { SqlAddressDialog } from './SqlAddressDialog';
+import { ConnectionImportDialog } from './ConnectionImportDialog';
 import { ConnectionLabels, labelError, selectedTags, type LabelDraft } from './ConnectionLabels';
 import { CredentialInput, credentialPlan, credentialValue, replaceCredential, secretNames } from './ConnectionCredentials';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -77,6 +79,8 @@ export function buildDefaultConfig(type: DbType = '', plugin?: ConnectorPlugin):
 
 export const ConnectionModal: React.FC = () => {
   const open = useAppStore((s) => s.connectionModalOpen);
+  const importing = useAppStore(s => s.connectionImportOpen);
+  if (importing) return <ConnectionImportDialog />;
   return open ? <ConnectionForm /> : null;
 };
 
@@ -98,6 +102,7 @@ function ConnectionForm() {
   const [tab, setTab] = useState<'general' | 'ssh' | 'ssl'>('general');
   const [form, setForm] = useState<ConnectionConfig>(() => buildDefaultConfig());
   const [useMongoUri, setUseMongoUri] = useState(false);
+  const [pasteAddress, setPasteAddress] = useState(false);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
@@ -160,6 +165,7 @@ function ConnectionForm() {
   const supported = !!active && choices.includes(active);
   const canSwitch = choices.length > 1 || (!supported && choices.length > 0);
   const action = editing?.id ? '编辑' : '新建';
+  const sqlDriver = !editing && supported && (form.type === 'mysql' || form.type === 'postgresql') ? form.type : undefined;
   const handleSelectType = (plugin: ConnectorPlugin) => {
     if (active?.id === plugin.id) return;
     setForm(prev => editing && prev.type === plugin.driver ? {
@@ -320,6 +326,9 @@ function ConnectionForm() {
             );
           })}
         </div>}
+        {sqlDriver && <Button size="sm" disabled={testing || saving} onClick={() => setPasteAddress(true)}>
+          粘贴 URI / JDBC
+        </Button>}
         {canSwitch && (
           <Select aria-label="选择连接器" className="cb-connection-driver" size="sm"
             value={supported ? active.id : ''}
@@ -809,6 +818,17 @@ function ConnectionForm() {
           保存并连接
         </Button>
       </DialogFooter>
+      {pasteAddress && sqlDriver && <SqlAddressDialog driver={sqlDriver} onClose={() => setPasteAddress(false)}
+        onApply={(address, password) => {
+          const defaults = buildDefaultConfig(sqlDriver, active);
+          setForm({
+            ...form, ...address, password,
+            ssh: defaults.ssh, ssl: address.ssl ?? defaults.ssl,
+            connectionTimeoutMs: address.connectionTimeoutMs ?? defaults.connectionTimeoutMs,
+          });
+          setTab('general');
+          setPasteAddress(false);
+        }} />}
     </Dialog>
   );
 }

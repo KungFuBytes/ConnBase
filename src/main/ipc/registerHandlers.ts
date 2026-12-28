@@ -13,9 +13,6 @@ import type { ConnectionConfig, ConnectionGroup } from '../../shared/types/conne
 import type {
   ApplyMutationsRequest,
   DDLChangeRequest,
-  ErDiagramData,
-  ErEdge,
-  ErTableNode,
   TableDataRequest,
 } from '../../shared/types/database';
 import type {
@@ -39,7 +36,12 @@ import type { AgentStore } from '../agent/agentStore';
 import { testModelProfile } from '../agent/llmClient';
 import type { AgentOrchestrator } from '../agent/orchestrator';
 import { ConnectionRegistry } from '../drivers/registry';
-import { exportDatasetToFile, importDatasetFromFile } from '../io/importExport';
+import { exportDatasetToFile, handleImportRequest } from '../io/importExport';
+import { getGridData, applyGridMutations } from './tableGrid';
+import { applyVerifiedDdl, prepareDdl } from './tableDdl';
+import { ManualSqlSessions } from './manualSql';
+import { buildExplainStatement } from '../../shared/utils/sqlFormatter';
+import { isSqlDb } from '../../shared/utils/sqlUtils';
 import type { LocalBridgeServer } from '../mcp/localBridgeServer';
 import { exportConnections } from '../storage/exportConnection';
 import { AppStore } from '../storage/appStore';
@@ -265,72 +267,27 @@ export function registerIpcHandlers(params: {
     }
   );
 
-  handle(
-    'sql:getErDiagram',
-    async (_e, connectionId: string, database: string, schema?: string): Promise<ErDiagramData> => {
-      const adapter = registry.getSqlAdapter(connectionId);
-      const tree = await adapter.getSchemaTree();
-      const dbNode = tree.databases.find((d) => d.name === database) || tree.databases[0];
-      if (!dbNode) {
-        return { database, schema, tables: [], edges: [] };
-      }
-
-      let tableEntries = dbNode.tables || [];
-      if (dbNode.schemas) {
-        const sc =
-          (schema ? dbNode.schemas.find((s) => s.name === schema) : undefined) ||
-          dbNode.schemas.find((s) => s.name === 'public' || s.name === 'dbo') ||
-          dbNode.schemas[0];
-        tableEntries = sc ? sc.tables : [];
-      }
-
-      // Limit to 60 tables to keep ER layout responsive
-      const capped = tableEntries.slice(0, 60);
-      const tables: ErTableNode[] = [];
-      const edges: ErEdge[] = [];
-
-      for (const tbl of capped) {
-        try {
-          const struct = await adapter.getTableStructure(
-            dbNode.name,
-            tbl.name,
-            tbl.schema || schema
-          );
-          tables.push({
-            table: tbl.name,
-            schema: tbl.schema || schema,
-            columns: struct.columns,
-          });
-          for (const fk of struct.foreignKeys) {
-            edges.push({
-              id: `${tbl.name}.${fk.column}->${fk.referencedTable}.${fk.referencedColumn}`,
-              name: fk.name,
-              fromTable: tbl.name,
-              fromColumn: fk.column,
-              toTable: fk.referencedTable,
-              toColumn: fk.referencedColumn,
-            });
-          }
-        } catch {
-          // Skip unreadable tables
-        }
-      }
-
-      return { database: dbNode.name, schema, tables, edges };
-    }
-  );
-
   handle('sql:getTableData', async (_e, req: TableDataRequest) => {
-    return registry.getSqlAdapter(req.connectionId).getTableData(req);
+    return getGridData(registry, req);
   });
 
   const runningSql=new Map<string,AbortController>();
+  const transactions = new ManualSqlSessions(registry);
+  handle('sql:executionOptions', (_event, connectionId: string) => {
+    const {adapter,config} = registry.getSession(connectionId);
+    return {
+      cancel: adapter.capabilities?.['sql.cancel-query'] === true,
+      manual: !config.readOnly && typeof adapter.capabilities?.['sql.manual-transaction'] === 'function',
+    };
+  });
+  handle('sql:beginTransaction', (event, tab: string, id: string, db?: string) => transactions.open(event.sender,tab,id,db));
+  handle('sql:transactionActive', (event, token: string) => transactions.active(event.sender,token));
+  handle('sql:finishTransaction', (event, token: string, commit: boolean) => transactions.finish(event.sender,token,commit));
   handle('sql:cancelQuery', (event,requestId:string)=>{
     runningSql.get(event.sender.id+'/'+requestId)?.abort();
   });
-  handle('sql:executeQuery', async (event, connectionId:string, sql:string, database?:string,requestId?:string)=>{
-    const adapter=registry.getSqlAdapter(connectionId);
-    if(!requestId)return adapter.executeQuery(sql,database);
+  const cancellable = async <T>(event: Electron.IpcMainInvokeEvent, requestId:string|undefined, run:(signal?:AbortSignal)=>Promise<T>)=>{
+    if(!requestId)return run();
     const key=event.sender.id+'/'+requestId;
     if(runningSql.has(key))throw new Error('查询正在执行中。');
     const controller=new AbortController();
@@ -338,20 +295,30 @@ export function registerIpcHandlers(params: {
     const sender=event.sender;
     runningSql.set(key,controller);
     sender.once('destroyed',stop);
-    try {return await adapter.executeQuery(sql,database,controller.signal);}
+    try {return await run(controller.signal);}
     finally {sender.removeListener('destroyed',stop);runningSql.delete(key);}
+  };
+  handle('sql:executeTransaction', (event,token:string,sql:string,requestId:string) =>
+    cancellable(event, requestId, signal => transactions.execute(event.sender,token,sql,signal)));
+  handle('sql:executeQuery', (event,connectionId:string,sql:string,database?:string,requestId?:string) =>
+    cancellable(event,requestId,signal=>registry.getSqlAdapter(connectionId).executeQuery(sql,database,signal)));
+  handle('sql:explainQuery', (event, connectionId:string, sql:string, database?:string,requestId?:string)=>{
+    const dialect = registry.getSession(connectionId).config.type;
+    if (!isSqlDb(dialect)) throw new Error('请选择 SQL 连接。');
+    const statement = buildExplainStatement(sql, dialect);
+    return cancellable(event,requestId,signal=>registry.getSqlAdapter(connectionId).executeQuery(statement,database,signal));
   });
 
   handle('sql:applyMutations', async (_e, req: ApplyMutationsRequest) => {
-    return registry.getSqlAdapter(req.connectionId).applyMutations(req);
+    return applyGridMutations(registry, req);
   });
 
   handle('sql:previewDDL', async (_e, req: DDLChangeRequest) => {
-    return registry.getSqlAdapter(req.connectionId).previewDDL(req);
+    return (await prepareDdl(registry, req)).statements;
   });
 
   handle('sql:applyDDL', async (_e, req: DDLChangeRequest) => {
-    return registry.getSqlAdapter(req.connectionId).applyDDL(req);
+    return applyVerifiedDdl(registry, req);
   });
 
   // ─── MongoDB Handlers ────────────────────────────────────────
@@ -692,8 +659,7 @@ export function registerIpcHandlers(params: {
 
   handle('io:importData', async (_e, req: ImportRequest): Promise<ImportResult> => {
     try {
-      let filePath = req.filePath;
-      if (!filePath) {
+      return await handleImportRequest(req, registry, async () => {
         const win = getMainWindow();
         const ext = req.format;
         const openRes = win
@@ -713,14 +679,8 @@ export function registerIpcHandlers(params: {
                 { name: 'All Files', extensions: ['*'] },
               ],
             });
-        if (openRes.canceled || openRes.filePaths.length === 0) {
-          return { success: false, canceled: true };
-        }
-        filePath = openRes.filePaths[0];
-      }
-
-      const { importedCount } = await importDatasetFromFile(filePath, req, registry);
-      return { success: true, filePath, importedCount };
+        return openRes.canceled ? undefined : openRes.filePaths[0];
+      });
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }

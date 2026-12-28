@@ -93,6 +93,12 @@ const api: NexusApi = {
     minimize: () => ipcRenderer.invoke('window:minimize'),
     maximizeToggle: () => ipcRenderer.invoke('window:maximizeToggle'),
     close: () => ipcRenderer.invoke('window:close'),
+    reportGridDrafts: pending => ipcRenderer.send('window:gridDrafts', pending),
+    onReviewGridDrafts: listener => {
+      const review = (_event: IpcRendererEvent, target: 'window' | 'reload') => listener(target);
+      ipcRenderer.on('window:reviewGridDrafts', review);
+      return () => { ipcRenderer.removeListener('window:reviewGridDrafts', review); };
+    },
     isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
     pickFile: (options) => ipcRenderer.invoke('window:pickFile', options),
     getPathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -128,12 +134,17 @@ const api: NexusApi = {
     getSchemaTree: (connectionId) => ipcRenderer.invoke('sql:getSchemaTree', connectionId),
     getTableStructure: (connectionId, database, table, schema) =>
       ipcRenderer.invoke('sql:getTableStructure', connectionId, database, table, schema),
-    getErDiagram: (connectionId, database, schema) =>
-      ipcRenderer.invoke('sql:getErDiagram', connectionId, database, schema),
     getTableData: (req) => ipcRenderer.invoke('sql:getTableData', req),
+    explainQuery: (connectionId, sql, database, requestId) =>
+      ipcRenderer.invoke('sql:explainQuery', connectionId, sql, database, requestId),
     executeQuery: (connectionId, sql, database,requestId) =>
       ipcRenderer.invoke('sql:executeQuery', connectionId, sql, database,requestId),
     cancelQuery: id=>ipcRenderer.invoke('sql:cancelQuery',id),
+    executionOptions: id => ipcRenderer.invoke('sql:executionOptions',id),
+    beginTransaction: (tab,id,db) => ipcRenderer.invoke('sql:beginTransaction',tab,id,db),
+    transactionActive: token => ipcRenderer.invoke('sql:transactionActive',token),
+    finishTransaction: (token,commit) => ipcRenderer.invoke('sql:finishTransaction',token,commit),
+    executeTransaction: (token,sql,requestId) => ipcRenderer.invoke('sql:executeTransaction',token,sql,requestId),
     applyMutations: (req) => ipcRenderer.invoke('sql:applyMutations', req),
     previewDDL: (req) => ipcRenderer.invoke('sql:previewDDL', req),
     applyDDL: (req) => ipcRenderer.invoke('sql:applyDDL', req),

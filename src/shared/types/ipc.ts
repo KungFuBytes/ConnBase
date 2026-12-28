@@ -22,7 +22,6 @@ import type {
   ApplyMutationsResult,
   DatabaseTree,
   DDLChangeRequest,
-  ErDiagramData,
   QueryExecutionResponse,
   TableDataRequest,
   TableDataResponse,
@@ -91,6 +90,8 @@ export interface NexusApi {
     minimize: () => Promise<void>;
     maximizeToggle: () => Promise<void>;
     close: () => Promise<void>;
+    reportGridDrafts: (pending: boolean) => void;
+    onReviewGridDrafts: (listener: (target: 'window' | 'reload') => void) => () => void;
     isMaximized: () => Promise<boolean>;
     pickFile: (options: {
       title?: string;
@@ -131,12 +132,8 @@ export interface NexusApi {
       table: string,
       schema?: string
     ) => Promise<TableStructure>;
-    getErDiagram: (
-      connectionId: string,
-      database: string,
-      schema?: string
-    ) => Promise<ErDiagramData>;
     getTableData: (req: TableDataRequest) => Promise<TableDataResponse>;
+    explainQuery: (connectionId: string, sql: string, database?: string, requestId?: string) => Promise<QueryExecutionResponse>;
     executeQuery: (
       connectionId: string,
       sql: string,
@@ -144,6 +141,11 @@ export interface NexusApi {
       requestId?: string
     ) => Promise<QueryExecutionResponse>;
     cancelQuery: (requestId:string) => Promise<void>;
+    executionOptions: (connectionId: string) => Promise<{cancel: boolean; manual: boolean}>;
+    beginTransaction: (tab: string, connectionId: string, database?: string) => Promise<string>;
+    transactionActive: (token: string) => Promise<boolean>;
+    finishTransaction: (token: string, commit: boolean) => Promise<void>;
+    executeTransaction: (token: string, sql: string, requestId: string) => Promise<QueryExecutionResponse>;
     applyMutations: (req: ApplyMutationsRequest) => Promise<ApplyMutationsResult>;
     previewDDL: (req: DDLChangeRequest) => Promise<string[]>;
     applyDDL: (req: DDLChangeRequest) => Promise<{ success: boolean; statements: string[]; error?: string }>;

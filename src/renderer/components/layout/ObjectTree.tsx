@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import {
+  ArrowLeftRight,
+  FileClock,
   Braces,
   ChevronDown,
   ChevronRight,
@@ -24,7 +26,10 @@ import {
 import type { ConnectionConfig } from '../../../shared/types/connection';
 import type { TableMeta } from '../../../shared/types/database';
 import { isSqlDb } from '../../../shared/utils/sqlUtils';
+import { connectorFor, providesBinlog } from '../../../shared/plugins/catalog';
 import { structureCacheKey, useAppStore } from '../../store/useAppStore';
+import { TableStructureDiffDialog } from '../workbench/TableStructureDiffDialog';
+import type { DiffTable } from '../workbench/tableStructureDiff';
 
 interface ObjectTreeProps {
   connection: ConnectionConfig;
@@ -40,9 +45,12 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
   const tableStructures = useAppStore((s) => s.tableStructures);
   const loadTableStructure = useAppStore((s) => s.loadTableStructure);
   const openTab = useAppStore((s) => s.openTab);
+  const openBinlog = useAppStore(s => s.openBinlog);
+  const binlog = useAppStore(s => connection.type === 'mysql' && providesBinlog(connectorFor(s.plugins, connection)));
 
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loadingTable, setLoadingTable] = useState<Record<string, boolean>>({});
+  const [compareTable, setCompareTable] = useState<DiffTable>();
 
   const q = filter.trim().toLowerCase();
 
@@ -83,10 +91,14 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
       const isOpen = Boolean(expanded[nodeKey]);
       const struct = tableStructures[structureCacheKey(connection.id, dbName, tbl.name, schemaName)];
       const isView = tbl.type === 'view';
+      const compare = () => setCompareTable({
+        connectionId: connection.id, database: dbName, schema: schemaName ?? tbl.schema, table: tbl.name,
+      });
 
       return (
         <div key={nodeKey}>
-          <div className="group flex items-center gap-1 pl-9 pr-2 py-1 text-xs rounded hover:bg-[var(--cb-hover)] cursor-pointer">
+          <div className="group flex items-center gap-1 pl-9 pr-2 py-1 text-xs rounded hover:bg-[var(--cb-hover)] cursor-pointer"
+            onContextMenu={isView ? undefined : e => { e.preventDefault(); e.stopPropagation(); compare(); }}>
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -126,7 +138,16 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
               )}
             </div>
 
-            <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+            <div className="hidden group-hover:flex group-focus-within:flex items-center gap-0.5 shrink-0">
+              {!isView && binlog && <button title="查看此表的 Binlog 事件" aria-label={'查看 Binlog ' + dbName + '.' + tbl.name}
+                onClick={() => openBinlog(connection.id, 'tools.binlog', undefined, { database: dbName, table: tbl.name })}
+                className="p-1 rounded text-[var(--cb-secondary)] hover:text-[var(--cb-accent)]">
+                <FileClock className="w-3 h-3" />
+              </button>}
+              {!isView && <button title="对比表结构" aria-label={'对比表结构 ' + tbl.name}
+                onClick={compare} className="p-1 rounded text-[var(--cb-secondary)] hover:text-[var(--cb-accent)]">
+                <ArrowLeftRight className="w-3 h-3" />
+              </button>}
               {!isView && (
                 <button
                   title="表结构与 DDL 设计"
@@ -254,6 +275,8 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
 
     return (
       <div className="py-0.5 space-y-0.5">
+        {compareTable && <TableStructureDiffDialog dialect={connection.type} initial={compareTable}
+          close={() => setCompareTable(undefined)} />}
         {sqlTree.databases.map((db) => {
           const dbKey = `db::${db.name}`;
           const dbOpen = expanded[dbKey] ?? sqlTree.databases.length === 1;
@@ -291,12 +314,6 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
                         connectionId: connection.id,
                         dbType: connection.type,
                         database: db.name,
-                        schema:
-                          connection.type === 'postgresql'
-                            ? 'public'
-                            : connection.type === 'mssql'
-                              ? 'dbo'
-                              : undefined,
                       },
                       true
                     );

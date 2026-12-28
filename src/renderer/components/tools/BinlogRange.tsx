@@ -7,6 +7,7 @@ import type { LocalTool } from '../../../shared/types/localTools';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import './binlogRange.css';
+import { tableReport, type BinlogTable } from './binlogScope';
 
 const statusText = {
   complete:'扫描完成', limit:'达到扫描上限', cancelled:'已取消', error:'扫描中断', expired:'日志已变化',
@@ -74,12 +75,13 @@ export function useBinlogScan(conn:ConnectionConfig, tool:LocalTool, active:bool
 }
 
 type Props = {
+  target?: BinlogTable;
   scan:ReturnType<typeof useBinlogScan>;
   position:number; endPosition:number; file:string; connectionId:string; toolId:string;
   resume:(position:number)=>void;
 };
 
-export function BinlogRange({scan,position,endPosition,file,connectionId,toolId,resume}:Props) {
+export function BinlogRange({scan,position,endPosition,file,connectionId,toolId,resume,target}:Props) {
   const {report,progress,cancelling,cancel} = scan;
   if (progress) {
     const ratio = (progress.coveredUntil-position)/(endPosition-position);
@@ -97,11 +99,12 @@ export function BinlogRange({scan,position,endPosition,file,connectionId,toolId,
       可选文件开头 4 或已知事件起点。结束位置默认取列表中的文件大小。<br/>
       由桌面端汇总，不执行分析脚本。一个事件可以对应多行。</p>
   </section>;
-  return <Report report={report} file={file} connectionId={connectionId} toolId={toolId} resume={resume}/>;
+  return <Report report={tableReport(report,target)} file={file} connectionId={connectionId}
+    toolId={toolId} resume={resume} target={target}/>;
 }
 
 const pageSize = 50;
-function Report({report,file,connectionId,toolId,resume}:Pick<Props,'file'|'connectionId'|'toolId'|'resume'> & {report:BinlogReport}) {
+function Report({report,file,connectionId,toolId,resume,target}:Pick<Props,'file'|'connectionId'|'toolId'|'resume'|'target'> & {report:BinlogReport}) {
   const [page,setPage] = useState(0);
   const [query,setQuery] = useState('');
   const [saving,setSaving] = useState(false);
@@ -153,7 +156,7 @@ function Report({report,file,connectionId,toolId,resume}:Pick<Props,'file'|'conn
             <td><span data-op={group.operation}>{group.operation}</span></td>
             <td>{group.count}</td><td>{group.firstPosition}</td><td>{group.lastPosition}</td>
             <td><button className="ct-link" title={'从位置 '+group.sourcePosition+' 查看首个事件'}
-              onClick={()=>open(connectionId,toolId,{file,position:group.sourcePosition,focusPosition:group.firstPosition,toolId})}>
+              onClick={()=>open(connectionId,toolId,{file,position:group.sourcePosition,focusPosition:group.firstPosition,toolId},target)}>
               查看首条<ArrowRight size={13}/></button></td>
           </tr>)}</tbody>
         </table>
@@ -163,7 +166,7 @@ function Report({report,file,connectionId,toolId,resume}:Pick<Props,'file'|'conn
       </div>
     </div>
     <div className="cb-row bl-pager">
-      {filtered.length} 组 · 查找仅影响显示，导出与 AI 统计使用全部已覆盖事件
+      {filtered.length} 组 · 查找仅影响显示，导出与 AI 统计使用{target ? '已覆盖范围内本表的匹配事件' : '全部已覆盖事件'}
       <span className="cb-fill"/>
       {filtered.length>pageSize && <>
         <Button disabled={!page} onClick={()=>setPage(page-1)}><ArrowLeft/>上一页</Button>
