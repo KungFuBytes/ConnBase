@@ -4,6 +4,8 @@
 
 ## 清单与权限
 
+随 SDK 分发的 `MANIFEST.md` 和 `manifest.schema.json` 提供完整字段规范与示例。驱动标识、传输方式和工具目标以包内声明为准。只有协议连接器可在 `extension.runtime.deviceModels` 声明适配的设备型号。可省略，填写时为 1 至 8 个不重复的型号，每个匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$`。型号只用于展示与搜索，不改变网络权限或连接匹配规则。
+
 清单包括 schemaVersion、kind、id、version、name、description、可选 author、targets、permissions 和 extension。id 使用小写字母、数字、点和短横线，避开保留标识。extension 只含 runtime、布尔字段 ui、ai。connector 和 protocol 的 kind 为 connector，其他类型为 tool。仅 binlog-filter 和 binlog 要求 targets 为 ["mysql"]，其他类型填 []。permissions 按表中顺序列出所有适用项，没有权限时填 []。字段、顺序和入口文件受 SDK 校验。
 
 ```json
@@ -44,7 +46,7 @@ CBP 是 ZIP 文件。根目录包含 `manifest.json`、声明的固定入口、�
 | binlog | entry 为 index.mjs | run({text,events})，读取当前 MySQL 会话的事件页 |
 | quickjs | entry 为 index.mjs | run({text}) 返回 ScriptResult |
 | wasm | entry 为 index.wasm | 跨语言纯计算，详见下文 |
-| protocol | entry 为 index.mjs，另有 defaultPort 整数与 tls 布尔值 | 只处理报文，请求和应答各调用一次 |
+| protocol | entry 为 index.mjs，另有 defaultPort 整数、tls 布尔值，可选 deviceModels 型号列表 | 只处理报文，请求和应答各调用一次 |
 | stdio | service 为小写标识 | 本机单次 JSON-RPC 2.0 调用，包内没有程序 |
 | pipeline | steps 为有序的 2 至 8 个 {id,version} | 串联指定版本的计算插件，包内没有程序 |
 
@@ -68,7 +70,9 @@ CBP 是 ZIP 文件。根目录包含 `manifest.json`、声明的固定入口、�
 
 QuickJS 使用同步命名导出，例如 `export function run({text}) { return {type:"json",value:{count:[...text].length}} }`。每次运行创建隔离环境，不提供 Node.js、网络、文件或数据库接口。文本上限 64 KiB，含事件的输入上限 512 KiB，内存 16 MiB，脚本执行 2 秒，单次进程最多 5 秒。
 
-binlog-filter 和 binlog 各自依赖已启用的 MySQL 连接器。签名清单须声明 `mysql.binlog.read`，当前适配器还须在 `capabilities` 中实际提供 `list`、`read`、`scan`。桌面运行时需选择有权读取日志的活动会话，无需安装其他日志工具。
+binlog-filter 和 binlog 各自依赖已启用的 MySQL 连接器。签名清单须声明 `mysql.binlog.read`，当前适配器还须在 `capabilities` 中实际提供 `probe`、`list`、`read`、`scan`。桌面运行时需选择有权读取日志的活动会话，无需安装其他日志工具。
+
+只有 `driver: "mysql"` 且 `profile.kind: "sql"` 的驱动可以声明 `mysql.binlog.read`。桌面端在用户选定并连接实例后运行 `probe(access)`。探测最多读取一条事件，成功返回文件列表，失败仅返回约定的错误码。预检不运行工具脚本，也不替代后续读取时的权限和会话校验。
 
 binlog 从用户选定的连接与位置读取最多 500 条事件。只传 position、endPosition、serverId、eventType 和可选 operation、database、table。凭据仅供连接组件使用，桌面事件详情可能含原始 SQL。分析脚本不会接收 `Info`、原始 SQL、文件名、连接标识或凭据。取消后丢弃当前计算结果，正在进行的驱动读取可能仍需等待返回。
 

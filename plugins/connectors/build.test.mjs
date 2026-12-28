@@ -26,7 +26,10 @@ for (const entry of readdirSync(import.meta.dirname, {withFileTypes: true})) {
     }, '127.0.0.1', runtime.defaultPort, false);
     assert.equal(db.kind, runtime.profile.kind);
     if (runtime.profile.capabilities.includes('ssh.tunnel')) assert.equal(typeof mod.exports.createSshTunnel, 'function');
-    if (runtime.profile.capabilities.includes('mysql.binlog.read')) assert.ok(db.capabilities['mysql.binlog.read']);
+    if (runtime.profile.capabilities.includes('mysql.binlog.read')) {
+      for (const method of ['probe', 'list', 'read', 'scan'])
+        assert.equal(typeof db.capabilities['mysql.binlog.read'][method], 'function');
+    }
     if (entry.name === 'sqlite') {
       try {
         await db.connect();

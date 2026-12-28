@@ -1,8 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { dependencyMatch, dependencyStatus } from '../src/renderer/store/dependency';
 import { PluginHost } from '../src/main/plugins/pluginHost';
 import { BinlogPlugin } from '../src/main/plugins/binlogPlugin';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
-import { connectorFields, connectorFor, enabledConnectors, pluginCatalog } from '../src/shared/plugins/catalog';
+import {
+  connectorFields, connectorFor, enabledConnectors, matchingConnections, matchingConnectors,
+  pluginCatalog, supportsRequirements, toolRequirements,
+} from '../src/shared/plugins/catalog';
+import { BINLOG_READER } from '../src/shared/types/binlog';
 import type { LocalTool } from '../src/shared/types/localTools';
 import type { ConnectionConfig } from '../src/shared/types/connection';
 
@@ -35,11 +40,56 @@ describe('plugin catalog', () => {
     expect(connectorFor(catalog,{...record,connectorSource:'remote'})).toBeUndefined();
   });
 
-  it('makes a filter available only with an installed and enabled MySQL connector', () => {
-    const available=(...rows:LocalTool[])=>pluginCatalog([filter,...rows])[0].available;
-    expect(available()).toBe(false);
-    expect(available({...preset,enabled:false})).toBe(false);
-    expect(available(preset)).toBe(true);
+  const mysql = preset.connector!;
+  const withoutReader = {...preset, id:'example.basic', connector:{...mysql, profile:{...mysql.profile, capabilities:[]}}};
+  const otherDriver = {...preset, id:'example.other', connector:{...mysql, driver:'postgresql'}};
+  const analyzer: LocalTool = {...filter, id:'example.analyze', filter:{}, script:'mysql-binlog', scriptHash:'a'.repeat(64)};
+
+  it.each([filter, analyzer])('explains missing, incompatible and disabled providers for $id', item => {
+    const resolve = (...rows: LocalTool[]) => pluginCatalog([item, ...rows])[0];
+    expect(resolve(otherDriver)).toMatchObject({available:false, reason:expect.stringContaining('安装 MySQL')});
+    expect(resolve(withoutReader, otherDriver)).toMatchObject({available:false, reason:expect.stringContaining('Binlog 读取')});
+    expect(resolve(withoutReader, {...preset,enabled:false})).toMatchObject({available:false, reason:expect.stringContaining('已停用')});
+    expect(resolve(preset).available).toBe(true);
+  });
+
+  it('only offers connections bound to the exact compatible provider and source', () => {
+    const second = {...preset, id:'example.second'};
+    const disabled = {...preset, id:'example.disabled', enabled:false};
+    const plugins = pluginCatalog([analyzer, otherDriver, preset, withoutReader, disabled, second]);
+    const tool = plugins[0];
+    if (tool.kind !== 'tool') throw new Error('Expected a tool');
+    expect(toolRequirements(tool)).toEqual({targets:['mysql'], capabilities:[BINLOG_READER]});
+    const providers = matchingConnectors(plugins, tool);
+    expect(providers.map(c => c.id)).toEqual([preset.id, second.id]);
+    const first = {...old, ...connectorFields(providers[0]), id:'first'};
+    const next = {...old, ...connectorFields(providers[1]), id:'second'};
+    const connections = [
+      old, first, {...first, connectorId:withoutReader.id}, {...first, connectorId:disabled.id},
+      {...first, type:'postgresql', connectorId:otherDriver.id}, {...first, type:'postgresql'},
+      {...next, connectorSource:'other'}, next,
+    ];
+    expect(matchingConnections(plugins, tool, connections)).toEqual([first, next]);
+    expect(matchingConnections(plugins, {...tool, available:false}, connections)).toEqual([]);
+    expect(matchingConnections(plugins, {...tool, targets:[], capabilities:[]}, connections)).toEqual([]);
+  });
+
+  it('accepts matching alternatives only for a new tool, never for a bound connection', () => {
+    const task = {id:'drivers.mysql', taskName:'Binlog', driver:'mysql', parentId:analyzer.id,
+      requirements:{targets:['mysql'], capabilities:[BINLOG_READER]}};
+    expect(dependencyMatch(task,withoutReader)).toContain(BINLOG_READER);
+    expect(dependencyMatch(task,otherDriver)).toContain('驱动不匹配');
+    expect(dependencyMatch(task,preset)).toBeUndefined();
+    expect(dependencyStatus(task,[preset],pluginCatalog([preset]))).toBeUndefined();
+    expect(dependencyStatus(task,[preset],pluginCatalog([{...preset,enabled:false}]))).toBeTruthy();
+    expect(dependencyMatch({...task,parentId:undefined},preset)).toContain('插件标识');
+  });
+
+  it('requires one provider to supply every capability for an accepted target', () => {
+    const needs = {targets:['mysql','postgresql'], capabilities:['sql.read', 'sql.explain']};
+    const driver = {...mysql, driver:'postgresql', profile:{...mysql.profile, capabilities:['sql.read']}};
+    expect(supportsRequirements(driver, needs)).toBe(false);
+    expect(supportsRequirements({...driver, profile:{...driver.profile, capabilities:needs.capabilities}}, needs)).toBe(true);
   });
 });
 

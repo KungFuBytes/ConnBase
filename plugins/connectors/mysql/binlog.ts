@@ -1,5 +1,5 @@
 import { BINLOG_SCAN_MAX_EVENTS, type BinlogAccess, type BinlogEvent, type BinlogFile, type BinlogGroup,
-  type BinlogPage, type BinlogPageInput, type BinlogReader, type BinlogReport,
+  type BinlogPage, type BinlogPageInput, type BinlogProbe, type BinlogProbeError, type BinlogReader, type BinlogReport,
   type BinlogScanAccess, type BinlogScanInput, type BinlogScanProgress } from '../../../sdk/binlog';
 
 type Row = Record<string, unknown>;
@@ -17,7 +17,7 @@ class BinlogCursor {
 
 /** Only messages generated locally may be returned with a partial report. */
 class BinlogReadError extends Error {
-  constructor(message:string, readonly expired=false) { super(message); }
+  constructor(message:string, readonly code: BinlogProbeError = 'read-failed') { super(message); }
 }
 
 const MAX_POSITION = 0xffffffff;
@@ -28,29 +28,31 @@ const missingFile = '日志文件已轮换、已清理或不在列表中，请�
 function queryError(error: unknown, privilege: 'REPLICATION CLIENT' | 'REPLICATION SLAVE'): Error {
   const { errno, code, message } = (error ?? {}) as { errno?: number; code?: string; message?: string };
   if (errno === 1227 || errno === 1142 || code === 'ER_SPECIFIC_ACCESS_DENIED_ERROR') {
-    return new BinlogReadError('当前账号没有读取权限，请确认 ' + privilege + ' 授权或切换连接。');
+    return new BinlogReadError('当前账号没有读取权限，请确认 ' + privilege + ' 授权或切换连接。',
+      privilege === 'REPLICATION CLIENT' ? 'list-denied' : 'read-denied');
   }
   if (errno === 1381 || code === 'ER_NO_BINARY_LOGGING') {
-    return new BinlogReadError('该 MySQL 实例未开启二进制日志，请确认 log_bin 配置。');
+    return new BinlogReadError('该 MySQL 实例未开启二进制日志，请确认 log_bin 配置。', 'disabled');
   }
   if (errno === 1373 || code === 'ER_UNKNOWN_TARGET_BINLOG' || /target log|log file not found/i.test(message ?? '')) {
-    return new BinlogReadError(missingFile, true);
+    return new BinlogReadError(missingFile, 'expired');
   }
   if (errno === 1220 || errno === 1236 || code === 'ER_ERROR_WHEN_EXECUTING_COMMAND') {
-    return new BinlogReadError('日志位置无效或文件已轮换，请刷新日志列表并从有效的事件位置重新读取。', true);
+    return new BinlogReadError('日志位置无效或文件已轮换，请刷新日志列表并从有效的事件位置重新读取。', 'expired');
   }
   if (code === 'PROTOCOL_SEQUENCE_TIMEOUT' || code === 'ETIMEDOUT') {
-    return new BinlogReadError('读取日志超时，请检查连接或减小每页事件数量。');
+    return new BinlogReadError('读取日志超时，请检查连接或减小每页事件数量。', 'timeout');
   }
   if (code === 'ER_ACCESS_DENIED_ERROR' || errno === 1045) {
-    return new BinlogReadError('MySQL 身份验证失败，请检查连接配置后重新连接。');
+    return new BinlogReadError('MySQL 身份验证失败，请检查连接配置后重新连接。', 'authentication');
   }
   if (/^(?:ECONN|EPIPE|ENOTFOUND|PROTOCOL_)/.test(code ?? '') || /not active|pool is closed/i.test(message ?? '')) {
-    return new BinlogReadError(disconnected);
+    return new BinlogReadError(disconnected, 'connection');
   }
   // Do not propagate raw driver errors, which can include credentials and SQL.
   const label = Number.isInteger(errno) ? '（MySQL ' + errno + '）' : '';
-  return new BinlogReadError('读取二进制日志失败' + label + '，请检查服务器状态及日志配置。');
+  return new BinlogReadError('读取二进制日志失败' + label + '，请检查服务器状态及日志配置。',
+    privilege === 'REPLICATION CLIENT' ? 'list-failed' : 'read-failed');
 }
 
 function validateBinlogRequest({ file, position, limit }: BinlogPageInput): void {
@@ -151,31 +153,57 @@ export function createBinlogReader(adapter: BinlogSource): BinlogReader {
     return files;
   }
 
+  async function eventRows(file:string, position:number, limit:number, access:BinlogAccess) {
+    access.assertCurrent();
+    if (!listings) await list(access);
+    access.assertCurrent();
+    if (!listings?.has(file)) throw new BinlogReadError(missingFile, 'expired');
+    const rows = await adapter.showBinlogEvents(file, position, limit).catch((err) => {
+      throw queryError(err, 'REPLICATION SLAVE');
+    });
+    access.assertCurrent();
+    if (rows.some(row => row.Log_name !== file)) throw new BinlogReadError(missingFile, 'expired');
+    return rows;
+  }
+
+  async function probe(access: BinlogAccess): Promise<BinlogProbe> {
+    let files: BinlogFile[];
+    try {
+      files = await list(access);
+    } catch (error) {
+      return {ok:false, code:error instanceof BinlogReadError ? error.code : 'list-failed'};
+    }
+    const file = files.filter(item => item.size > 4).at(-1)?.name;
+    if (!file) return {ok:false, code:'empty'};
+    await access.authorize();
+    try {
+      // A normal page reads one extra event. The probe never fetches or decodes that extra event.
+      validateBinlogRequest({file, position:4, limit:1});
+      const rows = await eventRows(file, 4, 1, access);
+      if (!rows.length) return {ok:false, code:'empty'};
+      if (rows.length !== 1 || numeric(rows[0].Pos) !== 4) return {ok:false, code:'read-failed'};
+      return {ok:true, files};
+    } catch (error) {
+      return {ok:false, code:error instanceof BinlogReadError ? error.code : 'read-failed'};
+    }
+  }
+
   async function read(request: BinlogPageInput, access: BinlogAccess, cursor?: BinlogCursor): Promise<BinlogPage> {
     if (!request || typeof request !== 'object') throw new Error('缺少日志读取参数。');
     validateBinlogRequest(request);
     const { file, position, limit } = request;
-    access.assertCurrent();
-    if (!listings) await list(access);
-    access.assertCurrent();
-    if (!listings?.has(file)) throw new BinlogReadError(missingFile, true);
-
     // Fetch one more event to distinguish a full final page from a real continuation.
-    const rows = await adapter.showBinlogEvents(file, position, limit + 1).catch((err) => {
-      throw queryError(err, 'REPLICATION SLAVE');
-    });
-    access.assertCurrent();
-    if (rows.some(row => row.Log_name !== file)) throw new BinlogReadError(missingFile, true);
+    const rows = await eventRows(file, position, limit + 1, access);
     let previous = position;
     let previousEnd = 0;
     for (const [index, row] of rows.entries()) {
       const pos = numeric(row.Pos);
       if ((!index && pos !== position) || pos < previous) {
-        throw new BinlogReadError('日志起始位置不匹配或顺序异常，请刷新后重选有效位置。', true);
+        throw new BinlogReadError('日志起始位置不匹配或顺序异常，请刷新后重选有效位置。', 'expired');
       }
       // Compressed transactions can share Pos. Only compare boundaries between whole groups.
       if (cursor && pos !== previous && previousEnd && pos !== previousEnd)
-        throw new BinlogReadError('事件位置不连续，请刷新后重新核对文件。',true);
+        throw new BinlogReadError('事件位置不连续，请刷新后重新核对文件。','expired');
       if (pos !== previous) previousEnd = 0;
       previousEnd = Math.max(previousEnd, numeric(row.End_log_pos));
       previous = pos;
@@ -223,7 +251,7 @@ export function createBinlogReader(adapter: BinlogSource): BinlogReader {
     const available = await list(access);
     await authorize();
     const listing = available.find(item=>item.name === file);
-    if (!listing) throw new BinlogReadError('日志已轮换或清理，请刷新文件后重试。',true);
+    if (!listing) throw new BinlogReadError('日志已轮换或清理，请刷新文件后重试。','expired');
     if (endPosition > listing.size) throw new Error('结束位置超过文件大小，请刷新文件或缩小范围。');
     const verifyPage = async () => {
       await authorize();
@@ -246,7 +274,7 @@ export function createBinlogReader(adapter: BinlogSource): BinlogReader {
         // A change to the session or permission invalidates the whole result, including older pages.
         if (!(error instanceof BinlogReadError) || !state.scanned) throw error;
         await authorize();
-        return report(error.expired ? 'expired' : 'error', error.message);
+        return report(error.code === 'expired' ? 'expired' : 'error', error.message);
       }
       if (signal.aborted) return report('cancelled');
       const events = page.events.filter(event => event.position < endPosition);
@@ -282,5 +310,5 @@ export function createBinlogReader(adapter: BinlogSource): BinlogReader {
     return report('complete');
   }
 
-  return {list, read, scan};
+  return {probe, list, read, scan};
 }

@@ -1,12 +1,12 @@
 import { Button } from '../../design-system';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Braces, Copy, FileClock, Loader2, RefreshCw, Search, ShieldCheck, MessagesSquare, X } from 'lucide-react';
-import type { BinlogEvent, BinlogFile, BinlogPage } from '../../../shared/types/binlog';
+import { ArrowLeft, ArrowRight, Braces, Copy, FileClock, Loader2, RefreshCw, Search, ShieldAlert, ShieldCheck, MessagesSquare, X } from 'lucide-react';
+import type { BinlogCheck, BinlogEvent, BinlogFile, BinlogPage } from '../../../shared/types/binlog';
 import type { LocalTool } from '../../../shared/types/localTools';
 import type { ScriptResult } from '../../../shared/types/pluginScript';
 import type { ConnectionConfig } from '../../../shared/types/connection';
 import type { WorkspaceTab } from '../../../shared/types/workspace';
-import { connectorFor, providesBinlog, enabledConnectors } from '../../../shared/plugins/catalog';
+import { connectorFor, matchingConnections, matchingConnectors, toolRequirements, type ToolPlugin } from '../../../shared/plugins/catalog';
 import { formatError } from '../../../shared/utils/formatters';
 import { useAppStore } from '../../store/useAppStore';
 import { getApi } from '../../services/api';
@@ -24,20 +24,21 @@ export function BinlogTab({tab}: {tab: WorkspaceTab}) {
   const conn = connections.find(c => c.type === 'mysql' && c.id === tab.connectionId);
   const status = statuses[tab.connectionId];
   const tool = localTools.find(t => t.id === tab.toolId && !t.connector);
-  const plugin = plugins.find(p => p.id === tab.toolId && p.kind === 'tool' && p.targets.includes('mysql'));
+  const plugin = plugins.find((p): p is ToolPlugin => p.id === tab.toolId && p.kind === 'tool' && p.targets.includes('mysql'));
   const connector = conn && connectorFor(plugins, conn);
-  const options = connections.filter(c => providesBinlog(connectorFor(plugins,c)));
-  const driver = enabledConnectors(plugins).find(providesBinlog);
+  const options = plugin ? matchingConnections(plugins,plugin,connections) : [];
+  const driver = plugin && matchingConnectors(plugins,plugin)[0];
+  const compatible = !!conn && options.includes(conn);
   const blocked = !plugin || !tool
     || (plugin.runtime === 'quickjs' && tool?.script !== 'mysql-binlog') ? '工具已卸载'
     : !plugin.available ? plugin.reason || '工具不可用'
-    : conn && !providesBinlog(connector) ? '原连接器已停用或不可用，请切换连接或在扩展中心检查' : '';
+    : conn && !compatible ? '当前连接器不支持此工具，请切换连接或在扩展中心检查' : '';
   const online = status?.status === 'connected';
-  const needsDriver = conn && !providesBinlog(connector);
+  const needsDriver = conn && plugin?.enabled && !compatible;
   function recover() {
     const taskName = tool?.name ?? 'Binlog';
     if (needsDriver) resolveDependency({
-      id:conn.connectorId||'drivers.mysql',taskName,driver:'mysql',
+      id:conn.connectorId||'drivers.mysql',taskName,driver:'mysql', requirements:toolRequirements(plugin),
     });
     else if (tab.toolId) resolveDependency({id:tab.toolId,taskName,binlogTool:true});
     else navigate('extensions');
@@ -47,37 +48,38 @@ export function BinlogTab({tab}: {tab: WorkspaceTab}) {
       <FileClock size={20}/><b>{plugin?.name ?? 'Binlog 工具'}</b>
       {tool && <code>{tool.script==='mysql-binlog' ? '只读 · MySQL' : filterLabel(tool)}</code>}
       <span className="cb-fill"/>
-      <select aria-label="切换 MySQL 连接" value={connector?.available ? conn?.id : ''} disabled={!plugin?.available || !options.length}
+      <select aria-label="切换 MySQL 连接" value={compatible ? conn.id : ''} disabled={!plugin?.available || !options.length}
         onChange={e => tool && openBinlog(e.target.value, tool.id)}>
-        {!connector?.available && <option disabled value="">选择 MySQL 连接</option>}
+        {!compatible && <option disabled value="">选择 MySQL 连接</option>}
         {options.map(c => <option key={c.id} value={c.id}>{c.name} · {c.env.toUpperCase()}</option>)}
       </select>
+      {driver && <button className="ct-link" onClick={() => newConnection(driver.id,plugin)}>新建连接</button>}
       <button className="ct-link" onClick={() => navigate('tools')}>工具箱</button>
     </header>
-    {blocked || !tool ? <div className="bl-state"><ShieldCheck/><b>{blocked}</b>
+    {blocked || !tool || !plugin ? <div className="bl-state"><ShieldAlert/><b>{blocked}</b>
       <Button onClick={recover}>{needsDriver?'检查 MySQL 连接器':'检查 Binlog 工具'}</Button>
       {conn && <button className="ct-link" onClick={()=>openConnectionModal(conn)}>编辑连接</button>}</div> :
-    !conn || !online ? <div className="bl-state"><FileClock/><b>{conn ? '连接后可查看日志' : '此 MySQL 连接已移除'}</b>
-      <p>{status?.error || '将通过所选 MySQL 会话读取服务器上的二进制日志事件。'}</p>
+    !conn || !online ? <div className="bl-state"><FileClock/><b>{conn ? '连接后自动检测 Binlog' : '此 MySQL 连接已移除'}</b>
+      <p>{status?.error || '已匹配 MySQL 连接器。将只读检查日志列表和一条事件，确认当前账号能否读取。'}</p>
       <div className="cb-row">
-        {conn ? <Button onClick={() => openConnectionModal(conn)}>编辑连接</Button>
-          : driver && <Button onClick={() => newConnection(driver.id)}>新建连接</Button>}
+        {conn && <Button onClick={() => openConnectionModal(conn,plugin)}>编辑连接</Button>}
         {conn && <Button variant="primary" disabled={status?.status === 'connecting'} onClick={() => void connect(conn.id)}>
           {status?.status === 'connecting' ? '连接中…' : '连接 MySQL'}</Button>}
       </div></div> :
-    <Events key={[conn.id,status.connectedAt,connector?.id,connector?.version,tool.id,tool.version,tool.scriptHash].join('/')}
-      tab={tab} conn={conn} tool={tool} />}
+    <Events key={[conn.id,conn.updatedAt,conn.connectorSource,status.connectedAt,connector?.id,connector?.version,tool.id,tool.version,tool.scriptHash].join('/')}
+      tab={tab} conn={conn} tool={tool} plugin={plugin} />}
   </div>;
 }
 
-function Events({conn,tool,tab}: {conn: ConnectionConfig; tool: LocalTool; tab: WorkspaceTab}) {
+function Events({conn,tool,tab,plugin}: {conn: ConnectionConfig; tool: LocalTool; tab: WorkspaceTab; plugin: ToolPlugin}) {
   const record = useAppStore(s => s.recordHistory);
   const active = useAppStore(s => s.activeTabId === tab.id && !s.agentPanelOpen && s.page === 'workbench');
   const ask = useAppStore(s => s.openBinlogAnalysis);
   const connect = useAppStore(s => s.connect);
   const openTab = useAppStore(s => s.openTab);
   const notify = useAppStore(s => s.pushToast);
-  const [files, setFiles] = useState<BinlogFile[]>([]);
+  const [check, setCheck] = useState<BinlogCheck>();
+  const files: BinlogFile[] = check?.ok ? check.files : [];
   const [file, setFile] = useState(tab.binlog?.file ?? '');
   const [pos, setPos] = useState(String(tab.binlog?.position ?? 4));
   const [range,setRange] = useState(Boolean(tab.binlog?.endPosition));
@@ -128,20 +130,19 @@ function Events({conn,tool,tab}: {conn: ConnectionConfig; tool: LocalTool; tab: 
   }
   async function loadFiles() {
     const id = ++seq.current;
-    clear(); setBusy(true); setFiles([]);
+    clear(); setBusy(true); setCheck(undefined);
     try {
-      const list = await getApi().tools.listBinlogs(conn.id, { id: tool.id, version: tool.version });
-      if (seq.current !== id) return;
-      setFiles(list);
-      if (list.length === 0) {
-        setFile(''); setError('该实例没有可用的日志文件，请检查是否启用了二进制日志。');
-      } else if (!list.some(f => f.name === file)) {
-        setFile(list[list.length - 1].name);
+      const result = await getApi().tools.checkBinlog(conn.id, { id: tool.id, version: tool.version });
+      if (id !== seq.current) return;
+      setCheck(result);
+      if (result.ok && !result.files.some(f => f.name === file)) {
+        setFile(result.files.filter(f => f.size > 4).at(-1)?.name ?? result.files[result.files.length - 1].name);
         setPos('4'); setEnd(undefined); setFocus(undefined);
         if (file) setError('原日志已轮换，已选中最新文件，请核对后读取。');
       }
-    } catch (err) { if (id === seq.current) setError(message(err)); }
-    finally { if (id === seq.current) setBusy(false); }
+    } catch {
+      if (id === seq.current) setCheck({ok:false,stage:'connection',reason:'未收到检测结果',hint:'请确认桌面端连接正常后重新检测。'});
+    } finally { if (id === seq.current) setBusy(false); }
   }
   async function read(position: number, trail: number[]) {
     if (!file || busy || tooLong || !active) return;
@@ -213,12 +214,32 @@ function Events({conn,tool,tab}: {conn: ConnectionConfig; tool: LocalTool; tab: 
       await scan.run({file,position:Number(pos),endPosition:Number(endValue),maxEvents:Number(max),limit});
     } catch (err) { setError(message(err)); }
   }
+  if (!check) return <div className="bl-state" role="status">
+    <Loader2 className="animate-spin"/><b>正在检测 Binlog</b>
+    <p>已匹配 MySQL 连接器，正在检查日志列表和事件读取权限。</p>
+  </div>;
+  if (!check.ok) return <div className="bl-state">
+    <ShieldAlert/>
+    <div role="alert"><b>{check.reason}</b><p>{check.hint}</p></div>
+    <div className="cb-row">
+      <Button variant="primary" disabled={busy} onClick={() => void loadFiles()}><RefreshCw/>重新检测</Button>
+      {check.stage === 'capability'
+        ? <Button onClick={() => useAppStore.getState().navigate('extensions')}>检查扩展</Button>
+        : <Button onClick={() => useAppStore.getState().openConnectionModal(conn,plugin)}>编辑连接</Button>}
+      {check.stage === 'connection' && <Button onClick={() => void connect(conn.id)}>重新连接</Button>}
+      {check.stage === 'access' && <button className="ct-link" onClick={() => openTab({
+        kind:'sql-query',connectionId:conn.id,dbType:'mysql',title:'SQL 查询',database:conn.database
+      },false)}>打开 SQL 查询</button>}
+    </div>
+  </div>;
   const failure = error || (range && scan.report?.error);
   return <>
     <div className="bl-mode" role="group" aria-label="读取方式">
       <button aria-pressed={!range} disabled={busy} onClick={()=>setRange(false)}>逐页读取</button>
       <button aria-pressed={range} disabled={busy} onClick={()=>setRange(true)}>范围扫描</button>
       <span>{range?'按事件起始位置统计，结束位置不包含在内。':focus?'核对位置 '+focus+' 的变更。读取后可查看事件详情。':'按文件位置查看原始事件。'}</span>
+      {!failure && <span className="bl-verified" role="status" title="已验证 MySQL 连接、Binlog 能力、日志列表和事件读取权限">
+        <ShieldCheck size={14}/>检测通过</span>}
     </div>
     <form className="cb-row bl-controls" onSubmit={e => {e.preventDefault();void submit();}}>
       <label className="bl-file">日志文件<select aria-label="日志文件" value={currentFile ? file : ''} disabled={busy || !files.length}
@@ -259,7 +280,7 @@ function Events({conn,tool,tab}: {conn: ConnectionConfig; tool: LocalTool; tab: 
       <button className="ct-link" disabled={busy} onClick={() => void loadFiles()}>刷新文件</button>
       {/断开|切换|连接已改变/.test(failure) && <button className="ct-link" disabled={busy} onClick={()=>void connect(conn.id)}>重新连接</button>}
       {/权限|REPLICATION/.test(failure) && <>
-        <button className="ct-link" onClick={()=>useAppStore.getState().openConnectionModal(conn)}>核对账号</button>
+        <button className="ct-link" onClick={()=>useAppStore.getState().openConnectionModal(conn,plugin)}>核对账号</button>
         <button className="ct-link" onClick={()=>openTab({kind:'sql-query',connectionId:conn.id,dbType:'mysql',title:'SQL 查询',database:conn.database},false)}>打开 SQL 查询</button>
       </>}
     </div>}

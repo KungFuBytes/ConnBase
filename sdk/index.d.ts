@@ -36,7 +36,7 @@ export type ComputeRuntime =
   | { type: 'quickjs'; entry: 'index.mjs' }
   | { type: 'wasm'; entry: 'index.wasm' }
   | { type: 'pipeline'; steps: PipelineSteps };
-export type ProtocolRuntime = { type: 'protocol'; entry: 'index.mjs'; defaultPort: number; tls: boolean };
+export type ProtocolRuntime = { type: 'protocol'; entry: 'index.mjs'; defaultPort: number; tls: boolean; deviceModels?: string[] };
 export type StdioRuntime = { type: 'stdio'; service: string };
 export type ExtensionRuntime = ConnectorRuntime | ComputeRuntime | ProtocolRuntime | StdioRuntime
   | { type: 'binlog'; entry: 'index.mjs' }

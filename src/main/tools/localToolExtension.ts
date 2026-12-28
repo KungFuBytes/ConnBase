@@ -25,13 +25,21 @@ function runtimeConfig(runtime: Record<string, unknown>, id: string): ExtensionR
       exact(runtime, 'type', 'entry');
       requireValid(entry === 'index.wasm', 'Wasm 入口必须为 index.wasm');
       return { type, entry };
-    case 'protocol':
-      exact(runtime, 'type', 'entry', 'defaultPort', 'tls');
+    case 'protocol': {
+      const {deviceModels} = runtime;
+      const hasModels = Object.hasOwn(runtime, 'deviceModels');
+      exact(runtime, 'type', 'entry', 'defaultPort', 'tls', ...(hasModels ? ['deviceModels'] : []));
       requireValid(isPluginId(id, true), '协议连接器不能占用内置标识');
       requireValid(entry === 'index.mjs' && typeof tls === 'boolean' && typeof defaultPort === 'number'
         && Number.isInteger(defaultPort) && defaultPort >= 1 && defaultPort <= 65535,
       '协议连接器需声明 index.mjs、TLS 开关和有效默认端口');
-      return { type, entry, defaultPort, tls };
+      if (!hasModels) return { type, entry, defaultPort, tls };
+      requireValid(Array.isArray(deviceModels) && deviceModels.length >= 1 && deviceModels.length <= 8
+        && new Set(deviceModels).size === deviceModels.length
+        && deviceModels.every(model => typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(model)),
+      'deviceModels 需要 1 至 8 个不重复的设备型号，每项 1 至 40 个字符，以英文字母或数字开头，可含 . _ -');
+      return { type, entry, defaultPort, tls, deviceModels:[...deviceModels] };
+    }
     case 'stdio':
       exact(runtime, 'type', 'service');
       requireValid(typeof service === 'string' && service.length <= 100 && ID.test(service), '本地服务标识无效');

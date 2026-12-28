@@ -1,8 +1,8 @@
 import type { ConnectionRegistry } from '../drivers/registry';
-import { listBinlogs, readBinlog, scanBinlog } from '../tools/binlog';
+import { checkBinlog, listBinlogs, readBinlog, scanBinlog } from '../tools/binlog';
 import type { LocalToolStore } from '../tools/localTools';
 import { matchesFilter, type LocalTool } from '../../shared/types/localTools';
-import type { BinlogRequest, BinlogScanProgress, BinlogScanRequest } from '../../shared/types/binlog';
+import type { BinlogCheck, BinlogRequest, BinlogScanProgress, BinlogScanRequest } from '../../shared/types/binlog';
 import { identity } from './extensionGrants';
 
 type ToolRef = Pick<LocalTool,'id'|'version'>;
@@ -33,6 +33,16 @@ export class BinlogPlugin {
       }
     };
     return {tool:initial,check};
+  }
+
+  async check(id: string, ref: ToolRef): Promise<BinlogCheck> {
+    try {
+      const {check} = this.access(ref,true);
+      return await checkBinlog(this.registry, id, check);
+    } catch {
+      return {ok:false, stage:'capability', reason:'无法验证 Binlog 工具的可用性',
+        hint:'请在扩展中心检查工具版本、启用状态及安装包，然后重新打开工具。'};
+    }
   }
 
   async files(id: string, ref:ToolRef) {

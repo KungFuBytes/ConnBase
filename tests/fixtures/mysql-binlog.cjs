@@ -27,8 +27,13 @@ function reply(conn, columns, rows) {
   conn.writeEof(0, 2);
 }
 
-function handle(conn, query) {
+function handle(conn, query, beforeBinlog) {
   const sql = query.trim().replace(/;$/, '').replace(/\s+/g, ' ');
+  // Give tests control over the two read-only Binlog commands without recording credentials.
+  if (beforeBinlog && /^SHOW (?:BINARY LOGS|BINLOG EVENTS)\b/i.test(sql)) {
+    const code = beforeBinlog(sql);
+    if (code) return conn.writeError({ code, message: 'private-fixture-error' });
+  }
   if (/^SELECT VERSION\(\) AS version$/i.test(sql)) {
     return reply(conn, ['version'], [['8.0.36-connbase-fixture']]);
   }
@@ -56,7 +61,7 @@ function handle(conn, query) {
   conn.writeError({ code: 1064, message: 'Query not supported by the binlog fixture' });
 }
 
-async function startBinlogServer({ pageDelayMs = 0 } = {}) {
+async function startBinlogServer({ pageDelayMs = 0, beforeBinlog } = {}) {
   const server = mysql.createServer();
   const sockets = new Set();
   let nextId = 0;
@@ -69,11 +74,11 @@ async function startBinlogServer({ pageDelayMs = 0 } = {}) {
     let awaitingReply = false;
     conn.on('packet', () => { if (!awaitingReply) conn._resetSequenceId(); });
     conn.on('query', sql => {
-      if (!pageDelayMs || !/^SHOW BINLOG EVENTS/i.test(sql)) return handle(conn, sql);
+      if (!pageDelayMs || !/^SHOW BINLOG EVENTS/i.test(sql)) return handle(conn, sql, beforeBinlog);
       awaitingReply = true;
       const timer = setTimeout(() => {
         if (conn.stream.destroyed) return;
-        handle(conn, sql);
+        handle(conn, sql, beforeBinlog);
         conn._resetSequenceId();
         awaitingReply = false;
       }, pageDelayMs);
@@ -94,6 +99,7 @@ async function startBinlogServer({ pageDelayMs = 0 } = {}) {
   await once(server._server, 'listening');
   return {
     port: server._server.address().port,
+    get connectionCount() { return nextId; },
     async close() {
       for (const socket of sockets) socket.destroy();
       await new Promise(resolve => server.close(resolve));

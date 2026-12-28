@@ -1,0 +1,139 @@
+# ConnBase 插件清单规范 · 1.2
+
+每个插件在包根目录放一个 UTF-8 编码的 `manifest.json`。**开发时声明适用范围，打包时校验，安装前展示，连接后再检测实际能力。** 驱动标识、工具权限和设备型号用途不同，不能互换。
+
+- [JSON Schema](manifest.schema.json) 用于编辑器补全和结构检查。请在编辑器中关联 Schema，清单不接受 `$schema`、`tags` 等额外字段。
+- [TypeScript 声明](index.d.ts) 定义每种运行方式允许的字段组合。SDK 的 `check` 还会检查入口文件、权限顺序、摘要和签名。
+- 声明会随原包一起校验。需要改动时，在源码中修改、递增插件版本并重新打包。签名驱动还要重新签名。不要在上传时改写已打包的清单。
+
+## 必填字段
+
+| 字段 | 规则 |
+| --- | --- |
+| `schemaVersion` | 固定字符串 `"1.2"`，与插件版本分开判断。 |
+| `id` | 最长 100 字符，小写字母或数字组成的段，用单个点或短横线分隔。首段不能是 `builtin`、`connbase`、`binlog`。 |
+| `version` | 插件自己的 SemVer 版本号，最多 64 字符，例如 `1.0.0`。 |
+| `kind` | 签名驱动和自定义协议使用 `connector`，其他运行方式使用 `tool`。 |
+| `name`、`description` | 非空文本，分别最多 64 和 512 字符，无首尾空白或控制字符。 |
+| `targets` | 只有两类 Binlog 工具填写 `["mysql"]`，其余均填 `[]`。 |
+| `permissions` | 按下表精确填写，未申请权限时为 `[]`。 |
+| `extension` | 仅含 `runtime` 对象、`ui` 和 `ai` 两个布尔值。 |
+
+可选的 `author` 最多 100 字符。使用公开署名。清单、示例与插件代码不要包含真实主机、账号、密码、令牌或私钥。
+
+## 运行方式和匹配规则
+
+| `extension.runtime.type` | 入口或配置 | 基础权限 | 如何选择连接 |
+| --- | --- | --- | --- |
+| `connector` | `driver.cjs`，声明 `driver`、`defaultPort`、`profile` | 无 | 驱动 ID 和能力决定可用工具 |
+| `binlog` | `entry: "index.mjs"` | `binlog:read:mysql` | 需要 MySQL 和 `mysql.binlog.read` |
+| `binlog-filter` | `filter` 至少指定 database、table、operation 之一，无脚本 | `connector:read:mysql` | 同上 |
+| `protocol` | `entry: "index.mjs"`、端口、TLS 开关，可声明设备型号 | `network:connection` | 用户指定单一 TCP 或 TLS 端点 |
+| `quickjs`、`wasm` | `entry` 分别为 `index.mjs`、`index.wasm` | 无 | 独立运行 |
+| `pipeline` | `steps` 指定 2 至 8 个标识唯一、版本精确的独立计算插件 | 无 | 检查同来源的组合成员 |
+| `stdio` | `service` 为服务标识 | `process:local` | 用户单独绑定本机程序 |
+
+`connector`、`protocol`、`binlog`、`binlog-filter` 的 `ui` 和 `ai` 必须为 `false`。`stdio` 禁止开启 AI。其余允许设置的功能启用时，按顺序在基础权限之后追加 `ui:panel`、`ai:tool`。面板需要 `panel.html`，AI 调用还需用户授权。
+
+### 示例一 · Binlog 分析工具
+
+```json
+{
+  "schemaVersion": "1.2",
+  "id": "example.log-count",
+  "kind": "tool",
+  "name": "日志计数",
+  "description": "统计当前页的 MySQL Binlog 事件数。",
+  "version": "1.0.0",
+  "targets": ["mysql"],
+  "permissions": ["binlog:read:mysql"],
+  "extension": {
+    "runtime": { "type": "binlog", "entry": "index.mjs" },
+    "ui": false,
+    "ai": false
+  }
+}
+```
+
+工作台从已校验的运行方式、目标和权限识别所需能力。用户可选已有连接或新建连接。工作台只列出驱动、来源和能力匹配的连接，不把工具永久绑定到某一个数据库。连接成功后先列出二进制日志，再从位置 4 最多探测一个事件。探测不会运行工具脚本或把日志事件发给插件。
+
+### 示例二 · 提供日志读取能力的 MySQL 驱动
+
+```json
+{
+  "schemaVersion": "1.2",
+  "id": "example.mysql",
+  "kind": "connector",
+  "name": "MySQL",
+  "description": "连接 MySQL 并提供 Binlog 读取能力。",
+  "version": "1.0.0",
+  "targets": [],
+  "permissions": [],
+  "extension": {
+    "runtime": {
+      "type": "connector",
+      "driver": "mysql",
+      "defaultPort": 3306,
+      "profile": {
+        "kind": "sql",
+        "transport": "tcp",
+        "accentColor": "#317DA6",
+        "capabilities": ["mysql.binlog.read"]
+      }
+    },
+    "ui": false,
+    "ai": false
+  }
+}
+```
+
+`driver` 使用小写字母开头的驱动标识。PostgreSQL 使用 `postgresql`，`pg` 只是搜索词。MySQL 驱动不支持日志读取时将 `capabilities` 设为 `[]`。声明 `mysql.binlog.read` 必须同时满足 `driver: "mysql"` 和 `profile.kind: "sql"`，适配器还须实现 `probe`、`list`、`read`、`scan`。只有清单无法构成可安装的驱动，还需要驱动实现和受信任的签名。
+
+### 示例三 · 声明适配 ESP32 的网络协议
+
+```json
+{
+  "schemaVersion": "1.2",
+  "id": "example.sensor",
+  "kind": "connector",
+  "name": "传感器报文",
+  "description": "处理运行指定固件的传感器报文。",
+  "version": "1.0.0",
+  "targets": [],
+  "permissions": ["network:connection"],
+  "extension": {
+    "runtime": {
+      "type": "protocol",
+      "entry": "index.mjs",
+      "defaultPort": 8443,
+      "tls": true,
+      "deviceModels": ["ESP32", "ESP32-S3"]
+    },
+    "ui": false,
+    "ai": false
+  }
+}
+```
+
+只有 `protocol` 允许声明 `deviceModels`。未限定型号时省略该字段。提供时填写 1 至 8 个不重复的型号，区分大小写，每项 1 至 40 字符，以英文字母或数字开头，其余部分还允许点、下划线和短横线。型号只供展示和搜索，无法证明固件兼容，也不会增加网络权限、串口支持或自动识别设备。作者必须实现对应的报文编解码并自行验证。现行升级规则要求相同 ID 的扩展配置不变，变更协议型号、端口或 TLS 设置需要新 ID。
+
+## 打包前验证
+
+在解压后的 SDK 目录运行以下命令。源码开发者先在仓库根目录执行 `pnpm build:sdk`，再进入 `dist-sdk`。
+
+```sh
+node cli.cjs init my-reader --binlog
+node cli.cjs check my-reader
+node cli.cjs pack my-reader my-reader.cbp
+node cli.cjs check my-reader.cbp
+```
+
+第一步会生成清单和可运行入口。`check` 和 `pack` 的结果会列出已校验的目标和权限，驱动包还会显示驱动标识和能力，声明设备型号的协议包会显示型号。修改清单后再执行后续命令。开发网络协议可用 `node cli.cjs init my-device --protocol` 生成独立模板。签名驱动源码的校验和打包还需要签名环境，检查已签名的 CBP 无需私钥。
+
+| 失败示例 | 应如何修正 |
+| --- | --- |
+| Binlog 工具填 `targets: ["postgresql"]` | 当前 Binlog 运行方式仅接受 `["mysql"]`。 |
+| PostgreSQL 连接器声明 `mysql.binlog.read` | 移除不适用的能力，按驱动实际实现声明。 |
+| 在 `targets` 填 `ESP32` 或添加顶层 `tags` | 在自定义协议的 `runtime.deviceModels` 中声明型号。 |
+| `deviceModels: []` 或 `["ESP32", "ESP32"]` | 不限定型号则省略字段，有限定则去重。 |
+| 只改插件 `version` 就声明支持新版清单 | 插件版本和清单版本独立。使用当前的 1.2 清单并通过 SDK 校验。 |

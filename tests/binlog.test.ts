@@ -8,7 +8,7 @@ import { createAdapter } from '../plugins/connectors/mysql';
 import { createAdapter as createOceanbase } from '../plugins/connectors/oceanbase';
 import type { BaseAdapter } from '../sdk/adapter';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
-import { listBinlogs, readBinlog } from '../src/main/tools/binlog';
+import { checkBinlog, listBinlogs, readBinlog } from '../src/main/tools/binlog';
 
 const file = 'mysql-bin.000002';
 const request: BinlogRequest = { connectionId: 'mysql-1', file, position: 4, limit: 2 };
@@ -49,11 +49,81 @@ async function setup() {
 
 afterEach(() => vi.restoreAllMocks());
 
+describe('MySQL binlog preflight', () => {
+  it('lists files once, checks precisely one event and never returns its contents', async () => {
+    const {query, registry} = await setup();
+    const authorize = vi.fn(async () => {});
+    query.mockResolvedValueOnce([files]).mockResolvedValueOnce([[event(4, 'Query', 'sensitive')]]);
+    expect(await checkBinlog(registry, request.connectionId, authorize)).toEqual({ok:true, files:[
+      {name:'mysql-bin.000001',size:128001}, {name:file,size:9800},
+    ]});
+    expect(query.mock.calls).toEqual([
+      [{sql:'SHOW BINARY LOGS', timeout:15000}],
+      [{sql:'SHOW BINLOG EVENTS IN ? FROM ? LIMIT ?', values:[file, 4, 1], timeout:15000}],
+    ]);
+    expect(authorize).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    [false, {errno:1381}, 'logging', 'log_bin'],
+    [false, {errno:1227}, 'access', 'REPLICATION CLIENT'],
+    [true, {errno:1142}, 'access', 'REPLICATION SLAVE'],
+    [true, {errno:1373}, 'logging', '文件已变化'],
+    [false, {errno:1045}, 'connection', '身份验证'],
+    [true, {code:'ECONNRESET'}, 'connection', '断开'],
+    [true, {code:'ETIMEDOUT'}, 'connection', '超时'],
+    [false, {errno:9999}, 'logging', '获取二进制日志列表'],
+    [true, {errno:9999}, 'access', '验证日志事件读取能力'],
+  ] as const)('maps eventQuery=%s and %o to safe guidance', async (eventQuery, error, stage, expected) => {
+    const {query, registry} = await setup();
+    if (eventQuery) query.mockResolvedValueOnce([files]);
+    query.mockRejectedValueOnce({...error, message:'sensitive payload'});
+    const result = await checkBinlog(registry, request.connectionId, async () => {});
+    expect(result).toMatchObject({ok:false, stage});
+    expect(JSON.stringify(result)).toContain(expected);
+    expect(JSON.stringify(result)).not.toMatch(/sensitive|mysql-bin/);
+    expect(query).toHaveBeenCalledTimes(eventQuery ? 2 : 1);
+  });
+
+  it('does not query absent files or interpolate an unsafe server-provided file name', async () => {
+    const {query, registry} = await setup();
+    query.mockResolvedValueOnce([[]]).mockResolvedValueOnce([[{Log_name:"invalid'file.000001", File_size:128}]]);
+    await expect(checkBinlog(registry, request.connectionId, async () => {})).resolves.toMatchObject({
+      ok:false, stage:'logging', reason:expect.stringContaining('没有可读取'),
+    });
+    await expect(checkBinlog(registry, request.connectionId, async () => {})).resolves.toMatchObject({ok:false});
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([1, 2, 3])('rejects a replacement session during authorization %i', async changeOn => {
+    const {query, registry, session} = await setup();
+    query.mockResolvedValueOnce([files]).mockResolvedValueOnce([[event(4,'Query','hidden')]]);
+    let checks = 0;
+    const result = await checkBinlog(registry, request.connectionId, async () => {
+      if (++checks === changeOn) session.adapter = createAdapter(session.config, 'other.invalid', 3306, false);
+    });
+    expect(result).toMatchObject({ok:false, stage:'connection'});
+    expect(query).toHaveBeenCalledTimes(changeOn - 1);
+  });
+
+  it('rejects an obsolete reader even if it declares the capability', async () => {
+    const legacy = {list:vi.fn(), read:vi.fn(), scan:vi.fn()};
+    const adapter = {capabilities:{'mysql.binlog.read':legacy}};
+    const driver = {driver:'mysql', profile:{capabilities:['mysql.binlog.read']}};
+    const session = {adapter, driver, state:{status:'connected'}};
+    const registry = {getSession:()=>session} as unknown as ConnectionRegistry;
+    await expect(checkBinlog(registry, request.connectionId, async () => {})).resolves.toMatchObject({ok:false,stage:'capability'});
+    await expect(readBinlog(registry, request)).rejects.toThrow('读取能力');
+    expect(legacy.read).not.toHaveBeenCalled();
+    expect(legacy.list).not.toHaveBeenCalled();
+  });
+});
+
 describe('MySQL binlog tool', () => {
   it('resolves only the session-bound read capability, without importing the driver class', async () => {
     const list = vi.fn(async () => [{name:file, size:104}]);
     const read = vi.fn(async () => ({events:[], nextPosition:null}));
-    const adapter = {capabilities:{'mysql.binlog.read':{list, read, scan:vi.fn()}}};
+    const adapter = {capabilities:{'mysql.binlog.read':{probe:vi.fn(), list, read, scan:vi.fn()}}};
     const driver = {driver:'mysql', profile:{capabilities:['mysql.binlog.read']}};
     const session = {adapter, config:testConnection(), driver, state:{status:'connected'}};
     const registry = {getSession:()=>session} as unknown as ConnectionRegistry;

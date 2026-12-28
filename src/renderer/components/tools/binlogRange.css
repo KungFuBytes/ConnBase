@@ -26,3 +26,11 @@
 .bl-reader .bl-controls .bl-cap input {width:102px}
 .bl-reader .bl-error-actions {display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 .bl-reader .bl-error-actions span {flex:1 1 260px}
+
+.bl-reader > header, .bl-reader .bl-state > .cb-row {flex-wrap:wrap}
+.bl-reader .bl-state > .cb-row {justify-content:center}
+.bl-reader .bl-state [role=alert] {max-width:36rem;overflow-wrap:anywhere}
+.bl-reader .bl-mode .bl-verified {
+  display:inline-flex;align-items:center;gap:4px;margin-left:auto;
+  color:var(--cb-success);white-space:nowrap;
+}

@@ -2,14 +2,18 @@
 
 ## 安装与启动
 
-1. 从 [GitHub 发行页](https://github.com/KungFuBytes/ConnBase/releases/tag/v2.0.0-beta.2) 或 [Gitee 发行页](https://gitee.com/chaolemen/connbase/releases/tag/v2.0.0-beta.2) 下载 Windows x64 的安装包。选择文件名中带有 `Setup` 的附件，源码包供开发者使用。
+1. 从 [GitHub 发行页](https://github.com/KungFuBytes/ConnBase/releases/tag/v2.0.0-beta.3) 或 [Gitee 发行页](https://gitee.com/chaolemen/connbase/releases/tag/v2.0.0-beta.3) 下载 Windows x64 的安装包。选择文件名中带有 `Setup` 的附件，源码包供开发者使用。
 2. 本版没有 Windows 发布者签名。运行前可用 PowerShell 在下载目录执行以下命令，把结果与发行页公布的 SHA-256 逐位比对。如果不一致，请勿运行。
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\ConnBase-Setup-2.0.0-beta.2-x64.exe
+   Get-FileHash -Algorithm SHA256 .\ConnBase-Setup-2.0.0-beta.3-x64.exe
    ```
 
 3. 双击安装程序，安装完成后也可以从开始菜单打开 **ConnBase Desktop**。无需安装 Node.js、pnpm 或数据库服务。新配置会自动装好 12 个连接器和 4 个工具。已有配置保留原有插件和权限，缺少插件时可从安装目录的 `resources/bundled-plugins` 手动导入。
+
+### 从 beta.2 升级
+
+退出旧版后运行新安装包。现有连接、已安装的插件和授权保留。打开「扩展中心」搜索 MySQL，若连接器仍为 2.0.0，请断开所有 MySQL 连接，点击「导入本地插件」，选择安装目录下的 `resources/bundled-plugins/mysql.cbp`，核对驱动、版本与能力后确认更新至 2.1.0。无需删除配置或重建连接。全新配置可直接使用。
 
 ### 五分钟试用
 
@@ -76,8 +80,13 @@ pnpm dev
 
 ## 读取 MySQL Binlog
 
-1. 安装并启用提供 `mysql.binlog.read` 能力的 MySQL 连接器，例如 `mysql.cbp`。连接一个已启用二进制日志的 MySQL 实例。数据库账号需要有读取日志的权限。
-2. 导入 `binlog.cbp` 或自己的日志筛选、分析插件。在工具箱选中该 MySQL 连接，打开需要的工具。各个日志插件仅依赖连接器，使用其他日志工具时无需安装 `binlog.cbp`。
+若 MySQL 8 首次连接提示需要受保护的认证方式，请在「编辑连接 → SSL / TLS」启用加密和证书校验，使用与服务器证书匹配的主机名并按需选择可信的 CA 根证书。先测试连接，再检测日志权限。
+
+1. 在「扩展中心」安装或启用 Binlog 分析工具（`binlog.cbp`）或一个独立的 Binlog 筛选器。打开「工具箱」。如果提示缺少依赖，按提示安装或启用支持 `mysql.binlog.read` 的 MySQL 连接器，再点「返回原任务」。本次配套的 MySQL 连接器为 2.1.0，缺少检测接口的驱动需先更新。
+2. 选择已保存的匹配连接，点「打开」。也可点工具旁的「新建连接」，此时只能选兼容的连接器。「仅保存」回到工具等待连接，「保存并连接」会在连接成功后自动检测。切换连接可在同一工具中检查其他实例，不会改动原连接。
+   - 预检只列出日志文件并尝试读取一条事件，不会修改数据库，也不会运行分析脚本。
+   - 失败时可编辑连接、切换连接或点「重新检测」。未开启日志时请管理员核对 `log_bin`。能列文件不代表可以读取事件，请根据界面提示分别核对列举与读取权限。预检失败不影响已有 SQL 会话。
+   - 显示「检测通过」后即可开始分析。每次刷新日志文件会重新检测。
 3. 选择日志文件，建议从位置 `4` 开始，每页可选 50、100、200 或 500 个事件。点击「读取事件」，查看事件类型、库表和位置。直接从服务器读取，无需导出日志。
 4. 「逐页读取」中的搜索和脚本统计只覆盖当前页。例如[订单更新排查](../examples/orders-update.json)只保留 `orders` 表的 `UPDATE` 事件。没有匹配时，可检查大小写并点击「下一页」。从文件中间开始可能缺少表名映射，建议从头顺序翻页。
 5. 安装 [Binlog 变更统计](../examples/sdk/event-stats) 后，可在「分析参数」里填写表名或留空。读取、翻页时自动统计。「重新分析当前页」会按原位置重新读取整页，下方的列表筛选只控制显示。「停止」会放弃本次分析结果，数据库连接保留。

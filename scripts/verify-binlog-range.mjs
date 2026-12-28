@@ -17,6 +17,8 @@ const { createOfflineProfile } = offlineProfile;
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const packaged=process.env.CONNBASE_TEST_EXE;
 const real=process.argv.includes('--mysql8');
+// For release testing use the packages seeded by the actual executable, without an offline seed profile.
+const bundled=!!packaged && real;
 const profile=await mkdtemp(join(tmpdir(),'connbase-range-test-'));
 const evidence=join(root,'release','qa');
 const destination=join(profile,'summary.json');
@@ -28,24 +30,33 @@ const reader=()=>page.locator('.bl-reader:visible');
 const button=(name,scope=reader())=>scope.getByRole('button',{name,exact:true});
 const label=name=>reader().getByLabel(name,{exact:true});
 const click=async(name,scope)=>button(name,scope).click();
+const listCommand='SHOW BINARY LOGS';
+const sampleCommand="SHOW BINLOG EVENTS IN 'mysql-bin.000001' FROM 4 LIMIT 1";
+let issue='disabled';
+const commands=[];
+function beforeBinlog(sql) {
+  commands.push(sql);
+  if (issue==='disabled') return 1381;
+  if (issue==='list-denied' || (issue==='read-denied' && sql!==listCommand)) return 1227;
+}
 async function launch() {
   app=await _electron.launch({
     env,cwd:root,executablePath:packaged?resolve(packaged):createRequire(import.meta.url)('electron'),
     timeout:45000,args:['--user-data-dir='+profile,...(packaged?[]:[root])],
   });
+  page=await app.firstWindow({timeout:30000});
   assert.equal(resolve(await app.evaluate(({app})=>app.getPath('userData'))),resolve(profile));
   await app.evaluate(({dialog},filePath)=>{
     globalThis.fetch=async()=>{throw Error('Offline integration check');};
     dialog.showSaveDialog=async()=>({canceled:false,filePath});
   },destination);
-  page=await app.firstWindow({timeout:30000});
   page.on('pageerror',err=>errors.push(err.message));
   page.setDefaultTimeout(12000);
   await page.context().setOffline(true);
   await page.getByText('连接工作台',{exact:true}).waitFor();
 }
 async function setup() {
-  fixture=real?await startIsolatedMysql():await startBinlogServer({pageDelayMs:700});
+  fixture=real?await startIsolatedMysql({binlogTls:true}):await startBinlogServer({pageDelayMs:700,beforeBinlog});
   if (!real) return;
   const writer=await mysql.createConnection(fixture.options);
   try {
@@ -63,9 +74,118 @@ async function setup() {
     end=Number((await latest()).File_size);
   } finally {await writer.end();}
 }
-async function seed() {
+async function installUnrelatedDriver() {
+  // SQLite must remain usable in the workbench but must not appear in a Binlog connection form.
+  await app.evaluate(({dialog},path)=>{
+    dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]});
+  },join(root,'examples','optional','sqlite.cbp'));
+  await click('导入本地插件',page);
+  const preview=page.getByRole('dialog');
+  await preview.getByText('drivers.sqlite',{exact:true}).waitFor();
+  await preview.getByRole('checkbox').check();
+  await click('确认安装',preview);
+  await preview.waitFor({state:'hidden'});
+  await page.locator('[data-plugin="drivers.sqlite"]').waitFor();
+}
+
+async function createFromTool() {
+  const tool=page.locator('article.ct-row').filter({hasText:'Binlog 分析'});
+  const form=page.getByRole('dialog',{name:'新建 MySQL 连接',exact:true});
+  await click('新建连接',tool);
+  await form.getByText(/用于「Binlog 分析」/).waitFor();
+  assert.equal(await form.getByLabel('选择连接器').count(),0);
+  await click('取消',form);
+  await form.waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(async()=>(await window.nexusApi.connections.list()).connections.length),0);
+  await click('新建连接',tool);
+  await fillReader(form,'日志分析账号');
+  await click('仅保存',form);
+  await reader().getByText('连接后自动检测 Binlog',{exact:true}).waitFor();
+  await button('连接 MySQL').waitFor();
+  const saved=await page.evaluate(async()=>(await window.nexusApi.connections.list()).connections);
+  assert.equal(saved.length,1);
+  assert.equal(saved[0].connectorId,'drivers.mysql');
+  assert.equal(saved[0].readOnly,true);
+  assert.equal(saved[0].savedSecrets?.length ?? 0,0);
+  assert.equal(await label('切换 MySQL 连接').inputValue(),saved[0].id);
+  assert.equal(fixture.connectionCount,0);
+  console.log('PASS — tool-scoped creation excludes SQLite, cancel is clean, save returns without connecting');
+}
+
+async function fillReader(form,name) {
+  const field=label=>form.getByLabel(label,{exact:true});
+  await field('连接名称').fill(name);
+  await field('主机地址').fill('127.0.0.1');
+  await field('端口').fill(String(fixture.port));
+  await field('用户名').fill('demo');
+  await field('默认数据库').fill('shop');
+  await field('只读模式').check();
+}
+
+async function verifySwitch() {
+  const original=await label('切换 MySQL 连接').inputValue();
+  const form=page.getByRole('dialog',{name:'新建 MySQL 连接',exact:true});
+  commands.length=0;
+  issue='read-denied';
+  await click('新建连接');
+  await fillReader(form,'只读事件分析连接 · 用于核对较长的名称和权限检查提示');
+  await click('保存并连接',form);
+  await reader().getByRole('alert').filter({hasText:'REPLICATION SLAVE'}).waitFor();
+  assert.notEqual(await label('切换 MySQL 连接').inputValue(),original);
+  assert.deepEqual(commands.splice(0),[listCommand,sampleCommand]);
+  assert.equal(await label('日志文件').count(),0);
+  await page.locator('button[title="切换深色主题"]').click();
+  await page.locator('button[title="切换浅色主题"]').waitFor();
+  await button('重新检测').focus();
+  assert(await button('重新检测').evaluate(el=>document.activeElement===el));
+  assert(await reader().evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await page.screenshot({path:join(evidence,'binlog-check.png'),scale:'css',animations:'disabled'});
+  await page.locator('button[title="切换浅色主题"]').click();
+  issue='ready';
+  await label('切换 MySQL 连接').selectOption(original);
+  await reader().getByRole('status').filter({hasText:'检测通过'}).waitFor();
+  assert.equal(await label('切换 MySQL 连接').inputValue(),original);
+  console.log('PASS — save and connect, isolated grants per session, theme, focus and switching back');
+}
+
+async function verifyChecks() {
+  const selected=await label('切换 MySQL 连接').inputValue();
+  for (const [reason,next,expected] of [
+    ['未开启二进制日志','list-denied',[listCommand]],
+    ['REPLICATION CLIENT','read-denied',[listCommand]],
+    ['REPLICATION SLAVE','ready',[listCommand,sampleCommand]],
+  ]) {
+    const alert=reader().getByRole('alert').filter({hasText:reason});
+    await alert.waitFor();
+    assert.doesNotMatch(await alert.innerText(),/private-fixture-error/);
+    assert.equal(await label('日志文件').count(),0);
+    assert.equal(await button('读取事件').count(),0);
+    assert.equal(await button('范围扫描').count(),0);
+    assert.deepEqual(commands.splice(0),expected);
+    issue=next;
+    await click('重新检测');
+  }
+  await reader().getByRole('status').filter({hasText:'检测通过'}).waitFor();
+  assert.equal(await label('切换 MySQL 连接').inputValue(),selected);
+  assert.deepEqual(commands,[listCommand,sampleCommand]);
+  console.log('PASS — disabled logging, list/read grants and retry on one connection with one-event probes');
+}
+
+async function prepareConnector() {
+  const tools=await page.evaluate(()=>window.nexusApi.tools.list());
+  if (bundled) {
+    assert.equal(tools.filter(t=>t.enabled).length,16);
+    const driver=tools.find(t=>t.id==='drivers.mysql' && t.enabled);
+    assert.equal(driver?.version,'2.1.0');
+    assert.ok(driver.connector.profile.capabilities.includes('mysql.binlog.read'));
+    assert.ok(tools.some(t=>t.id==='tools.binlog' && t.enabled && t.script==='mysql-binlog'));
+    console.log('PASS — fresh profile uses the packaged MySQL 2.1.0 driver and Binlog tool');
+    return {connectorId:driver.id, connectorSource:'local', type:driver.connector.driver};
+  }
+  assert.deepEqual(tools,[]);
   await click('扩展中心',page);
   await page.getByRole('region', { name: '已安装插件', exact: true }).waitFor();
+  if (!real) await installUnrelatedDriver();
   await installBinlogPackage(app,page,'binlog');
   await click('工具箱',page);
   await click('导入 MySQL 连接器',page);
@@ -74,19 +194,23 @@ async function seed() {
   await click('返回原任务',page);
   await page.locator('article.ct-row').filter({hasText:'Binlog 分析'}).waitFor();
   console.log('PASS — missing connector, offline import and return to original Binlog task');
-  const users=real?[fixture.limited,fixture.reader]:[{port:fixture.port,user:'demo',password:'demo'}];
-  for(const account of users){
-    const restricted=real && account===fixture.limited;
-    const id=restricted?'limited':'reader';
-    await page.evaluate(async({id,port,user,password,connector})=>{
+  return connector;
+}
+
+async function seed() {
+  const connector=await prepareConnector();
+  if (!real) await createFromTool();
+  for(const id of real ? ['limited','listing','reader'] : []){
+    const account=fixture[id];
+    await page.evaluate(async({id,port,user,password,connector,caPath})=>{
       const now=new Date().toISOString();
       await window.nexusApi.connections.save({
-        id,name:id==='limited'?'普通查询账号':'日志分析账号',...connector,env:'local',groupId:'grp-local',
+        id,name:id==='limited'?'普通查询账号':id==='listing'?'仅列举账号':'日志分析账号',...connector,env:'local',groupId:'grp-local',
         host:'127.0.0.1',port,username:user,password,database:'shop',
         readOnly:true,ssh:{enabled:false,port:22,username:'',host:'',authMethod:'password'},
-        ssl:{enabled:false,rejectUnauthorized:true},createdAt:now,updatedAt:now,
+        ssl:{enabled:true,rejectUnauthorized:true,caPath},createdAt:now,updatedAt:now,
       });
-    },{id,port:account.port,user:account.user,password:account.password,connector});
+    },{id,port:account.port,user:account.user,password:account.password,connector,caPath:fixture.caPath});
   }
   await page.reload();
   await page.locator('.cb-saved').waitFor();
@@ -94,10 +218,9 @@ async function seed() {
 
 try {
   await mkdir(evidence,{recursive:true});
-  createOfflineProfile(profile);
+  if (!bundled) createOfflineProfile(profile);
   await setup();
   await launch();
-  assert.deepEqual(await page.evaluate(()=>window.nexusApi.tools.list()),[]);
   await seed();
   const row=page.locator('.cb-saved .cb-row').filter({hasText:real?'普通查询账号':'日志分析账号'});
   await click('连接',row);
@@ -105,10 +228,19 @@ try {
   if (real) {
     await reader().getByRole('alert').filter({hasText:'REPLICATION CLIENT'}).waitFor();
     await button('打开 SQL 查询').waitFor();
+    assert.equal(await button('读取事件').count(),0);
+    await label('切换 MySQL 连接').selectOption('listing');
+    await click('连接 MySQL');
+    await reader().getByRole('alert').filter({hasText:'REPLICATION SLAVE'}).waitFor();
+    assert.equal(await button('读取事件').count(),0);
     await label('切换 MySQL 连接').selectOption('reader');
     await click('连接 MySQL');
-    console.log('PASS — limited MySQL account kept SQL available, reader selected in-place');
+    console.log('PASS — limited and list-only MySQL accounts blocked, reader selected in-place');
+  } else {
+    await verifyChecks();
+    await verifySwitch();
   }
+  await reader().getByRole('status').filter({hasText:'检测通过'}).waitFor();
   await label('日志文件').selectOption(file);
   await label('起始位置').fill(String(start));
   await click('范围扫描');

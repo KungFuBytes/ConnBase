@@ -1,4 +1,6 @@
-import { extensionPermissions, type LocalTool, type PluginExtension } from '../../../shared/types/localTools';
+import { extensionPermissions, type DriverDescriptor, type LocalTool, type PluginExtension } from '../../../shared/types/localTools';
+import { BINLOG_READER } from '../../../shared/types/binlog';
+import { binlogRequirement, driverLabel, extensionLabel as runtimeLabel } from '../../../shared/plugins/labels';
 import { supportsChannel } from '../../../shared/types/pluginScript';
 import { DbIcon } from '../common/DbIcon';
 
@@ -16,19 +18,31 @@ export function portLabel(port?: number) {
   return port ? '默认端口 ' + port : '本地文件';
 }
 
+export function transportLabel({ profile, defaultPort }: DriverDescriptor) {
+  return profile.transport === 'file' ? '本地文件' : profile.transport.toUpperCase() + ' · ' + portLabel(defaultPort);
+}
+
+export function capabilityLabel({ driver, profile }: DriverDescriptor) {
+  const capabilities = profile.capabilities.map(cap =>
+    cap === BINLOG_READER && driver === 'mysql' ? 'Binlog 读取' : cap === 'ssh.tunnel' ? 'SSH 隧道' : cap);
+  const labels = capabilities.length ? ['提供 ' + capabilities.join('、')] : [];
+  if (driver === 'mysql' && !profile.capabilities.includes(BINLOG_READER)) labels.push('未声明 Binlog 读取能力');
+  return labels.join(' · ');
+}
+
 export function extensionLabel({ runtime }: PluginExtension) {
+  const label = runtimeLabel[runtime.type];
   switch (runtime.type) {
-    case 'quickjs': return 'QuickJS 独立工具';
-    case 'wasm': return 'WebAssembly 工具';
-    case 'protocol': return '协议连接器 · ' + (runtime.tls ? 'TLS' : 'TCP 明文') + ' · ' + portLabel(runtime.defaultPort);
-    case 'stdio': return '本机程序 · stdio · ' + runtime.service;
-    case 'pipeline': return '组合工具 · ' + runtime.steps.length + ' 步';
+    case 'quickjs': case 'wasm': return label;
+    case 'protocol': return label + ' · ' + (runtime.tls ? 'TLS' : 'TCP 明文') + ' · ' + portLabel(runtime.defaultPort);
+    case 'stdio': return label + ' · ' + runtime.service;
+    case 'pipeline': return label + ' · ' + runtime.steps.length + ' 步';
   }
 }
 
 export function extensionScope({ runtime }: PluginExtension) {
   switch (runtime.type) {
-    case 'quickjs': case 'wasm': return '在本机处理输入文本，无法直接访问网络和文件。';
+    case 'quickjs': case 'wasm': return '无需连接。在本机处理输入文本，无法直接访问网络和文件。';
     case 'protocol': return '只连接你指定的主机。发送前请核对目标和实际发送内容。';
     case 'stdio': return '需手动绑定可信程序。程序将以你的本机用户权限运行，可访问文件和网络。';
     case 'pipeline': return '按顺序传递运行结果。需启用版本匹配的独立计算工具，不支持嵌套组合。';
@@ -51,6 +65,7 @@ export function ExtensionInfo({ extension }: { extension: PluginExtension }) {
       {permissions.map(p => <span key={p} title={p} className="ex-tag">{permissionText[p] ?? p}</span>)}
       {!permissions.length && <span>未申请额外权限</span>}
     </div>
+    {runtime.type === 'protocol' && runtime.deviceModels && <div>声明适配 · {runtime.deviceModels.join('、')}</div>}
     {runtime.type === 'pipeline' && <code>{runtime.steps.map(step => step.id + ' v' + step.version).join(' → ')}</code>}
     <div className={runtime.type === 'stdio' ? 'px-warning' : undefined}>{extensionScope(extension)}</div>
   </div>;
@@ -73,7 +88,7 @@ export function PluginSpec({ item }: { item: LocalTool }) {
   }
   if (item.script === 'mysql-binlog') return <>
     <span>插件类型</span><b>{filterLabel(item)}</b>
-    <span>适用连接</span><b>已启用 MySQL 驱动且有日志读取权限的连接</b>
+    <span>适用连接</span><b>{binlogRequirement}，账号须有日志读取权限</b>
     <span>读取范围</span><b>{binlogScope}</b>
     {invocation}
     <span>执行限制</span><span>禁止联网、读写文件和执行 SQL。脚本限时 2 秒。</span>
@@ -81,12 +96,13 @@ export function PluginSpec({ item }: { item: LocalTool }) {
   </>;
   if (connector) return <>
     <span>插件类型</span><b>连接器</b>
-    <span>签名驱动</span><b className="cb-row"><DbIcon type={connector.driver} size={16}/>{connector.driver}</b>
-    <span>连接方式</span><code>{portLabel(connector.defaultPort)}</code>
+    <span>签名驱动</span><b className="cb-row"><DbIcon type={connector.driver} size={16}/>{driverLabel(connector.driver)}</b>
+    <span>连接方式</span><code>{transportLabel(connector)}</code>
+    <span>扩展能力</span><b>{capabilityLabel(connector) || '未声明'}</b>
   </>;
   return <>
     <span>插件类型</span><b>工具 · MySQL Binlog 筛选</b>
-    <span>适用连接</span><b>已启用 MySQL 驱动且有日志读取权限的连接</b>
+    <span>适用连接</span><b>{binlogRequirement}，账号须有日志读取权限</b>
     <span>工具权限</span><b>只读 Binlog 事件</b>
     <span>筛选条件</span><code>{filterLabel(item)}</code>
   </>;

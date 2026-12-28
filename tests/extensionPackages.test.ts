@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { buildToolPackage } from '../src/main/tools/buildPackage';
 import { parseCbpBytes } from '../src/main/tools/localToolPackage';
 import { inspectToolPackage, LocalToolStore } from '../src/main/tools/localTools';
+import { pluginTerms } from '../src/shared/plugins/labels';
 import { extensionPermissions } from '../src/shared/types/localTools';
 import { code, extensionBase, extensionExamples, fixturePackage, runtimes, scriptManifest, steps } from './fixtures/toolPackage';
 
@@ -156,4 +157,28 @@ it('升级锁定完整配置，停用或包被替换后不可读取', async () =
   const archive = readdirSync(directory).find(name => name.startsWith('script-') && name.endsWith('.cbp'))!;
   writeFileSync(join(directory, archive), initial);
   expect(() => store.extensionFiles(active)).toThrow();
+});
+
+it('保留已校验的设备型号用于检索，不赋予其他能力', async () => {
+  const runtime = { ...protocol.extension.runtime, deviceModels:['ESP32','ESP32-S3'] };
+  const spec = { ...protocol, extension:{...protocol.extension,runtime} };
+  const file = join(directory,'device.cbp');
+  writeFileSync(file,build(spec,code));
+  const preview = await store.preview(file);
+  expect(preview.tool.extension?.runtime).toEqual(runtime);
+  expect(extensionPermissions(preview.tool.extension!)).toEqual(['network:connection']);
+  expect(pluginTerms(preview.tool)).toContain('ESP32-S3');
+  store.install(preview.token);
+  expect(new LocalToolStore(directory).list()[0].extension?.runtime).toEqual(runtime);
+});
+
+it('拒绝伪造标签、错误设备型号及不属于该运行方式的声明', () => {
+  for (const deviceModels of [null, [], [''], ['ESP32','ESP32'], ['a'.repeat(41)], ['-a'], ['ESP32\n'],
+    ['ESP 32'], [3], 'ESP32', Array.from({length:9}, (_,n) => 'model'+n)]) {
+    const runtime = {...protocol.extension.runtime, deviceModels};
+    expect(() => build({...protocol, extension:{...protocol.extension,runtime}},code)).toThrow(/deviceModels/);
+  }
+  const runtime = {...quickjs.extension.runtime, deviceModels:['ESP32']};
+  expect(() => build({...quickjs,extension:{...quickjs.extension,runtime}},code,panel)).toThrow();
+  expect(() => build({...protocol,tags:['mysql']},code)).toThrow();
 });

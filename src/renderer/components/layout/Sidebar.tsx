@@ -1,4 +1,4 @@
-import { connectorFor, enabledConnectors } from '../../../shared/plugins/catalog';
+import { connectorFor, enabledConnectors, providesBinlog } from '../../../shared/plugins/catalog';
 import React, { useState } from 'react';
 import {
   Bookmark,
@@ -137,7 +137,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
     const status = statuses[conn.id]?.status;
     const plugin = connectorFor(plugins,conn);
     const available = !!plugin?.available;
-    const canUseBinlog = available && hasBinlog && conn.type === 'mysql';
+    const canUseBinlog = hasBinlog && providesBinlog(plugin);
     const isConnected = available && status === 'connected';
     const isConnecting = status === 'connecting';
     const isExpanded = isConnected && (expandedConns[conn.id] ?? true);
@@ -342,7 +342,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
           <ConnectionTools connectionId={conn.id} menu={menu} close={() => setMenu(null)} />
         )}
         {canUseBinlog && isExpanded && <ConnectionTools connectionId={conn.id} />}
-        {isExpanded && conn.type === 'mysql' && !hasBinlog && <div className="ct-tree">
+        {isExpanded && providesBinlog(plugin) && !hasBinlog && <div className="ct-tree">
           <button className="ct-link" onClick={() => {
             const toolId = inactiveBinlog?.id ?? 'tools.binlog';
             resolveDependency({

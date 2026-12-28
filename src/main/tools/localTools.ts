@@ -1,3 +1,4 @@
+import { BINLOG_READER } from '../../shared/types/binlog';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -99,6 +100,10 @@ function validateTool(input: Record<string, unknown>, enabled: unknown): LocalTo
   } else if (input.connector !== undefined) {
     requireValid(isRecord(input.filter) && !Object.keys(input.filter).length, '连接器不能包含筛选条件');
     requireValid(isDriver(input.connector) && input.connector.driver !== id, '连接器的 driver、defaultPort 或 profile 声明无效');
+    if (input.connector.profile.capabilities.includes(BINLOG_READER)) {
+      requireValid(input.connector.driver === 'mysql' && input.connector.profile.kind === 'sql',
+        'mysql.binlog.read 仅适用于 MySQL 的 SQL 连接器');
+    }
     tool.connector = { ...input.connector };
   } else {
     tool.filter = validateFilter(input.filter);

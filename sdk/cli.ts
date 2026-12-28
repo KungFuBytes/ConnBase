@@ -4,7 +4,7 @@ import { createHash, createPrivateKey, sign } from 'node:crypto';
 import { join } from 'node:path';
 import { buildToolPackage } from '../src/main/tools/buildPackage';
 import { MAX_DRIVER, packageEntry, parseCbpBytes, parseManifestBytes, readCbpBytes, requireValid, isRecord } from '../src/main/tools/localToolPackage';
-import { inspectToolPackage } from '../src/main/tools/localTools';
+import { parsePublishManifest } from '../src/main/tools/localTools';
 import { runScript } from '../src/main/plugins/scriptRunner';
 import { scriptInput } from '../src/main/plugins/scriptInput';
 import { frame } from '../src/main/plugins/protocolFrame';
@@ -66,10 +66,10 @@ async function main() {
   requireValid(command==='check' && !option || command==='run' ||
     command==='pack' && option?.toLowerCase().endsWith('.cbp'),usage);
   const archive=command!=='pack' && (await lstat(path)).isFile() ? await readCbpBytes(path) : await build(path);
-  const tool=inspectToolPackage(archive);
+  const {manifest,code,panel,archiveHash}=parseCbpBytes(archive);
+  const tool=parsePublishManifest(manifest,code,panel,archiveHash);
   const runtime=tool.extension?.runtime.type;
   if (command==='run') {
-    const code=parseCbpBytes(archive).code;
     requireValid(runtime!=='pipeline','组合工具需在 ConnBase 桌面端安装同来源、指定版本的依赖后运行');
     requireValid(runtime!=='stdio','本地服务需在 ConnBase 桌面端绑定可信程序并确认后运行');
     requireValid(tool.script && code,'连接器与筛选器需在 ConnBase 桌面端使用');
@@ -99,7 +99,10 @@ async function main() {
   if (command==='pack' && option) await writeFile(option,archive,{flag:'wx'});
   const sha256=createHash('sha256').update(archive).digest('hex');
   console.log(JSON.stringify({id:tool.id,version:tool.version,profile:tool.script ?? (tool.connector?'connector':'binlog-filter'),
-    runtime,bytes:archive.byteLength,sha256},null,2));
+    runtime, targets:manifest.targets, permissions:manifest.permissions,
+    driver:tool.connector?.driver, capabilities:tool.connector?.profile.capabilities,
+    deviceModels:tool.extension?.runtime.type==='protocol' ? tool.extension.runtime.deviceModels : undefined,
+    bytes:archive.byteLength,sha256},null,2));
 }
 main().catch((error: unknown)=>{
   console.error(error instanceof Error ? error.message : '操作失败');

@@ -55,8 +55,12 @@ try {
   }]}));
   assert.deepEqual(JSON.parse(cli('run','reader','rows.json')).rows,[['shop.orders',1,0,0]]);
   cli('pack','reader','event.cbp');
+  const reader=JSON.parse(cli('check','event.cbp'));
+  assert.deepEqual(reader.targets,['mysql']);
+  assert.deepEqual(reader.permissions,['binlog:read:mysql']);
   assert.ok(readFileSync(join(tmp,'event.cbp')).length>0);
   assert.ok(existsSync(join(sdk,'PLUGIN_API_1_2.md')));
+  assert.ok(existsSync(join(sdk,'MANIFEST.md')));
   assert.equal(JSON.parse(readFileSync(join(sdk,'package.json'),'utf8')).version,'1.2.0');
   assert.equal(readdirSync(sdk,{recursive:true}).some(name=>/\.(exe|cmd|bat|com|dll|so|dylib)$/i.test(name)),false);
   const fixtures = {
@@ -69,7 +73,17 @@ try {
   for (const [runtime,[folder,files]] of Object.entries(fixtures)) {
     cli('init',folder,'--'+runtime);
     assert.deepEqual(readdirSync(join(tmp,folder)).sort(),['manifest.json',...files].sort());
+    if (runtime==='protocol') {
+      const file=join(tmp,folder,'manifest.json');
+      const spec=JSON.parse(readFileSync(file,'utf8'));
+      spec.extension.runtime.deviceModels=['ESP32','ESP32'];
+      writeFileSync(file,JSON.stringify(spec));
+      assert.throws(()=>cli('check',folder),/deviceModels/);
+      spec.extension.runtime.deviceModels=['ESP32','ESP32-S3'];
+      writeFileSync(file,JSON.stringify(spec));
+    }
     const dir = JSON.parse(cli('check',folder));
+    if (runtime==='protocol') assert.deepEqual(dir.deviceModels,['ESP32','ESP32-S3']);
     const cbp = folder+'.cbp';
     cli('pack',folder,cbp);
     assert.deepEqual(JSON.parse(cli('check',cbp)),dir);

@@ -1,11 +1,12 @@
 import { Button, Input } from '../../design-system';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, Blocks, ChevronDown, FileCode2, Network, Search, Trash2, X } from 'lucide-react';
-import { canCompose, type Plugin } from '../../../shared/plugins/catalog';
+import { canCompose, supportsRequirements, toolRequirements, type Plugin } from '../../../shared/plugins/catalog';
 import type { LocalTool } from '../../../shared/types/localTools';
 import { useAppStore } from '../../store/useAppStore';
 import { DbIcon } from '../common/DbIcon';
-import { binlogScope, ExtensionInfo, filterLabel, portLabel } from './PluginInfo';
+import { binlogRequirement, driverLabel, pluginTerms } from '../../../shared/plugins/labels';
+import { binlogScope, capabilityLabel, ExtensionInfo, filterLabel, transportLabel } from './PluginInfo';
 import { useExtensionActions } from './ExtensionActions';
 import './pluginLibrary.css';
 
@@ -22,10 +23,11 @@ export function PluginNeeds({plugin, busy}:{plugin: Plugin; busy: boolean}) {
       })}>处理 {step.id} v{step.version} <ArrowRight size={13}/></button>)}
   </div>;
   if (!plugin.targets.includes('mysql')) return null;
-  const disabled = plugins.find(p => p.driver === 'mysql' && !p.enabled);
+  const requirements = toolRequirements(plugin);
+  const disabled = plugins.find(p => p.kind === 'connector' && supportsRequirements(p,requirements) && !p.enabled);
   return <button className="ct-link ex-missing" disabled={busy} onClick={() => resolveDependency({
-    ...request, id:disabled?.id ?? 'drivers.mysql', driver:'mysql',
-    reason:'读取日志需要支持 MySQL 的连接器。'
+    ...request, id:disabled?.id ?? 'drivers.mysql', driver:'mysql', requirements,
+    reason:'需要声明 mysql.binlog.read 能力的 MySQL 连接器。'
   })}>{disabled ? '启用 MySQL 连接器' : '导入 MySQL 连接器'} <ArrowRight size={13}/></button>;
 }
 
@@ -50,7 +52,7 @@ function PluginSearch({ label, value, onChange }: {
   return <div className="pl-search">
     <Search size={15} aria-hidden="true"/>
     <Input type="search" ref={input} aria-label={label} aria-keyshortcuts="Control+F Meta+F"
-      placeholder="搜索名称、标识或驱动" maxLength={128} value={value}
+      placeholder="搜索名称、标识或类型" maxLength={128} value={value}
       onChange={event => onChange(event.target.value)}
       onKeyDown={event => {
         if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
@@ -122,9 +124,9 @@ function InstalledPlugin({ plugin, item, actions }: {
         {!!missing.length && <p className="px-warning">请导入或启用 {missing.map(s => s.id + ' v' + s.version).join('、')}</p>}
       </> : <div className="cb-row pl-meta">
         {plugin.kind === 'connector'
-          ? <>{plugin.driver} 驱动 <span>·</span><code>{portLabel(plugin.defaultPort)}</code></>
-          : item.script === 'mysql-binlog' ? <><code>{filterLabel(item)}</code><span>·</span>{binlogScope}，禁止联网和文件访问</>
-          : <><DbIcon type="mysql" size={14}/>MySQL <span>·</span><code>{filterLabel(item)}</code></>}
+          ? <>{driverLabel(plugin.driver)} 连接器 <span>·</span><code>{transportLabel(plugin)}</code>{capabilityLabel(plugin)}</>
+          : <><span>{binlogRequirement}</span><code>{filterLabel(item)}</code>
+              {item.script === 'mysql-binlog' && <span>{binlogScope}，禁止联网和文件访问</span>}</>}
       </div>}
       {privileges.controls}
     </div>
@@ -147,7 +149,7 @@ export function PluginLibrary({ actions, children, focusId }: { actions: Actions
   const term = query.trim().toLowerCase();
   const items = new Map(local.map(item => [item.id, item]));
   const matches = plugins.filter(p => (!kind || groupKind(p) === kind) &&
-    (!term || [p.id, p.name, p.driver, p.description, items.get(p.id)?.author]
+    (!term || [p.id, p.name, p.description, items.get(p.id)?.author, ...pluginTerms(items.get(p.id))]
       .some(value => value?.toLowerCase().includes(term))));
   if (!plugins.length) return <section className="ct-empty pl-empty" aria-label="已安装插件">
     <b>还没有安装插件</b>

@@ -1,6 +1,7 @@
 import { BINLOG_READER } from '../types/binlog';
 import type { ConnectionConfig, DbType } from '../types/connection';
 import type { LocalTool, PluginExtension, DriverDescriptor } from '../types/localTools';
+import { driverLabel } from './labels';
 
 type ToolRuntime = 'extension' | 'quickjs' | 'binlog-filter';
 
@@ -21,7 +22,11 @@ export type ConnectorPlugin = Descriptor & DriverDescriptor & {
   kind: 'connector';
   runtime: 'connector';
 };
-export type ToolPlugin = Descriptor & {
+export interface ToolRequirements {
+  targets: DbType[];
+  capabilities: string[];
+}
+export type ToolPlugin = Descriptor & ToolRequirements & {
   kind: 'tool';
   runtime: ToolRuntime;
   driver?: never;
@@ -46,23 +51,64 @@ function installed(item: LocalTool): Plugin {
     const {runtime}=item.extension;
     return runtime.type==='protocol'
       ? {...shared,extension:item.extension,kind:'protocol',runtime:'protocol',defaultPort:runtime.defaultPort}
-      : {...shared,extension:item.extension,kind:'tool',runtime:'extension'};
+      : {...shared,extension:item.extension,kind:'tool',runtime:'extension',capabilities:[]};
   }
-  if (item.script) return {
-    ...shared, kind:'tool', runtime:'quickjs', targets:item.script === 'mysql-binlog' ? ['mysql'] : [],
-  };
   if (item.connector) return { ...shared, kind:'connector', runtime:'connector', ...item.connector };
-  return { ...shared, kind:'tool', runtime:'binlog-filter', targets:['mysql'] };
+  // The manifest validator binds both Binlog runtimes to their exact targets and permissions.
+  if (item.script === 'mysql-binlog') return { ...shared, ...binlogRequirements(), kind:'tool', runtime:'quickjs' };
+  if (item.script) throw new Error('工具缺少有效的运行方式声明');
+  return { ...shared, ...binlogRequirements(), kind:'tool', runtime:'binlog-filter' };
+}
+
+function binlogRequirements(): ToolRequirements {
+  return {targets:['mysql'], capabilities:[BINLOG_READER]};
+}
+
+export function toolRequirements({targets, capabilities}: ToolPlugin): ToolRequirements {
+  return {targets, capabilities};
+}
+
+/** Pure compatibility check. It can also describe disabled providers before activation. */
+export function supportsRequirements(connector: DriverDescriptor, requirements: ToolRequirements): boolean {
+  return requirements.targets.includes(connector.driver)
+    && requirements.capabilities.every(capability => connector.profile.capabilities.includes(capability));
 }
 
 export function providesBinlog(connector?: ConnectorPlugin): boolean {
-  return !!connector?.available && connector.driver === 'mysql' && connector.profile.capabilities.includes(BINLOG_READER);
+  return !!connector?.available && supportsRequirements(connector, binlogRequirements());
+}
+
+export function matchingConnectors(plugins: Plugin[], tool: ToolPlugin): ConnectorPlugin[] {
+  if (!tool.available) return [];
+  return enabledConnectors(plugins).filter(provider => supportsRequirements(provider, tool));
+}
+
+export function matchingConnections(plugins: Plugin[], tool: ToolPlugin, connections: ConnectionConfig[]): ConnectionConfig[] {
+  const providers = new Set(matchingConnectors(plugins, tool));
+  return connections.filter(connection => {
+    const provider = connectorFor(plugins, connection);
+    return !!provider && providers.has(provider);
+  });
+}
+
+function missingProvider(connectors: ConnectorPlugin[], requirements: ToolRequirements): string | undefined {
+  const candidates = connectors.filter(c => requirements.targets.includes(c.driver));
+  const compatible = candidates.filter(c => supportsRequirements(c, requirements));
+  if (compatible.some(c => c.available)) return;
+  const label = requirements.targets.map(driverLabel).join(' 或 ');
+  if (!candidates.length) return '请先安装 ' + label + ' 连接器';
+  if (!compatible.length) {
+    const missing = requirements.capabilities.map(c => c === BINLOG_READER ? 'Binlog 读取' : c).join('、');
+    return '已安装的 ' + label + ' 连接器不支持 ' + missing + '，请安装支持该能力的连接器';
+  }
+  if (compatible.some(c => !c.enabled)) return label + ' 连接器已停用，请先启用';
+  return compatible[0].reason ?? label + ' 连接器不可用';
 }
 
 /** One dependency resolution pass shared by the main process and every desktop entry point. */
 export function pluginCatalog(external: readonly LocalTool[] = []): Plugin[] {
   const plugins = external.map(installed);
-  const providers = enabledConnectors(plugins);
+  const providers = plugins.filter(isConnector);
   for (const p of plugins) {
     if (p.kind !== 'tool' || !p.available) continue;
     if (p.extension?.runtime.type==='pipeline') {
@@ -71,9 +117,9 @@ export function pluginCatalog(external: readonly LocalTool[] = []): Plugin[] {
         p.available=false;
         p.reason='需要已启用的独立工具 '+missing.id+' v'+missing.version;
       }
-    } else if (p.targets.length && !providers.some(providesBinlog)) {
-      p.available = false;
-      p.reason = '请先安装并启用支持 Binlog 读取的 MySQL 连接器';
+    } else if (p.targets.length) {
+      p.reason = missingProvider(providers, p);
+      p.available = !p.reason;
     }
   }
   return plugins;

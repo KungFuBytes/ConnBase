@@ -6,9 +6,11 @@
 
 在 ConnBase 的同一个窗口里，你可以管理数据库和 SSH 连接、编写 SQL、查看表关系、分析 MySQL 日志。
 
-**Windows x64 安装包 · v2.0.0-beta.2**　[GitHub 下载](https://github.com/KungFuBytes/ConnBase/releases/download/v2.0.0-beta.2/ConnBase-Setup-2.0.0-beta.2-x64.exe) · [Gitee 下载](https://gitee.com/chaolemen/connbase/releases/download/v2.0.0-beta.2/ConnBase-Setup-2.0.0-beta.2-x64.exe) · [安装与校验](docs/ConnBase-使用指南.md)
+**Windows x64 安装包 · v2.0.0-beta.3**　[GitHub 下载](https://github.com/KungFuBytes/ConnBase/releases/download/v2.0.0-beta.3/ConnBase-Setup-2.0.0-beta.3-x64.exe) · [Gitee 下载](https://gitee.com/chaolemen/connbase/releases/download/v2.0.0-beta.3/ConnBase-Setup-2.0.0-beta.3-x64.exe) · [安装与校验](docs/ConnBase-使用指南.md)
 
 直接运行安装包，首次使用无需 Node.js、插件构建环境或数据库服务器。新配置已配好 12 个连接器和 4 个工具，可以直接打开 JSON 格式化面板或连接 SQLite。本测试版未做 Windows 代码签名，安装前请核对发行页上的 SHA-256。
+
+**升级后使用 Binlog**　新版保留已安装的插件。若 MySQL 连接器仍为 2.0.0，请先断开相关连接，在「扩展中心 → 导入本地插件」选择安装目录中的 `resources/bundled-plugins/mysql.cbp`，确认更新到 2.1.0。全新配置已包含新版驱动。
 
 [界面预览](#界面预览) · [从源码安装](#从源码安装) · [第一次使用](#第一次使用) · [打包安装](#打包安装) · [开发路线图](#开发路线图) · [开发插件](sdk/README.md) · [参与共建](#参与共建)
 
@@ -147,7 +149,7 @@ pnpm dev
 2. 填写测试实例的主机、端口和只读账号凭据。点击「测试连接」，成功后选择「保存并连接」。
 3. 在连接下打开 SQL 查询，输入 `SELECT 1 AS result` 并按 `Ctrl+Enter` 执行。结果应有一行，`result` 的值为 `1`。
 
-需要 SSH 跳板机时，确认 SSH 连接器已启用，启用 SSH 隧道并核对主机指纹。分析 MySQL Binlog 时，确认 Binlog 工具已启用，在工具箱选择已开启二进制日志且账号有读取权限的实例。
+需要 SSH 跳板机时，确认 SSH 连接器已启用，启用 SSH 隧道并核对主机指纹。分析 MySQL Binlog 时，确认 Binlog 工具已启用，在工具箱选择匹配的 MySQL 连接或新建连接。连接后会自动检测二进制日志与读取权限。新版预检需要配套的 MySQL 连接器 2.1.0。
 
 **连接器驱动在桌面主进程中运行，可以读取当前连接凭据。** 只安装由可信密钥签名的驱动。工作台使用系统安全存储，应用锁默认关闭。共用设备请先阅读[本地安全说明](docs/本地安全.md)。启用模型服务前，检查允许发送的内容与工具权限。
 
@@ -188,6 +190,6 @@ node dist-sdk/cli.cjs pack my-tool my-tool.cbp
 ## 文档
 
 - 使用工作台可查阅 [Windows 使用指南](docs/ConnBase-使用指南.md)和 [Binlog 行级解析验证](docs/Binlog-行级解析验证.md)。
-- 开发插件可查看 [SDK](sdk/README.md)、[本地开发与试跑](docs/本地工具.md)、[独立插件开发](docs/独立插件开发.md)和[插件规范 1.2](docs/PLUGIN_API_1_2.md)。
+- 开发插件可查看 [manifest.json 清单规范](sdk/MANIFEST.md)、[JSON Schema](sdk/manifest.schema.json)、[SDK](sdk/README.md)、[本地开发与试跑](docs/本地工具.md)、[独立插件开发](docs/独立插件开发.md)和[插件规范 1.2](docs/PLUGIN_API_1_2.md)。
 - 阅读源码可从[技术架构](docs/TECH_SPEC_CONNBASE.md)、[连接器](plugins/connectors)、[工具](plugins/tools)、[设计规范](docs/ConnBase-Design-System.md)和[离线组件手册](docs/ConnBase-Design-System.html)入手。
 - 贡献代码前请阅读[贡献指南](CONTRIBUTING.md)。报告安全问题请参阅[安全说明](SECURITY.md)，不要公开凭据、连接配置、真实业务数据或未经脱敏的日志。

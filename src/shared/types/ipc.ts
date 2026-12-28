@@ -1,4 +1,4 @@
-import type { BinlogFile, BinlogPage, BinlogRequest, BinlogReport, BinlogScanProgress, BinlogScanRequest } from './binlog';
+import type { BinlogCheck, BinlogPage, BinlogRequest, BinlogReport, BinlogScanProgress, BinlogScanRequest } from './binlog';
 import type { LocalTool, ToolPreview } from './localTools';
 import type {
   AgentAuditEntry,
@@ -77,7 +77,7 @@ export interface NexusApi {
     install: (token: string) => Promise<LocalTool[]>;
     setEnabled: (id: string, enabled: boolean) => Promise<LocalTool[]>;
     uninstall: (id: string) => Promise<LocalTool[]>;
-    listBinlogs: (connectionId: string, tool: Pick<LocalTool, 'id' | 'version'>) => Promise<BinlogFile[]>;
+    checkBinlog: (connectionId: string, tool: Pick<LocalTool, 'id' | 'version'>) => Promise<BinlogCheck>;
     readBinlog: (request: BinlogRequest, tool: Pick<LocalTool, 'id' | 'version'>) => Promise<BinlogPage & { scanned: number }>;
     scanBinlog: (request:BinlogScanRequest, tool:Pick<LocalTool,'id'|'version'>) => Promise<BinlogReport>;
     cancelBinlogScan: (requestId:string) => Promise<void>;

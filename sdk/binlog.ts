@@ -86,7 +86,15 @@ export interface BinlogScanAccess extends BinlogAccess {
   progress(value: BinlogScanProgress): void;
 }
 
+/** No event, driver error text or SQL may be returned by a readiness probe. */
+export type BinlogProbeError =
+  | 'disabled' | 'empty' | 'expired' | 'list-denied' | 'read-denied'
+  | 'connection' | 'authentication' | 'timeout' | 'list-failed' | 'read-failed';
+export type BinlogProbe = { ok: true; files: BinlogFile[] } | { ok: false; code: BinlogProbeError };
+
 export interface BinlogReader {
+  /** List files, reauthorize, and check access with a single event at byte 4. */
+  probe(access: BinlogAccess): Promise<BinlogProbe>;
   list(access: BinlogAccess): Promise<BinlogFile[]>;
   read(input: BinlogPageInput, access: BinlogAccess): Promise<BinlogPage>;
   scan(input: BinlogScanInput, access: BinlogScanAccess): Promise<BinlogReport>;

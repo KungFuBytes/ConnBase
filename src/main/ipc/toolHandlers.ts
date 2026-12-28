@@ -225,7 +225,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     reset(id);
     return tools.list();
   });
-  handle('binlog:files', (id: string, ref: Pick<LocalTool,'id'|'version'>) => binlog.files(id,ref));
+  handle('binlog:check', (id: string, ref: Pick<LocalTool,'id'|'version'>) => binlog.check(id,ref));
   handle('binlog:read', (request: BinlogRequest, ref: Pick<LocalTool, 'id' | 'version'>) =>
     binlog.read(request, ref));
   handle('binlog:scan', (request:BinlogScanRequest, ref:Pick<LocalTool,'id'|'version'>) => {

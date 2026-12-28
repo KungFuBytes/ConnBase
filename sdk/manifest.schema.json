@@ -21,8 +21,8 @@
       "maxLength": 64,
       "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?!0[0-9]+(?:\\.|\\+|$))[A-Za-z0-9-]+(?:\\.(?!0[0-9]+(?:\\.|\\+|$))[A-Za-z0-9-]+)*)?(?:\\+[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)?$"
     },
-    "targets": { "type": "array" },
-    "permissions": { "type": "array" },
+    "targets": { "type": "array", "description": "Binlog 工具使用 [\"mysql\"]，其他运行方式必须为空数组。连接器通过 runtime.driver 声明驱动。" },
+    "permissions": { "type": "array", "description": "只声明当前运行方式和面板、AI 功能允许的权限。设备型号不代表权限。" },
     "extension": {
       "type": "object",
       "required": ["runtime", "ui", "ai"],
@@ -161,6 +161,15 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "driver", "defaultPort", "profile"],
+      "allOf": [{
+        "if": { "properties": { "profile": { "type": "object", "properties": {
+          "capabilities": { "type": "array", "contains": { "const": "mysql.binlog.read" } }
+        } } } },
+        "then": { "properties": {
+          "driver": { "const": "mysql" },
+          "profile": { "type": "object", "properties": { "kind": { "const": "sql" } } }
+        } }
+      }],
       "properties": {
         "type": { "const": "connector" },
         "driver": { "$ref": "#/definitions/driver" },
@@ -218,7 +227,13 @@
         "type": { "const": "protocol" },
         "entry": { "const": "index.mjs" },
         "defaultPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
-        "tls": { "type": "boolean" }
+        "tls": { "type": "boolean" },
+        "deviceModels": {
+          "description": "开发者声明适配的设备型号，仅用于展示与搜索，不授予连接权限。",
+          "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$" },
+          "examples": [["ESP32", "ESP32-S3"]]
+        }
       }
     },
     "stdio": {

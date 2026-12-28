@@ -15,7 +15,7 @@
 .ct-link:hover{text-decoration:underline}
 .ct-row,.ct-empty,.ct-connection{background:var(--cb-panel);border:1px solid var(--cb-border);border-radius:var(--cb-radius-lg)}
 .ct-symbol{padding:8px;background:var(--cb-active);color:var(--cb-accent);border-radius:var(--cb-radius-md);width:36px;height:36px}
-.ct-connection{padding:14px 18px;margin:14px 0 18px;background:var(--cb-surface);font-weight:550}
+.ct-connection{flex-wrap:wrap;padding:14px 18px;margin:14px 0 18px;background:var(--cb-surface);font-weight:550}
 .ct-connection span{color:var(--cb-muted);font-weight:400;font-size:12px}
 .ct-connection select,.bl-reader select,.bl-controls input,.bl-search>div,.ct-review input{padding:0 10px;color:var(--cb-text);background:var(--cb-input);border:1px solid var(--cb-border-strong);border-radius:var(--cb-radius-md);height:var(--cb-control-height);font-size:var(--cb-font-body);max-width:100%;min-width:0}
 .ct-connection select,.bl-reader header select{max-width:min(30vw,320px);font-weight:400}

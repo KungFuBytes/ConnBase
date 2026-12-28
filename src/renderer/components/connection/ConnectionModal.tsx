@@ -23,7 +23,7 @@ import { getApi, isElectronAvailable } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { DbIcon } from '../common/DbIcon';
 
-import { connectorFields, connectorFor, enabledConnectors, type ConnectorPlugin } from '../../../shared/plugins/catalog';
+import { connectorFields, connectorFor, enabledConnectors, matchingConnectors, type ConnectorPlugin } from '../../../shared/plugins/catalog';
 
 const ENV_TAGS: EnvTag[] = ['local', 'dev', 'staging', 'prod'];
 
@@ -84,6 +84,8 @@ export const ConnectionModal: React.FC = () => {
 function ConnectionForm() {
   const plugins = useAppStore(s => s.plugins);
   const requested = useAppStore(s => s.requestedConnector);
+  const task = useAppStore(s => s.connectionTool);
+  const tool = task && plugins.find(p => p.id === task.id && p.version === task.version && p.kind === 'tool');
   const editing = useAppStore((s) => s.editingConnection);
   const close = useAppStore((s) => s.closeConnectionModal);
   const groups = useAppStore((s) => s.groups);
@@ -153,8 +155,10 @@ function ConnectionForm() {
   const label = active?.name ?? form.type;
   const kind = active?.profile.kind;
   const file = active?.profile.transport === 'file';
-  const choices = enabledConnectors(plugins).filter(p => !editing || p.driver === editing.type);
-  const canSwitch = choices.length > 1 || (!active?.available && choices.length > 0);
+  const choices = task ? tool?.kind === 'tool' ? matchingConnectors(plugins,tool) : []
+    : enabledConnectors(plugins).filter(p => !editing || p.driver === editing.type);
+  const supported = !!active && choices.includes(active);
+  const canSwitch = choices.length > 1 || (!supported && choices.length > 0);
   const action = editing?.id ? '编辑' : '新建';
   const handleSelectType = (plugin: ConnectorPlugin) => {
     if (active?.id === plugin.id) return;
@@ -246,7 +250,7 @@ function ConnectionForm() {
   };
 
   const handleSave = async (connectAfter: boolean) => {
-    if(unsafe || missingUri || (connectAfter && missingCredential))return;
+    if(!supported || unsafe || missingUri || (connectAfter && missingCredential))return;
     if (labelError(labels.group) || labelError(labels.pending)) { setTab('general'); return; }
     if(sshIssue){setTab('ssh');return;}
     if(connectAfter && form.ssh.enabled && !form.ssh.hostFingerprint){
@@ -258,7 +262,10 @@ function ConnectionForm() {
     try {
       const payload = { ...preparePayload(), tags: selectedTags(labels, tagNames) };
       const saved = await saveConnection(payload, labels.group.trim());
+      const state = useAppStore.getState();
+      if (!state.connectionModalOpen || state.connectionTool !== task) return;
       close();
+      if (task) state.openBinlog(saved.id, task.id);
       if (connectAfter) {
         await connect(saved.id);
       } else {
@@ -278,8 +285,9 @@ function ConnectionForm() {
       open
       title={canSwitch ? action + '连接' : `${action} ${label} 连接`}
       icon={<DbIcon type={form.type} size={22} />}
-      description={active?.available ? undefined : '原连接器不可用，请切换连接器或在扩展中心恢复插件。'}
-      onClose={close}
+      description={!supported ? '连接器或工具不可用，请切换连接器或在扩展中心恢复插件。'
+        : task ? `用于「${tool?.name}」。仅显示匹配的连接器，连接成功后自动检测日志读取权限。` : undefined}
+      onClose={() => { if (!saving) close(); }}
       initialFocusRef={initialFocus}
       width={680}
     >
@@ -314,14 +322,14 @@ function ConnectionForm() {
         </div>}
         {canSwitch && (
           <Select aria-label="选择连接器" className="cb-connection-driver" size="sm"
-            value={active?.available ? active.id : ''}
+            value={supported ? active.id : ''}
             title={active && `${active.name} · ${active.id} · v${active.version}`}
             disabled={testing || saving}
             onChange={event => {
               const plugin = choices.find(p => p.id === event.target.value);
               if (plugin) handleSelectType(plugin);
             }}>
-            {!active?.available && <option value="" disabled>选择连接器</option>}
+            {!supported && <option value="" disabled>选择连接器</option>}
             {choices.map(plugin => (
               <option key={plugin.id} value={plugin.id}>
                 {choices.some(p => p.name === plugin.name && p.id !== plugin.id)
@@ -790,14 +798,14 @@ function ConnectionForm() {
         }}/>
       {notice && <Alert tone={notice.tone} className="cb-connection-notice">{notice.text}</Alert>}
       <DialogFooter>
-        <Button onClick={handleTest} disabled={saving || (!testing && (!active?.available || unsafe || missingCredential))} className="mr-auto">
+        <Button onClick={handleTest} disabled={saving || (!testing && (!supported || unsafe || missingCredential))} className="mr-auto">
           {testing ? '取消测试' : '测试连接'}
         </Button>
-        <Button variant="ghost" onClick={close}>取消</Button>
-        <Button disabled={testing || saving || !active?.available || unsafe || missingUri} onClick={() => handleSave(false)}>
+        <Button variant="ghost" disabled={saving} onClick={close}>取消</Button>
+        <Button disabled={testing || saving || !supported || unsafe || missingUri} onClick={() => handleSave(false)}>
           仅保存
         </Button>
-        <Button variant="primary" disabled={testing || saving || !active?.available || unsafe || missingCredential} onClick={() => handleSave(true)}>
+        <Button variant="primary" disabled={testing || saving || !supported || unsafe || missingCredential} onClick={() => handleSave(true)}>
           保存并连接
         </Button>
       </DialogFooter>

@@ -2,6 +2,8 @@
 
 在 Node.js 22.12 或更高版本的命令行中进入解压后的 SDK 目录。无需 ConnBase 源码、数据库、安装 npm 依赖或登录。推荐使用 Node.js 24。用 UTF-8 保存文件。
 
+编写或修改 `manifest.json` 前，先看[插件清单规范与示例](MANIFEST.md)和 [JSON Schema](manifest.schema.json)。清单内声明工具的目标和权限、驱动提供的能力，以及自定义协议适配的设备型号。
+
 ## 写一个插件
 
 ```sh

@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
+import { parsePublishManifest } from '../src/main/tools/localTools';
 import { extensionExamples } from './fixtures/toolPackage';
 
 const read = (file: string) => readFileSync(resolve(file), 'utf8');
@@ -29,8 +30,24 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
       { author: '' }, { name: 'x'.repeat(65) }, { description: ' spaces ' }, { schemaVersion: '2.0' }, { code: '' },
     ]) expect(validate({ ...spec, ...patch })).toBe(false);
   }
-  expect(validate(runtime(connector, { driver: 'customdb', defaultPort: 0, profile:{...connector.extension.runtime.profile,transport:'file'} }))).toBe(true);
+  expect(validate(runtime(connector, { driver: 'customdb', defaultPort: 0, profile:{...connector.extension.runtime.profile,transport:'file',capabilities:[]} }))).toBe(true);
   const [panel, wasm, network, pipeline, stdio] = extensionExamples;
+  const documented = [...read('sdk/MANIFEST.md').matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map(m => JSON.parse(m[1]));
+  expect(documented).toHaveLength(3);
+  const source = Buffer.from('export function run() {}');
+  for (const sample of documented) {
+    expect(validate(sample),JSON.stringify(validate.errors)).toBe(true);
+    expect(parsePublishManifest(sample,source,undefined,'a'.repeat(64)).id).toBe(sample.id);
+  }
+  for (const invalid of [
+    runtime(connector,{driver:'postgresql'}), runtime(connector,{profile:{...connector.extension.runtime.profile,kind:'redis'}}),
+    runtime(network,{deviceModels:[]}), runtime(network,{deviceModels:['ESP32','ESP32']}),
+    runtime(network,{deviceModels:[' bad']}), runtime(network,{deviceModels:['ESP32\n']}),
+    runtime(text,{deviceModels:['ESP32']}), {...network,tags:['ESP32']},
+  ]) {
+    expect(validate(invalid)).toBe(false);
+    expect(() => parsePublishManifest(invalid,source,undefined,'a'.repeat(64))).toThrow();
+  }
   for (const invalid of [
     { ...panel, permissions: ['ai:tool','ui:panel'] }, { ...wasm, extension: { ...wasm.extension, ai: true } },
     { ...network, kind: 'tool' }, { ...network, id: 'builtin.mysql' }, { ...network, runtime: network.extension.runtime },

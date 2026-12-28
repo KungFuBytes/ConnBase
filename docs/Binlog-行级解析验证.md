@@ -4,11 +4,13 @@
 
 ## 隔离实例的实测结果
 
-两次运行都在本机启动独立的 MySQL 8.4.13 进程，使用新建目录和随机账号。测试仅在临时的 `shop` 库写入样本，结束时移除测试目录。数据库服务和原始日志解码器使用同一套 MySQL 发行包。
+每次验证都在本机启动独立的 MySQL 8.4.13 进程，使用新建目录和随机账号。测试仅在临时的 `shop` 库写入样本，结束时移除测试目录。数据库服务和原始日志解码器使用同一套 MySQL 发行包。
 
 | 数据来源 | 观察结果 | 能回答的问题 |
 | --- | --- | --- |
 | 只授予测试库 `SELECT` 的账号 | 普通查询正常，列出日志被拒绝 | 可以区分数据库连接成功与日志权限不足 |
+| 测试库 `SELECT` 与全局 `REPLICATION CLIENT` | 能列出日志，读取事件被拒，预检提示核对 `REPLICATION SLAVE` | 能列目录并不代表能分析事件 |
+| 关闭二进制日志的实例 | 连接正常，预检明确提示核对 `log_bin`，普通 SQL 仍可用 | 区分实例配置与权限问题 |
 | 具备 `REPLICATION CLIENT`、`REPLICATION SLAVE` 和测试库 `SELECT` 的账号 | 通过 `SHOW BINARY LOGS` 和 `SHOW BINLOG EVENTS` 得到文件、位置、事件类型、表映射等元数据。更新事件的 `Info` 未包含样本的修改前后值 | 协助确认操作和位置，无法仅凭该结果复原每一行 |
 | 操作系统可读的本机原始文件，`ROW` 与 `FULL` | `mysqlbinlog --base64-output=DECODE-ROWS -vv` 解码出 3 条订单插入行，事件列表只有 1 个对应的插入事件。更新样本含修改前后的字段值 | 具备原始行镜像时，可按列序号核对样本值 |
 | 操作系统可读的本机原始文件，`ROW` 与 `MINIMAL` | 在独立文件中只执行了一次更新，解码后只见定位记录所需的主键和修改后的字段值。旧字段值和未修改的第三列均未出现 | 可以定位样本记录及新值，无法从该文件推导旧值 |
@@ -30,11 +32,11 @@
 
 ## 复测
 
-将环境变量 `CONNBASE_TEST_MYSQL_HOME` 设为本机 MySQL 8 发行包目录，需要含 `bin/mysqld` 和 `bin/mysqlbinlog`，Windows 上为对应的 exe 文件。测试进程只监听本机回环地址，无需配置数据库地址或生产凭据。
+将环境变量 `CONNBASE_TEST_MYSQL_HOME` 设为本机 MySQL 8 发行包目录，需要含 `bin/mysqld` 和 `bin/mysqlbinlog`，Windows 上为对应的 exe 文件。测试进程只监听本机回环地址，无需配置数据库地址或生产凭据。Binlog 连接测试使用 OpenSSL 为临时实例生成匹配回环地址的证书，并校验服务器身份。请将 `openssl` 加入 PATH，或将 `CONNBASE_TEST_OPENSSL` 设为该程序的路径。普通桌面用户无需安装这些测试工具。
 
 ```sh
 pnpm exec vitest run tests/binlog.test.ts tests/binlogRange.test.ts tests/binlogMysql8.test.ts tests/pluginHost.test.ts
 node scripts/verify-binlog-range.mjs --mysql8
 ```
 
-第二条命令需要已构建的桌面端或设置 `CONNBASE_TEST_EXE`。不传 `--mysql8` 时只用回环协议夹具。未设置 `CONNBASE_TEST_MYSQL_HOME` 时，Vitest 跳过两项真实数据库测试，不能将其计为通过。
+第二条命令默认使用已构建的桌面端。设置 `CONNBASE_TEST_EXE` 指向 Windows 包内的 `ConnBase.exe` 并传入 `--mysql8`，可用全新配置和随包驱动复测。省略 `--mysql8` 时只用回环协议夹具。未设置 `CONNBASE_TEST_MYSQL_HOME` 时，Vitest 跳过三项真实 Binlog 测试，不能将其计为通过。

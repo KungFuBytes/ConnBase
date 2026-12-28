@@ -18,7 +18,9 @@ type Isolated = {
   options:ConnectionOptions;
   reader:ConnectionOptions;
   limited:ConnectionOptions;
+  listing:ConnectionOptions;
   dataDir:string;
+  caPath:string;
   close:()=>Promise<void>;
 };
 
@@ -53,10 +55,36 @@ describe.skipIf(!home)('Binlog • isolated MySQL 8',()=>{
     }
   },180000);
 
+  it('reports disabled logging separately from a missing grant and keeps SQL available',async()=>{
+    const fixturePath = './fixtures/isolatedMysql.mjs';
+    const {startIsolatedMysql} = await import(fixturePath);
+    const fixture:Isolated = await startIsolatedMysql({logging:false,binlogTls:true});
+    const registry = new ConnectionRegistry();
+    const id = 'no-logging';
+    try {
+      const plugin=attachTestDriver(registry,'mysql');
+      const {analyzer,tools}=await installBinlogTool();
+      const host=new BinlogPlugin(registry,tools);
+      const {port,user,password}=fixture.reader;
+      expect((await registry.connect({
+        id,name:'Loopback',type:'mysql',env:'local',readOnly:true,host:'127.0.0.1',port:port!,username:user,password,
+        database:'shop',...plugin,ssh:{enabled:false,host:'',username:'',port:22,authMethod:'password'},
+        ssl:{enabled:true,rejectUnauthorized:true,caPath:fixture.caPath},createdAt:'',updatedAt:'',
+      })).status).toBe('connected');
+      await expect(host.check(id,analyzer)).resolves.toMatchObject({
+        ok:false,stage:'logging',hint:expect.stringContaining('log_bin'),
+      });
+      expect((await registry.getSqlAdapter(id).ping()).version).toContain('MySQL');
+    } finally {
+      await registry.disconnect(id).catch(()=>{});
+      await fixture.close();
+    }
+  },180000);
+
   it('verifies real ROW events, rotation, reconnect, limited account and FULL before/after values',async()=>{
     const fixturePath = './fixtures/isolatedMysql.mjs';
     const {startIsolatedMysql} = await import(fixturePath);
-    const fixture:Isolated = await startIsolatedMysql();
+    const fixture:Isolated = await startIsolatedMysql({binlogTls:true});
     const registry = new ConnectionRegistry();
     let writer:mysql.Connection|undefined;
     try {
@@ -67,17 +95,28 @@ describe.skipIf(!home)('Binlog • isolated MySQL 8',()=>{
       const config=(user:ConnectionOptions):ConnectionConfig=>({
         id:'loopback',name:'Loopback',type:'mysql',env:'local',readOnly:true,
         host:'127.0.0.1',port:user.port!,username:user.user,password:user.password,database:'shop',...plugin,
-        ssh:{enabled:false,host:'',username:'',port:22,authMethod:'password'},ssl:{enabled:false,rejectUnauthorized:true},
+        ssh:{enabled:false,host:'',username:'',port:22,authMethod:'password'},ssl:{enabled:true,rejectUnauthorized:true,caPath:fixture.caPath},
         createdAt:'',updatedAt:'',
       });
       const connectionId='loopback';
+      const {analyzer,tools}=await installBinlogTool();
+      const host=new BinlogPlugin(registry,tools);
       expect((await registry.connect(config(fixture.limited))).status).toBe('connected');
+      await expect(host.check(connectionId,analyzer)).resolves.toMatchObject({
+        ok:false,stage:'access',hint:expect.stringContaining('REPLICATION CLIENT'),
+      });
       await expect(listBinlogs(registry,connectionId)).rejects.toThrow('REPLICATION CLIENT');
       expect((await registry.getSqlAdapter(connectionId).ping()).version).toContain('MySQL');
       await registry.disconnect(connectionId);
+      await expect(host.check(connectionId,analyzer)).resolves.toMatchObject({ok:false,stage:'connection'});
+      expect((await registry.connect(config(fixture.listing))).status).toBe('connected');
+      expect((await listBinlogs(registry,connectionId)).length).toBeGreaterThan(0);
+      await expect(host.check(connectionId,analyzer)).resolves.toMatchObject({
+        ok:false,stage:'access',hint:expect.stringContaining('REPLICATION SLAVE'),
+      });
+      await registry.disconnect(connectionId);
       expect((await registry.connect(config(fixture.reader))).status).toBe('connected');
-      const {analyzer,tools}=await installBinlogTool();
-      const host=new BinlogPlugin(registry,tools);
+      await expect(host.check(connectionId,analyzer)).resolves.toMatchObject({ok:true});
       for (const name of ['orders','refunds'])
         await writer.query('CREATE TABLE '+name+' (id INT PRIMARY KEY, item VARCHAR(40) NOT NULL) ENGINE=InnoDB');
       await writer.query('FLUSH BINARY LOGS');

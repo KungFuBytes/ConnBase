@@ -102,10 +102,13 @@ it('runs the installed Binlog tool only while its independently installed reader
     const response = await owner.run(request);
     expect(response.result).toMatchObject({ type:'table', rows:[['shop.orders','UPDATE',1,88,368,456]] });
     const binlog = new BinlogPlugin(registry, tools);
+    await expect(binlog.check('loopback',tool)).resolves.toEqual({ok:true,files:[{name:'mysql-bin.000001',size:606}]});
+    await expect(binlog.check('loopback',{...tool,version:'0.0.0'})).resolves.toMatchObject({ok:false,stage:'capability'});
     const source = readFileSync('examples/optional/binlog.cbp');
     const name = readdirSync(dir).find(file=>file.endsWith('.cbp') && readFileSync(join(dir,file)).equals(source));
     expect(name).toBeDefined();
     writeFileSync(join(dir,name!), 'invalid snapshot');
+    await expect(binlog.check('loopback',tool)).resolves.toMatchObject({ok:false,stage:'capability'});
     await expect(binlog.files('loopback',tool)).rejects.toThrow('快照');
     await expect(binlog.scan({...request.binlog,requestId:'broken',maxEvents:20,endPosition:606},tool))
       .rejects.toThrow('快照');

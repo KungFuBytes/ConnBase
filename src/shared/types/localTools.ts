@@ -21,7 +21,7 @@ export interface DriverDescriptor extends ConnectorSummary {
 export type ExtensionRuntime =
   | { type: 'quickjs'; entry: 'index.mjs' }
   | { type: 'wasm'; entry: 'index.wasm' }
-  | { type: 'protocol'; entry: 'index.mjs'; defaultPort: number; tls: boolean }
+  | { type: 'protocol'; entry: 'index.mjs'; defaultPort: number; tls: boolean; deviceModels?: string[] }
   | { type: 'pipeline'; steps: { id: string; version: string }[] }
   | { type: 'stdio'; service: string };
 

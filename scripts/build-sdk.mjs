@@ -62,7 +62,7 @@ for (const [name,files] of Object.entries(sources)) {
 }
 const readme = await readFile(join(root, 'sdk/README.md'), 'utf8');
 await writeFile(join(out, 'README.md'), readme.replaceAll('](../docs/', ']('));
-for (const file of ['manifest.schema.json','index.d.ts']) {
+for (const file of ['manifest.schema.json','MANIFEST.md','index.d.ts']) {
   await copyFile(join(root,'sdk',file),join(out,file));
 }
 for (const file of ['PLUGIN_API_1_2.md','独立插件开发.md']) {

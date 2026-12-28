@@ -212,7 +212,8 @@ describe('签名驱动', () => {
       {permissions:['network:connection']},{targets:['mysql']},{market:{}},{filter:{}},{kind:'tool'}]){
       expect(()=>parse({},patch)).toThrow();
     }
-    expect(parse({driver:'custom_sql',defaultPort:65535}).connector?.driver).toBe('custom_sql');
+    expect(() => parse({driver:'custom_sql'})).toThrow(/mysql.binlog.read/);
+    expect(parse({driver:'custom_sql',defaultPort:65535,profile:{...preset.profile,capabilities:[]}}).connector?.driver).toBe('custom_sql');
   });
 
   it('拒绝重复字段和浮点数端口', async () => {

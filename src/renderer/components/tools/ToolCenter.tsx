@@ -1,7 +1,7 @@
 import { Button } from '../../design-system';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Blocks, Database, Plus, X } from 'lucide-react';
-import { connectorFor, providesBinlog, enabledConnectors, type Plugin } from '../../../shared/plugins/catalog';
+import { connectorFor, matchingConnectors, matchingConnections, type Plugin, type ToolPlugin } from '../../../shared/plugins/catalog';
 import type { LocalTool, ToolPreview } from '../../../shared/types/localTools';
 import { formatError } from '../../../shared/utils/formatters';
 import { getApi } from '../../services/api';
@@ -13,7 +13,7 @@ import { PluginLibrary, PluginNeeds } from './PluginLibrary';
 import { ProtocolWorkspace } from './ProtocolWorkspace';
 import { ExtensionRunner } from './ScriptRunner';
 
-const binlogTools = (plugins: Plugin[]) => plugins.filter(p =>
+const binlogTools = (plugins: Plugin[]) => plugins.filter((p): p is ToolPlugin =>
   p.kind === 'tool' && p.available && p.targets.includes('mysql'));
 
 export function ConnectionTools({ connectionId, menu, close }: {
@@ -26,7 +26,8 @@ export function ConnectionTools({ connectionId, menu, close }: {
   const tools = useAppStore(s => s.localTools);
   const open = useAppStore(s => s.openBinlog);
   const navigate = useAppStore(s => s.navigate);
-  const visible = connection && providesBinlog(connectorFor(plugins,connection)) ? binlogTools(plugins) : [];
+  const visible = connection ? binlogTools(plugins).filter(tool =>
+    matchingConnections(plugins,tool,[connection]).length > 0) : [];
   if (!menu && !visible.length) return null;
   const list = <div className="ct-tree" style={menu && {
     position: 'fixed', left: Math.min(menu.x, innerWidth - 255), top: Math.min(menu.y, innerHeight - 300),
@@ -161,9 +162,13 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
   const focusPlugin = useAppStore(s => s.focusPlugin);
   const {busy,error,setError,preview,remove,setRemove,pick,installedRevision,toggle,review} = usePackageReview();
   const pending = busy || !!preview || !!remove;
-  const mysql = connections.filter(c => providesBinlog(connectorFor(plugins,c)));
-  const conn = mysql.find(c => c.id === selectedConnectionId) ?? mysql.find(c => statuses[c.id]?.status === 'connected') ?? mysql[0];
-  const driver = enabledConnectors(plugins).find(providesBinlog);
+  const available = binlogTools(plugins);
+  // The Binlog tools share one selector. Revalidate the specific tool on launch.
+  const primary = available[0];
+  const options = primary ? matchingConnections(plugins,primary,connections) : [];
+  const conn = options.find(c => c.id === selectedConnectionId)
+    ?? options.find(c => statuses[c.id]?.status === 'connected') ?? options[0];
+  const driver = primary && matchingConnectors(plugins,primary)[0];
 
   function manage() {
     setError('');
@@ -174,8 +179,11 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
     if (plugin.kind === 'protocol') return openProtocol(plugin.id);
     if (plugin.kind === 'connector') return newConnection(plugin.id);
     if (plugin.targets.includes('mysql')) {
-      if (conn) openBinlog(conn.id, plugin.id);
-      else if (driver) newConnection(driver.id);
+      if (conn && matchingConnections(plugins,plugin,[conn]).length) openBinlog(conn.id, plugin.id);
+      else {
+        const provider = matchingConnectors(plugins,plugin)[0];
+        if (provider) newConnection(provider.id,plugin);
+      }
       return;
     }
     setSelectedTool(plugin.id);
@@ -185,16 +193,15 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
     <Database size={16}/>MySQL 连接
     {conn ? <>
       <select aria-label="MySQL 连接" value={conn.id} onChange={e => selectConnection(e.target.value)}>
-        {mysql.map(c => <option key={c.id} value={c.id}>
+        {options.map(c => <option key={c.id} value={c.id}>
           {c.name} · {c.env.toUpperCase()} · {connectorFor(plugins, c)?.name}
         </option>)}
       </select>
       <span>{statuses[conn.id]?.status === 'connected' ? '已连接' : '未连接'}</span>
-    </> : <span>请先新建连接，再打开日志工具。</span>}
+    </> : <span>暂无匹配的连接，请在下方选择工具并新建连接。</span>}
     <span className="cb-fill"/>
-    <button className="ct-link" onClick={() => newConnection(driver.id)}><Plus size={15}/>新建 MySQL 连接</button>
+    {conn && <button className="ct-link" onClick={() => newConnection(driver.id,primary)}><Plus size={15}/>新建 MySQL 连接</button>}
   </div>;
-  const available = binlogTools(plugins);
   const blocked = plugins.filter(p => p.kind === 'tool' && p.enabled && !p.available);
   const scripts = localTools.filter(item => item.extension && plugins.some(p =>
     p.id === item.id && p.kind === 'tool' && p.available && p.runtime === 'extension'));
@@ -246,7 +253,7 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
                   <code>v{plugin.version}</code>
                 </div>
                 <p>{plugin.description}</p>
-                <div className="cb-row">MySQL · 只读{item && <code>{filterLabel(item)}</code>}</div>
+                <div className="cb-row">MySQL · 打开后只读检测日志和权限{item && <code>{filterLabel(item)}</code>}</div>
               </div>
               <Button onClick={() => launch(plugin)}>{conn ? '打开' : '新建连接'}<ArrowRight/></Button>
             </article>;

@@ -1,4 +1,4 @@
-import { connectorFor, providesBinlog, enabledConnectors, pluginCatalog, type Plugin } from '../../shared/plugins/catalog';
+import { connectorFor, matchingConnectors, toolRequirements, enabledConnectors, pluginCatalog, type Plugin, type ToolPlugin } from '../../shared/plugins/catalog';
 import type { LocalTool } from '../../shared/types/localTools';
 import type { BinlogLocation } from '../../shared/types/workspace';
 import { create } from 'zustand';
@@ -51,7 +51,8 @@ interface AppStoreState {
   returnFromDependency: (cancel?: boolean) => void;
   navigate: (page: DesktopPage) => void;
   plugins: Plugin[];
-  newConnection: (pluginId: string) => void;
+  newConnection: (pluginId: string, tool?: ToolPlugin) => void;
+  connectionTool?: Pick<ToolPlugin, 'id' | 'version'>;
   requestedConnector: string | null;
   localTools: LocalTool[];
   setLocalTools: (tools: LocalTool[]) => void;
@@ -94,7 +95,7 @@ interface AppStoreState {
   bootstrap: () => Promise<void>;
   setSidebarTab: (tab: 'explorer' | 'history' | 'snippets') => void;
   toggleSidebar: () => void;
-  openConnectionModal: (conn?: ConnectionConfig | null) => void;
+  openConnectionModal: (conn?: ConnectionConfig | null, tool?: ToolPlugin) => void;
   closeConnectionModal: () => void;
   setCommandPaletteOpen: (open: boolean) => void;
   toggleAgentPanel: (force?: boolean) => void;
@@ -230,12 +231,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (get().statuses[conn.id] && !connectorFor(plugins,conn)?.available) get().forgetConnectionSession(conn.id);
     }
   },
-  newConnection: (pluginId) => {
-    if (!enabledConnectors(get().plugins).some(p => p.id === pluginId)) {
+  newConnection: (pluginId, tool) => {
+    const {plugins} = get();
+    const choices = tool ? matchingConnectors(plugins, tool) : enabledConnectors(plugins);
+    if (!choices.some(p => p.id === pluginId)) {
       get().pushToast({level:'warning', title:'连接器不可用，请在扩展中心检查插件。'});
       return;
     }
-    set({ requestedConnector:pluginId, editingConnection:null, connectionModalOpen:true });
+    set({ requestedConnector:pluginId, editingConnection:null, connectionModalOpen:true,
+      connectionTool:tool && {id:tool.id, version:tool.version} });
   },
   openBinlog: (connectionId, toolId, at) => {
     const { connections, plugins, openTab, pushToast } = get();
@@ -250,6 +254,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (!connector?.available && connection.connectorId && toolId) {
       get().resolveDependency({
         id: connection.connectorId, driver:'mysql', taskName: tool?.name ?? 'Binlog',
+        requirements:tool?.kind === 'tool' ? toolRequirements(tool) : undefined,
         binlog: { connectionId, toolId, at },
       });
       return;
@@ -258,8 +263,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().resolveDependency({ id:toolId, taskName:'Binlog', binlogTool:true, binlog:{connectionId,toolId,at} });
       return;
     }
-    if (!providesBinlog(connector) || !tool?.available || tool.kind !== 'tool' || !tool.targets.includes('mysql')) {
-      pushToast({level: 'warning', title: tool?.reason || '所需插件已停用或移除，请在扩展中心恢复。'});
+    if (!connector || tool?.kind !== 'tool' || !tool.targets.includes('mysql') ||
+        !matchingConnectors(plugins,tool).includes(connector)) {
+      pushToast({level: 'warning', title: tool?.reason || '此连接不支持 Binlog 读取，请选择兼容的 MySQL 连接。'});
       get().navigate('extensions');
       return;
     }
@@ -332,10 +338,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setSidebarTab: (tab) => set({ sidebarTab: tab, sidebarVisible: true, page: 'workbench', agentPanelOpen: false }),
   toggleSidebar: () => set((s) => ({ sidebarVisible: !s.sidebarVisible })),
-  openConnectionModal: (conn = null) => {
+  openConnectionModal: (conn = null, tool) => {
     if (conn) {
       if (enabledConnectors(get().plugins).some(p => p.driver === conn.type)) {
-        set({ connectionModalOpen:true, editingConnection:conn, requestedConnector:null });
+        set({ connectionModalOpen:true, editingConnection:conn, requestedConnector:null,
+          connectionTool:tool && {id:tool.id, version:tool.version} });
         return;
       }
     } else {
@@ -350,7 +357,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     get().navigate('extensions');
     get().pushToast({level:'warning',title:'请先点击「导入本地插件」安装连接器，或启用已安装的连接器。'});
   },
-  closeConnectionModal: () => set({ connectionModalOpen:false, editingConnection:null, requestedConnector:null }),
+  closeConnectionModal: () => set({ connectionModalOpen:false, editingConnection:null, requestedConnector:null, connectionTool:undefined }),
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
   toggleAgentPanel: (force) =>
     set((s) => ({ agentPanelOpen: force !== undefined ? force : !s.agentPanelOpen })),
