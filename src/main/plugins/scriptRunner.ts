@@ -47,13 +47,14 @@ export function validResult(value: unknown): value is ScriptResult {
     rows.every(row => Array.isArray(row) && row.length === columns.length && row.every(scalar));
 }
 
-export async function runScript(path: string, code: string | Buffer, data: ScriptInput & {phase?: "encode"|"decode"}, signal?: AbortSignal): Promise<ScriptResult> {
+export async function runScript(path: string, code: string | Buffer, data: ScriptInput & {phase?: "encode"|"decode"},
+  signal?: AbortSignal, onFailure?: () => void): Promise<ScriptResult> {
   signal?.throwIfAborted();
   const input = JSON.stringify(data);
   if (Buffer.byteLength(data.text)>limits.maxTextBytes || Buffer.byteLength(input)>limits.maxInputBytes) {
     throw new Error('插件输入过大，请缩短文本或减少事件条数');
   }
-  return new Promise((resolve,reject) => {
+  return new Promise<ScriptResult>((resolve,reject) => {
     const {child,send,kill} = launch(path);
     let done = false;
     const finish = (result?: ScriptResult, message = '插件进程异常退出') => {
@@ -82,5 +83,9 @@ export async function runScript(path: string, code: string | Buffer, data: Scrip
       } catch { finish(undefined,errors.result); }
     });
     try { send(typeof code === "string" ? {code,input} : {wasm:code.toString("base64"),input}); } catch { finish(); }
+  }).catch(error => {
+    // Only sandbox failures reach this point. Do not forward input, guest errors or output.
+    if (!signal?.aborted) onFailure?.();
+    throw error;
   });
 }

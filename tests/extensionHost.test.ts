@@ -16,6 +16,7 @@ import { ExtensionGrants } from '../src/main/plugins/extensionGrants';
 import { createServer, type Socket } from 'node:net';
 import { once } from 'node:events';
 import { ProtocolHost } from '../src/main/plugins/protocolHost';
+import { setPluginReporter } from '../src/main/diagnostics/capture';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
 import type { LocalTool } from '../src/shared/types/localTools';
 
@@ -34,13 +35,14 @@ beforeEach(()=>{
   perms=new ExtensionGrants(profile);
   host=new ScriptHost(new ConnectionRegistry(),store,worker,perms);
 });
-afterEach(()=>host?.cancelAll());
+afterEach(()=>{ host?.cancelAll(); setPluginReporter(); });
 afterAll(()=>rmSync(dir,{force:true,recursive:true}));
 
-async function install(name:string) {
+async function install(name:string, source?:string) {
   const base='examples/sdk/'+name+'/';
   const file=(n:string)=>existsSync(base+n)?readFileSync(base+n):undefined;
-  const archive=buildToolPackage(file('manifest.json')!,file('index.mjs')??file('index.wasm'),file('panel.html'));
+  const code=source===undefined ? file('index.mjs')??file('index.wasm') : Buffer.from(source);
+  const archive=buildToolPackage(file('manifest.json')!,code,file('panel.html'));
   const path=join(profile,name+'.cbp');
   writeFileSync(path,archive);
   return store.install((await store.preview(path)).token)[0];
@@ -60,7 +62,25 @@ it('executes a versioned two-step WebAssembly → QuickJS pipeline and checks de
   await expect(run(pipeline,'test')).rejects.toThrow(/依赖/);
 });
 
+it('reports only the actual failing pipeline member, omitting guest input, errors and rejected requests',async()=>{
+  const report=vi.fn();
+  setPluginReporter(report);
+  const pipeline=await install('pipeline');
+  await expect(run(pipeline,'private input')).rejects.toThrow(/依赖/);
+  await install('uppercase');
+  const child=await install('text-stats','export function run({text}) { throw new Error(text); }');
+  await expect(run(child,'a'.repeat(65537))).rejects.toThrow();
+  await expect(run({...child,version:'0.0.0'},'invalid')).rejects.toThrow();
+  expect(report).not.toHaveBeenCalled();
+  await expect(run(pipeline,'private input')).rejects.toThrow(/执行失败/);
+  expect(report.mock.calls).toEqual([['execution_failed',{id:child.id,version:child.version}]]);
+  setPluginReporter(()=>{ throw new Error('diagnostics failure'); });
+  await expect(run(child,'private input')).rejects.toThrow(/执行失败/);
+});
+
 it('a protocol plugin codes binary frames on a real session and cannot send without confirmation',async()=>{
+  const report=vi.fn();
+  setPluginReporter(report);
   const received:Buffer[]=[];
   const sockets=new Set<Socket>();
   const server=createServer(socket=>{
@@ -84,9 +104,16 @@ it('a protocol plugin codes binary frames on a real session and cannot send with
     await api.connect(entry.id);
     expect(changed).toHaveBeenCalledWith(plugin.id,1);
     await expect(api.send(entry.id,'hello',randomUUID())).rejects.toThrow(/取消/);
+    await expect(api.send(entry.id,'a'.repeat(65537),randomUUID())).rejects.toThrow(/输入过大/);
+    expect(report).not.toHaveBeenCalled();
+    vi.spyOn(store,'extensionFiles').mockReturnValueOnce({code:Buffer.from(
+      "export function run(){return {type:'text',text:'bad frame'}}")});
+    await expect(api.send(entry.id,'private input',randomUUID())).rejects.toThrow(/JSON 帧/);
+    expect(report.mock.calls).toEqual([['protocol_failed',{id:plugin.id,version:plugin.version}]]);
     expect(received).toHaveLength(0);
     approved=true;
     expect(await api.send(entry.id,'hello',randomUUID())).toEqual({type:'text',text:'hello'});
+    expect(report).toHaveBeenCalledTimes(1);
     expect(Buffer.concat(received).toString()).toBe('*2\r\n$4\r\nPING\r\n$5\r\nhello\r\n');
     expect(()=>api.requireIdle(plugin.id)).toThrow();
     store.setEnabled(plugin.id,false);

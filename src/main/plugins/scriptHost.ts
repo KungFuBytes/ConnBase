@@ -7,6 +7,7 @@ import type { LocalToolStore } from '../tools/localTools';
 import { readBinlog } from '../tools/binlog';
 import { requireValid, isRecord } from '../tools/localToolPackage';
 import { runScript } from './scriptRunner';
+import { reportPluginFailure } from '../diagnostics/capture';
 import { scriptInput } from './scriptInput';
 import { scriptLimits as limits, type ScriptRequest, type ScriptResponse } from '../../shared/types/pluginScript';
 import type { LocalTool } from '../../shared/types/localTools';
@@ -93,7 +94,8 @@ export class ScriptHost {
       const page = request.binlog ? await readBinlog(this.registry,request.binlog,async () => check()) : undefined;
       check();
       const input=scriptInput(tool.script!,request.text,page?.events);
-      const result=await runScript(this.worker,code,input,controller.signal);
+      const result=await runScript(this.worker,code,input,controller.signal,
+        () => reportPluginFailure('execution_failed',tool));
       check();
       return page ? {result,page} : {result};
     } finally {

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { BrowserWindow, type IpcMainInvokeEvent, session } from 'electron';
 import { windowIcon } from '../windowIcon';
 import { identity } from './extensionGrants';
+import { reportPluginFailure } from '../diagnostics/capture';
 import type { ScriptHost } from './scriptHost';
 import type { LocalTool } from '../../shared/types/localTools';
 import type { AppSettings } from '../../shared/types/workspace';
@@ -51,6 +52,20 @@ export class PluginPanels {
       if(event.isMainFrame || event.url!=='about:srcdoc') event.preventDefault();
     });
     contents.on('page-title-updated',event=>event.preventDefault());
+    // One report per broken panel, even if a renderer crash also rejects loadURL.
+    let reported=false;
+    const fault=(code:'panel_failed'|'panel_crashed')=>{
+      if (reported || win.isDestroyed() || owner.isDestroyed()) return;
+      reported=true;
+      reportPluginFailure(code,tool);
+    };
+    contents.once('preload-error',()=>fault('panel_failed'));
+    contents.on('render-process-gone',(_event,details)=>{
+      if (details.reason!=='clean-exit' && details.reason!=='killed') fault('panel_crashed');
+    });
+    contents.ipc.on('panels:failed',event=>{
+      if (!win.isDestroyed() && event.sender===contents && event.senderFrame===contents.mainFrame) fault('panel_failed');
+    });
     let requestId:string|undefined;
     const check=(event:IpcMainInvokeEvent)=>{
       requireValid(!win.isDestroyed() && event.sender===contents && event.senderFrame===contents.mainFrame &&
@@ -82,7 +97,7 @@ export class PluginPanels {
     try {
       await win.loadURL(shell);
       if (!win.isDestroyed()) win.show();
-    } catch(error) { close(); throw error; }
+    } catch(error) { fault('panel_failed'); close(); throw error; }
   }
 
   closeAll() {

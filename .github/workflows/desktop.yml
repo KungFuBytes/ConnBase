@@ -24,6 +24,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm build
       - run: node scripts/verify-update-ui.mjs
+      - run: node scripts/verify-diagnostics-ui.mjs
       - run: pnpm test
       - run: pnpm test:connectors
       - run: pnpm verify:sdk

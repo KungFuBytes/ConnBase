@@ -7,6 +7,7 @@ import { AgentOrchestrator } from './agent/orchestrator';
 import { ConnectionRegistry } from './drivers/registry';
 import { registerIpcHandlers } from './ipc/registerHandlers';
 import { registerUpdates } from './updates/register';
+import { registerDiagnostics } from './diagnostics/register';
 import { registerToolHandlers } from './ipc/toolHandlers';
 import { LocalBridgeServer } from './mcp/localBridgeServer';
 import { CryptoStore } from './security/cryptoStore';
@@ -87,6 +88,7 @@ app.whenReady().then(async () => {
   const vault = new CryptoStore(safeStorage);
   const access = new WorkspaceAccess(vault, () => mainWindow);
   registerUpdates(access, userDataDir);
+  const diagnostics = registerDiagnostics(access, userDataDir);
   let runtime: ReturnType<typeof openRuntime> | undefined;
   const bundles = app.isPackaged && process.platform === 'win32'
     ? [userDataDir, path.join(app.getAppPath(), 'dist-electron', 'bundled-plugins.json'),
@@ -139,8 +141,10 @@ app.whenReady().then(async () => {
         checkedPlugins = true;
       }
       if (runtime.agentStore.getConfig().mcpBridge.enabled) await runtime.bridge.start();
+      diagnostics.schedule();
     },
     async stop() {
+      diagnostics.pause();
       if (!runtime) return;
       try {
         runtime.orchestrator.abortAll();

@@ -7,6 +7,7 @@ import type {
 import { connectionFailure, safeServerVersion } from './connectionDiagnosis';
 import { driverConfig, jumpConfig, sessionConfig } from './driverCredentials';
 import { PluginHost } from '../plugins/pluginHost';
+import { reportPluginFailure } from '../diagnostics/capture';
 import type { ActiveSshTunnel } from '../../../sdk/driver';
 import type { ConnectorPlugin } from '../../shared/plugins/catalog';
 import type {
@@ -153,8 +154,14 @@ export class ConnectionRegistry {
     const driver = this.plugins.load(plugin);
     progress('connect');
     const viaTunnel = Boolean(task.tunnel);
-    task.adapter = driver.createAdapter(driverConfig(config, plugin.profile, viaTunnel), effectiveHost, effectivePort, viaTunnel);
-    if (task.adapter.kind !== plugin.profile.kind) throw new Error('连接器类型与签名清单不符');
+    const settings = driverConfig(config, plugin.profile, viaTunnel);
+    try {
+      task.adapter = driver.createAdapter(settings, effectiveHost, effectivePort, viaTunnel);
+      if (task.adapter.kind !== plugin.profile.kind) throw new Error('连接器类型与签名清单不符');
+    } catch (error) {
+      if (!task.cancelled) reportPluginFailure('driver_failed',plugin);
+      throw error;
+    }
     await task.adapter.connect(task.controller.signal);
     this.assertActive(task);
     progress('ping');

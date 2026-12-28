@@ -4,6 +4,7 @@ import { canCompose } from '../../shared/plugins/catalog';
 import { requireValid } from '../tools/localToolPackage';
 import type { LocalToolStore } from '../tools/localTools';
 import { runScript } from './scriptRunner';
+import { reportPluginFailure } from '../diagnostics/capture';
 import { runProgram } from './stdioRunner';
 import type { ExtensionGrants } from './extensionGrants';
 
@@ -24,10 +25,15 @@ export async function compute(tool:LocalTool,text:string,store:LocalToolStore,
   const {code}=store.extensionFiles(tool);
   if (runtime.type==='stdio') {
     requireValid(grants,'未配置本机程序');
-    return runProgram(grants.executable(tool),text,signal);
+    const program=grants.executable(tool);
+    return runProgram(program,text,signal).catch(error => {
+      if (!signal.aborted) reportPluginFailure('execution_failed',tool);
+      throw error;
+    });
   }
   requireValid(code && (runtime.type==='quickjs'||runtime.type==='wasm'),'此类型不支持直接执行');
-  return runScript(worker,runtime.type==='wasm'?code:code.toString('utf8'),{text},signal);
+  return runScript(worker,runtime.type==='wasm'?code:code.toString('utf8'),{text},signal,
+    () => reportPluginFailure('execution_failed',tool));
 }
 export function asText(output:ScriptResult) {
   return output.type==='text'?output.text:JSON.stringify(output.type==='json'?output.value:output);

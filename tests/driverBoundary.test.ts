@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, rmSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
+import { setPluginReporter } from '../src/main/diagnostics/capture';
 import { LocalToolStore } from '../src/main/tools/localTools';
 import type { ConnectionConfig } from '../src/shared/types/connection';
 import { describe, expect, it } from 'vitest';
@@ -20,20 +21,28 @@ describe('独立连接器包', () => {
       ssl:{enabled:false,rejectUnauthorized:true}
     };
     const install=async()=>store.install((await store.preview('examples/optional/sqlite.cbp')).token);
+    const failures:unknown[]=[];
+    setPluginReporter((code,plugin)=>failures.push([code,plugin]));
     try {
       expect(await registry.connect(config)).toMatchObject({status:'error',diagnostic:{stage:'plugin'}});
       await install();
       expect((await registry.connect(config)).status).toBe('connected');
       const result=await registry.getSqlAdapter(config.id).executeQuery('SELECT 6*7 AS answer');
       expect(result.results[0].rows).toEqual([{answer:42}]);
+      const invalid=await registry.getSqlAdapter(config.id).executeQuery('SELECT * FROM missing_table');
+      expect(invalid.hasError).toBe(true);
+      expect(failures).toHaveLength(0);
+      const [plugin]=store.list();
       await registry.disconnect(config.id);
       unlinkSync(join(folder,readdirSync(folder).find(file=>file.endsWith('.cbp'))!));
       expect(await registry.connect(config)).toMatchObject({status:'error',diagnostic:{stage:'plugin'}});
       store.uninstall('drivers.sqlite');
       expect((await registry.testConnection(config)).success).toBe(false);
+      expect(failures).toEqual([['driver_failed',{id:plugin.id,version:plugin.version}]]);
       await install();
       expect((await registry.testConnection(config)).success).toBe(true);
     } finally {
+      setPluginReporter();
       await registry.disconnectAll();
       rmSync(folder,{recursive:true,force:true});
     }

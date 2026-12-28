@@ -12,6 +12,7 @@ import { frame, type Frame } from './protocolFrame';
 import type { CryptoStore } from '../security/cryptoStore';
 import { identity, persistSettings } from './extensionGrants';
 import { runScript } from './scriptRunner';
+import { reportPluginFailure } from '../diagnostics/capture';
 
 type Endpoint=Omit<ProtocolProfile,'connected'> & {origin:string; tls:boolean};
 type Live={tool:LocalTool; connected:boolean; socket?:Socket; requestId?:string; abort?:AbortController};
@@ -172,7 +173,15 @@ export class ProtocolHost {
       this.check(id,session);
       signal.throwIfAborted();
       const source=this.store.extensionFiles(tool).code!.toString('utf8');
-      const packet=frame(await runScript(this.worker,source,{text,phase:'encode'},signal));
+      // The plugin owns encoding and decoding. Peer, transport and approval failures stay local.
+      const failed=()=>reportPluginFailure('protocol_failed',tool);
+      const encoded=await runScript(this.worker,source,{text,phase:'encode'},signal,failed);
+      let packet:Frame;
+      try { packet=frame(encoded); }
+      catch (error) {
+        if (!signal.aborted) failed();
+        throw error;
+      }
       this.check(id,session);
       requireValid(await this.confirm(this.view(entry),packet.hex,entry.tls),'已取消发送');
       this.check(id,session);
@@ -180,7 +189,7 @@ export class ProtocolHost {
       sent=true;
       const response=await exchange(session.socket,packet,signal);
       this.check(id,session);
-      const result=await runScript(this.worker,source,{phase:'decode',text:response},signal);
+      const result=await runScript(this.worker,source,{phase:'decode',text:response},signal,failed);
       this.check(id,session);
       signal.throwIfAborted();
       return result;

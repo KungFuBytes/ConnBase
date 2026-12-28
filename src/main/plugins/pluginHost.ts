@@ -1,5 +1,6 @@
 import { requireAppVersion } from '../../shared/utils/pluginCompatibility';
 import { loadDriver } from './drivers';
+import { reportPluginFailure } from '../diagnostics/capture';
 import { connectorFor, enabledConnectors, pluginCatalog, type ConnectorPlugin } from '../../shared/plugins/catalog';
 import type { ConnectionConfig } from '../../shared/types/connection';
 import type { LocalTool } from '../../shared/types/localTools';
@@ -45,12 +46,19 @@ export class PluginHost {
 
   load(plugin: ConnectorPlugin) {
     const item = this.requireCurrent(plugin);
-    return loadDriver(this.installed!.driverSource(item));
+    try { return loadDriver(this.installed!.driverSource(item)); }
+    catch (error) {
+      reportPluginFailure('driver_failed',item);
+      throw error;
+    }
   }
 
   async authorizeTunnel(plugin: ConnectorPlugin) {
     const factory = this.load(plugin).createSshTunnel;
-    if (typeof factory !== 'function') throw new Error('连接器未提供 SSH 隧道');
+    if (typeof factory !== 'function') {
+      reportPluginFailure('driver_failed',plugin);
+      throw new Error('连接器未提供 SSH 隧道');
+    }
     return factory;
   }
 

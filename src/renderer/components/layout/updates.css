@@ -10,7 +10,12 @@
   display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px;
 }
 .cb-update-channel > span { color: var(--cb-muted); font-size: 12px; padding-bottom: 7px; }
-.cb-updates > label { display: flex; align-items: center; gap: 8px; }
+.cb-updates > label, .cb-diagnostics > label { display: flex; align-items: center; gap: 8px; }
+.cb-diagnostics #diagnostic-details, .cb-diagnostics details > div {
+  color: var(--cb-muted); font-size: 12px; line-height: 1.55;
+}
+.cb-diagnostic-pending { display: flex; align-items: center; justify-content: space-between; }
+.cb-diagnostics summary { cursor: pointer; }
 .cb-updates input, .cb-updates progress { accent-color: var(--cb-primary); }
 .cb-updates progress { width: 100%; }
 .cb-updates section { border-top: 1px solid var(--cb-border); padding-top: 12px; }

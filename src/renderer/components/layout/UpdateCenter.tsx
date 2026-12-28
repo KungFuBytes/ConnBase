@@ -6,6 +6,7 @@ import type { UpdateChannel, UpdatePreferences, UpdateState } from '../../../sha
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Select } from '../../design-system';
 import { getApi, isElectronAvailable } from '../../services/api';
 import { ConnBaseLogo } from '../common/DbIcon';
+import { DiagnosticSettings } from './DiagnosticSettings';
 import './updates.css';
 
 const labels = { normal: '可用更新', recommended: '建议更新', required: '必须更新' };
@@ -96,6 +97,7 @@ export function UpdateCenter() {
                 : '校验通过。请打开文件夹，退出客户端后手动安装。'}</Alert>}
             </section>}
           </>}
+          {!required && <DiagnosticSettings />}
         </div>
       </DialogBody>
       <DialogFooter>

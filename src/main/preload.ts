@@ -19,6 +19,17 @@ for (const name of ['pointerdown', 'pointermove', 'wheel']) {
 }
 
 const api: NexusApi = {
+  diagnostics: {
+    state: () => ipcRenderer.invoke('diagnostics:state'),
+    configure: enabled => ipcRenderer.invoke('diagnostics:configure', enabled),
+    retry: () => ipcRenderer.invoke('diagnostics:retry'),
+    renderer: code => { void ipcRenderer.invoke('diagnostics:renderer', code).catch(() => {}); },
+    subscribe: listener => {
+      const receive = (_: IpcRendererEvent, state: import('../shared/types/diagnostics').DiagnosticState) => listener(state);
+      ipcRenderer.on('diagnostics:changed', receive);
+      return () => { ipcRenderer.removeListener('diagnostics:changed', receive); };
+    },
+  },
   updates: {
     state: () => ipcRenderer.invoke('updates:state'),
     configure: value => ipcRenderer.invoke('updates:configure', value),

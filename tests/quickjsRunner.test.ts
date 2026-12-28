@@ -32,10 +32,14 @@ it('rejects a malformed table rather than displaying partially interpreted rows'
 it('bounds resources, cancels work and recovers with a fresh context', async () => {
   const spin='export function run(){for (;;) {}}';
   const request=new AbortController();
-  const pending=runScript(worker,spin,{text:''},request.signal);
+  let failures=0;
+  const failed=()=>{ failures++; };
+  const pending=runScript(worker,spin,{text:''},request.signal,failed);
   request.abort();
   await expect(pending).rejects.toThrow(/取消/);
-  await expect(runScript(worker,spin,{text:''})).rejects.toThrow(/超时/);
+  expect(failures).toBe(0);
+  await expect(runScript(worker,spin,{text:''},undefined,failed)).rejects.toThrow(/超时/);
+  expect(failures).toBe(1);
   for (const code of [
     'import fs from "node:fs";export function run(){return fs}',
     'export async function run(){return {type:"text", text:"pending"}}',
