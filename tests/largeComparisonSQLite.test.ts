@@ -50,7 +50,7 @@ it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('签名 SQLite 两种对比都
   const run = (req: LargeComparisonRequest) =>
     jobs.run(owner, req.requestId, job => comparisons.run(owner, req, job, () => {}));
   const full = async () => {
-    const result = await run({ requestId: randomUUID(), action: 'compare', left, right, match:{kind:'primary'} });
+    const result = await run({ requestId: randomUUID(), action: 'compare', left, right, match:{kind:'primary'}, ignored:[] });
     if (result.kind !== 'report') throw Error('没有完整报告');
     await run({ requestId: randomUUID(), action: 'release', token: result.token });
     return result.counts;
@@ -139,11 +139,11 @@ it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('签名 SQLite 流式对比每
       "SELECT 'test',n,printf('%0180d',n),'do-not-export' FROM seq");
     await exec("INSERT INTO copy_items SELECT tenant,id,CASE WHEN id%20000=0 THEN 'edited' ELSE val END FROM items WHERE id>75 ORDER BY id DESC");
     await exec("INSERT INTO copy_items SELECT tenant,id+120000,val FROM items WHERE id<=75");
-    await expect(run({ requestId: cancelId, action: 'compare', left: source, right: target, match:{kind:'primary'} })).rejects.toThrow(/取消/);
+    await expect(run({ requestId: cancelId, action: 'compare', left: source, right: target, match:{kind:'primary'}, ignored:[] })).rejects.toThrow(/取消/);
     expect(stoppedAt).toBe(1024);
     expect(owner.listenerCount('destroyed')).toBe(0);
     const start = Date.now();
-    const summary = await run({ requestId: randomUUID(), action: 'compare', left: source, right: target, match:{kind:'primary'} });
+    const summary = await run({ requestId: randomUUID(), action: 'compare', left: source, right: target, match:{kind:'primary'}, ignored:[] });
     if (summary.kind !== 'report') throw Error('没有完整报告');
     token = summary.token;
     console.info('SQLite 2 × 120000 rows:', Date.now() - start, 'ms', summary.counts);

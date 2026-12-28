@@ -176,6 +176,80 @@ try {
   assert.deepEqual(errors,[]);
   console.log('PASS one complete insert, one partial update, untouched unselected rows and right-only row');
 
+  // After the first sync, 101 only differs in note. Another comparison should
+  // suppress that difference while still retaining the note for a full insert.
+  const firstSync=await readFile(files.right);
+  await button(compare,'选择忽略列').click();
+  await field('忽略列 note').check();
+  assert.equal(await field('忽略列 id').count(),0);
+  await button(compare,'开始全表对比').click();
+  const matched=n=>compare.getByText('匹配 '+n+' 条',{exact:true}).waitFor();
+  await matched(51);
+  const counts=await compare.locator('[aria-label="全表对比统计"] > span').allTextContents();
+  assert.deepEqual(counts.sort(),['仅左方 49','仅右方 1','值不同 1','相同 3'].sort());
+  assert.doesNotMatch(await compare.innerText(),/whole-\d+|ignore-row|keep-row|keep-right/);
+  for(const [query,total] of [['whole-8',0],['new-8',1],['',51]]) {
+    await field('搜索全表差异').fill(query);
+    await button(compare,'搜索差异').click();
+    await matched(total);
+  }
+
+  const path=join(profile,'titles.json');
+  await desktop.evaluate(({dialog},path)=>{
+    const save=dialog.showSaveDialog;
+    dialog.showSaveDialog=async (_owner,options)=>{
+      dialog.showSaveDialog=save;
+      if(!options.title.endsWith('差异 JSON') || !options.defaultPath.endsWith('.json')) throw Error('Unexpected picker');
+      return {canceled:false,filePath:path};
+    };
+  },path);
+  await field('差异导出格式').selectOption('json');
+  await button(compare,'导出匹配差异 JSON (51)').click();
+  await compare.getByText('已导出 51 条差异。',{exact:true}).waitFor();
+  const raw=await readFile(path,'utf8');
+  assert.doesNotMatch(raw,/whole-\d+|ignore-row|ignore-note|keep-row|keep-note|keep-right/);
+  const {scope,differences}=JSON.parse(raw);
+  assert.deepEqual(scope.ignored,['note']);
+  assert.deepEqual(scope.fields,['title']);
+  assert.deepEqual(scope.keys,['id']);
+  assert.equal(differences.length,51);
+  for(const row of differences) {
+    assert.ok(!Object.hasOwn(row.left??{},'note') && !Object.hasOwn(row.right??{},'note'));
+    assert.ok(!row.different.includes('note'));
+  }
+  assert.deepEqual(differences.filter(row=>row.status==='changed').map(row=>row.key),[{id:102}]);
+  assert.equal(differences.find(row=>row.key.id===8)?.left.title,'new-8');
+  console.log('PASS note-only change removed and hidden values excluded from search and all 51 JSON differences');
+
+  await pick(8).check();
+  await field('差异类型').selectOption('changed');
+  await matched(1);
+  await pick(102).check();
+  assert.equal(await field('更新字段 note').count(),0);
+  assert.ok(await field('更新字段 title').isChecked());
+  await button(compare,'预览同步').click();
+  await compare.getByRole('heading',{name:'核对同步 · 新增 1 · 更新 1'}).waitFor();
+  const inserted=await values();
+  assert.equal(inserted.length,3);
+  assert.deepEqual(inserted.slice(0,2),[['id','无此主键','8'],['title','无此主键','"new-8"']]);
+  assert.match(inserted[2][0],/note/);
+  assert.match(inserted[2][0],/忽略列/);
+  assert.deepEqual(inserted[2].slice(1),['无此主键','"whole-8"']);
+  await field('核对同步记录').selectOption('1');
+  assert.deepEqual(await values(),[['title','"original"','"unselected"']]);
+  assert.ok(await confirm.isDisabled());
+  assert.deepEqual(await readFile(files.right),firstSync);
+  await field('已核对右方目标、主键和写入值').check();
+  await confirm.click();
+  await compare.getByText(/已同步 2 行 · 新增 1 · 更新 1/).waitFor();
+  const persisted=[
+    expected[0],{id:8,title:'new-8',note:'whole-8'},expected[1],
+    {id:102,title:'unselected',note:'keep-row'},...expected.slice(3),
+  ];
+  assert.deepEqual(await readTarget(),persisted);
+  assert.deepEqual(await readFile(files.left),sourceFile);
+  console.log('PASS full insert showed and wrote the ignored note, update kept the existing target note');
+
   await desktop.close();
   desktop=undefined;
   await launch();
@@ -185,7 +259,7 @@ try {
     if(cfg?.filePath!==filePath || cfg.type!=='sqlite') throw Error('Wrong target after restart');
     if((await connections.connect(target.id)).status!=='connected') throw Error('Restart login failed');
   },{target:right,filePath:files.right});
-  assert.deepEqual(await readTarget(),expected);
+  assert.deepEqual(await readTarget(),persisted);
   assert.deepEqual(await readFile(files.left),sourceFile);
   assert.deepEqual(errors,[]);
   console.log('PASS fresh packaged process reopened the saved connection and verified persisted SQLite rows');

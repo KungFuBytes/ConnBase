@@ -50,11 +50,20 @@ export class SelectedSync {
     return createHmac('sha256',this.secret).update(row.status).update(rowId(row.key,this.data.summary.keys)).digest('hex');
   }
 
+  // The visible projection omits ignored columns. Source rechecks and locked
+  // target reads always include them, even when the user only edits one field.
+  private fullFields(side:'left'|'right') {
+    const {summary:{keys,fields,ignored},identities}=this.data;
+    const names=[...(identities?.[side] ?? []),...keys,...fields,...ignored];
+    requireValid(new Set(names).size===names.length);
+    return names;
+  }
+
   private async resolve({selected,fields}:Selection,check:Check) {
-    const {keys,fields:columns}=this.data.summary;
+    const {keys,fields:columns,ignored}=this.data.summary;
     const {identities}=this.data;
-    const leftFields=[...(identities?.left ?? []),...keys,...columns];
-    const all=[...(identities?.right ?? []),...keys,...columns];
+    const leftFields=this.fullFields('left');
+    const all=this.fullFields('right');
     requireValid(Array.isArray(selected) && selected.length>0 && selected.length<=syncSelectionLimit &&
       selected.every(id=>typeof id==='string' && /^[a-f0-9]{64}$/.test(id)) && new Set(selected).size===selected.length);
     requireValid(Array.isArray(fields) && fields.length<=columns.length && new Set(fields).size===fields.length &&
@@ -89,7 +98,10 @@ export class SelectedSync {
           requireValid(insert || changed.every(k=>left[k]===null || right![k]===null ||
             String(left[k])!==String(right![k])),unusable);
           const write=Object.fromEntries(all.map(k=>[k,insert || changed.includes(k)?left[k]:right![k]]));
-          found.set(id,{request:{id,action:insert?'insert':'update',fields:changed},source:left,before:right??null,write});
+          const request:Change['request']=insert
+            ? {id,action:'insert',fields:changed,ignoredValues:Object.fromEntries(ignored.map(k=>[k,left[k]]))}
+            : {id,action:'update',fields:changed};
+          found.set(id,{request,source:left,before:right??null,write});
         }
       }
     }
@@ -98,8 +110,8 @@ export class SelectedSync {
   }
 
   private async verifySource(changes:Change[],job:IoJob,check:Check) {
-    const {left,leftColumns,summary:{keys,fields,leftRows}}=this.data;
-    const names=[...(this.data.identities?.left ?? []),...keys,...fields];
+    const {left,leftColumns,summary:{keys,leftRows}}=this.data;
+    const names=this.fullFields('left');
     const expected=new Map(changes.map(c=>[sqlKey(c.source,keys),c.source]));
     const seen=new Set<string>();
     const read=tableReader(this.registry,left,leftColumns,undefined,'transfer');
@@ -126,7 +138,7 @@ export class SelectedSync {
     const {database,table,schema}=right;
     const primary=this.data.identities?.right;
     const keys=primary ? [...primary] : [...summary.keys];
-    const fields=[...(primary ?? []),...summary.keys,...summary.fields];
+    const fields=this.fullFields('right');
     const mode=primary ? 'update' : 'upsert';
     const merge=this.registry.getSqlAdapter(right.connectionId).capabilities?.['sql.verified-merge'];
     requireValid(typeof merge==='function');

@@ -7,7 +7,7 @@ import { Alert, Button, DialogBody, DialogFooter, Field, Input, Select } from '.
 import { ComparisonRows } from './ComparisonRows';
 
 export type Selection = Map<string, ComparedRow>;
-const sameList = (items: string[], expected: string[]) => Array.isArray(items) && items.length === expected.length &&
+export const sameList = (items: string[], expected: string[]) => Array.isArray(items) && items.length === expected.length &&
   items.every((item, i) => item === expected[i]);
 
 export function validPage(page: ComparisonPage, report: ComparisonSummary, selected: Selection) {
@@ -16,11 +16,9 @@ export function validPage(page: ComparisonPage, report: ComparisonSummary, selec
   const columns = [...report.keys, ...report.fields];
   return page.rows.every((row, i) => {
     const id = page.rowIds[i];
-    if (report.match.kind === 'unique') {
-      if (id !== null && row.status !== 'changed') return false;
-      if (Object.keys(row.key).some(k => !report.keys.includes(k)) ||
-        [row.left, row.right].some(side => side && Object.keys(side).some(k => !columns.includes(k)))) return false;
-    }
+    if (report.match.kind === 'unique' && id !== null && row.status !== 'changed') return false;
+    if (Object.keys(row.key).some(k => !report.keys.includes(k)) || row.different.some(k => !report.fields.includes(k)) ||
+      [row.left, row.right].some(side => side && Object.keys(side).some(k => !columns.includes(k)))) return false;
     if (id === null) return true;
     if (!id || typeof id !== 'string' || seen.has(id) || (row.status !== 'left' && row.status !== 'changed')) return false;
     seen.add(id);
@@ -31,7 +29,7 @@ export function validPage(page: ComparisonPage, report: ComparisonSummary, selec
       columns.every(k => Object.hasOwn(left, k) && left[k] !== undefined) &&
       (row.status === 'left' ? !right : !!right && report.keys.every(k => row.key[k] === right[k]) &&
         columns.every(k => Object.hasOwn(right, k) && right[k] !== undefined) &&
-        !!row.different.length && row.different.every(k => report.fields.includes(k)));
+        !!row.different.length);
   });
 }
 
@@ -45,9 +43,20 @@ export function validSyncPreview(plan: SelectedSyncPreview, report: ComparisonSu
     plan.update === rows.length - insert && Array.isArray(plan.rows) && plan.rows.length === rows.length &&
     plan.rows.every((item, i) => {
       const [id, row] = rows[i];
-      const adding = row.status === 'left';
-      const expected = adding ? [...report.keys, ...report.fields] : fields.filter(k => row.different.includes(k));
-      return expected.length > 0 && item.id === id && item.action === (adding ? 'insert' : 'update') &&
+      if (item.id !== id) return false;
+      if (row.status === 'left') {
+        if (item.action !== 'insert' || !sameList(item.fields, [...report.keys, ...report.fields, ...report.ignored]))
+          return false;
+        const values = item.ignoredValues;
+        return !!values && typeof values === 'object' && !Array.isArray(values) &&
+          Object.keys(values).length === report.ignored.length && report.ignored.every(k => {
+            const v = values[k];
+            return Object.hasOwn(values, k) && (v === null || typeof v === 'string' || typeof v === 'boolean' ||
+              (typeof v === 'number' && Number.isFinite(v)));
+          });
+      }
+      const expected = fields.filter(k => row.different.includes(k));
+      return item.action === 'update' && !Object.hasOwn(item, 'ignoredValues') && expected.length > 0 &&
         sameList(item.fields, expected);
     });
 }
@@ -164,6 +173,7 @@ export function SyncReview({ plan, match, left, right, table, selected, progress
   const item = plan.rows[index];
   const row = selected.get(item.id)!;
   const adding = item.action === 'insert';
+  const hasIgnored = plan.rows.some(r => r.action === 'insert' && Object.keys(r.ignoredValues).length > 0);
   useLayoutEffect(() => { heading.current?.focus(); }, []);
   return <>
     <DialogBody>
@@ -180,6 +190,7 @@ export function SyncReview({ plan, match, left, right, table, selected, progress
         <Alert tone="warning">将提交全部 {plan.rows.length} 条勾选记录，包括其他页和搜索隐藏的记录。
           {match.kind === 'unique' ? '只写入勾选的差异字段，不修改业务键或主键，不新增或删除记录。'
             : '仅左方整行新增，更新只写入下方列出的差异字段，不删除记录。'}
+          {hasIgnored && <strong>整行新增仍写入忽略列，请逐条核对下方标注的值。</strong>}
           {plan.production && ' 生产环境还需在系统弹窗确认。'}
         </Alert>
         {message}
@@ -196,11 +207,15 @@ export function SyncReview({ plan, match, left, right, table, selected, progress
         <p className="select-text font-mono-code">完整{keyLabel} {JSON.stringify(row.key)}</p>
         <table className="cbui-table table-fixed" aria-label="同步写入值">
           <thead><tr><th className="w-1/4">写入字段</th><th>右方原值</th><th>左方新值</th></tr></thead>
-          <tbody>{item.fields.map(k => <tr key={k}>
-            <td>{k}</td>
-            <td className="select-text font-mono-code whitespace-pre-wrap">{adding ? '无此主键' : value(row.right![k])}</td>
-            <td className="select-text font-mono-code whitespace-pre-wrap">{value(row.left![k])}</td>
-          </tr>)}</tbody>
+          <tbody>{item.fields.map(k => {
+            const ignored = item.action === 'insert' && Object.hasOwn(item.ignoredValues, k);
+            const source = ignored ? item.ignoredValues : row.left!;
+            return <tr key={k}>
+              <td>{k}{ignored && <strong className="block text-[var(--cb-danger)]">忽略列</strong>}</td>
+              <td className="select-text font-mono-code whitespace-pre-wrap">{adding ? '无此主键' : value(row.right![k])}</td>
+              <td className="select-text font-mono-code whitespace-pre-wrap">{value(source[k])}</td>
+            </tr>;
+          })}</tbody>
         </table>
         {!progress && (plan.production ? <Field label={'输入完整目标表名 ' + table + ' *'}
           error={name && name !== table ? '请按原样输入表名，区分大小写。' : undefined}>

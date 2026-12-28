@@ -8,7 +8,7 @@ import { readSqlitePage } from './sqliteComparison';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { publishFile } from './importExport';
 import type { IoJob } from './jobs';
-import { compareLargeTables, listComparisonKeys, type ApproveKeyExchange, type ComparisonData } from './largeComparison';
+import { compareLargeTables, listComparisonFields, listComparisonKeys, type ApproveKeyExchange, type ComparisonData } from './largeComparison';
 import { SelectedSync, type ApproveSelection } from './selectedSync';
 import { comparisonWorkbook } from './comparisonWorkbook';
 
@@ -61,8 +61,8 @@ class Report {
 
   // Keep one byte per candidate for the last query, never a second copy of the rows.
   private visible(row: ComparedRow): ComparedRow {
-    if (!this.data.identities) return row;
-    const { keys, fields } = this.data.summary;
+    const { keys, fields, ignored } = this.data.summary;
+    if (!this.data.identities && !ignored.length) return row;
     const project = (r: ComparedRow['left']) => r && Object.fromEntries([...keys,...fields].map(k=>[k,r[k]]));
     return { ...row, left:project(row.left), right:project(row.right) };
   }
@@ -156,7 +156,7 @@ class Report {
     this.check(job);
     const { left, right, summary } = this.data;
     const { fields, keys, excluded, counts, leftRows, rightRows } = summary;
-    const scope = { left, right, fields, keys, match:summary.match, excluded, leftRows, rightRows, counts,
+    const scope = { left, right, fields, keys, match:summary.match, ignored:summary.ignored, excluded, leftRows, rightRows, counts,
       consistentSnapshot: false, range: comparisonRange, filter: req.filter, searched: !!selection.query, matched };
     let written = 0;
     await publishFile(path, async file => {
@@ -197,17 +197,23 @@ export class LargeComparisons {
         return { kind: 'sqlitePage', rows: await readSqlitePage(this.registry, req, job, guard) };
       }
       const report = this.reports.get(owner);
-      if (req.action === 'compare' || req.action === 'keys') {
+      if (req.action === 'compare' || req.action === 'keys' || req.action === 'fields') {
         const allowed = ['action', 'requestId', 'left', 'right'];
-        if (req.action === 'compare') allowed.push('match');
+        if (req.action !== 'keys') allowed.push('match');
+        if (req.action === 'compare') allowed.push('ignored');
         if (Object.keys(req).some(k => !allowed.includes(k))) {
           throw new ComparisonError('全表对比请求无效。');
+        }
+        if (req.action === 'fields') {
+          const fields = await listComparisonFields(this.registry, req.left, req.right, req.match, job, guard);
+          return { kind:'fields', fields };
         }
         await report?.dispose();
         if (req.action === 'keys') {
           return { kind:'keys', ...await listComparisonKeys(this.registry, req.left, req.right, job, guard) };
         }
-        const data = await compareLargeTables(this.registry, req.left, req.right, req.match, job, guard, this.approveExchange);
+        const data = await compareLargeTables(this.registry, req.left, req.right, req.match, req.ignored,
+          job, guard, this.approveExchange);
         this.reports.set(owner, new Report(data, owner, () => this.reports.delete(owner),this.registry,this.approve));
         return structuredClone(data.summary);
       }

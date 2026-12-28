@@ -12,7 +12,7 @@ const summary: ComparisonSummary = {
   kind: 'report', token: 'private-token', sync: { production: true },
   match: { kind: 'unique', fields: ['tenant', 'sku'], leftIndex: 'old_sku', rightIndex: 'new_sku', stamp: 'private-stamp' },
   counts: { left: 1, right: 1, changed: 1, same: 10 }, keys: ['tenant', 'sku'],
-  fields: ['note', 'price'], excluded: [], leftRows: 12, rightRows: 12,
+  fields: ['note', 'price'], ignored: [], excluded: [], leftRows: 12, rightRows: 12,
 };
 const filter = { filter: 'differences' as const, query: '' };
 const key = { tenant: 1, sku: '000123' };

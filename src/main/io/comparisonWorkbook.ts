@@ -67,8 +67,10 @@ function build(summary: ComparisonSummary, left: TransferTable, right: TransferT
     remaining.same + remaining.changed + remaining.left === summary.leftRows &&
     remaining.same + remaining.changed + remaining.right === summary.rightRows &&
     Number.isSafeInteger(matched) && matched > 0 && matched <= total && (searched || matched === total));
-  ensure(keys.length && new Set([...keys, ...fields]).size === keys.length + fields.length &&
-    [...keys, ...fields].every(s => typeof s === 'string' && s.length && !/[\0\ufffd\ud800-\udfff]/u.test(s)));
+  ensure(Array.isArray(summary.ignored));
+  const names = [...keys, ...fields, ...summary.ignored];
+  ensure(keys.length && new Set(names).size === names.length &&
+    names.every(s => typeof s === 'string' && s.length && !/[\0\ufffd\ud800-\udfff]/u.test(s)));
   ensure(summary.match.kind === 'primary' || (summary.match.kind === 'unique' &&
     JSON.stringify(summary.match.fields) === JSON.stringify(keys)));
   const book = textWorkbook();
@@ -94,7 +96,8 @@ function build(summary: ComparisonSummary, left: TransferTable, right: TransferT
     scope(['全表 · ' + comparisonLabels[status], String(remaining[status])]);
   }
   scope(['命中记录数', String(matched)]);
-  scope(['未参与对比的列数', String(summary.excluded.length)]);
+  scope(['忽略列', JSON.stringify(summary.ignored)]);
+  scope(['未参与对比的列数', String(summary.excluded.length + summary.ignored.length)]);
   scope(['明细规则', '每个差异字段一行，单侧记录列出全部参与对比的字段。']);
 
   const seen = new Set<string>();

@@ -40,21 +40,24 @@ export async function checkSelectedSync(registry: ConnectionRegistry, connection
   const page = (token: string, page: number) => run({
     action: 'page', requestId: randomUUID(), token, page, filter: 'differences', query: '',
   });
-  const preview = async (crossBatch = false) => {
-    const report = await run({ action: 'compare', requestId: randomUUID(), left, right, match:{kind:'primary'} });
+  const preview = async (crossBatch = false, ignoreMemo = false) => {
+    const ignored = ignoreMemo ? ['memo'] : [];
+    const report = await run({ action: 'compare', requestId: randomUUID(), left, right, match:{kind:'primary'}, ignored });
     if (report.kind !== 'report') throw Error('Comparison report missing');
     const { token } = report;
     expect(report.counts).toEqual({ left: 2, right: 1, changed: 130, same: 1 });
     expect(report.sync.production).toBe(false);
     expect(report.sync.disabled).toBeUndefined();
     expect(report.keys).toEqual(['tenant', 'id']);
-    expect(report.fields).toEqual(['amount', 'memo']);
+    expect(report.ignored).toEqual(ignored);
+    expect(report.fields).toEqual(ignoreMemo ? ['amount'] : ['amount', 'memo']);
     const options: { id: string; row: ComparedRow; page: number }[] = [];
     for (let n = 1; n <= Math.ceil(133 / comparisonPageSize); n++) {
       const view = await page(token, n);
       if (view.kind !== 'page') throw Error('Difference page missing');
       expect(view.matched).toBe(133);
       expect(view.rowIds).toHaveLength(view.rows.length);
+      if (ignoreMemo) expect(JSON.stringify(view.rows)).not.toContain('"memo"');
       view.rows.forEach((row, i) => {
         const id = view.rowIds[i];
         if (row.status === 'right') expect(id).toBeNull();
@@ -71,6 +74,10 @@ export async function checkSelectedSync(registry: ConnectionRegistry, connection
     expect(changed).toHaveLength(130);
     expect(changed[0].page).not.toBe(changed.at(-1)!.page);
     const selected = crossBatch ? changed : [added[0], changed[0], changed.at(-1)!];
+    if (ignoreMemo) {
+      await expect(run({ action: 'syncPreview', requestId: randomUUID(), token, selected: [changed[0].id],
+        fields: ['memo'] })).rejects.toThrow(ComparisonError);
+    }
     const plan = await run({ action: 'syncPreview', requestId: randomUUID(), token,
       selected: selected.map(o => o.id), fields: ['amount'] });
     if (plan.kind !== 'syncPreview') throw Error('Selection approval missing');
@@ -81,8 +88,10 @@ export async function checkSelectedSync(registry: ConnectionRegistry, connection
     expect(plan.rows).toHaveLength(selected.length);
     for (const { id, row } of selected) {
       const insert = row.status === 'left';
-      expect(plan.rows.find(r => r.id === id)).toEqual({
-        id, action: insert ? 'insert' : 'update', fields: insert ? [...report.keys, ...report.fields] : ['amount'],
+      expect(plan.rows.find(r => r.id === id)).toStrictEqual({
+        id, action: insert ? 'insert' : 'update',
+        fields: insert ? [...report.keys, ...report.fields, ...report.ignored] : ['amount'],
+        ...(insert && { ignoredValues: ignoreMemo ? { memo: Number(row.key.tenant) ? 'another row' : 'full row' } : {} }),
       });
     }
     const apply = (approval = plan.approval) => run({ action: 'syncApply', requestId: randomUUID(),
@@ -108,11 +117,35 @@ export async function checkSelectedSync(registry: ConnectionRegistry, connection
       const rows = Array.from({ length: 130 }, (_, i) => '(' + i % 2 + ',' + (1 + Math.floor(i / 2)) +
         ',' + (source ? 1000 + i : i) + ",'" + (source ? 'source' : 'keep') + i + "')");
       rows.push("(0,0,5,'equal')");
-      if (source) rows.push("(0,5000,9,'full row')", "(1,5000,10,'another row')");
+      if (source) rows.push("(0,5000,9,'full row')", "(1,5000,NULL,'another row')");
       else rows.push("(2,5000,11,'target only')");
       await query('INSERT INTO ' + side.table + ' VALUES ' + rows.join(','));
     }
 
+    // A key-only comparison can still insert complete rows, including a genuine NULL.
+    const byKey = (ignored: string[]) => run({ action: 'compare', requestId: randomUUID(), left, right,
+      match: { kind: 'primary' }, ignored });
+    await expect(byKey(['memo', 'amount'])).rejects.toThrow(ComparisonError);
+    const keysOnly = await byKey(['amount', 'memo']);
+    if (keysOnly.kind !== 'report') throw Error('Missing key-only report');
+    expect(keysOnly.fields).toEqual([]);
+    expect(keysOnly.counts).toEqual({ left: 2, right: 1, changed: 0, same: 131 });
+    const token = keysOnly.token;
+    const missingRows = await page(token, 1);
+    if (missingRows.kind !== 'page') throw Error('Missing key-only page');
+    expect(JSON.stringify(missingRows.rows)).not.toMatch(/memo|amount|full row|another row/);
+    const selected = missingRows.rowIds.filter((id): id is string => id !== null);
+    const inserts = { action: 'syncPreview' as const, requestId: randomUUID(), token, selected, fields: [] };
+    await expect(run({ ...inserts, ignoredValues: { memo: 'forged' } } as never)).rejects.toThrow(ComparisonError);
+    const additions = await run({ ...inserts, requestId: randomUUID() });
+    if (additions.kind !== 'syncPreview') throw Error('Missing insert preview');
+    expect(additions.rows).toHaveLength(2);
+    for (const row of additions.rows) {
+      const tenant = missingRows.rows[missingRows.rowIds.indexOf(row.id)].key.tenant;
+      expect(row).toStrictEqual({ id: row.id, action: 'insert', fields: ['tenant', 'id', 'amount', 'memo'],
+        ignoredValues: Number(tenant) ? { amount: null, memo: 'another row' } : { amount: 9, memo: 'full row' } });
+    }
+    await run({ action: 'release', token, requestId: randomUUID() });
     await expectRejected(await preview(), randomUUID());
 
     const drift = await preview();
@@ -130,7 +163,18 @@ export async function checkSelectedSync(registry: ConnectionRegistry, connection
     await expectRejected(occupied);
     await query('DELETE FROM ' + right.table + where(missing));
 
-    const approved = await preview();
+    // This formerly identical row must remain "same" when only its ignored memo differs.
+    await query("UPDATE " + left.table + " SET memo='ignored only' WHERE tenant=0 AND id=0");
+    const ignoredSource = await preview(false, true);
+    await query("UPDATE " + left.table + " SET memo='source drift'" + where(ignoredSource.selected[1].row));
+    await expectRejected(ignoredSource);
+
+    // A changed ignored value in the locked second batch still invalidates the first 128 updates.
+    const ignoredTarget = await preview(true, true);
+    await query("UPDATE " + right.table + " SET memo='target drift'" + where(ignoredTarget.last));
+    await expectRejected(ignoredTarget);
+
+    const approved = await preview(false, true);
     const source = await read(left.table), target = await read(right.table);
     const changes = new Set(approved.selected.slice(1).map(o => key(o.row.key)));
     const expected = target.map(row => changes.has(key(row))

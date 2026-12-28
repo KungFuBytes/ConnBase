@@ -26,7 +26,10 @@ export interface SelectedSyncPreview {
   insert:number;
   update:number;
   fields:string[];
-  rows:{id:string;action:'insert'|'update';fields:string[]}[];
+  rows:({id:string;fields:string[]} & (
+    | {action:'insert';ignoredValues:Row}
+    | {action:'update'}
+  ))[];
 }
 export const comparisonIdleMs = 15 * 60 * 1000;
 export interface ComparisonKey { leftIndex: string; rightIndex: string; fields: string[] }
@@ -38,7 +41,8 @@ export type SqliteComparisonPage = {
 export type LargeComparisonRequest = { requestId: string } & (
   | SqliteComparisonPage
   | { action: 'keys'; left: TransferTable; right: TransferTable }
-  | { action: 'compare'; left: TransferTable; right: TransferTable; match: ComparisonMatch }
+  | { action: 'fields'; left: TransferTable; right: TransferTable; match: ComparisonMatch }
+  | { action: 'compare'; left: TransferTable; right: TransferTable; match: ComparisonMatch; ignored: string[] }
   | (DifferenceFilter & { action: 'page'; token: string; page: number })
   | (DifferenceFilter & { action: 'export'; token: string; format: 'json' | 'xlsx' })
   | {action:'syncPreview';token:string;selected:string[];fields:string[]}
@@ -54,6 +58,7 @@ export interface ComparisonSummary {
   counts: Record<DifferenceType | 'same', number>;
   keys: string[];
   fields: string[];
+  ignored: string[];
   excluded: string[];
   leftRows: number;
   rightRows: number;
@@ -66,6 +71,7 @@ export interface ComparisonPage {
   matched: number;
 }
 export type LargeComparisonResult = ComparisonSummary | ComparisonPage | ComparisonKeyChoices
+  | { kind: 'fields'; fields: string[] }
   | SelectedSyncPreview
   | {kind:'synced';insert:number;update:number}
   | { kind: 'sqlitePage'; rows: Row[] }

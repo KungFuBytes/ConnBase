@@ -406,15 +406,19 @@ try {
     },protectedId);
     const selectRows=()=>page.evaluate(async ({source,id})=>{
       const {io}=window.nexusApi;
-      const report=await io.compareRows({action:'compare',match:{kind:'primary'},requestId:crypto.randomUUID(),
+      const base={match:{kind:'primary'},
         left:{connectionId:source,database:'shop',table:'ipc_pick_source'},
-        right:{connectionId:id,database:'shop',table:'ipc_pick_target'}});
+        right:{connectionId:id,database:'shop',table:'ipc_pick_target'}};
+      const choices=await io.compareRows({...base,action:'fields',requestId:crypto.randomUUID()});
+      if(choices.kind!=='fields' || choices.fields.join(',')!=='title,note') throw Error('Invalid ignore choices');
+      const report=await io.compareRows({...base,action:'compare',ignored:['note'],requestId:crypto.randomUUID()});
       if(report.kind!=='report' || !report.sync.production || report.sync.disabled ||
           report.counts.left!==2 || report.counts.changed!==2 || report.counts.right!==1)
         throw Error('Missing protected row comparison');
       const {token}=report;
       const page=await io.compareRows({action:'page',requestId:crypto.randomUUID(),token,page:1,filter:'differences',query:''});
-      if(page.kind!=='page' || page.matched!==5 || page.rowIds.length!==5) throw Error('Incomplete comparison page');
+      if(page.kind!=='page' || page.matched!==5 || page.rowIds.length!==5 ||
+          /pick-(whole|ignore|keep)/.test(JSON.stringify(page))) throw Error('Wrong comparison projection');
       const handle=key=>page.rowIds[page.rows.findIndex(row=>row.key.id===key)];
       const selected=[handle(1),handle(3)];
       if(handle(5)!==null || selected.some(key=>!key) || new Set(selected).size!==2) throw Error('Invalid row selection');
@@ -422,7 +426,7 @@ try {
     },{source:pickSource,id:protectedId});
     const previewRows=selection=>page.evaluate(async selection=>{
       const result=await window.nexusApi.io.compareRows({action:'syncPreview',requestId:crypto.randomUUID(),...selection});
-      if(/pick-(whole|ignore|revised|keep|old|new)/.test(JSON.stringify(result))) throw Error('Sync preview leaked row values');
+      if(/pick-(ignore|revised|keep|old|new)/.test(JSON.stringify(result))) throw Error('Sync preview leaked row values');
       return result;
     },selection);
     const stale=await selectRows();
@@ -441,9 +445,11 @@ try {
       const insert=preview.rows.find(row=>row.id===selection.selected[0]);
       assert.equal(insert?.action,'insert');
       assert.deepEqual(insert.fields,['id','title','note']);
+      assert.deepEqual(insert.ignoredValues,{note:'pick-whole'});
       const update=preview.rows.find(row=>row.id===selection.selected[1]);
       assert.equal(update?.action,'update');
       assert.deepEqual(update.fields,['title']);
+      assert.equal('ignoredValues' in update,false);
       assert.deepEqual(await readPicked(),before);
       // Even a change outside the chosen update fields invalidates the captured full original.
       if(scenario==='conflict') await pickDb.query("UPDATE ipc_pick_target SET note='pick-raced' WHERE id=3");
@@ -499,7 +505,7 @@ try {
       const keys=await io.compareRows({...base,action:'keys',requestId:crypto.randomUUID()});
       if(keys.kind!=='keys' || keys.options.length!==1) throw Error('Missing key option');
       const match={kind:'unique',stamp:keys.stamp,...keys.options[0]};
-      const report=await io.compareRows({...base,action:'compare',match,requestId:crypto.randomUUID()});
+      const report=await io.compareRows({...base,action:'compare',match,ignored:[],requestId:crypto.randomUUID()});
       if(report.kind==='error') return report;
       if(report.kind!=='report' || !report.sync.production || report.sync.disabled || report.counts.changed!==1 ||
           report.counts.left!==2 || report.counts.right!==2) throw Error('Wrong business comparison');

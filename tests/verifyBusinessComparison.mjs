@@ -96,7 +96,7 @@ try {
   }
   assert.ok(await fits());
   const report = { kind: 'report', token: 'report', match: unique, keys: option.fields,
-    fields: ['qty', 'note'], excluded: [], sync: { production: false },
+    fields: ['qty', 'note'], ignored: [], excluded: [], sync: { production: false },
     counts: { left: 1, right: 1, changed: 1, same: 0 }, leftRows: 2, rightRows: 2,
   };
   responses.push({ ...report, match: { ...unique, stamp: 'old' } });
@@ -104,6 +104,7 @@ try {
   await dialog.getByRole('alert').filter({ hasText: '匹配键' }).waitFor();
   const compare = requests.shift();
   assert.deepEqual(compare.match, unique);
+  assert.deepEqual(compare.ignored, []);
   assert.deepEqual(compare.left, load.left);
   assert.deepEqual(compare.right, load.right);
   assert.equal(requests.shift().action, 'release');
@@ -207,11 +208,84 @@ try {
   assert.equal(await sync.count(), 0);
   await run();
   await sync.check();
+  const pick = () => click('选择忽略列');
+  const ignored = name => field('忽略列 ' + name);
+  const pendingFields = defer();
+  responses.push(pendingFields.promise);
+  await pick();
+  assert.ok(await match.isDisabled());
+  await click('停止任务');
+  pendingFields.finish({ kind: 'fields', fields: ['old'] });
+  await dialog.getByText('操作已取消。').waitFor();
+  assert.equal(canceled.at(-1), requests.at(-1).requestId);
+  assert.equal(await ignored('old').count(), 0);
+  assert.ok(await sync.isChecked());
+  for (const invalid of [['sku'], ['note', 'note']]) {
+    responses.push({ kind: 'fields', fields: invalid });
+    await pick();
+    await dialog.getByRole('alert').filter({ hasText: '忽略列列表无效' }).waitFor();
+    assert.ok(await sync.isChecked());
+  }
+  responses.push({ kind: 'fields', fields: report.fields });
+  await pick();
+  const { requestId: fieldsId, ...fetchFields } = requests.at(-1);
+  assert.ok(fieldsId);
+  assert.deepEqual(fetchFields, { action: 'fields', left: load.left, right: load.right, match: unique });
+  for (const name of ['shop', 'sku', 'id']) assert.equal(await ignored(name).count(), 0);
+  assert.ok(await sync.isChecked());
+  await ignored('note').focus();
+  await page.keyboard.press('Space');
+  assert.equal(requests.at(-1).action, 'release');
+  assert.equal(await sync.count(), 0);
+  await dialog.getByText(/已忽略 1 列：note/).waitFor();
+  assert.ok(await fits());
+  const ignoreNote = { ...report, fields: ['qty'], ignored: ['note'] };
+  responses.push(ignoreNote, difference);
+  await compareNow();
+  await dialog.getByRole('alert').filter({ hasText: '差异页' }).waitFor();
+  assert.doesNotMatch(await dialog.innerText(), /only-right|only-left/);
+  responses.push(ignoreNote, { ...difference, rows: difference.rows.map(row => ({
+    ...row, different: row.different.filter(f => f !== 'note'),
+    left: row.left && { ...row.key, qty: row.left.qty }, right: row.right && { ...row.key, qty: row.right.qty },
+  })) });
+  await compareNow();
+  await sync.check();
+  assert.deepEqual(requests.findLast(req => req.action === 'compare').ignored, ['note']);
+  assert.equal(await field('更新字段 note').count(), 0);
+  assert.ok(await field('更新字段 qty').isChecked());
+  assert.ok(await fits());
+  responses.push({ kind: 'export', rows: 3, format: 'xlsx' });
+  await excel.click();
+  await dialog.getByText('已导出 3 条差异。').waitFor();
+  assert.equal(requests.at(-1).token, ignoreNote.token);
+  responses.push({ ...plan, rows: [{ ...plan.rows[0], ignoredValues: { note: 'hidden' } }] });
+  await click('预览同步');
+  await dialog.getByRole('alert').filter({ hasText: '同步预览' }).waitFor();
+  responses.push(plan);
+  await click('预览同步');
+  await confirmation.waitFor();
+  assert.deepEqual(requests.at(-1).fields, ['qty']);
+  assert.deepEqual(await dialog.getByRole('table', { name: '同步写入值' }).locator('td').allTextContents(), ['qty', '3', '8']);
+  await click('调整选择');
+  await pick();
+  await click('忽略全部列');
+  await dialog.getByText(/已忽略 2 列：qty、note/).waitFor();
+  responses.push({ ...report, fields: [], ignored: report.fields,
+    counts: { left: 1, right: 1, changed: 0, same: 1 }, sync: { production: false, disabled: '没有可更新的字段。' } },
+    { ...difference, rows: [{ key: leftKey, left: leftKey, status: 'left', different: [] },
+      { key: rightKey, right: rightKey, status: 'right', different: [] }], matched: 2, rowIds: [null, null] });
+  await compareNow();
+  await dialog.getByText('没有可更新的字段。').waitFor();
+  assert.deepEqual(requests.findLast(req => req.action === 'compare').ignored, ['qty', 'note']);
+  assert.equal(await button('预览同步').count(), 0);
+  assert.ok(await fits());
   await match.selectOption('primary');
   assert.equal(requests.at(-1).action, 'release');
+  assert.doesNotMatch(await dialog.innerText(), /已忽略 2 列/);
   assert.equal(await button('预览同步').count(), 0);
   await match.selectOption('unique:0');
   await run();
+  assert.deepEqual(requests.findLast(req => req.action === 'compare').ignored, []);
   assert.ok(!await sync.isChecked());
   // The host serializes requests per window, including release of its encrypted result.
   releasing = defer();

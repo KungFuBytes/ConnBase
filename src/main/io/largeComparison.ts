@@ -114,8 +114,8 @@ function businessColumns(ca: ColumnMeta[], cb: ColumnMeta[], keys: string[]) {
   return { keys, fields, excluded, identities: { left: primary(ca), right: primary(cb) } };
 }
 
-export async function compareLargeTables(registry: ConnectionRegistry, left: TransferTable, right: TransferTable,
-  match: ComparisonMatch, job: IoJob, guard: () => void, approveExchange?: ApproveKeyExchange): Promise<ComparisonData> {
+async function comparisonPlan(registry: ConnectionRegistry, left: TransferTable, right: TransferTable,
+  match: ComparisonMatch, job: IoJob, guard: () => void) {
   const invalidMatch = '匹配键或唯一索引已变化，请重新选择。';
   if (!match || (match.kind === 'primary' ? Object.keys(match).length !== 1 :
       match.kind !== 'unique' || Object.keys(match).length !== 5 || !Array.isArray(match.fields) ||
@@ -134,6 +134,29 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
     ? businessColumns(ca, cb, match.fields) : { ...projection(ca, cb), identities: undefined };
   const names = new Set([...keys, ...fields, ...identities?.left ?? [], ...identities?.right ?? []]);
   if ([...names].some(name => unsafeName.test(name))) throw new ComparisonError('列名含不支持的字符。');
+  active();
+  return { a, b, ca, cb, active, check, verifyMatch, keys, fields, excluded, identities };
+}
+
+export async function listComparisonFields(registry: ConnectionRegistry, left: TransferTable, right: TransferTable,
+    match: ComparisonMatch, job: IoJob, guard: () => void) {
+  return (await comparisonPlan(registry, left, right, match, job, guard)).fields;
+}
+
+export async function compareLargeTables(registry: ConnectionRegistry, left: TransferTable, right: TransferTable,
+  match: ComparisonMatch, ignored: string[], job: IoJob, guard: () => void,
+  approveExchange?: ApproveKeyExchange): Promise<ComparisonData> {
+  const { a, b, ca, cb, active, check, verifyMatch, keys, fields: ordinary, excluded, identities } =
+    await comparisonPlan(registry, left, right, match, job, guard);
+  const invalidIgnored = '忽略列无效，请按当前表结构重新选择普通列。';
+  if (!Array.isArray(ignored) || ignored.length > ordinary.length ||
+      Object.keys(ignored).length !== ignored.length) throw new ComparisonError(invalidIgnored);
+  const omit = new Set(ignored);
+  const ordered = ordinary.filter(name => omit.has(name));
+  if (ordered.length !== ignored.length || ordered.some((name, i) => ignored[i] !== name)) {
+    throw new ComparisonError(invalidIgnored);
+  }
+  const fields = ordinary.filter(name => !omit.has(name));
   const signature = JSON.stringify([definition(ca), definition(cb)]);
   const initial = await captureScope(registry,a.table,b.table,[ca,cb],excluded,job.signal);
   const scope: SyncScope = identities ? {
@@ -155,7 +178,8 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
     active();
     job.progress('preview', 0, total, index);
     const primary = index === 0 ? identities?.left : identities?.right;
-    const projected = new Set([...keys, ...fields, ...primary ?? []]);
+    // Keep ignored values only in the host for whole-row insert previews and conflict checks.
+    const projected = new Set([...keys, ...ordinary, ...primary ?? []]);
     const stream = tableReader(registry, table, columns.filter(c => projected.has(c.name)), undefined, 'comparison');
     await stream(async rows => {
       active();
@@ -169,7 +193,7 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
         // Hashes select a partition only. A collision cannot make two keys equal.
         const part = createHash('sha256').update(key).digest()[0] % partitions;
         await input.append(part, row, true);
-        for (const field of fields) canonical(row[field]);
+        for (const field of ordinary) canonical(row[field]);
       }
       seen += rows.length;
       if (seen % 1024 < rows.length || seen === total) job.progress('preview', seen, total, index);
@@ -278,7 +302,7 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
     active();
     return {
       left: a.table, right: b.table, check, spool, leftColumns:ca, scope, identities,
-      summary: { kind: 'report', token: randomUUID(), counts, keys, fields, excluded, leftRows, rightRows, match,
+      summary: { kind: 'report', token: randomUUID(), counts, keys, fields, ignored: ordered, excluded, leftRows, rightRows, match,
         sync:{...scope.sync} },
     };
   } catch (error) {

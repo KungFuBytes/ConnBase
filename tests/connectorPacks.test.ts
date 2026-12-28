@@ -127,10 +127,17 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
   });
 },150000);
 
-it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在独立临时库中按主键与业务键对比和勾选同步',async()=>{
+it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在独立临时库中按主键与业务键对比',async()=>{
   await withPostgres(async(_directory,port,password)=>{
     await exercise('postgresql',undefined,async(registry,config)=>{
       await checkLargeComparison(registry,config);
+    },{port,username:'postgres',password,database:'postgres'});
+  });
+},150000);
+
+it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在独立临时库中验证勾选同步和忽略列冲突回滚',async()=>{
+  await withPostgres(async(_directory,port,password)=>{
+    await exercise('postgresql',undefined,async(registry,config)=>{
       await checkSelectedSync(registry,config.id,'postgres');
     },{port,username:'postgres',password,database:'postgres'});
   });

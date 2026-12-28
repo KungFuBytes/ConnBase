@@ -25,7 +25,7 @@ export async function checkLargeComparison(registry: ConnectionRegistry, writer:
   }
   await insert(left.table, 0);
   await insert(right.table, 1);
-  const report = await compareLargeTables(registry, left, right, { kind: 'primary' },
+  const report = await compareLargeTables(registry, left, right, { kind: 'primary' }, [],
     { signal: new AbortController().signal, progress() {} }, () => {});
   try {
     expect(report.summary).toMatchObject({

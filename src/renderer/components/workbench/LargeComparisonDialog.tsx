@@ -10,7 +10,7 @@ import { Alert, Button, Dialog, DialogBody, DialogFooter, Input, Select } from '
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { sameTable, type CompareTable } from './rowComparison';
-import { SyncChoices, SyncReview, validPage, validSyncPreview, type Selection } from './SelectedSync';
+import { SyncChoices, SyncReview, sameList, validPage, validSyncPreview, type Selection } from './SelectedSync';
 
 const path = (t: CompareTable) => [t.connectionName, t.database, t.schema, t.table].filter(Boolean).join(' / ');
 const reference = ({ connectionId, database, schema, table }: CompareTable) => ({ connectionId, database, schema, table });
@@ -62,6 +62,9 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
   const match: ComparisonMatch | undefined = matchId === 'primary' ? { kind: 'primary' } :
     business && choices ? { kind: 'unique', leftIndex: business.leftIndex, rightIndex: business.rightIndex,
       fields: business.fields, stamp: choices.stamp } : undefined;
+  const [ordinary, setOrdinary] = useState<string[]>();
+  const [ignored, setIgnored] = useState<string[]>([]);
+  const [choosing, setChoosing] = useState(false);
   const [report, setReport] = useState<ComparisonSummary>();
   const [page, setPage] = useState<ComparisonPage>();
   const [filter, setFilter] = useState(initialFilter);
@@ -111,10 +114,26 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
     setFilter(initialFilter);
   }
 
+  function resetColumns() {
+    setOrdinary(undefined);
+    setIgnored([]);
+    setChoosing(false);
+  }
+
+  function changeIgnored(names: string[]) {
+    if (active.current || !current()) return;
+    release();
+    clearReport();
+    setIgnored(names);
+    setError('');
+    setNotice('');
+  }
+
   function changeMatch(value: string) {
     if (active.current || !current()) return;
     release();
     clearReport();
+    resetColumns();
     setMatchId(value);
     setError('');
     setNotice('');
@@ -148,6 +167,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
     if (!stale) return;
     invalidated.current = true;
     setChoices(undefined);
+    resetColumns();
     clearReport();
     if (active.current) void getApi().io.cancelJob(active.current.requestId).catch(() => {});
     else release();
@@ -193,12 +213,15 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
     active.current = req;
     setError('');
     setNotice('');
-    setProgress(req.action === 'keys' ? '正在核实两侧唯一索引…' : req.action === 'export' ? '准备导出…'
+    setProgress(req.action === 'fields' ? '正在读取两表可忽略的普通列…'
+      : req.action === 'keys' ? '正在核实两侧唯一索引…' : req.action === 'export' ? '准备导出…'
       : applying ? '正在同步到右方…' : '正在核对…');
     if (req.action === 'compare' || req.action === 'keys') {
       release();
       clearReport();
+      setChoosing(false);
       if (req.action === 'keys') {
+        resetColumns();
         setChoices(undefined);
         if (business) setMatchId('');
       }
@@ -206,7 +229,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
     let summary = report;
     try {
       // The host serializes all comparison work, including disposal, per window.
-      if (req.action === 'compare' || req.action === 'keys') {
+      if (req.action === 'compare' || req.action === 'keys' || req.action === 'fields') {
         await releasing.current;
         if (!alive.current || !current()) return;
         if (canceling.current) return setNotice('操作已取消。');
@@ -229,6 +252,12 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
           release();
           return setError('对比报告与所选匹配键不一致，请重新对比。');
         }
+        const included = new Set([...result.keys, ...result.fields, ...result.excluded]);
+        if (!sameList(result.ignored, req.ignored) || result.ignored.some(name => included.has(name))) {
+          release();
+          return setError('对比报告与所选忽略列不一致，请重新对比。');
+        }
+        if (ordinary && !sameList(ordinary.filter(name => !ignored.includes(name)), result.fields)) setOrdinary(undefined);
         summary = result;
         setReport(result);
         setFields(new Set(result.fields));
@@ -238,8 +267,22 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
       }
       if (!alive.current || !current()) return;
       if (result.kind === 'error') return setError(result.message + (applying ? ' 请重新全表对比。' : ''));
-      if (result.kind === 'canceled' || (canceling.current && (req.action === 'syncPreview' || req.action === 'keys')))
+      if (result.kind === 'canceled' ||
+          (canceling.current && (req.action === 'syncPreview' || req.action === 'keys' || req.action === 'fields')))
         return setNotice(applying ? '同步已取消，请重新全表对比。' : '操作已取消。');
+      if (req.action === 'fields') {
+        const keys = business?.fields ?? report?.keys ?? [];
+        if (result.kind !== 'fields' || !Array.isArray(result.fields) ||
+            result.fields.some(f => typeof f !== 'string' || !f.length || keys.includes(f)) ||
+            new Set(result.fields).size !== result.fields.length) {
+          return setError('忽略列列表无效，请重新加载。');
+        }
+        if (!sameList(result.fields.filter(name => ignored.includes(name)), ignored))
+          return setError('可忽略的列已变化，请清空忽略后重新选择。');
+        setOrdinary(result.fields);
+        setChoosing(true);
+        return;
+      }
       if (req.action === 'keys') {
         if (result.kind !== 'keys' || !validKeys(result)) return setError('业务键列表无效，请重新加载。');
         setChoices(result);
@@ -294,6 +337,11 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
     if (report) void run({ action: 'page', requestId: crypto.randomUUID(), token: report.token, query, filter: status, page });
   }
 
+  function readColumns() {
+    if (match) void run({ action: 'fields', left: reference(left), right: reference(right), match,
+      requestId: crypto.randomUUID() });
+  }
+
   function edit() {
     setPlan(undefined);
     requestAnimationFrame(() => preview.current?.focus());
@@ -342,7 +390,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
                 action: 'keys', requestId: crypto.randomUUID(), left: reference(left), right: reference(right),
               })}>{choices ? '刷新业务键' : '加载业务键'}</Button>
             </div>
-            {report && <p className="text-[var(--cb-secondary)]">切换匹配键或重新加载索引会清除当前差异和勾选。</p>}
+            {report && <p className="text-[var(--cb-secondary)]">切换匹配键、重新加载索引或变更忽略列会清除当前差异和勾选。</p>}
             {business && <div className="space-y-1 break-all">
               <p>业务键 {business.fields.join('、')} · 左方唯一索引 {business.leftIndex} · 右方唯一索引 {business.rightIndex}</p>
               <Alert tone="warning">核实未配对的记录时，会将业务键值发送至对方数据库进行参数查询。
@@ -350,6 +398,37 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
                 仅更新已匹配记录，业务键和两侧主键均不修改。
               </Alert>
             </div>}
+            <div className="space-y-2 break-all">
+              <div className="cbui-row">
+                <Button size="sm" disabled={!match || busy} aria-expanded={choosing}
+                  onClick={() => ordinary ? setChoosing(!choosing) : readColumns()}>
+                  {choosing ? '收起忽略列' : '选择忽略列'}
+                </Button>
+                <span>{ignored.length ? '已忽略 ' + ignored.length + ' 列：' + ignored.join('、') : '未忽略任何列'}</span>
+                {choosing && ordinary && <>
+                  <Button size="sm" disabled={busy || ignored.length === ordinary.length}
+                    onClick={() => changeIgnored(ordinary)}>忽略全部列</Button>
+                  <Button size="sm" disabled={busy} onClick={readColumns}>刷新列</Button>
+                </>}
+                {!!ignored.length && <Button size="sm" disabled={busy} onClick={() => changeIgnored([])}>清空忽略</Button>}
+              </div>
+              {choosing && ordinary && (ordinary.length ? <fieldset className="min-w-0" disabled={busy}>
+                <legend>选择要忽略的普通列，主键和当前匹配键不可忽略。</legend>
+                <div className="cbui-row max-h-28 overflow-auto">
+                  {ordinary.map(name => <label key={name} className="flex min-w-0 items-center gap-1">
+                    <input type="checkbox" aria-label={'忽略列 ' + name} checked={ignored.includes(name)}
+                      onChange={e => changeIgnored(ordinary.filter(f => f === name ? e.target.checked : ignored.includes(f)))}/>
+                    {name}
+                  </label>)}
+                </div>
+              </fieldset> : <p>两表没有可忽略的普通列。</p>)}
+              {(choosing || !!ignored.length) && <p>
+                忽略列的值不参与对比、搜索、导出或更新。
+                {!business && <strong>仅左方整行新增仍写入忽略列。</strong>}
+                {!!ignored.length && (report ? !report.fields.length : ignored.length === ordinary?.length) &&
+                  '已忽略全部普通列，仅核对记录是否存在。'}
+              </p>}
+            </div>
           </>}
           <p className="text-[var(--cb-secondary)]">
             读取各自会话可见的数据，忽略筛选和草稿。两表没有共同快照，行数不变的并发更新可能影响结果。
@@ -422,7 +501,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
         {busy ? cancel : !stale && <>
           <Button disabled={!match} variant={selected.size ? 'secondary' : 'primary'} onClick={() => match && run({
             action: 'compare', requestId: crypto.randomUUID(), left: reference(left), right: reference(right),
-            match,
+            match, ignored,
           })}>{report ? '重新全表对比' : '开始全表对比'}</Button>
           {report && page && !report.sync.disabled && <Button ref={preview} disabled={!canPreview}
             variant={selected.size ? 'primary' : 'secondary'} onClick={() => run({

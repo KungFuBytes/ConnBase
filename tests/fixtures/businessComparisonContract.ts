@@ -22,12 +22,13 @@ export async function checkBusinessComparison(registry: ConnectionRegistry, conn
   const jobs = new IoJobs();
   const service = new LargeComparisons(registry,async()=>undefined);
   const run = (req:LargeComparisonRequest) => jobs.run(owner,req.requestId,job=>service.run(owner,req,job,()=>{}));
-  const review = async (match:ComparisonMatch) => {
-    const report = await run({action:'compare',left,right,requestId:randomUUID(),match});
+  const review = async (match:ComparisonMatch, ignored:string[] = []) => {
+    const report = await run({action:'compare',left,right,requestId:randomUUID(),match,ignored});
     if(report.kind!=='report') throw Error('Missing business comparison');
     expect(report.match).toEqual(match);
     expect(report.keys).toEqual(['tenant','sku']);
-    expect(report.fields).toEqual(['price','note']);
+    expect(report.ignored).toEqual(ignored);
+    expect(report.fields).toEqual(ignored.length ? ['price'] : ['price','note']);
     expect(report.excluded).toEqual([]);
     expect(report.counts).toEqual({same:1,changed:1,left:1,right:1});
     expect(report.sync.disabled).toBeUndefined();
@@ -37,14 +38,17 @@ export async function checkBusinessComparison(registry: ConnectionRegistry, conn
     expect(page.rows.map(r=>r.status)).toEqual(['left','right','changed']);
     expect(page.rowIds.slice(0,2)).toEqual([null,null]);
     expect(JSON.stringify(page)).not.toMatch(/local_id|remote_id/);
-    expect(page.rows[2].different).toEqual(['price','note']);
+    expect(page.rows[2].different).toEqual(report.fields);
+    if (ignored.length) expect(JSON.stringify(page.rows)).not.toContain('"note"');
     const selected = [page.rowIds[2]!];
     const preview = (fields:string[])=>run({action:'syncPreview',requestId:randomUUID(),token,selected,fields});
     await expect(preview(['remote_id'])).rejects.toThrow(ComparisonError);
     await expect(preview(['tenant'])).rejects.toThrow(ComparisonError);
+    if (ignored.length) await expect(preview(['note'])).rejects.toThrow(ComparisonError);
     const result=await preview(['price']);
     if(result.kind!=='syncPreview') throw Error('Missing business sync preview');
     expect(result).toMatchObject({insert:0,update:1,fields:['price']});
+    expect(result.rows).toStrictEqual([{id:selected[0],action:'update',fields:['price']}]);
     expect(JSON.stringify(result)).not.toMatch(/local_id|remote_id/);
     return ()=>run({action:'syncApply',requestId:randomUUID(),token,approval:result.approval,confirmTable:right.table});
   };
@@ -57,12 +61,15 @@ export async function checkBusinessComparison(registry: ConnectionRegistry, conn
     await query('CREATE UNIQUE INDEX shop_by_sku ON inventory_b(tenant,sku)');
     await query("INSERT INTO inventory_a VALUES (1,1,'001',10,'same'),(2,2,'001',80,'left'),(3,2,'missing',20,'only left')");
     await query("INSERT INTO inventory_b VALUES (11,1,'001',10,'same'),(12,2,'001',60,'right'),(3,2,'extra',20,'only right')");
-    const compare={action:'compare' as const,requestId:randomUUID(),left,right};
+    const compare={action:'compare' as const,requestId:randomUUID(),left,right,ignored:[]};
     await expect(run(compare as never)).rejects.toThrow(ComparisonError);
     const keys=await run({action:'keys',left,right,requestId:randomUUID()});
     if(keys.kind!=='keys') throw Error('Missing unique indexes');
     expect(keys.options).toEqual([{leftIndex:'inventory_by_sku',rightIndex:'shop_by_sku',fields:['tenant','sku']}]);
     const match={kind:'unique' as const,...keys.options[0],stamp:keys.stamp};
+    for (const field of ['tenant','sku','local_id','remote_id']) {
+      await expect(run({...compare,match,ignored:[field]})).rejects.toThrow(ComparisonError);
+    }
     await expect(run({...compare,match:{...match,fields:['sku']}})).rejects.toThrow(ComparisonError);
     await expect(run({...compare,match:{...match,stamp:'wrong'}})).rejects.toThrow(ComparisonError);
     const read=()=>query('SELECT * FROM inventory_b ORDER BY remote_id');
@@ -74,7 +81,19 @@ export async function checkBusinessComparison(registry: ConnectionRegistry, conn
       expect(await read()).toEqual(before);
       await query('UPDATE '+table+' SET '+column+'='+id+' WHERE '+column+'=99');
     }
-    const apply=await review(match);
+    await query("UPDATE inventory_a SET note='ignored only' WHERE local_id=1");
+    for (const [table, column, id, original] of [
+      ['inventory_a','local_id',2,'left'], ['inventory_b','remote_id',12,'right'],
+    ] as const) {
+      const stale = await review(match, ['note']);
+      const setMemo = (value:string) => query("UPDATE "+table+" SET note='"+value+"' WHERE "+column+'='+id);
+      await setMemo('edited elsewhere');
+      const before = await read();
+      await expect(stale()).rejects.toThrow(ComparisonError);
+      expect(await read()).toEqual(before);
+      await setMemo(original);
+    }
+    const apply=await review(match,['note']);
     expect(await apply()).toEqual({kind:'synced',insert:0,update:1});
     await expect(apply()).rejects.toThrow(ComparisonError);
     expect(await read()).toEqual([

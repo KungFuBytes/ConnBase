@@ -18,7 +18,7 @@ const row = (id: number | string, val: unknown = 'v', tenant = 'x') => ({ id, te
 const left = { connectionId: 'test', database: 'memory', table: 'a' };
 const right = { ...left, table: 'b' };
 const owner = () => Object.assign(new EventEmitter(), { isDestroyed: () => false, send() {} }) as unknown as WebContents;
-const compare = { requestId: randomUUID(), action: 'compare', left, right, match:{kind:'primary'} } as const;
+const compare = { requestId: randomUUID(), action: 'compare', left, right, match:{kind:'primary'}, ignored: [] as string[] } as const;
 
 function fixture(a = [row(1)], b = [row(2)]) {
   const sender = owner();
@@ -42,8 +42,8 @@ function fixture(a = [row(1)], b = [row(2)]) {
   const service = new LargeComparisons(registry as unknown as ConnectionRegistry, save);
   const run = (req: LargeComparisonRequest, window = sender) =>
     jobs.run(window, req.requestId, job => service.run(window, req, job, () => {}));
-  async function report() {
-    const summary = await run(compare);
+  async function report(ignored: string[] = []) {
+    const summary = await run({ ...compare, ignored });
     if (summary.kind !== 'report') throw Error('missing report');
     const { token } = summary;
     const page = { action: 'page', token, filter: 'differences', query: '', page: 1, requestId: randomUUID() } as const;
@@ -53,6 +53,54 @@ function fixture(a = [row(1)], b = [row(2)]) {
 }
 
 describe('大表全量对比', () => {
+  it('按当前匹配方式只列出可忽略的普通列，拒绝缺省、键列、未知、重复和无效输入', async () => {
+    const f = fixture();
+    const { ignored: _, ...old } = compare;
+    const fields = { ...old, action: 'fields' } as const;
+    await expect(f.run(fields)).resolves.toEqual({kind:'fields', fields:['val']});
+    await expect(f.run({ ...fields, ignored: [] } as never)).rejects.toThrow();
+    await expect(f.run(old as never)).rejects.toThrow(/忽略/);
+    for (const ignored of [['id'], ['tenant'], ['val', 'val'], ['unknown'], ['VAL'], [null], 'val', {}, null]) {
+      await expect(f.run({ ...compare, ignored } as never)).rejects.toThrow(/忽略/);
+    }
+    expect(f.stream).not.toHaveBeenCalled();
+    expect(f.executeQuery).not.toHaveBeenCalled();
+  });
+
+  it('只比较存在性，忽略值不进入搜索、页面和两种导出，查看可选字段不销毁报告', async () => {
+    const marker = 'omitted-private-value';
+    const f = fixture([row(1, marker), row(2, marker)], [row(1, 'other'), row(3, marker)]);
+    const root = await mkdtemp(join(tmpdir(), 'cb-omit-'));
+    const {summary, page, release} = await f.report(['val']);
+    try {
+      expect(summary).toMatchObject({counts:{left:1,right:1,same:1,changed:0}, fields:[], ignored:['val'], excluded:[]});
+      await f.run({ action:'fields', left, right, requestId:randomUUID(), match:{kind:'primary'} });
+      await expect(f.run({...page,query:marker})).resolves.toMatchObject({matched:0,rows:[]});
+      const result = await f.run(page);
+      expect(result).toMatchObject({matched:2, rows:[{left:{id:2,tenant:'x'}},{right:{id:3,tenant:'x'}}]});
+      expect(JSON.stringify(result)).not.toContain(marker);
+      for (const format of ['json','xlsx'] as const) {
+        const path = join(root,'diff.'+format);
+        f.save.mockResolvedValueOnce(path);
+        await expect(f.run({ action:'export',token:summary.token,filter:'differences',query:'',format,
+          requestId:randomUUID() })).resolves.toEqual({kind:'export',format,rows:2});
+        const buf = await readFile(path);
+        if (format === 'json') {
+          expect(JSON.parse(buf.toString()).scope).toMatchObject({ignored:['val'],fields:[],excluded:[]});
+          expect(buf.toString()).not.toContain(marker);
+        } else {
+          const sheets = unzipSync(buf);
+          expect(strFromU8(sheets['xl/worksheets/sheet1.xml'])).toContain('仅匹配键');
+          expect(strFromU8(sheets['xl/worksheets/sheet2.xml'])).toContain('忽略列');
+          for (const content of Object.values(sheets)) expect(strFromU8(content)).not.toContain(marker);
+        }
+      }
+    } finally {
+      await release();
+      await rm(root,{recursive:true,force:true});
+    }
+  });
+
   it('全量筛选的 Excel 导出跨页、拒绝无格式请求且不覆盖失败的文件', async () => {
     const root = await mkdtemp(join(tmpdir(),'cb-compare-xlsx-'));
     const path = join(root,'差异.xlsx');

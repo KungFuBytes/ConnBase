@@ -5,7 +5,7 @@ import type {ComparedRow} from '../src/shared/types/rowComparison';
 import type {SqlVerifiedMerge,SqlRowStream} from '../sdk/adapter';
 import type {IoJob} from '../src/main/io/jobs';
 
-function fixture(production=false) {
+function fixture(production=false,ignoreExtra=false) {
   const controller=new AbortController();
   const job:IoJob={signal:controller.signal,progress:vi.fn()};
   const data:ComparedRow[]=[
@@ -38,7 +38,8 @@ function fixture(production=false) {
   const scope={sync:{production},recheck:vi.fn(async()=>{})};
   const comparison={scope,left:{...t,table:'src'},right:{...t,table:'dest'},leftColumns:[
     {name:'id',primaryKey:true},{name:'v'},{name:'extra'}],
-    summary:{keys:['id'],fields:['v','extra'],leftRows:2},spool:{async *blocks(index:number){
+    summary:{keys:['id'],fields:ignoreExtra?['v']:['v','extra'],ignored:ignoreExtra?['extra']:[],leftRows:2},
+    spool:{async *blocks(index:number){
       yield data.filter(r=>r.status===(index===0?'left':'changed'));
     }}} as unknown as ComparisonData;
   const sync=new SelectedSync(comparison,registry as never,approve);
@@ -59,13 +60,28 @@ it('binds opaque row handles to one report and passes full before-images while u
   expect(f.sync.id(structuredClone(f.data[0]))).toBe(f.ids[0]);
   expect(fixture().ids[0]).not.toBe(f.ids[0]);
   const {result,apply}=await f.plan();
-  expect(result.rows).toEqual([{action:'insert',id:f.ids[0],fields:['id','v','extra']},
+  expect(result.rows).toEqual([{action:'insert',id:f.ids[0],fields:['id','v','extra'],ignoredValues:{}},
     {action:'update',id:f.ids[1],fields:['v']}]);
   expect(JSON.stringify(result)).not.toMatch(/secret|untouched|new|old|present/);
   expect(f.sent()).toBe(0);
   expect(await f.run(apply)).toEqual({kind:'synced',insert:1,update:1});
   expect(f.sent()).toBe(1);
   await expect(f.run(apply)).rejects.toThrow();
+});
+
+it('shows ignored values only for inserts and refuses attempts to override the original rows',async()=>{
+  const f=fixture(false,true);
+  await expect(f.run({...f.preview,fields:['extra']})).rejects.toThrow();
+  await expect(f.run({...f.preview,ignoredValues:{extra:'replacement'}} as never)).rejects.toThrow();
+  const {result,apply}=await f.plan();
+  expect(result.rows).toEqual([
+    {id:f.ids[0],action:'insert',fields:['id','v','extra'],ignoredValues:{extra:'all'}},
+    {id:f.ids[1],action:'update',fields:['v']},
+  ]);
+  expect(JSON.stringify(result)).not.toMatch(/untouched|secret|left/);
+  f.source[0].extra='other';
+  await expect(f.run(apply)).rejects.toThrow(/变化/);
+  expect(f.sent()).toBe(0);
 });
 
 it('blocks selection injection, arbitrary target or values, invalid columns, duplicates and changes without a selected field',async()=>{

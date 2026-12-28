@@ -45,6 +45,7 @@ const bundle = await build({
             { tenant: 'A', id: 2, name: 'same', note: null },
           ] };
           if (req.action === 'release') { test.released = req.token; return { kind: 'released' }; }
+          if (req.action === 'fields') return { kind: 'fields', fields: ['name'] };
           if (req.action === 'compare') {
             test.fullRequest = req;
             if (!test.stopped) return new Promise(resolve => {
@@ -54,7 +55,7 @@ const bundle = await build({
               };
             });
             return {
-              kind: 'report', token: 'session', match: { kind: 'primary' },
+              kind: 'report', token: 'session', match: { kind: 'primary' }, ignored: [],
               keys: ['tenant', 'id'], fields: ['name'], excluded: test.enableSync ? [] : ['note'],
               sync: test.enableSync ? { production: false } : { production: false, disabled: '两表字段不一致，仅支持对比。' },
               counts: { left: 50, right: 0, same: 119949, changed: 1 }, leftRows: 120000, rightRows: 119950,
@@ -191,6 +192,7 @@ try {
   await click('开始全表对比');
   await dialog.getByText('匹配 51 条').waitFor();
   assert.equal(await page.evaluate(() => gridTest.fullRequest.left.table), 'orders');
+  assert.deepEqual(await page.evaluate(() => gridTest.fullRequest.ignored), []);
   assert.equal(await page.evaluate(() => gridTest.fullRequest.right.table), 'copy');
   assert.deepEqual(await page.evaluate(() => gridTest.fullRequest.match), { kind: 'primary' });
   assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
@@ -234,8 +236,14 @@ try {
   await click('返回选表');
   assert.equal(await page.getByLabel('右方表').inputValue(), 'copy');
   await click('大表全量对比');
+  await click('选择忽略列');
+  await page.getByLabel('忽略列 name', { exact: true }).check();
+  await dialog.getByText(/已忽略 1 列：name/).waitFor();
+  await click('返回选表');
+  await click('大表全量对比');
   await click('开始全表对比');
   await dialog.getByText('匹配 51 条').waitFor();
+  assert.deepEqual(await page.evaluate(() => gridTest.fullRequest.ignored), []);
   await page.evaluate(() => gridTest.reconnect());
   await dialog.getByText('连接或表已变化，请重新选表对比。').waitFor();
   assert.equal(await dialog.getByText('匹配 51 条').count(), 0);

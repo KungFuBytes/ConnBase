@@ -31,19 +31,20 @@ assert.equal(await realpath(profile),profile);
 const errors=[];
 let desktop,page,connected;
 const key=sku=>JSON.stringify({sku});
-async function checkWorkbook(path) {
+async function checkWorkbook(path,ignoreNote=false) {
   const bytes=await readFile(path);
   const archive=unzipSync(bytes);
   assert.match(strFromU8(archive['xl/workbook.xml']),/name="差异报告"[\s\S]+name="对比范围"/);
   for(const i of [1,2]) {
     const xml=strFromU8(archive['xl/worksheets/sheet'+i+'.xml']);
     assert.doesNotMatch(xml,/<f[\s>]|>(?:id|11|12|13|14|901|905)</);
+    if(ignoreNote) assert.doesNotMatch(xml,/左侧建议|目标备注|相同备注|=1\+3|仅右记录|未选差异/);
   }
-  // Four records yield seven rows in the long-form report. The one checked
-  // sync price must not narrow the export to that one field or one record.
+  // Four records yield seven long-form rows. After the price update and ignoring
+  // notes, 0001-A matches and the other three differences contain prices only.
   const [headers,...rows]=await readSheet(bytes,'差异报告');
   assert.deepEqual(headers,['状态','匹配键','字段名','左值','左类型','右值','右类型','左库表','右库表']);
-  assert.deepEqual(rows.map(row=>row.slice(0,7)).sort(),[
+  const all=[
     ['值不同',key('0001-A'),'price','23','数字','17','数字'],
     ['值不同',key('0001-A'),'note','左侧建议','文本','目标备注','文本'],
     ['值不同',key('0005-E'),'price','66','数字','32','数字'],
@@ -51,13 +52,17 @@ async function checkWorkbook(path) {
     ['仅左方',key('0003-C'),'note','=1+3','文本','—','无此行'],
     ['仅右方',key('0004-D'),'price','—','无此行','19','数字'],
     ['仅右方',key('0004-D'),'note','—','无此行','仅右记录','文本'],
-  ].sort());
+  ];
+  const expected=ignoreNote?all.filter(row=>row[1]!==key('0001-A') && row[2]==='price'):all;
+  assert.deepEqual(rows.map(row=>row.slice(0,7)).sort(),expected.sort());
   const scope=new Map(await readSheet(bytes,'对比范围'));
   assert.equal(scope.get('匹配方式'),'业务键');
   assert.equal(scope.get('匹配字段'),'["sku"]');
   assert.equal(scope.get('左方唯一索引'),'ux_offered_sku');
   assert.equal(scope.get('右方唯一索引'),'ux_stored_code');
-  assert.equal(scope.get('命中记录数'),'4');
+  assert.equal(scope.get('命中记录数'),ignoreNote?'3':'4');
+  assert.equal(scope.get('忽略列'),ignoreNote?'["note"]':'[]');
+  assert.equal(scope.get('全表 · 相同'),ignoreNote?'2':'1');
   for(const row of rows) {
     assert.deepEqual(row.slice(7),['"pricing.sqlite".price_source','"pricing.sqlite".price_target']);
   }
@@ -198,19 +203,22 @@ try {
   assert.ok(await button(dialog,'预览同步').isDisabled());
   await field('更新字段 price').check();
   assert.equal(await pick('0005-E').isChecked(),false);
-  const report=join(profile,'sku-differences.xlsx');
-  await desktop.evaluate(({dialog},path)=>{
-    const save=dialog.showSaveDialog;
-    dialog.showSaveDialog=async (_owner,options)=>{
-      dialog.showSaveDialog=save;
-      if(!options.title.endsWith('差异 Excel') || !options.defaultPath.endsWith('.xlsx')) throw Error('Unexpected picker');
-      return {canceled:false,filePath:path};
-    };
-  },report);
-  await field('差异导出格式').selectOption('xlsx');
-  await click('导出匹配差异 Excel (4)');
-  await dialog.getByText('已导出 4 条差异。',{exact:true}).waitFor();
-  await checkWorkbook(report);
+  const exportSheet=async (name,count,ignoreNote)=>{
+    const path=join(profile,name);
+    await desktop.evaluate(({dialog},path)=>{
+      const save=dialog.showSaveDialog;
+      dialog.showSaveDialog=async (_owner,options)=>{
+        dialog.showSaveDialog=save;
+        if(!options.title.endsWith('差异 Excel') || !options.defaultPath.endsWith('.xlsx')) throw Error('Unexpected picker');
+        return {canceled:false,filePath:path};
+      };
+    },path);
+    await field('差异导出格式').selectOption('xlsx');
+    await click('导出匹配差异 Excel ('+count+')');
+    await dialog.getByText('已导出 '+count+' 条差异。',{exact:true}).waitFor();
+    await checkWorkbook(path,ignoreNote);
+  };
+  await exportSheet('sku-differences.xlsx',4,false);
   assert.ok(await pick('0001-A').isChecked());
   assert.equal(await field('更新字段 note').isChecked(),false);
   console.log('PASS exported four matching differences with SKU index names, literal text and no internal IDs');
@@ -218,9 +226,9 @@ try {
   await dialog.getByRole('heading',{name:'核对同步 · 新增 0 · 更新 1'}).waitFor();
   assert.match(await dialog.innerText(),/右方目标 · .*price_target/);
   await dialog.getByText('完整业务键 '+key('0001-A'),{exact:true}).waitFor();
-  const values=await dialog.getByRole('table',{name:'同步写入值'}).locator('tbody tr')
+  const values=()=>dialog.getByRole('table',{name:'同步写入值'}).locator('tbody tr')
     .evaluateAll(rows=>rows.map(row=>[...row.cells].map(cell=>cell.textContent)));
-  assert.deepEqual(values,[['price','17','23']]);
+  assert.deepEqual(await values(),[['price','17','23']]);
   const confirm=button(dialog,'确认同步 1 行');
   assert.ok(await confirm.isDisabled());
   assert.deepEqual(await readFile(file),initial);
@@ -230,6 +238,38 @@ try {
   const done=dialog.getByText(/已同步 1 行 · 新增 0 · 更新 1/);
   await done.or(choose.getByText('连接或表已变化，请重新选表对比。')).waitFor();
   assert.ok(await done.isVisible(),'Refreshing the catalog must not discard the sync result');
+  const persisted=await readFile(file);
+  readback([[901,'0001-A',23,'目标备注'],...right.slice(1)]);
+
+  // The synced SKU still has a different note. It should disappear completely
+  // when comparing prices, and notes on unmatched rows must stay private too.
+  assert.equal(await match.inputValue(),'unique:0');
+  await click('选择忽略列');
+  await field('忽略列 note').check();
+  assert.equal(await field('忽略列 sku').count(),0);
+  assert.equal(await field('忽略列 id').count(),0);
+  await click('开始全表对比');
+  const matched=n=>dialog.getByText('匹配 '+n+' 条',{exact:true}).waitFor();
+  await matched(3);
+  const after=await dialog.locator('[aria-label="全表对比统计"] > span').allTextContents();
+  assert.deepEqual(after.sort(),['仅左方 1','仅右方 1','值不同 1','相同 2'].sort());
+  assert.equal(await row('0001-A').count(),0);
+  assert.doesNotMatch(await dialog.innerText(),/左侧建议|目标备注|相同备注|=1\+3|仅右记录|未选差异/);
+  for(const [query,total] of [['仅右记录',0],['0004-D',1],['',3]]) {
+    await field('搜索全表差异').fill(query);
+    await click('搜索差异');
+    await matched(total);
+  }
+  await exportSheet('sku-prices.xlsx',3,true);
+  await pick('0005-E').check();
+  assert.equal(await field('更新字段 note').count(),0);
+  assert.ok(await field('更新字段 price').isChecked());
+  await click('预览同步');
+  await dialog.getByText('完整业务键 '+key('0005-E'),{exact:true}).waitFor();
+  assert.deepEqual(await values(),[['price','32','66']]);
+  await click('调整选择');
+  assert.deepEqual(await readFile(file),persisted);
+  console.log('PASS ignored notes excluded from business-key differences, search, both Excel sheets and update preview');
   await click('返回表格');
   await dialog.waitFor({state:'hidden'});
   await page.evaluate(id=>window.nexusApi.connections.disconnect(id),id);

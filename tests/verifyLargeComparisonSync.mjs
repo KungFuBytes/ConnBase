@@ -30,7 +30,7 @@ const bundle = await build({
         test.cache = () => Object.keys(useAppStore.getState().tableStructures);
         test.reconnect = () => useAppStore.setState(s => ({ statuses: { ...s.statuses, two: { status: 'connected' } } }));
         const key = id => ({ tenant: 'A', id });
-        const values = id => ({ ...key(id), title: 'label-' + id, note: null });
+        const values = id => ({ ...key(id), title: id === 2 ? 'private-'.repeat(400) : 'label-' + id, note: null });
         const edits = [700,701].map(id => ({ key: key(id), status: 'changed',
           different: id === 700 ? ['title','note'] : ['note'],
           left: { ...values(id), title: id === 700 ? 'x'.repeat(1300) : 'label-701' },
@@ -41,7 +41,7 @@ const bundle = await build({
         ];
         const fields = ['title','note'], keys = ['tenant','id'];
         const handle = row => 'r' + row.key.id;
-        let report, preview;
+        let report, preview, visibleRows;
         window.nexusApi = {
           sql: { getSchemaTree: async id => { test.refresh.push(id); return tree; } },
           io: {
@@ -51,17 +51,26 @@ const bundle = await build({
               const mode = test.mode;
               test.requests.push(structuredClone(req));
               if (req.action === 'release') return { kind: 'released' };
+              if (req.action === 'fields') return { kind: 'fields', fields };
               if (req.action === 'compare') {
-                report = { kind: 'report', match: { kind: 'primary' }, token: crypto.randomUUID(), fields, keys, excluded: [],
-                  leftRows: 503, rightRows: 3, counts: { left: 501, right: 1, changed: 2, same: 0 },
+                const ignored = req.ignored, compared = fields.filter(f => !ignored.includes(f));
+                const project = record => record && Object.fromEntries([...keys, ...compared].map(k => [k, record[k]]));
+                visibleRows = data.map(r => ({ ...r, left: project(r.left), right: project(r.right),
+                  different: r.different.filter(f => compared.includes(f)) }))
+                  .filter(r => r.status !== 'changed' || r.different.length);
+                report = { kind: 'report', match: { kind: 'primary' }, token: crypto.randomUUID(), fields: compared, ignored, keys, excluded: [],
+                  leftRows: 503, rightRows: 3, counts: { left: 501, right: 1, changed: visibleRows.length - 502, same: 504 - visibleRows.length },
                   sync: { production: test.production || false, disabled: mode === 'disabled' ? '目标连接只读。' : undefined } };
                 if (mode === 'legacy') delete report.sync;
                 if (mode === 'missing-match') delete report.match;
+                if (mode === 'missing-ignored') delete report.ignored;
+                if (mode === 'unexpected-ignored') report.ignored = ['id'];
+                if (mode === 'included-ignored') report.fields = fields;
                 return report;
               }
               if (req.token !== report.token) throw Error('Unexpected report token');
               if (req.action === 'page' || req.action === 'export') {
-                const hits = data.filter(row => (row.status === req.filter || req.filter === 'differences') &&
+                const hits = visibleRows.filter(row => (row.status === req.filter || req.filter === 'differences') &&
                   JSON.stringify(row).includes(req.query));
                 if (req.action === 'export') return { kind: 'export', format: req.format, rows: hits.length };
                 const rows = hits.slice((req.page-1)*comparisonPageSize, req.page*comparisonPageSize);
@@ -74,8 +83,9 @@ const bundle = await build({
                   const row = data.find(r => handle(r) === id);
                   if (!row || row.status === 'right') throw Error('Cannot sync this row');
                   const add = row.status === 'left';
-                  return { id, action: add ? 'insert' : 'update',
-                    fields: add ? [...keys, ...fields] : req.fields.filter(f => row.different.includes(f)) };
+                  return add ? { id, action: 'insert', fields: [...keys, ...report.fields, ...report.ignored],
+                    ignoredValues: Object.fromEntries(report.ignored.map(f => [f, row.left[f]])) } :
+                    { id, action: 'update', fields: req.fields.filter(f => row.different.includes(f)) };
                 });
                 const insert = rows.filter(r => r.action === 'insert').length;
                 preview = { kind: 'syncPreview', approval: crypto.randomUUID(), production: report.sync.production,
@@ -84,6 +94,10 @@ const bundle = await build({
                 if (mode === 'bad-fields') rows[0].fields.pop();
                 if (mode === 'bad-id') rows[0].id = 'unknown';
                 if (mode === 'bad-env') preview.production = !report.sync.production;
+                if (mode === 'missing-values') delete rows[0].ignoredValues;
+                if (mode === 'incomplete-values') delete rows[0].ignoredValues.note;
+                if (mode === 'extra-values') rows[0].ignoredValues.id = 2;
+                if (mode === 'invalid-values') rows[0].ignoredValues.note = undefined;
                 if (mode === 'slow') await new Promise(resolve => { test.finish = resolve; });
                 return preview;
               }
@@ -139,10 +153,17 @@ try {
   await click('开始全表对比');
   await wait(/对比报告缺少同步权限/);
   assert.deepEqual((await requests('compare'))[0].match, { kind: 'primary' });
+  assert.deepEqual((await requests('compare'))[0].ignored, []);
+  assert.deepEqual(await requests('fields'), []);
   assert.deepEqual(await requests('keys'), []);
   await mode('missing-match');
   await click('开始全表对比');
   await wait(/对比报告.*匹配键/);
+  for (const scenario of ['missing-ignored', 'unexpected-ignored']) {
+    await mode(scenario);
+    await click('开始全表对比');
+    await wait(/对比报告.*忽略列/);
+  }
   assert.equal((await requests('page')).length, 0);
   await mode('bad-page');
   await click('开始全表对比');
@@ -245,7 +266,7 @@ try {
   await mode('normal');
   await start();
   await row(1).check();
-  for (const scenario of ['bad-id','bad-fields','bad-env']) {
+  for (const scenario of ['bad-id','bad-fields','bad-env','missing-values']) {
     await mode(scenario);
     await click('预览同步');
     await wait(/同步预览与勾选的记录或字段不符/);
@@ -291,8 +312,56 @@ try {
   }
   assert.deepEqual(await page.evaluate(() => test.refresh), []);
   assert.deepEqual(await page.evaluate(() => test.cache()), ['one::cache', 'two::cache']);
+  await click('选择忽略列');
+  assert.deepEqual((await requests('fields')).at(-1).match, { kind: 'primary' });
+  assert.equal(await field('忽略列 tenant').count(), 0);
+  assert.equal(await field('忽略列 id').count(), 0);
+  await field('忽略列 note').check();
+  await field('忽略列 title').check();
+  await wait(/已忽略 2 列：title、note/);
+  await wait(/仅核对记录是否存在/);
+  assert.ok(await fits());
+  await mode('included-ignored');
+  await click('开始全表对比');
+  await wait(/对比报告.*忽略列/);
   await mode('normal');
   await start();
+  assert.deepEqual((await requests('compare')).at(-1).ignored, ['title', 'note']);
+  await wait('匹配 502 条');
+  await wait(/已忽略 2 列：title、note/);
+  assert.doesNotMatch(await dialog.innerText(), /private-|label-1/);
+  await row(2).check();
+  await row(1).check();
+  await search.fill('private-');
+  await search.press('Enter');
+  await wait('匹配 0 条');
+  for (const scenario of ['bad-fields', 'incomplete-values', 'extra-values', 'invalid-values']) {
+    await mode(scenario);
+    await click('预览同步');
+    await wait(/同步预览与勾选的记录或字段不符/);
+    assert.equal(await button('确认同步 2 行').count(), 0);
+  }
+  await mode('normal');
+  await click('预览同步');
+  await production.waitFor();
+  assert.deepEqual((await requests('syncPreview')).at(-1).fields, []);
+  await wait(/整行新增仍写入忽略列/);
+  const inserted = writes.locator('tbody tr');
+  assert.equal(await inserted.count(), 4);
+  assert.match(await inserted.nth(2).locator('td').first().innerText(), /title.*忽略列/s);
+  assert.equal(await inserted.nth(2).locator('td').last().textContent(), JSON.stringify('private-'.repeat(400)));
+  assert.match(await inserted.nth(3).locator('td').first().innerText(), /note.*忽略列/s);
+  assert.equal(await inserted.nth(3).locator('td').last().innerText(), 'NULL');
+  assert.ok(await fits());
+  await click('下一条');
+  assert.equal(await inserted.nth(2).locator('td').last().textContent(), '"label-1"');
+  await click('调整选择');
+  await click('选择忽略列');
+  await click('清空忽略');
+  assert.equal(await row(1).count(), 0);
+  await mode('normal');
+  await start();
+  assert.deepEqual((await requests('compare')).at(-1).ignored, []);
   await row(1).check();
   await click('预览同步');
   await production.fill('target');
