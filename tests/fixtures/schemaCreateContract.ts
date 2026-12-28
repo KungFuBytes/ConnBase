@@ -347,7 +347,7 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
         // Narrow to one, then change the selection. The empty self-referencing
         // table must stay outside the batch and both previews stay read-only.
         const parentPreview={sourceTable:parentItem.source.table,targetTable:order[0],
-          total:1,dependsOn:[],externalParents:[],sample:parentRows};
+          total:1,verifiedReferences:0,dependsOn:[],externalParents:[],sample:parentRows};
         expect(await fromReceipt(receipt,[parentItem])).toMatchObject({
           kind:'preview',preview:{tables:[parentPreview]},
         });
@@ -355,7 +355,7 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
         if(all.kind!=='preview')throw Error(JSON.stringify(all));
         expect(all.preview.tables).toMatchObject([parentPreview,{
           sourceTable:both[1].source.table,targetTable:order[1],total:2,
-          dependsOn:[order[0]],externalParents:[],sample:childRows,
+          dependsOn:[order[0]],externalParents:[],verifiedReferences:2,sample:childRows,
         }]);
         expect(all.preview.token).not.toBe(receipt);
         for(const table of [newParent,newChild,newTree])expect(await execute('SELECT * FROM '+table)).toEqual([]);
@@ -425,30 +425,169 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
           expect(await transfer({action:'preview',requestId:randomUUID(),items:[self,items[1]]}))
             .toMatchObject({kind:'error',message:expect.stringMatching(/自引用/)});
           expect(await execute('SELECT * FROM '+newTree)).toEqual([]);
-          // A valid table order cannot prove that the filter contains every
-          // parent key. The database must still refuse orphan details.
-          await query('INSERT INTO '+parent+' VALUES (28,6)');
+          // Both components appear in the selected parents, but in different
+          // rows. Neither source FK validity nor column-wise membership suffices.
+          await query('INSERT INTO '+parent+' VALUES (28,5),(27,6)');
           const {filter:_,...allChild}=items[0];
-          const subset=await transfer({action:'preview',requestId:randomUUID(),items:[
-            {...items[1],filter:{whereClause:'tenant = 6',totalRows:1,sortDirection:'ASC'}},allChild,
+          const subset=()=>transfer({action:'preview',requestId:randomUUID(),items:[
+            {...items[1],filter:{whereClause:'code = 28 OR tenant = 6',totalRows:2,sortDirection:'ASC'}},allChild,
           ]});
-          if (subset.kind!=='preview') throw Error(JSON.stringify(subset));
-          expect(subset.preview.tables[1].dependsOn).toEqual([toParent]);
-          const orphan=await approve(subset.preview.token,[toParent,toChild]);
-          expect(orphan).toMatchObject({kind:'report',report:{checks:[
-            {...parentCheck,scope:'matching'},{targetTable:toChild,status:'failed',verifiedRows:null},
+          const orphan=await subset();
+          expect(orphan).toMatchObject({kind:'error',message:expect.stringContaining('父键')});
+          expect(JSON.stringify(orphan)).not.toMatch(/\b(?:27|5)\b/);
+          for(const table of [newParent,newChild])expect(await execute('SELECT * FROM '+table)).toEqual([]);
+
+          // The omitted pair can instead come from the destination. Both
+          // children reference it, so count two checks even with a single key.
+          await execute('INSERT INTO '+newParent+' VALUES (27,5)');
+          const mixed=await subset();
+          if(mixed.kind!=='preview')throw Error(JSON.stringify(mixed));
+          expect(mixed.preview.tables).toMatchObject([
+            {targetTable:toParent,total:2,verifiedReferences:0},
+            {targetTable:toChild,total:2,dependsOn:[toParent],verifiedReferences:2},
+          ]);
+          expect(await approve(mixed.preview.token,[toParent,toChild])).toMatchObject({kind:'report',report:{checks:[
+            {...parentCheck,scope:'matching',verifiedRows:2},{...childCheck,scope:'table',verifiedRows:2},
           ]}});
-          expect(await execute('SELECT * FROM '+newChild)).toEqual([]);
-          expect(await execute('SELECT * FROM '+newParent)).toEqual([{code:28,tenant:6}]);
-          await execute('DELETE FROM '+newParent+' WHERE tenant=6');
-          await query('DELETE FROM '+parent+' WHERE tenant=6');
+          expect(await execute('SELECT * FROM '+newParent+' ORDER BY tenant,code')).toEqual([
+            ...parentRows,{code:28,tenant:5},{code:27,tenant:6},
+          ]);
+          expect(await execute('SELECT * FROM '+newChild+' ORDER BY id')).toEqual([...childRows,{id:2,code:27,tenant:5}]);
+          await execute('DELETE FROM '+newParent+' WHERE code=28 OR tenant=6');
+          await query('DELETE FROM '+parent+' WHERE code=28 OR tenant=6');
+          await execute('DELETE FROM '+newChild+' WHERE tenant=5');
+          // The tree has a source-only FK. Its independent destination would
+          // commit first if the external parent were rechecked table by table.
+          const free={...self,target:{...self.target,table:prefix+'_free'}};
+          const freeTable=targetName(free.target.table);
+          const optional=mapped({mode:'create',source:{...scope,table:prefix+'_from_optional'},
+            target:{...family[0].target,table:prefix+'_to_optional'}},['id','code','tenant']);
+          const fromOptional=name(optional.source.table),toOptional=targetName(optional.target.table);
+          try {
+            await execute('CREATE TABLE '+freeTable+' (id INTEGER PRIMARY KEY, root_id INTEGER)');
+            const outside=()=>transfer({action:'preview',requestId:randomUUID(),items:[free,allChild]});
+            const ready=await outside();
+            if(ready.kind!=='preview')throw Error(JSON.stringify(ready));
+            expect(ready.preview.tables).toMatchObject([
+              {targetTable:free.target.table,externalParents:[],verifiedReferences:0,counts:{insert:2}},
+              {targetTable:toChild,externalParents:[reference],verifiedReferences:2,counts:{insert:2}},
+            ]);
+            await execute('DELETE FROM '+newParent+' WHERE tenant=5');
+            const stale=()=>approve(ready.preview.token,[free.target.table,toChild]);
+            expect(await stale()).toMatchObject({kind:'error',beforeWrite:true});
+            await expect(stale()).rejects.toThrow(/失效/);
+            expect(await outside()).toMatchObject({kind:'error',message:expect.stringContaining('父键')});
+            for(const table of [freeTable,newChild,newParent])expect(await execute('SELECT * FROM '+table)).toEqual([]);
+            if(pg){
+              // A plain SELECT sees inherited rows, but REFERENCES only
+              // accepts keys physically present in this unpartitioned parent.
+              const inherited=targetName(prefix+'_inherited');
+              try {
+                await execute('CREATE TABLE '+inherited+' () INHERITS ('+newParent+')');
+                await execute('INSERT INTO '+inherited+' VALUES (27,5)');
+                expect(await execute('SELECT * FROM '+newParent)).toEqual(parentRows);
+                expect(await execute('SELECT * FROM ONLY '+newParent)).toEqual([]);
+                await execute('INSERT INTO '+newChild+' VALUES (1,27,5)',false);
+                expect(await outside()).toMatchObject({kind:'error',message:expect.stringMatching(/父键/)});
+                for(const table of [freeTable,newChild])expect(await execute('SELECT * FROM '+table)).toEqual([]);
+              }finally{
+                await execute('DROP TABLE IF EXISTS '+inherited);
+              }
+            }
+
+            // The source has no constraint. A skipped row may carry a dangling
+            // value, and a partial NULL satisfies the target's MATCH SIMPLE FK.
+            await execute('INSERT INTO '+newParent+' VALUES (27,5)');
+            if(sqlite) {
+              // Parent DDL declares code before tenant, but its PK is (tenant,code).
+              // REFERENCES may omit that list and use a different ASCII case.
+              const target={...allChild.target,table:prefix+'_implicit'};
+              const implicit=targetName(target.table);
+              const inspect=()=>transfer({action:'preview',requestId:randomUUID(),items:[free,{...allChild,target}]});
+              try {
+                await execute('CREATE TABLE '+implicit+' (id INTEGER PRIMARY KEY, code INTEGER, tenant INTEGER, '+
+                  'FOREIGN KEY (tenant,code) REFERENCES '+local(newParent).toUpperCase()+')');
+                expect(await inspect()).toMatchObject({kind:'preview',preview:{tables:[
+                  {verifiedReferences:0},{targetTable:target.table,verifiedReferences:2},
+                ]}});
+                await execute('DROP TABLE '+implicit);
+                await execute('CREATE TABLE '+implicit+' (id INTEGER PRIMARY KEY, code INTEGER, tenant INTEGER, '+
+                  'FOREIGN KEY (code,tenant) REFERENCES '+local(newParent)+')');
+                expect(await inspect()).toMatchObject({kind:'error',message:expect.stringContaining('父键')});
+                expect(await execute('SELECT * FROM '+implicit)).toEqual([]);
+              } finally {await execute('DROP TABLE IF EXISTS '+implicit);}
+            }
+            await query('CREATE TABLE '+fromOptional+' (id INTEGER PRIMARY KEY, code INTEGER, tenant INTEGER)');
+            await execute('CREATE TABLE '+toOptional+' (id INTEGER PRIMARY KEY, code INTEGER, tenant INTEGER, '+
+              'FOREIGN KEY (tenant,code) REFERENCES '+local(newParent)+' (tenant,code))');
+            await query('INSERT INTO '+fromOptional+' VALUES (1,79132451,5),(2,NULL,5),(3,27,5),(4,27,5)');
+            await execute('INSERT INTO '+toOptional+' VALUES (1,27,5),(3,27,5),(4,NULL,5)');
+            const merge=(mode:'skip'|'update')=>transfer({action:'preview',requestId:randomUUID(),
+              items:[free,{...optional,mode}]});
+            expect(await merge('skip')).toMatchObject({kind:'preview',preview:{tables:[
+              {targetTable:free.target.table,verifiedReferences:0},
+              {targetTable:optional.target.table,verifiedReferences:0,counts:{insert:1,skip:3}},
+            ]}});
+            const invalid=await merge('update');
+            expect(invalid).toMatchObject({kind:'error',message:expect.stringContaining('父键')});
+            expect(JSON.stringify(invalid)).not.toContain('79132451');
+            await query('UPDATE '+fromOptional+' SET code=27 WHERE id=1');
+            if(pg){
+              const generated={...optional.target,table:prefix+'_generated'};
+              const full={...optional.target,table:prefix+'_full'};
+              const generatedTable=targetName(generated.table),fullTable=targetName(full.table);
+              const inspect=(item:TransferItem)=>transfer({action:'preview',requestId:randomUUID(),items:[free,item]});
+              try {
+                // The mapped source key is valid. Omitting tenant causes the
+                // destination to generate a different, non-null key on INSERT.
+                await execute('CREATE TABLE '+generatedTable+' (id INTEGER PRIMARY KEY, code INTEGER, '+
+                  'tenant INTEGER GENERATED ALWAYS AS (code + 1) STORED, '+
+                  'FOREIGN KEY (tenant,code) REFERENCES '+newParent+' (tenant,code))');
+                await execute('INSERT INTO '+generatedTable+' (id,code) VALUES (1,27)',false);
+                const mapping=allChild.mapping.map(m=>m.target==='tenant'?{...m,target:null}:m);
+                expect(await inspect({...allChild,target:generated,mapping}))
+                  .toMatchObject({kind:'error',message:expect.stringMatching(/父键/)});
+
+                // All complete tuples match. Only the second optional row
+                // contains a partial NULL, which MATCH FULL rejects.
+                await execute('CREATE TABLE '+fullTable+' (id INTEGER PRIMARY KEY, code INTEGER, tenant INTEGER, '+
+                  'FOREIGN KEY (tenant,code) REFERENCES '+newParent+' (tenant,code) MATCH FULL)');
+                await execute('INSERT INTO '+fullTable+' VALUES (2,NULL,5)',false);
+                expect(await inspect({...allChild,target:full})).toMatchObject({kind:'preview',preview:{tables:[
+                  {targetTable:free.target.table,verifiedReferences:0},{targetTable:full.table,verifiedReferences:2},
+                ]}});
+                expect(await inspect({...optional,target:full}))
+                  .toMatchObject({kind:'error',message:expect.stringMatching(/父键/)});
+                for(const table of [freeTable,generatedTable,fullTable])expect(await execute('SELECT * FROM '+table)).toEqual([]);
+              }finally{
+                await execute('DROP TABLE IF EXISTS '+generatedTable);
+                await execute('DROP TABLE IF EXISTS '+fullTable);
+              }
+            }
+            const update=await merge('update');
+            if(update.kind!=='preview')throw Error(JSON.stringify(update));
+            expect(update.preview.tables).toMatchObject([
+              {targetTable:free.target.table,verifiedReferences:0},
+              {targetTable:optional.target.table,verifiedReferences:1,counts:{update:1,skip:1,unchanged:2}},
+            ]);
+            expect(await approve(update.preview.token,[free.target.table,optional.target.table]))
+              .toMatchObject({kind:'report',report:{checks:[
+                {status:'committed',verifiedRows:2},{status:'committed',verifiedRows:1},
+              ]}});
+            expect(await execute('SELECT * FROM '+toOptional+' WHERE id=4')).toEqual([{id:4,code:27,tenant:5}]);
+          }finally{
+            await execute('DROP TABLE IF EXISTS '+freeTable);
+            await execute('DROP TABLE IF EXISTS '+toOptional);
+            await query('DROP TABLE IF EXISTS '+fromOptional);
+          }
+          await execute('DELETE FROM '+newParent+' WHERE tenant=5');
           const check=await review();
           if(check.kind!=='preview')throw Error(JSON.stringify(check));
           expect(check.preview.tables).toMatchObject([
             {sourceTable:items[1].source.table,targetTable:toParent,dependsOn:[],externalParents:[],
-              total:1,counts:{insert:1},sample:parentRows},
+              total:1,verifiedReferences:0,counts:{insert:1},sample:parentRows},
             {sourceTable:items[0].source.table,targetTable:toChild,dependsOn:[toParent],externalParents:[],
-              total:1,counts:{insert:1},sample:childRows},
+              total:1,verifiedReferences:1,counts:{insert:1},sample:childRows},
           ]);
           await expect(approve(check.preview.token,[toChild,toParent])).rejects.toThrow(/确认/);
           for(const table of [newParent,newChild])expect(await execute('SELECT * FROM '+table)).toEqual([]);
@@ -474,7 +613,7 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
           if(retry.kind!=='preview')throw Error(JSON.stringify(retry));
           expect(retry.preview.tables).toMatchObject([{
             sourceTable:items[0].source.table,targetTable:toChild,dependsOn:[],externalParents:[reference],
-            total:1,counts:{insert:1},sample:childRows,
+            total:1,verifiedReferences:1,counts:{insert:1},sample:childRows,
           }]);
           expect(await approve(retry.preview.token,[toChild])).toMatchObject({kind:'report',report:{checks:[childCheck]}});
           expect(await execute('SELECT * FROM '+newParent)).toEqual(parentRows);
@@ -525,7 +664,7 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
         if(onlyChild.kind!=='preview')throw Error(JSON.stringify(onlyChild));
         expect(onlyChild.preview.tables).toMatchObject([{
           sourceTable:items[1].source.table,targetTable:childNames[1],total:1,
-          dependsOn:[],externalParents:[reference],sample:[{id:12,tenant:5,code:27}],
+          dependsOn:[],externalParents:[reference],verifiedReferences:1,sample:[{id:12,tenant:5,code:27}],
         }]);
         expect(await execute('SELECT * FROM '+newParent)).toEqual([{code:27,tenant:5,other:null}]);
         for(const id of childNames){
@@ -548,7 +687,7 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
         const approved=await review();
         if(approved.kind!=='preview')throw Error(JSON.stringify(approved));
         expect(approved.preview.tables).toMatchObject(childNames.map(targetTable=>({
-          targetTable,dependsOn:[],externalParents:[reference],counts:{insert:1},
+          targetTable,dependsOn:[],externalParents:[reference],verifiedReferences:1,counts:{insert:1},
         })));
         const last=targetName(childNames[1]);
         const inspect=()=>fkAdapter.getTableStructure(fkDatabase,childNames[1],items[1].target.schema);
@@ -566,8 +705,8 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
         }
         // Both source FKs are still present. Only the remaining target FK matters.
         expect(await review()).toMatchObject({kind:'preview',preview:{tables:[
-          {targetTable:childNames[0],dependsOn:[],externalParents:[reference]},
-          {targetTable:childNames[1],dependsOn:[],externalParents:[]},
+          {targetTable:childNames[0],dependsOn:[],externalParents:[reference],verifiedReferences:1},
+          {targetTable:childNames[1],dependsOn:[],externalParents:[],verifiedReferences:0},
         ]}});
       }finally{
         for(const pair of additional){

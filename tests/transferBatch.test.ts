@@ -24,19 +24,28 @@ const owner=()=>Object.assign(new EventEmitter(),{isDestroyed:()=>false,send:()=
 function fixture(approve?:()=>Promise<void>,merge?:SqlVerifiedMerge) {
   const config={type:'mysql',readOnly:false,env:'prod'};
   const tab=owner();
-  const flags={lost:false,changed:false,large:false};
+  const flags={lost:false,changed:false,large:false,denied:false};
   const relations=new Map<string,readonly ForeignKeyMeta[]|undefined>();
   const getTableStructure=async(database:string,table:string)=>({database,table,
     foreignKeys:database==='copy' && relations.has(table)?relations.get(table):[],columns:[
-    {name:'id',primaryKey:true},{name:'value',primaryKey:false},
+    {name:'id',primaryKey:true},{name:'value',primaryKey:false,nullable:true,defaultValue:null},
   ]});
-  const read:SqlRowStream=async (_req,push)=>push([{id:1,value:flags.large?'x'.repeat(4*1024*1024):'private-value'}]);
+  const data=new Map<string,{id:number,value:string|number}[]>();
+  const existing=new Map<string,{id:number,value:string|number}[]>();
+  const tableFrom=(sql:string)=>sql.split(' FROM ')[1].split('`')[3];
+  const read:SqlRowStream=async ({sql},push)=>push(data.get(tableFrom(sql))??
+    [{id:1,value:flags.large?'x'.repeat(4*1024*1024):relations.size?1:'private-value'}]);
+  const stored:SqlRowStream=async ({sql,fields,database},push)=>{
+    if(database==='other' && flags.denied) throw Error('private-account private-value');
+    const rows=existing.get(database+'.'+tableFrom(sql))??[];
+    if(rows.length) await push(rows.map(row=>Object.fromEntries(fields.map(k=>[k,row[k as keyof typeof row]]))));
+  };
   const append=vi.fn<SqlVerifiedAppend>(async (req,produce)=>{
-    await produce(async()=>{});
+    await produce(async rows=>{existing.set(req.database+'.'+req.table,rows as {id:number,value:number}[]);});
     if (flags.lost && req.table==='beta') throw Error('提交结果未知：private-error');
   });
   const src={getTableStructure,capabilities:{'sql.stream-rows':read}};
-  const dst={getTableStructure,capabilities:{'sql.stream-rows':async()=>{},'sql.verified-append':append,'sql.verified-merge':merge}};
+  const dst={getTableStructure,capabilities:{'sql.stream-rows':stored,'sql.verified-append':append,'sql.verified-merge':merge}};
   const registry={getSession:()=>({config}),getSqlAdapter:(id:string)=>id==='src'?src:flags.changed?{...dst}:dst} as unknown as ConnectionRegistry;
   const jobs=new IoJobs();
   const batches=new TransferBatches(registry,approve);
@@ -49,11 +58,11 @@ function fixture(approve?:()=>Promise<void>,merge?:SqlVerifiedMerge) {
   const apply=(token:string,client=tab)=>run({action:'apply',token,confirmTables,requestId:randomUUID()},client);
   const transfer=new TableTransfers(registry);
   const single=(req:TransferRequest)=>jobs.run(tab,req.requestId,job=>transfer.run(tab,req,job));
-  return {run,preview,apply,append,flags,config,batches,tab,registry,jobs,single,relations};
+  return {run,preview,apply,append,flags,config,batches,tab,registry,jobs,single,relations,data,existing};
 }
 
 function fk(referencedTable:string,referencedSchema='copy',column='value') {
-  return {name:'fk_'+column,column,referencedTable,referencedSchema,referencedColumn:'id'};
+  return {name:'fk_'+referencedTable+'_'+column,column,referencedTable,referencedSchema,referencedColumn:'id'};
 }
 
 describe('按目标外键安排传输顺序',()=>{
@@ -78,6 +87,7 @@ describe('按目标外键安排传输顺序',()=>{
   it('多级、复合和库外同名父表不混淆，只接受新顺序并保留首表筛选',async()=>{
     const f=fixture();
     f.relations.set('alpha',[fk('beta'),fk('beta','copy','id'),fk('gamma','other')]);
+    f.existing.set('other.gamma',[{id:1,value:1}]);
     f.relations.set('beta',[fk('gamma')]);
     const draft=items.map((item,i)=>({...item,source:{...item.source,table:'from_'+i},
       ...(!i && {filter:{whereClause:'id = 1',sortDirection:'ASC' as const,totalRows:1}})}));
@@ -87,7 +97,7 @@ describe('按目标外键安排传输顺序',()=>{
     expect(tables).toMatchObject([
       {sourceTable:'from_2',targetTable:'gamma',dependsOn:[],externalParents:[]},
       {sourceTable:'from_1',targetTable:'beta',dependsOn:['gamma'],externalParents:[]},
-      {sourceTable:'from_0',targetTable:'alpha',dependsOn:['beta'],externalParents:['`other`.`gamma`']},
+      {sourceTable:'from_0',targetTable:'alpha',dependsOn:['beta'],externalParents:['`other`.`gamma`'],verifiedReferences:3},
     ]);
     await expect(f.apply(token)).rejects.toThrow(/顺序/);
     expect(f.append).not.toHaveBeenCalled();
@@ -98,6 +108,102 @@ describe('按目标外键安排传输顺序',()=>{
       {targetTable:'alpha',status:'committed',scope:'matching'},
     ]}});
     expect(f.append.mock.calls.map(([req])=>req.table)).toEqual(['gamma','beta','alpha']);
+    f.tab.emit('destroyed');
+  });
+  it('核对样本之外的每次引用，映射后的原值不能靠类型转换凑齐',async()=>{
+    const f=fixture();
+    f.relations.set('beta',[fk('alpha')]);
+    const lines=Array.from({length:7},(_,i)=>({id:i+1,value:i===6?'1':1}));
+    f.data.set('beta',lines);
+    const inspect=()=>f.run({action:'preview',items,requestId:randomUUID()});
+    expect(await inspect()).toMatchObject({kind:'error',message:expect.stringContaining('1 组父键无法匹配')});
+    lines[6].value=1;
+    expect(await inspect()).toMatchObject({kind:'preview',preview:{tables:[
+      {verifiedReferences:0},{verifiedReferences:7},{verifiedReferences:0},
+    ]}});
+    const forged={...items[1],verifiedReferences:7};
+    await expect(f.run({action:'preview',items:[items[0],forged],requestId:randomUUID()})).rejects.toThrow();
+    f.tab.emit('destroyed');
+  });
+  it('生产确认期间末表源行改变，或其库外父键消失，第一张表也不得提交',async()=>{
+    for(const change of ['source','parent']) {
+      const f=fixture(async()=>{
+        if(change==='parent') f.existing.clear();
+        else f.data.set('gamma',[{id:1,value:'secret-value'}]);
+      });
+      f.relations.set('gamma',[fk('alpha','other')]);
+      f.existing.set('other.alpha',[{id:1,value:1}]);
+      const token=await f.preview();
+      const result=await f.apply(token);
+      expect(result).toMatchObject({kind:'error',beforeWrite:true,message:expect.stringContaining('父键')});
+      expect(JSON.stringify(result)).not.toContain('secret-value');
+      expect(f.append).not.toHaveBeenCalled();
+      await expect(f.apply(token)).rejects.toThrow(/失效/);
+      f.tab.emit('destroyed');
+    }
+  });
+  it('更新父表唯一列时排除被替换的旧值，保留本批计划的新值',async()=>{
+    const f=fixture(undefined,async(_req,produce,observe)=>{
+      await produce(async()=>observe([{action:'update',before:{id:1,value:1}}]));
+    });
+    f.relations.set('beta',[{...fk('alpha'),referencedColumn:'value'}]);
+    f.data.set('alpha',[{id:1,value:2}]);
+    f.existing.set('copy.alpha',[{id:1,value:1}]);
+    const inspect=()=>f.run({action:'preview',items:[{...items[0],mode:'update'},items[1]],requestId:randomUUID()});
+    expect(await inspect()).toMatchObject({kind:'error',message:expect.stringContaining('父键')});
+    f.data.set('beta',[{id:1,value:2}]);
+    expect(await inspect()).toMatchObject({kind:'preview',preview:{tables:[{verifiedReferences:0},{verifiedReferences:1}]}});
+    f.tab.emit('destroyed');
+  });
+  it('外部父表在预检或确认后不可读时，隐藏连接器原错并拒绝签发或写入',async()=>{
+    const f=fixture(async()=>{f.flags.denied=true;});
+    f.relations.set('gamma',[fk('alpha','other')]);
+    f.existing.set('other.alpha',[{id:1,value:1}]);
+    const token=await f.preview();
+    const denied=await f.apply(token);
+    expect(denied).toMatchObject({kind:'error',beforeWrite:true,message:expect.stringContaining('父键')});
+    const rejected=await f.run({action:'preview',items,requestId:randomUUID()});
+    expect(rejected).toMatchObject({kind:'error',message:expect.stringContaining('父键')});
+    expect(JSON.stringify([denied,rejected])).not.toMatch(/private|token|sample/);
+    expect(f.append).not.toHaveBeenCalled();
+    f.tab.emit('destroyed');
+  });
+  it('新增行不能将省略的外键视为 NULL，也不能把来自不同父表的目录行拼成一个约束',async()=>{
+    const f=fixture();
+    const key=fk('alpha');
+    const inspect=(child:TransferItem)=>f.run({action:'preview',items:[items[0],child],requestId:randomUUID()});
+    f.relations.set('beta',[key]);
+    expect(await inspect({...items[1],mapping:[items[1].mapping[0],{source:'value',target:null}]}))
+      .toMatchObject({kind:'error',message:expect.stringContaining('父键')});
+    f.relations.set('beta',[key,{...key,column:'id',referencedTable:'gamma'}]);
+    expect(await inspect(items[1])).toMatchObject({kind:'error',message:expect.stringContaining('父键')});
+    f.tab.emit('destroyed');
+  });
+  it('仅更新未找到的父行不能提供父键，跳过已有父行时按目标实际值核对',async()=>{
+    let before:{id:number,value:number}|null=null;
+    const f=fixture(undefined,async(_req,produce,observe)=>{
+      await produce(async()=>observe([{action:'skip',before}]));
+    });
+    const inspect=(mode:'update'|'skip')=>f.run({action:'preview',requestId:randomUUID(),items:[{...items[0],mode},items[1]]});
+    f.relations.set('beta',[{...fk('alpha'),referencedColumn:'value'}]);
+    expect(await inspect('update')).toMatchObject({kind:'error',message:expect.stringContaining('父键')});
+    before={id:1,value:8};
+    f.existing.set('copy.alpha',[before]);
+    expect(await inspect('skip')).toMatchObject({kind:'error',message:expect.stringContaining('父键')});
+    f.data.set('beta',[{id:1,value:8}]);
+    expect(await inspect('skip')).toMatchObject({kind:'preview',preview:{tables:[{counts:{skip:1}},{verifiedReferences:1}]}});
+    f.tab.emit('destroyed');
+  });
+  it('第二张表审批时首表已经提交但父键消失，停止后续表，重试也要验证外部父键',async()=>{
+    let n=0;
+    const f=fixture(async()=>{if(++n===2) f.existing.clear();});
+    for(const name of ['beta','gamma']) f.relations.set(name,[fk('alpha')]);
+    const result=await f.apply(await f.preview());
+    if(result.kind!=='report') throw Error('missing report');
+    expect(result.report.checks.map(t=>t.status)).toEqual(['committed','failed','not-run']);
+    expect(f.append).toHaveBeenCalledTimes(1);
+    expect(await f.run({action:'retry',reportToken:result.report.reportToken,requestId:randomUUID()}))
+      .toMatchObject({kind:'error',message:expect.stringContaining('父键')});
     f.tab.emit('destroyed');
   });
   it('候选表同等可用时保留添加顺序，拒绝在请求中伪造依赖',async()=>{

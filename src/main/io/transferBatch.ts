@@ -8,7 +8,7 @@ import type { ConnectionRegistry } from '../drivers/registry';
 import type { IoJob } from './jobs';
 import { processTransfer, type ApproveTransfer, type TransferProof } from './transfer';
 import { TransferConflict, transferMode, written } from './transferReview';
-import { targetRelations, transferOrder } from './transferOrder';
+import { inspectParents } from './transferParents';
 import { ProductionDeclined } from '../ipc/production';
 import type { CreatedGuard } from '../ipc/deploymentTransfer';
 
@@ -144,11 +144,17 @@ export class TransferBatches {
         if (this.approve) await this.approve(proof.req.target,proof.req.mode,proof.counts);
         job.signal.throwIfAborted();
         check();
-        // Recheck even late children before committing a first parent. Each
-        // transaction also checks its own signature after production approval.
-        if (!i && !await this.targetsUnchanged(proofs,job.signal,check)) return {
-          kind:'error',beforeWrite:true,message:'无法确认目标表结构和外键与预检一致，未写入任何表。请刷新后重新预检。',
-        };
+        // Before the first write include every related table. Later approvals
+        // can outlive an earlier commit, so check that child's parents on disk.
+        if (!i || proof.relations.parents.length) {
+          try {
+            await this.recheck(owner,i?[proof]:proofs,job,check);
+          } catch (error) {
+            if (i || job.signal.aborted) throw error;
+            const detail=error instanceof TransferConflict?error.message:'无法核实目标结构或父键，请重新预检。';
+            return {kind:'error',beforeWrite:true,message:detail+'未写入任何表。'};
+          }
+        }
         if (entry.created) {
           try {
             await entry.created.verify(i?[proof.req.target.table]:input.confirmTables,job.signal,check);
@@ -175,22 +181,19 @@ export class TransferBatches {
     return {kind:'report',report:this.report(owner,checks,proofs.filter((_,i)=>checks[i].status==='not-run'),entry.created)};
   }
 
-  private async targetsUnchanged(proofs:TransferProof[],signal:AbortSignal,check:()=>void) {
-    for (const proof of proofs) {
-      check();
-      signal.throwIfAborted();
-      const {connectionId,database,table,schema}=proof.req.target;
-      try {
-        const dst=this.registry.getSqlAdapter(connectionId);
-        if (proof.target!==dst) return false;
-        const structure=await dst.getTableStructure(database,table,schema);
-        const {type}=this.registry.getSession(connectionId).config;
-        if (targetRelations(type,structure).signature!==proof.relations.signature) return false;
-      } catch { return false; }
+  private async recheck(owner:WebContents,proofs:TransferProof[],job:IoJob,check:()=>void) {
+    const refs=await inspectParents(this.registry,proofs.map(p=>p.req.target),job.signal,check,proofs);
+    for (const [i,old] of proofs.entries()) {
+      const observe=refs.observer(i);
+      if (!observe) continue;
+      const {proof}=await processTransfer(this.registry,owner,old.req,{signal:job.signal,progress:check},
+        undefined,true,observe);
+      refs.verify(i,proof);
+      if (old.source!==proof.source || old.signature!==proof.signature || old.digest!==proof.digest ||
+          old.total!==proof.total || JSON.stringify(old.targetDigests)!==JSON.stringify(proof.targetDigests))
+        throw new TransferConflict('父键核对涉及的连接、映射或数据已变化，请重新预检。');
     }
-    check();
-    signal.throwIfAborted();
-    return true;
+    await refs.finish();
   }
 
   private async preview(owner:WebContents,requestId:string,items:TransferItem[],job:IoJob,check:()=>void,
@@ -200,7 +203,15 @@ export class TransferBatches {
       catch {job.signal.throwIfAborted();return {kind:'error',message:changed};}
     }
     const proofs:TransferProof[]=[];
-    const drafts:Omit<TransferBatchPreview['tables'][number],'dependsOn'|'externalParents'>[]=[];
+    const drafts:Omit<TransferBatchPreview['tables'][number],'dependsOn'|'externalParents'|'verifiedReferences'>[]=[];
+    let refs:Awaited<ReturnType<typeof inspectParents>>;
+    try {
+      refs=await inspectParents(this.registry,items.map(t=>t.target),job.signal,check);
+    } catch (error) {
+      job.signal.throwIfAborted();
+      const detail=error instanceof TransferConflict?error.message:'无法核实目标表外键和父键，请检查读取权限。';
+      return {kind:'error',message:detail+'未写入任何表。'};
+    }
     let sampleBytes=0;
     for (const [i,item] of items.entries()) {
       check();
@@ -209,7 +220,8 @@ export class TransferBatches {
         if (old && (this.registry.getSqlAdapter(item.source.connectionId)!==old.source ||
           this.registry.getSqlAdapter(item.target.connectionId)!==old.target)) throw Error(expired);
         const {proof,sample,decisions}=await processTransfer(this.registry,owner,{...item,action:'preview',requestId},
-          {signal:job.signal,progress(phase,rows,total){ check(); job.progress(phase,rows,total,i); }},undefined,true);
+          {signal:job.signal,progress(phase,rows,total){ check(); job.progress(phase,rows,total,i); }},undefined,true,refs.observer(i));
+        refs.verify(i,proof);
         if ((old && (proof.signature!==old.signature || proof.source!==old.source || proof.target!==old.target)) ||
             (i && (proof.source!==proofs[0].source || proof.target!==proofs[0].target))) throw Error(expired);
         sampleBytes+=Buffer.byteLength(JSON.stringify([sample,decisions]),'utf8');
@@ -226,13 +238,17 @@ export class TransferBatches {
     check();
     job.signal.throwIfAborted();
     try {
-      const order=transferOrder(proofs.map(p=>p.relations));
-      const tables=order.map(({index,dependsOn,externalParents})=>({...drafts[index],dependsOn,externalParents}));
+      const {order}=refs;
+      const counts=await refs.finish();
+      const tables=order.map(({index,dependsOn,externalParents})=>({
+        ...drafts[index],dependsOn,externalParents,verifiedReferences:counts[index],
+      }));
       const token=this.remember(owner,{kind:'preview',proofs:order.map(t=>proofs[t.index])},created);
       return {kind:'preview',preview:{token,tables}};
     } catch (error) {
-      if (!(error instanceof TransferConflict)) throw error;
-      return {kind:'error',message:error.message+'未写入任何表。'};
+      job.signal.throwIfAborted();
+      const detail=error instanceof TransferConflict?error.message:'无法核实父键，请检查连接和读取权限。';
+      return {kind:'error',message:detail+'未写入任何表。'};
     }
   }
 }

@@ -8,7 +8,7 @@ import type { IoJob } from './jobs';
 import { tableReader } from './tableReader';
 import { checkSqliteSource } from './sqliteComparison';
 import { targetRelations, type TargetRelations } from './transferOrder';
-import { TransferConflict, TransferReview, transferMode, written } from './transferReview';
+import { TransferConflict, TransferReview, transferMode, written, type ObserveTransfer } from './transferReview';
 
 type Preview = Extract<TransferRequest,{action:'preview'}>;
 export type TransferProof = {
@@ -130,7 +130,7 @@ export class TableTransfers {
 
 // Both workflows recheck the captured adapter identities, column definitions and mapped stream.
 export async function processTransfer(registry:ConnectionRegistry, owner:WebContents, req:Preview, job:IoJob,
-  plan?:TransferProof, preflightKeys=false): Promise<{proof:TransferProof;sample:SqlBatch;decisions:TransferDecision[]}> {
+  plan?:TransferProof, preflightKeys=false, observeRow?:ObserveTransfer): Promise<{proof:TransferProof;sample:SqlBatch;decisions:TransferDecision[]}> {
     const {signal,progress}=job;
     const {source,target,filter,mapping,mode}=req;
     transferMode(mode);
@@ -185,7 +185,7 @@ export async function processTransfer(registry:ConnectionRegistry, owner:WebCont
     const keySet=preflightKeys || mode!=='append' ? new Set<string>() : undefined;
     const keyOf=(row:Record<string,unknown>)=>createHash('sha256').update(JSON.stringify(keys.map(k=>row[k]))).digest('base64');
     const read=tableReader(registry,source,a.columns,filter,'transfer');
-    const review=new TransferReview(mode,keys,fields,plan?.targetDigests);
+    const review=new TransferReview(mode,keys,fields,plan?.targetDigests,observeRow);
     const {sample,decisions}=review;
     const hash=createHash('sha256');
     let count=0;

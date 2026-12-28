@@ -61,8 +61,19 @@ const bundle = await build({
           if (req.action==='preview' && log.batchCalls.length===1) return {kind:'error',message:'第 2 张表存在主键冲突'};
           if (req.action==='preview') log.batch=[...req.items.slice(1),req.items[0]];
           if (req.action==='retry') log.batch=log.batch.slice(2);
-          const tables=log.batch.map((item,i)=>({sourceTable:item.source.table,targetTable:item.target.table,...preview(item),
-            dependsOn:i?[log.batch[i-1].target.table]:[],externalParents:i?[]:['"public"."'+'vendor'.repeat(30)+'"']}));
+          const tables=log.batch.map((item,i)=>{
+            const plan=preview(item);
+            return {sourceTable:item.source.table,targetTable:item.target.table,...plan,
+              verifiedReferences:plan.counts.insert+plan.counts.update,
+              dependsOn:i?[log.batch[i-1].target.table]:[],externalParents:i?[]:['"public"."'+'vendor'.repeat(30)+'"']};
+          });
+          if (log.bad==='driver') throw Error('private-parent-key');
+          if (log.bad==='noEvidence') delete tables[1].verifiedReferences;
+          if (log.bad==='negative') tables[1].verifiedReferences=-1;
+          if (log.bad==='fraction') tables[1].verifiedReferences=0.5;
+          if (log.bad==='rawKey') tables[1].verifiedReferences='private-parent-key';
+          if (log.bad==='noParent') tables[1].dependsOn=[];
+          if (log.bad==='noWrite') tables[0].verifiedReferences=1;
           if (log.bad==='legacy') {
             tables.unshift(tables.pop());
             for (const table of tables) {
@@ -245,10 +256,12 @@ try {
   await assertFits();
   await click('预检批次');
   await dialog.getByText(/第 2 张表存在主键冲突/).waitFor();
-  for (const bad of ['legacy','missing','duplicate','forward','unknown','repeat','external','source','mode']) {
+  for (const bad of ['legacy','missing','duplicate','forward','unknown','repeat','external','source','mode',
+    'driver','noEvidence','negative','fraction','rawKey','noParent','noWrite']) {
     await page.evaluate(bad=>{transferTest.bad=bad;},bad);
     await click('预检批次');
     await dialog.getByText(/预检表清单/).waitFor();
+    assert.doesNotMatch(await dialog.innerText(),/private-parent-key|已核对父键/);
     assert.equal(await field('确认第 1 张目标表名').count(),0);
   }
   await page.evaluate(()=>{transferTest.bad='';});
@@ -257,10 +270,14 @@ try {
   await dialog.getByText('3. orders → orders_copy',{exact:true}).waitFor();
   await dialog.getByText(/批内父表.*messages/).waitFor();
   await dialog.getByText(/批外父表.*"public"\."vendor/).waitFor();
-  await dialog.getByText(/未逐行核对外键/).waitFor();
+  await dialog.getByText('写入前会再次核对父键，最终由数据库执行外键约束。').waitFor();
+  await dialog.getByText('批外父表仅供核对，本次不会写入。').waitFor();
+  const evidence=dialog.getByText(/^已核对父键 \d+ 次$/);
+  assert.deepEqual(await evidence.allTextContents(),['已核对父键 0 次','已核对父键 1 次','已核对父键 2 次']);
   await field('确认第 1 张目标表名').fill('items');
   await dialog.getByText(/跳过 2 · 相同 0 · 预计写入 0 行/).waitFor();
   await field('第 1 张表写入策略').selectOption('upsert');
+  assert.equal(await evidence.count(),0);
   assert.equal(await field('确认第 1 张目标表名').count(),0);
   await dialog.getByText('1. orders → orders_copy',{exact:true}).waitFor();
   assert.equal(await field('第 2 张表写入策略').inputValue(),'upsert');
@@ -271,6 +288,7 @@ try {
   await click('预检批次');
   assert.equal(await field('确认第 1 张目标表名').inputValue(),'');
   await dialog.getByText(/预计写入 5 行/).waitFor();
+  assert.deepEqual(await evidence.allTextContents(),['已核对父键 2 次','已核对父键 1 次','已核对父键 2 次']);
   await dialog.getByText('字段映射与预览样本',{exact:true}).nth(1).click();
   await dialog.getByText('"原值-1"',{exact:true}).waitFor();
   await field('第 2 张表预览记录').selectOption('1');
@@ -292,6 +310,7 @@ try {
   await click('导出校验记录');
   assert.equal(await page.evaluate(()=>transferTest.saved),'report-3');
   await click('重新预检 1 张未执行表');
+  await dialog.getByText('已核对父键 2 次',{exact:true}).waitFor();
   assert.equal(await field('第 1 张表写入策略').inputValue(),'append');
   await dialog.getByText('WHERE name IS NOT NULL',{exact:true}).waitFor();
   assert.ok(await field('第 1 张表写入策略').isDisabled());
@@ -446,6 +465,7 @@ try {
   await page.evaluate(()=>{transferTest.changed=true;});
   await click('确认追加 2 张表');
   await dialog.getByText('目标外键已变化，未写入任何表。',{exact:true}).waitFor();
+  assert.equal(await evidence.count(),0);
   await dialog.getByText('1. orders → orders_copy',{exact:true}).waitFor();
   await page.evaluate(()=>{transferTest.changed=false;});
   await click('预检批次');

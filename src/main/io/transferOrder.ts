@@ -6,7 +6,7 @@ const invalid='无法核实目标表外键信息，请检查表结构和读取�
 const identifier=(value:unknown):value is string=>
   typeof value==='string' && !!value && value.length<=1024 && !/[\0\uFFFD]/u.test(value);
 // SQLite resolves ASCII case-insensitively, including names in REFERENCES clauses.
-const ascii=(name:string)=>name.replace(/[A-Z]/g,c=>c.toLowerCase());
+export const ascii=(name:string)=>name.replace(/[A-Z]/g,c=>c.toLowerCase());
 
 export function targetRelations(type:string,structure:TableStructure) {
   if (type!=='mysql' && type!=='postgresql' && type!=='sqlite') throw new TransferConflict(invalid);
@@ -33,7 +33,10 @@ export function targetRelations(type:string,structure:TableStructure) {
   }
   // MySQL does not guarantee KEY_COLUMN_USAGE row order. Bind the full set of
   // reported edges, including composite columns, even when they share a parent.
-  const signature=JSON.stringify([type,database,schema,table,columns,rows.sort()]);
+  // SQLite reports implicit parent columns in the order of the parent PK.
+  // Preserve both orders so swapping two columns invalidates a pending preview.
+  const signature=JSON.stringify([type,database,schema,table,columns,type==='sqlite'?rows:rows.sort(),
+    type==='sqlite'?structure.indexes?.filter(i=>i.primary).map(i=>i.columns):undefined]);
   return {signature,type:type as 'sqlite'|'mysql'|'postgresql',scope,table,parents:[...parents.values()]};
 }
 

@@ -333,6 +333,7 @@ try {
     const approve=item('确认逐表独立提交');
     await approve.waitFor();
     assert.deepEqual(await headings.allTextContents(),order);
+    assert.ok(await batch.getByText('已核对父键 2 次',{exact:true}).isVisible());
     const apply=action('确认追加 '+pairs.length+' 张表');
     assert.ok(await apply.isDisabled() && !await approve.isChecked());
     if(existingParent) {

@@ -3,6 +3,7 @@ import type { SqlBatch, SqlPush } from '../../../sdk/adapter';
 import type { TransferCounts, TransferDecision, TransferMode } from '../../shared/types/transfer';
 
 export class TransferConflict extends Error {}
+export type ObserveTransfer = (row:SqlBatch[number],decision:TransferDecision)=>void;
 
 const invalid = '目标连接器未按约定核对主键和原值。';
 const same = (a:unknown,b:unknown) => a===null || b===null ? a===b : String(a)===String(b);
@@ -29,10 +30,11 @@ export class TransferReview {
   private sampleSize = 0;
 
   constructor(private mode:TransferMode, private keys:string[], private fields:string[],
-    private expected?:readonly string[]) {}
+    private expected?:readonly string[], private observeRow?:ObserveTransfer) {}
 
   private note(row:SqlBatch[number], entry:TransferDecision) {
     this.counts[entry.action]++;
+    this.observeRow?.(row,entry);
     if (this.expected || this.sample.length>=5) return;
     this.sampleSize+=Buffer.byteLength(JSON.stringify([row,entry]),'utf8');
     if (this.sampleSize>4*1024*1024) throw new TransferConflict('预览样本超过 4 MiB，请缩小范围。');

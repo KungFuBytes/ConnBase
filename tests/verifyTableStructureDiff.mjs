@@ -75,6 +75,7 @@ const bundle = await build({
                   sourceTable: item.source.table, targetTable: table, total: 1, mode: item.mode,
                   dependsOn: parent ? ['notes_copy'] : [],
                   externalParents: table === 'retry_items' ? ['"other"."retry_notes"', '"other"."archive"'] : [],
+                  verifiedReferences: parent ? 1 : table === 'retry_items' ? 2 : 0,
                   counts: { insert: 1, update: 0, skip: 0, unchanged: 0 },
                   sample: [Object.fromEntries(item.mapping.map(m => [m.target, m.target === 'description' ? table : 1]))],
                   decisions: [{ action: 'insert', before: null }],
@@ -569,6 +570,7 @@ try {
   await preflight.click();
   await confirmTable(1).waitFor();
   await verifyPreflight('created-notes_copy', [created[0]], ['id','description']);
+  assert.equal(await transfer.getByText(/已核对父键|再次核对父键/).count(), 0);
   assert.equal(await confirmTable(2).count(), 0);
   await confirmTable(1).fill('notes_copy');
   await transferButton('调整批次').click();
@@ -576,6 +578,7 @@ try {
   await preflight.click();
   await confirmTable(2).waitFor();
   await verifyPreflight('created-notes_copy', created, ['id','description']);
+  assert.deepEqual(await transfer.getByText(/^已核对父键 \d+ 次$/).allTextContents(), ['已核对父键 1 次']);
   assert.equal(await confirmTable(1).inputValue(), '');
   assert.equal(await confirmTable(2).inputValue(), '');
   const submit = transferButton('确认追加 2 张表');
@@ -741,6 +744,8 @@ try {
   const [onlyChild] = (await requests('preview')).at(-1).pairs;
   await verifyPreflight('created-retry_items', [onlyChild], ['id','owner_id']);
   await transfer.getByText(/批外父表.*retry_notes.*archive/).waitFor();
+  await transfer.getByText('已核对父键 2 次', { exact: true }).waitFor();
+  await transfer.getByText('批外父表仅供核对，本次不会写入。').waitFor();
   await confirmTable(1).fill('retry_items');
   const oneTable = transferButton('确认追加 1 张表');
   assert.ok(await oneTable.isEnabled());

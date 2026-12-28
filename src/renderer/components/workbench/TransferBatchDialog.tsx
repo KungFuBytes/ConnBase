@@ -18,6 +18,10 @@ function validNames(names:string[]) {
     Array.from(names).every(name=>typeof name==='string' && name.length>0 && !name.includes('\0'));
 }
 
+function hasParents(table:TransferBatchPreview['tables'][number]) {
+  return table.dependsOn.length>0 || table.externalParents.length>0;
+}
+
 // Keep the user's draft intact. The host orders approvals by target FK, so match whole
 // entries (including source filters and column metadata), never just the row numbers.
 function orderedReview(plan:TransferBatchPreview, drafts:TransferDraft[]) {
@@ -30,7 +34,9 @@ function orderedReview(plan:TransferBatchPreview, drafts:TransferDraft[]) {
     const entry=targets.get(table.targetTable);
     if (!entry || seen.has(table.targetTable) || entry.item.source.table!==table.sourceTable ||
         !table.total || !validPreview(table,entry.item) || !validNames(table.externalParents) ||
-        !validNames(table.dependsOn) || !table.dependsOn.every(parent=>seen.has(parent))) throw Error();
+        !validNames(table.dependsOn) || !table.dependsOn.every(parent=>seen.has(parent)) ||
+        !Number.isSafeInteger(table.verifiedReferences) || table.verifiedReferences<0 ||
+        (table.verifiedReferences>0 && (!hasParents(table) || !writeRows(table.counts)))) throw Error();
     seen.add(table.targetTable);
     entries.push(entry);
   }
@@ -204,7 +210,7 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
       setConfirmed([]);
     } catch {
       if (active.current!==requestId) return;
-      setError(review?'未收到完整的提交记录，请先回查目标表，勿直接重试。':'预检表清单、依赖顺序、策略或样本不完整，请重新核对。');
+      setError(review?'未收到完整的提交记录，请先回查目标表，勿直接重试。':'预检表清单、外键核对结果、策略或样本不完整，请重新核对。');
       if (review) {setEntries(entries);setReview(undefined);setConfirmed([]);setUncertain(true);markApplied();}
     } finally {
       if (active.current===requestId) {active.current='';setProgress(undefined);setStopping(false);}
@@ -240,15 +246,15 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
         </> : <>
           <Alert tone={review && production?'danger':'warning'}>
             <div className="space-y-1">
-              <p>{production && '生产环境 · '}每表最多 10 万条源记录。预检仅匹配完全相同的主键，类型转换和唯一约束仍可能引发冲突。</p>
+              <p>{production && '生产环境 · '}每表最多 10 万条源记录。预检会核对主键和所需的父键。类型转换、排序规则和唯一约束仍可能引发冲突。</p>
               {review && <p>{writes?'预计写入 '+writes+' 行。':'无需写入，仅复核并生成报告。'}样本含实际行值，请逐表核对。</p>}
             </div>
           </Alert>
           {deployment && editable && <p>已选 {selected.length} / {items.length} 张表。取消勾选空表前，请先核对外键依赖。</p>}
           {review && <div className="space-y-1">
             <strong>执行顺序{orderedByParents && ' · 按目标外键先处理父表'}</strong>
-            {(orderedByParents || review.tables.some(t=>t.externalParents.length)) &&
-              <p className="text-xs text-[var(--cb-secondary)]">未逐行核对外键，请确认筛选范围和写入策略能覆盖所需的父记录。</p>}
+            {review.tables.some(hasParents) &&
+              <p className="text-xs text-[var(--cb-secondary)]">写入前会再次核对父键，最终由数据库执行外键约束。</p>}
           </div>}
           {items.map((item,i)=>{
             const table=review?.tables[i];
@@ -271,9 +277,11 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
               {table && table.externalParents.length>0 && <Alert tone="warning">
                 <div className="min-w-0 space-y-1">
                   <p className="break-all">批外父表　{table.externalParents.join('、')}</p>
-                  <p>本次不传输这些表，请先核对目标库中已有的父记录。</p>
+                  <p>批外父表仅供核对，本次不会写入。</p>
                 </div>
               </Alert>}
+              {table && hasParents(table) &&
+                <p className="text-xs tabular-nums">已核对父键 {table.verifiedReferences} 次</p>}
               <TransferModeField label={'第 '+(i+1)+' 张表写入策略'} value={item.mode}
                 disabled={!!deployment || !!progress || stale || uncertain || !!history.length}
                 onChange={mode=>{

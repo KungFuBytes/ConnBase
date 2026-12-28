@@ -139,48 +139,68 @@ try {
     await writeFile(join(evidence,name+'.png'),png,{flag:'wx'});
   };
 
-  // Start on the child table. The excluded row has a dangling order ID, so
-  // silently losing the filter would make the destination reject the write.
+  const parent='orders_source → archive_orders';
+  const child='items_source → archive_items';
+  const approve=field(batch,'确认逐表独立提交');
+  const apply=button(batch,'确认追加 2 张表');
+  const headings=batch.locator('strong').filter({hasText:/_source → archive_/});
+  const prepare=async scope=>{
+    await button(page,'跨库传输').click();
+    if (scope==='matching') assert.equal(await field(single,'数据范围').inputValue(),'matching');
+    else await single.getByText('范围 · 整表',{exact:true}).waitFor();
+    await field(single,'目标连接').selectOption(target.id);
+    await field(single,'目标库').selectOption(target.database);
+    await field(single,'目标表').selectOption('archive_items');
+    await field(single,'order_id 的目标字段').selectOption('parent_id');
+    await button(single,'添加更多表').click();
+    assert.ok(await button(batch,'预检批次').isDisabled());
+    await field(batch,'新增源表').selectOption('orders_source');
+    await field(batch,'新增目标表').selectOption('archive_orders');
+    await click('读取字段');
+    await field(batch,'order_id 的目标字段').selectOption('id');
+    await click('加入批次');
+  };
+
+  // Order 999 is missing both in the target and in the incoming parent rows.
+  // Reject the entire unfiltered batch before offering a review or any write.
   await field(page,'搜索数据源').fill('items_source');
   await page.getByRole('button',{name:/^打开 .*items_source$/}).click();
   const excluded=page.getByRole('cell',{name:'排除样本',exact:true});
   await excluded.waitFor();
+  await prepare('table');
+  assert.deepEqual(await headings.allTextContents(),['1. '+child,'2. '+parent]);
+  assert.equal(await batch.getByText('整表',{exact:true}).count(),2);
+  await click('预检批次');
+  await batch.getByRole('alert').filter({hasText:/1 组父键无法匹配/}).waitFor();
+  assert.doesNotMatch(await batch.innerText(),/999|排除样本|SKU-10[12]|演示订单|原有订单/);
+  assert.equal(await batch.getByRole('checkbox').count(),0);
+  assert.equal(await batch.getByRole('button',{name:/^确认|^复核并生成报告/}).count(),0);
+  assert.equal(await batch.getByText('字段映射与预览样本',{exact:true}).count(),0);
+  await unchanged();
+  await screenshot('blocked');
+  await click('关闭批次');
+  await batch.waitFor({state:'hidden'});
+  console.log('PASS missing parent blocked the entire batch, no row values, approval or file changes');
+
+  // The remaining two children both reference the incoming order 17.
   await field(page,'WHERE').fill('item_id > 100');
   await button(page,'筛选').click();
   await excluded.waitFor({state:'hidden'});
   await page.getByRole('cell',{name:'SKU-101',exact:true}).waitFor();
-  await button(page,'跨库传输').click();
-  assert.equal(await field(single,'数据范围').inputValue(),'matching');
-  await field(single,'目标连接').selectOption(target.id);
-  await field(single,'目标库').selectOption(target.database);
-  await field(single,'目标表').selectOption('archive_items');
-  await field(single,'order_id 的目标字段').selectOption('parent_id');
-  await button(single,'添加更多表').click();
-  assert.ok(await button(batch,'预检批次').isDisabled());
-  await field(batch,'新增源表').selectOption('orders_source');
-  await field(batch,'新增目标表').selectOption('archive_orders');
-  await click('读取字段');
-  await field(batch,'order_id 的目标字段').selectOption('id');
-  await click('加入批次');
-
-  const parent='orders_source → archive_orders';
-  const child='items_source → archive_items';
+  await prepare('matching');
   const order=async(first,second)=>{
-    const headings=batch.locator('strong').filter({hasText:/_source → archive_/});
     assert.deepEqual(await headings.allTextContents(),['1. '+first,'2. '+second]);
     assert.ok(await batch.getByText('WHERE item_id > 100',{exact:true}).isVisible());
   };
   await order(child,parent);
   await screenshot('draft');
 
-  const approve=field(batch,'确认逐表独立提交');
-  const apply=button(batch,'确认追加 2 张表');
   const preview=async()=>{
     await click('预检批次');
     await approve.waitFor();
     await order(parent,child);
     assert.match(await batch.innerText(),/批内父表\s+archive_orders/);
-    assert.match(await batch.innerText(),/未逐行核对外键/);
+    assert.ok(await batch.getByText('已核对父键 2 次',{exact:true}).isVisible());
     assert.ok(!await approve.isChecked() && await apply.isDisabled());
     await unchanged();
   };
