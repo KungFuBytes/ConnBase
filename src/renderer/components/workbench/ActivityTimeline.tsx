@@ -1,4 +1,5 @@
 import React, {useState} from 'react';
+import type {SlowLogWindow} from '../../../shared/types/slowLog';
 import type {ActivitySample} from '../../../shared/types/sqlActivity';
 import {Button,Select} from '../../design-system';
 import {sampleLimit,type useActivitySampler} from './useActivitySampler';
@@ -13,8 +14,10 @@ function longest(sample:ActivitySample) {
   return (seconds.length<sample.rows.length || sample.truncated?'≥':'')+Math.max(...seconds);
 }
 
-export function ActivityTimeline({sampler:s}:{sampler:Sampler}) {
+export function ActivityTimeline({sampler:s,onCheckLog}:{sampler:Sampler;onCheckLog:(range:SlowLogWindow)=>void}) {
   const [expanded,setExpanded]=useState(false);
+  const [minutes,setMinutes]=useState(5);
+  const anchor=s.selected?.snapshot.locks.sampledAt;
   return <>
     <div className="flex flex-wrap items-center gap-2">
       <label className="inline-flex items-center gap-2">
@@ -59,6 +62,19 @@ export function ActivityTimeline({sampler:s}:{sampler:Sampler}) {
         </table>
       </div>
     </>}
-    {s.selected && <p role="status">正在回看 {new Date(s.selected.snapshot.locks.sampledAt).toLocaleString('zh-CN',{hour12:false})} 的采样，连续采样已暂停。</p>}
+    {anchor!==undefined && <div className="flex flex-wrap items-center gap-2">
+      <p role="status">正在回看 {new Date(anchor).toLocaleString('zh-CN',{hour12:false})} 的采样，连续采样已暂停。</p>
+      <label className="inline-flex items-center gap-2">
+        慢日志时间范围
+        <Select size="sm" aria-label="慢日志时间范围" value={minutes} disabled={s.loading}
+          onChange={e=>setMinutes(Number(e.target.value))}>
+          {[1,5,15].map(n=><option key={n} value={n}>±{n} 分钟</option>)}
+        </Select>
+      </label>
+      <Button size="sm" disabled={s.loading} onClick={()=>{
+        const span=minutes*60_000;
+        onCheckLog({from:anchor-span,to:anchor+span});
+      }}>核对同一时段慢日志</Button>
+    </div>}
   </>;
 }

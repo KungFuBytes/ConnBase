@@ -1,5 +1,7 @@
 export type SlowLogFormat = 'mysql' | 'postgresql';
-export interface SlowLogRequest { requestId: string; format: SlowLogFormat }
+/** Milliseconds since the Unix epoch. The end is exclusive. */
+export interface SlowLogWindow { from: number; to: number }
+export interface SlowLogRequest { requestId: string; format: SlowLogFormat; window: SlowLogWindow | null }
 export interface SlowLogProgress { requestId: string; read: number; size: number }
 export interface SlowLogGroup {
   fingerprint: string;
@@ -10,6 +12,8 @@ export interface SlowLogGroup {
   maxMs: number;
   firstLine: number;
   slowestLine: number;
+  firstAt: number | null;
+  slowestAt: number | null;
   lockMs?: number;
   sent?: number;
   examined?: number;
@@ -17,6 +21,9 @@ export interface SlowLogGroup {
 export type SlowLogIssue = 'encoding' | 'large' | 'metrics' | 'statement' | 'timing' | 'json';
 export interface SlowLogReport {
   format: SlowLogFormat;
+  window: SlowLogWindow | null;
+  outsideWindow: number;
+  unknownTime: number;
   size: number;
   lines: number;
   count: number;

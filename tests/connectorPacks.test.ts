@@ -92,7 +92,7 @@ async function withPostgres(run:(directory:string,port:number,password:string)=>
     if (!address || typeof address==='string') throw Error('No local port');
     const {port} = address;
     launching = true;
-    cli('pg_ctl','-w','-t','35','-l',join(directory,'server.log'),'-o','-h 127.0.0.1 -p '+port+' -F -c log_min_duration_statement=10','start');
+    cli('pg_ctl','-w','-t','35','-l',join(directory,'server.log'),'-o','-h 127.0.0.1 -p '+port+' -F -c log_min_duration_statement=10 -c log_timezone=UTC','start');
     await run(directory, port, password);
   } finally {
     // initdb can create a temporary postmaster.pid before a user server is launched.
@@ -112,12 +112,22 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
         const query = await db.executeQuery('SELECT current_database() AS db, 6 * 7 AS n');
         expect(query.results[0].rows).toEqual([{db:'postgres',n:42}]);
         if(driver==='postgresql') {
+          const from=Date.now()-1000;
           for (const value of ['private-one','private-two']) {
             expect((await db.executeQuery("SELECT pg_sleep(0.03), '" + value + "' AS private_alias")).hasError).toBe(false);
           }
-          const log = await readSlowLog(join(directory,'server.log'), 'postgresql');
+          const path=join(directory,'server.log'), to=Date.now()+1000;
+          const log = await readSlowLog(path, 'postgresql', null);
           expect(log.groups.some(group => group.operation === 'SELECT' && group.count >= 2 && group.totalMs >= 50)).toBe(true);
           expect(JSON.stringify(log)).not.toMatch(/private|pg_sleep|127\.0\.0\.1/);
+          const timed = await readSlowLog(path, 'postgresql', {from,to});
+          const pair = timed.groups.find(group => group.operation === 'SELECT' && group.count >= 2 && group.totalMs >= 50);
+          expect(pair?.firstAt).toBeGreaterThanOrEqual(from);
+          expect(pair?.slowestAt).toBeLessThan(to);
+          expect(JSON.stringify(timed)).not.toMatch(/private|pg_sleep|127\.0\.0\.1/);
+          const earlier = await readSlowLog(path,'postgresql',{from:from-120000,to:from-60000});
+          expect(earlier.count).toBe(0);
+          expect(earlier.outsideWindow).toBeGreaterThanOrEqual(2);
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkWorkbench(registry,id,'postgres');
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkTemporaryPostgres(registry,config);
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSqlActivity(registry,config);

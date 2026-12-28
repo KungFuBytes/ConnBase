@@ -1,7 +1,7 @@
 // node scripts/verify-windows-app.mjs "path/to/installed/ConnBase.exe"
 // Run the actual desktop executable, not its installer. All writes use a fresh profile.
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { _electron } from 'playwright';
@@ -209,7 +209,7 @@ async function transferInPackage() {
 async function temporaryWriteInPackage() {
   const {startIsolatedMysql}=await import('../tests/fixtures/isolatedMysql.mjs');
   const mysql=await import('mysql2/promise');
-  const db=await startIsolatedMysql({activity:true});
+  const db=await startIsolatedMysql({activity:true,slowLog:true});
   let setup;
   try {
     setup=await mysql.createConnection({...db.options,database:'shop'});
@@ -259,7 +259,7 @@ async function temporaryWriteInPackage() {
     assert.doesNotMatch(await receipt.locator('..').innerText(),/qa_edit|Q'1|:v/);
     console.log('PASS persisted temporary write receipt, committed status and redaction');
     console.log('PASS signed MySQL update, temporary write, original read-only connection, revocation and external readback',result.version);
-    await activityInPackage(setup,db.options,mysql);
+    await activityInPackage(setup,db,mysql);
   } finally {
     try {await setup?.end();} finally {await db.close();}
   }
@@ -267,7 +267,7 @@ async function temporaryWriteInPackage() {
 
 // Exercise the real ten-second timer. The two writers belong to the disposable
 // database and are always rolled back. The desktop only has a read-only session.
-async function activityInPackage(holder,options,mysql) {
+async function activityInPackage(holder,{options,dataDir},mysql) {
   await page.reload();
   const connection=page.getByRole('complementary').getByTitle(/^临时只读验收 · /);
   await connection.click();
@@ -310,6 +310,33 @@ async function activityInPackage(holder,options,mysql) {
     await button(String(holder.threadId),locks).click();
     await dialog.getByRole('table',{name:'长事务'}).waitFor();
     assert.doesNotMatch(await dialog.innerText(),/qa_edit|qa-private|127\.0\.0\.1|[0-9a-f]{64}/);
+    // The blocked statement completed normally before its transaction rolled
+    // back. Check the exact log line, not just the presence of an UPDATE.
+    await holder.query('FLUSH SLOW LOGS');
+    const snapshot=join(profile,'wait-snapshot.log');
+    await copyFile(join(dataDir,'slow-test.log'),snapshot);
+    const lines=(await readFile(snapshot,'utf8')).split(/\r?\n/);
+    const writeLine=lines.findIndex(line=>line.startsWith("UPDATE qa_edit SET label='qa-private-waiter'"));
+    assert.ok(writeLine>0);
+    const header=lines.slice(0,writeLine).findLastIndex(line=>line.startsWith('# Query_time:'));
+    assert.ok(header>=0 && Number(/^# Query_time:\s*(\S+)/.exec(lines[header])?.[1])>=5);
+    const time=lines.slice(0,header).findLast(line=>line.startsWith('# Time: '));
+    const stamp=new Date(time.slice(8)).toISOString();
+    await desktop.evaluate(({dialog},file)=>{
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+    },snapshot);
+    await dialog.getByLabel('慢日志时间范围').selectOption('1');
+    await choice('核对同一时段慢日志').click();
+    const log=page.getByRole('dialog',{name:'同一时段慢日志',exact:true});
+    await button('选择慢日志文件',log).click();
+    const match=log.getByRole('table',{name:'慢日志指纹'}).getByRole('row').filter({hasText:'UPDATE'})
+      .filter({hasText:new RegExp('第\\s*'+(header+1)+'\\s*行')});
+    await match.locator('time[datetime="'+stamp+'"]').first().waitFor();
+    assert.doesNotMatch(await log.innerText(),/qa_edit|qa-private|wait-snapshot|127\.0\.0\.1|[0-9a-f]{64}/);
+    await button('关闭日志',log).click();
+    await choice('开始连续采样').waitFor();
+    await dialog.getByRole('table',{name:'长事务'}).waitFor();
+    console.log('PASS historical lock sample matched a completed UPDATE by timestamp and physical slow log line');
     await choice('返回最新').click();
     await choice('锁等待 0').waitFor();
     await choice('关闭诊断').click();

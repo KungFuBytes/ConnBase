@@ -1,7 +1,7 @@
 // Run after pnpm build with a signed candidate and a disposable MySQL test server.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {copyFile, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {strFromU8,unzipSync} from 'fflate';
 import {tmpdir} from 'node:os';
@@ -23,7 +23,7 @@ for (const key of Object.keys(env)) {
 const profile=await mkdtemp(join(tmpdir(),'connbase-sql-ipc-'));
 let desktop, db;
 try {
-  db=await startIsolatedMysql({secondDatabase:true,activity:true});
+  db=await startIsolatedMysql({secondDatabase:true,activity:true,slowLog:true});
   await offlineProfile.createOfflineProfile(profile);
   desktop=await _electron.launch({
     executablePath:createRequire(import.meta.url)('electron'),env,cwd:root,timeout:35000,
@@ -177,7 +177,7 @@ try {
     }),catalogId);
     assert.equal(gone.kind,'error');
     assert.deepEqual(await history(),before);
-    await verifyActivity(page,catalogId,catalogDb,db.options);
+    await verifyActivity(page,catalogId,catalogDb,db.options,db.dataDir);
   } finally {
     await catalogDb.end();
     if(catalogId) await page.evaluate(id=>window.nexusApi.connections.disconnect(id),catalogId);
@@ -908,7 +908,7 @@ try {
 
 // Both native clients belong to the disposable server. Keep snapshots and session
 // tokens inside the renderer, including failed assertions and reconnect checks.
-async function verifyActivity(page,connectionId,holder,options) {
+async function verifyActivity(page,connectionId,holder,options,dataDir) {
   let waiter,monitor,phase='initial sample';
   try {
     waiter=await mysql.createConnection({...options,database:'shop'});
@@ -940,7 +940,7 @@ async function verifyActivity(page,connectionId,holder,options) {
             const active=id=>transactions.rows.some(r=>r.session===id);
             if(waiting) {
               if(locks.rows.some(r=>r.session===session&&r.blocker===blocker&&r.seconds>=1)&&
-                 active(session)&&active(blocker)&&queries.rows.some(r=>r.session===session&&r.operation==='UPDATE')) return;
+                 active(session)&&active(blocker)&&queries.rows.some(r=>r.session===session&&r.operation==='UPDATE')) return locks.sampledAt;
             } else if(!locks.rows.length&&!active(session)&&!active(blocker)) return;
             await new Promise(done=>setTimeout(done,250));
           } while(Date.now()<until);
@@ -960,12 +960,12 @@ async function verifyActivity(page,connectionId,holder,options) {
     phase='lock wait';
     await waiter.beginTransaction();
     await holder.beginTransaction();
-    let pending;
+    let pending,anchor;
     try {
       await holder.query("UPDATE ipc_data SET label='ipc-private-holder' WHERE id=1");
       pending=waiter.query("UPDATE ipc_data SET label='ipc-private-waiter' WHERE id=1")
         .then(([result])=>result.affectedRows===1,()=>false);
-      await monitor.evaluate(m=>m.waitForLock(true));
+      anchor=await monitor.evaluate(m=>m.waitForLock(true));
     } finally {await holder.rollback();}
     phase='lock release';
     if(!await pending) throw Error();
@@ -973,6 +973,48 @@ async function verifyActivity(page,connectionId,holder,options) {
     await monitor.evaluate(m=>m.waitForLock(false));
     const [[row]]=await holder.query('SELECT label FROM ipc_data WHERE id=1');
     if(row.label!=='updated') throw Error();
+    phase='slow log selection';
+    await holder.query('FLUSH SLOW LOGS');
+    const copy=join(profile,'ipc-snapshot.log');
+    await copyFile(join(dataDir,'slow-test.log'),copy);
+    const lines=(await readFile(copy,'utf8')).split(/\r?\n/);
+    const update=lines.findIndex(line=>line.startsWith("UPDATE ipc_data SET label='ipc-private-waiter'"));
+    const metric=lines.slice(0,update).findLastIndex(line=>line.startsWith('# Query_time:'));
+    if(update<=0||metric<0||!Number.isSafeInteger(anchor)) throw Error();
+    const picker=await desktop.evaluateHandle(({dialog},path)=>{
+      const previous=dialog.showOpenDialog;
+      let opens=0;
+      dialog.showOpenDialog=async(_win,opts)=>{
+        opens++;
+        if(!opts.properties.includes('dontAddToRecent'))throw Error();
+        return {canceled:false,filePaths:[path]};
+      };
+      return ()=>{dialog.showOpenDialog=previous;return opens;};
+    },copy);
+    try {
+      await page.evaluate(async({anchor,line})=>{
+        const sql=window.nexusApi.sql;
+        const read=scope=>sql.slowLog({requestId:crypto.randomUUID(),format:'mysql',...scope});
+        const range={from:anchor-60000,to:anchor+60000};
+        for(const bad of [{},{window:range,path:'external'},{window:{from:anchor,to:anchor}},
+            {window:{...range,sql:'external'}}]) {
+          if(!await read(bad).then(()=>false,()=>true)) throw Error();
+        }
+        const match=await read({window:range});
+        if(match?.window?.from!==range.from||match.window.to!==range.to||
+          !match.groups.some(g=>g.operation==='UPDATE'&&g.slowestLine===line&&g.slowestAt>=range.from&&g.slowestAt<range.to)||
+          /ipc-snapshot|ipc_data|ipc-private|127\.0\.0\.1/.test(JSON.stringify(match))) throw Error();
+        const old=await read({window:{from:0,to:60000}});
+        if(old.count!==0||old.outsideWindow<1) throw Error();
+        const all=await read({window:null});
+        if(all.window!==null||all.count<match.count||all.outsideWindow!==0) throw Error();
+      },{anchor,line:metric+1});
+    } finally {
+      const opened=await picker.evaluate(restore=>restore());
+      await picker.dispose();
+      if(opened!==3) throw Error();
+    }
+    console.log('PASS slow log IPC rejects malformed requests before opening, matches the blocked UPDATE and preserves full-file mode');
     phase='reconnect';
     await monitor.evaluate(m=>m.reconnect());
   } catch {

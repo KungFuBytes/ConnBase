@@ -414,7 +414,7 @@ export function registerIpcHandlers(params: {
         });
         active();
         if (selected.canceled || !selected.filePaths[0]) return null;
-        return await readSlowLog(selected.filePaths[0], request.format, active, (read, size) => {
+        return await readSlowLog(selected.filePaths[0], request.format, request.window, active, (read, size) => {
           active();
           event.sender.send('sql:slowLogProgress', { requestId:request.requestId, read, size });
         });

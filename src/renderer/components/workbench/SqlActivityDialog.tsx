@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, RefreshCw } from 'lucide-react';
 import type { ActivityKind, ActivityRow } from '../../../shared/types/sqlActivity';
+import type { SlowLogWindow } from '../../../shared/types/slowLog';
 import { ActivityTimeline } from './ActivityTimeline';
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Input, Select } from '../../design-system';
 import { useActivitySampler } from './useActivitySampler';
@@ -47,7 +48,12 @@ function SqlActivityDialog({connectionId,name,database,production,engine,onClose
   const {snapshot,error,loading}=sampler;
   const initial=useRef(true);
   const [kind,setKind] = useState<ActivityKind>('queries');
-  const [historyOpen, setHistoryOpen] = useState(false);
+  // Undefined closes the dialog. Null is the explicit whole-file request.
+  const [logWindow, setLogWindow] = useState<SlowLogWindow|null>();
+  const openLog = (range:SlowLogWindow|null) => {
+    sampler.pause();
+    setLogWindow(range);
+  };
   const [minimum,setMinimum] = useState({queries:5,transactions:60,locks:0});
   const [session,setSession] = useState('');
   useEffect(()=>{
@@ -85,7 +91,7 @@ function SqlActivityDialog({connectionId,name,database,production,engine,onClose
           <strong className="min-w-0 max-w-full flex gap-1"><span className="min-w-0 truncate" title={name}>{name}</span><span className="shrink-0">/</span><span className="shrink-0 max-w-[65%] truncate" title={database}>{database}</span></strong>
           <span className="text-[var(--cb-secondary)]">只读采样 · 隐藏 SQL 原文和账号</span>
         </div>
-        <ActivityTimeline sampler={sampler}/>
+        <ActivityTimeline sampler={sampler} onCheckLog={openLog}/>
         {loading && <p role="status">正在读取当前库的会话与锁…</p>}
         {error && <Alert tone="danger">{error}{snapshot && ' 已停止采样，下方保留之前的结果。'}</Alert>}
         {snapshot && sample && <>
@@ -146,12 +152,12 @@ function SqlActivityDialog({connectionId,name,database,production,engine,onClose
     </DialogBody>
     <DialogFooter>
       <Button ref={close} onClick={onClose}>关闭诊断</Button>
-      <Button onClick={()=>{sampler.pause();setHistoryOpen(true);}}>历史慢日志</Button>
+      <Button onClick={()=>openLog(null)}>历史慢日志</Button>
       <Button variant="primary" busy={loading} onClick={()=>void sampler.refresh()}>
         {!loading && <RefreshCw size={14} aria-hidden="true"/>}刷新诊断
       </Button>
     </DialogFooter>
   </Dialog>
-  {historyOpen && <SlowLogDialog initial={engine} onClose={()=>setHistoryOpen(false)}/>}
+  {logWindow!==undefined && <SlowLogDialog initial={engine} range={logWindow} onClose={()=>setLogWindow(undefined)}/>}
   </>;
 }
