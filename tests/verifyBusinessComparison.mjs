@@ -1,0 +1,264 @@
+// Offline Chromium against the desktop comparison dialog. Only the Electron bridge is simulated.
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { chromium } from 'playwright';
+import { build } from 'vite';
+
+const entry = resolve('tests/businessComparisonHarness.tsx');
+const bundle = await build({
+  logLevel: 'error', build: { write: false, rollupOptions: { input: entry } },
+  plugins: [{
+    name: 'business-comparison',
+    resolveId: id => id === entry ? id : undefined,
+    load: id => id !== entry ? undefined : `
+      import { createRoot } from 'react-dom/client';
+      import '../src/renderer/index.css';
+      import { LargeComparisonDialog } from '../src/renderer/components/workbench/LargeComparisonDialog';
+      import { useAppStore } from '../src/renderer/store/useAppStore';
+      const conn = id => ({ id, type: 'postgresql', name: id, env: 'dev', updatedAt: '1' });
+      const endpoint = (connectionId, table) => ({
+        connectionId, connectionName: connectionId, database: 'shop', schema: 'public', table, dialect: 'postgresql',
+      });
+      const reconnect = window.reconnect = () => useAppStore.setState({
+        connections: [conn('left'), conn('right')],
+        statuses: { left: { status: 'connected' }, right: { status: 'connected' } },
+      });
+      reconnect();
+      window.nexusApi = {
+        sql: { getSchemaTree: async () => ({ databases: [] }) },
+        io: {
+          compareRows: window.compare, cancelJob: window.stopJob,
+          onProgress: listener => { window.reportProgress = listener; return () => { delete window.reportProgress; }; },
+        },
+      };
+      const root = createRoot(document.getElementById('root'));
+      const close = () => root.unmount();
+      root.render(<LargeComparisonDialog left={endpoint('left','source')} right={endpoint('right','target')}
+        onBack={close} onClose={close} />);
+    `,
+  }],
+});
+const option = {
+  leftIndex: 'ux_left_' + 'long'.repeat(14), rightIndex: 'ux_right_' + 'long'.repeat(13), fields: ['shop', 'sku'],
+};
+const choices = { kind: 'keys', stamp: 'b'.repeat(64), options: [option] };
+const unique = { kind: 'unique', ...option, stamp: choices.stamp };
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage({ offline: true, viewport: { width: 960, height: 680 } });
+  page.setDefaultTimeout(8000);
+  const requests = [], responses = [], canceled = [], errors = [];
+  let releasing;
+  const defer = () => {
+    let finish;
+    const promise = new Promise(resolve => { finish = resolve; });
+    return { promise, finish };
+  };
+  page.on('pageerror', error => errors.push(error.message));
+  await page.exposeFunction('compare', request => {
+    requests.push(request);
+    if (request.action === 'release') return releasing?.promise ?? { kind: 'released' };
+    if (releasing) return { kind: 'error', message: '当前窗口已有对比任务，请先停止。' };
+    return responses.shift();
+  });
+  await page.exposeFunction('stopJob', id => canceled.push(id));
+  await page.route('http://localhost/', route => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><html lang="zh-CN"><body><div id="root"></div></body></html>',
+  }));
+  await page.goto('http://localhost/');
+  for (const item of bundle.output) {
+    if (item.fileName.endsWith('.css')) await page.addStyleTag({ content: item.source });
+    if (item.type === 'chunk' && item.isEntry) await page.addScriptTag({ content: item.code, type: 'module' });
+  }
+  const dialog = page.getByRole('dialog', { name: '大表全量对比' });
+  const button = name => dialog.getByRole('button', { name, exact: true });
+  const click = name => button(name).click();
+  const field = name => dialog.getByLabel(name, { exact: true });
+  const match = field('全表匹配键');
+  const fits = () => dialog.evaluate(el => [el, el.querySelector('.cbui-dialog-body')].every(n => n.scrollWidth <= n.clientWidth));
+  await dialog.waitFor();
+  assert.equal(await match.count(), 1);
+  assert.equal(await match.inputValue(), 'primary');
+  assert.equal(requests.length, 0);
+  responses.push(choices);
+  await click('加载业务键');
+  await match.selectOption('unique:0');
+  const { requestId, ...load } = requests.shift();
+  assert.match(requestId, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(load, { action: 'keys',
+    left: { connectionId: 'left', table: 'source', schema: 'public', database: 'shop' },
+    right: { connectionId: 'right', table: 'target', schema: 'public', database: 'shop' },
+  });
+  assert.equal(requests.length, 0);
+  const before = await dialog.innerText();
+  for (const detail of [option.leftIndex, option.rightIndex, 'shop、sku', '参数查询', '跨连接', '确认']) {
+    assert.ok(before.includes(detail), detail);
+  }
+  assert.ok(await fits());
+  const report = { kind: 'report', token: 'report', match: unique, keys: option.fields,
+    fields: ['qty', 'note'], excluded: [], sync: { production: false },
+    counts: { left: 1, right: 1, changed: 1, same: 0 }, leftRows: 2, rightRows: 2,
+  };
+  responses.push({ ...report, match: { ...unique, stamp: 'old' } });
+  await click('开始全表对比');
+  await dialog.getByRole('alert').filter({ hasText: '匹配键' }).waitFor();
+  const compare = requests.shift();
+  assert.deepEqual(compare.match, unique);
+  assert.deepEqual(compare.left, load.left);
+  assert.deepEqual(compare.right, load.right);
+  assert.equal(requests.shift().action, 'release');
+  const key = { shop: 'A', sku: '0'.repeat(167) + '1' };
+  const leftKey = { shop: 'A', sku: '002' }, rightKey = { shop: 'A', sku: '003' };
+  const difference = { kind: 'page', page: 1, matched: 3, rows: [
+    { status: 'left', key: leftKey, left: { ...leftKey, qty: 4, note: 'only-left' }, different: [] },
+    { status: 'right', key: rightKey, right: { ...rightKey, qty: 7, note: 'only-right' }, different: [] },
+    { status: 'changed', key, left: { ...key, qty: 8, note: 'new' }, right: { ...key, qty: 3, note: 'keep' },
+      different: ['qty', 'note'] },
+  ], rowIds: [null, null, 'r3'] };
+  const compareNow = () => click('开始全表对比');
+  const sync = field('同步 ' + JSON.stringify(key));
+  await page.evaluate(() => { document.documentElement.dataset.cbTheme = 'dark'; });
+  await page.setViewportSize({ width: 380, height: 570 });
+  responses.push(report, { ...difference, rowIds: ['insert', null, 'r3'] });
+  await compareNow();
+  await dialog.getByRole('alert').filter({ hasText: '差异页' }).waitFor();
+  assert.equal(await dialog.getByRole('checkbox').count(), 0);
+  const run = async () => {
+    responses.push(report, difference);
+    await compareNow();
+    await sync.waitFor();
+  };
+  await run();
+  assert.equal(await dialog.getByRole('checkbox').count(), 1);
+  assert.equal(await dialog.getByRole('columnheader', { name: '业务键' }).count(), 1);
+  assert.doesNotMatch(await dialog.innerText(), /无此主键|整行新增/);
+  assert.ok(await fits());
+  await click('选择本页');
+  assert.ok(await sync.isChecked());
+  for (const name of ['shop', 'sku', 'id']) assert.equal(await field('更新字段 ' + name).count(), 0);
+  await field('更新字段 note').uncheck();
+  const exportFormat = field('差异导出格式');
+  assert.equal(await exportFormat.inputValue(), 'json');
+  await exportFormat.selectOption('xlsx');
+  const excel = button('导出匹配差异 Excel (3)');
+  assert.match(await dialog.innerText(), /每个字段一行.*32 MiB.*所有匹配页.*忽略同步勾选.*明文/);
+  assert.ok(await fits());
+  for (const unexpected of [
+    { kind: 'export', rows: 3 },
+    { kind: 'export', rows: 3, format: 'json' },
+    { kind: 'export', rows: 6, format: 'xlsx' },
+  ]) {
+    responses.push(unexpected);
+    await excel.click();
+    await dialog.getByRole('alert').filter({ hasText: '导出格式或记录数' }).waitFor();
+    assert.doesNotMatch(await dialog.innerText(), /已导出/);
+  }
+  responses.push({ kind: 'error', message: 'Excel 报告超过 32 MiB，请缩小范围。' });
+  await excel.click();
+  await dialog.getByRole('alert').filter({ hasText: '超过 32 MiB' }).waitFor();
+  const pendingExport = defer();
+  responses.push(pendingExport.promise);
+  await excel.click();
+  assert.ok(await exportFormat.isDisabled());
+  await click('停止任务');
+  pendingExport.finish({ kind: 'canceled' });
+  await dialog.getByText('操作已取消。').waitFor();
+  assert.equal(canceled.at(-1), requests.at(-1).requestId);
+  assert.doesNotMatch(await dialog.innerText(), /已导出/);
+  responses.push({ kind: 'export', rows: 3, format: 'xlsx' });
+  await excel.focus();
+  await page.keyboard.press('Enter');
+  await dialog.getByText('已导出 3 条差异。').waitFor();
+  const { requestId: exportId, ...allDifferences } = requests.at(-1);
+  assert.ok(exportId);
+  assert.deepEqual(allDifferences, { action: 'export', token: 'report', format: 'xlsx', filter: 'differences', query: '' });
+  assert.ok(await sync.isChecked());
+  assert.ok(!await field('更新字段 note').isChecked());
+  const plan = { kind: 'syncPreview', approval: 'approval', production: false, expiresAt: Date.now() + 180000,
+    fields: ['qty'], insert: 0, update: 1, rows: [{ id: 'r3', action: 'update', fields: ['qty'] }] };
+  for (const bad of [
+    { ...plan, insert: 1, update: 0, rows: [{ id: 'r3', action: 'insert', fields: ['qty'] }] },
+    { ...plan, rows: [{ id: 'r3', action: 'update', fields: ['sku'] }] },
+  ]) {
+    responses.push(bad);
+    await click('预览同步');
+    await dialog.getByRole('alert').filter({ hasText: '同步预览' }).waitFor();
+    assert.equal(await button('确认同步 1 行').count(), 0);
+  }
+  responses.push(plan);
+  await click('预览同步');
+  const confirmation = field('已核对右方目标、业务键和写入值');
+  await confirmation.waitFor();
+  const preview = requests.at(-1);
+  assert.deepEqual(preview.selected, ['r3']);
+  assert.deepEqual(preview.fields, ['qty']);
+  const details = await dialog.innerText();
+  for (const part of [option.leftIndex, option.rightIndex, '完整业务键 ' + JSON.stringify(key)]) assert.ok(details.includes(part));
+  assert.doesNotMatch(details, /仅左方整行新增/);
+  assert.deepEqual(await dialog.getByRole('table', { name: '同步写入值' }).locator('td').allTextContents(), ['qty', '3', '8']);
+  assert.ok(await fits());
+  await confirmation.focus();
+  await page.keyboard.press('Space');
+  responses.push({ kind: 'synced', insert: 0, update: 1 });
+  await click('确认同步 1 行');
+  await dialog.getByText(/已同步 1 行 · 新增 0 · 更新 1/).waitFor();
+  assert.equal(requests.filter(req => req.action === 'syncApply').length, 1);
+  assert.equal(requests.at(-1).action, 'release');
+  assert.equal(await sync.count(), 0);
+  await run();
+  await sync.check();
+  await match.selectOption('primary');
+  assert.equal(requests.at(-1).action, 'release');
+  assert.equal(await button('预览同步').count(), 0);
+  await match.selectOption('unique:0');
+  await run();
+  assert.ok(!await sync.isChecked());
+  // The host serializes requests per window, including release of its encrypted result.
+  releasing = defer();
+  await match.selectOption('primary');
+  assert.equal(requests.at(-1).action, 'release');
+  await match.selectOption('unique:0');
+  responses.push(report, difference);
+  await compareNow();
+  assert.equal(requests.at(-1).action, 'release');
+  releasing.finish({ kind: 'released' });
+  releasing = undefined;
+  await sync.waitFor();
+  await sync.check();
+  responses.push({ kind: 'keys', stamp: '', options: [] });
+  await click('刷新业务键');
+  await dialog.getByText('两表没有可共同使用的业务唯一键。').waitFor();
+  assert.ok(await button('开始全表对比').isDisabled());
+  assert.equal(await sync.count(), 0);
+  await match.selectOption('primary');
+  responses.push({ kind: 'error', message: '无法读取两侧索引。' });
+  await click('刷新业务键');
+  await dialog.getByRole('alert').filter({ hasText: '无法读取两侧索引' }).waitFor();
+  assert.ok(await button('开始全表对比').isEnabled());
+  const late = defer();
+  responses.push(late.promise);
+  await click('加载业务键');
+  await click('停止任务');
+  late.finish(choices);
+  await dialog.getByText('操作已取消。').waitFor();
+  assert.equal(canceled.at(-1), requests.at(-1).requestId);
+  assert.equal(await match.locator('option').count(), 1);
+  responses.push(choices);
+  await click('加载业务键');
+  await match.selectOption('unique:0');
+  const outdated = defer();
+  responses.push(outdated.promise);
+  await compareNow();
+  await button('停止任务').waitFor();
+  await page.evaluate(() => window.reconnect());
+  outdated.finish({ ...report, token: 'stale' });
+  await dialog.getByText(/连接或表已变化/).waitFor();
+  await button('停止任务').waitFor({ state: 'hidden' });
+  assert.equal(requests.at(-1).action, 'release');
+  assert.equal(requests.at(-1).token, 'stale');
+  assert.equal(await match.count(), 0);
+  assert.equal(await sync.count(), 0);
+  assert.equal(responses.length, 0);
+  assert.deepEqual(errors, []);
+  console.log('PASS — verified business key selection, updates only, review, release order, cancellation and stale responses');
+} finally { await browser.close(); }

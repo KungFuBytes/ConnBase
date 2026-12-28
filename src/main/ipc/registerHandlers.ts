@@ -880,18 +880,31 @@ export function registerIpcHandlers(params: {
 
   // ─── Data Import / Export ────────────────────────────────────
   const jobs=new IoJobs();
-  const comparisons = new LargeComparisons(registry, async () => {
+  const comparisons = new LargeComparisons(registry, async format => {
     const win = getMainWindow();
     if (!win || win.isDestroyed()) throw new ComparisonError('请返回主窗口导出。');
+    const label = format === 'json' ? 'JSON' : 'Excel';
     const result = await dialog.showSaveDialog(win, {
-      title: '导出含原始行值的差异 JSON', defaultPath: 'table-differences.json',
-      filters: [{ name: 'JSON', extensions: ['json'] }],
+      title: '导出含原始行值的差异 ' + label, defaultPath: 'table-differences.' + format,
+      filters: [{ name: label, extensions: [format] }],
     });
     return result.canceled ? undefined : result.filePath;
   },(target,counts)=>reviewWrite(target.connectionId,{
     database:target.database,table:[target.schema,target.table].filter(Boolean).join('.'),
     action:'同步所选差异 · 新增 '+counts.insert+' 行，更新 '+counts.update+' 行',
-  }));
+  }), async (left,right,keys)=>{
+    const owner=getMainWindow();
+    if (!owner || owner.isDestroyed()) return false;
+    const describe=(t:typeof left)=>[registry.getSession(t.connectionId).config.name,t.database,t.schema,t.table]
+      .filter(Boolean).join(' / ').replace(/[\x00-\x1f\x7f]/g,' ');
+    const answer=await dialog.showMessageBox(owner,{
+      type:'warning',title:'跨连接业务键核验',message:'允许把未配对的业务键发送到另一端数据库？',
+      detail:[describe(left),describe(right),'匹配列 '+keys.join('、').replace(/[\x00-\x1f\x7f]/g,' '),
+        '仅用于本次对比，双向检查排序规则与隐式转换冲突。数据库日志可能记录这些键值。'].join('\n'),
+      buttons:['取消','允许本次核验'],defaultId:0,cancelId:0,noLink:true,
+    });
+    return answer.response===1 && !owner.isDestroyed() && owner===getMainWindow();
+  });
   handle('io:compareRows', async (event, req: LargeComparisonRequest): Promise<LargeComparisonResult> => {
     const epoch = params.access.epoch;
     try {

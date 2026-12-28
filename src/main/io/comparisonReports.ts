@@ -8,12 +8,14 @@ import { readSqlitePage } from './sqliteComparison';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { publishFile } from './importExport';
 import type { IoJob } from './jobs';
-import { compareLargeTables, type ComparisonData } from './largeComparison';
+import { compareLargeTables, listComparisonKeys, type ApproveKeyExchange, type ComparisonData } from './largeComparison';
 import { SelectedSync, type ApproveSelection } from './selectedSync';
+import { comparisonWorkbook } from './comparisonWorkbook';
 
 type Group = { index: number; count: number; hits?: Uint8Array };
 type Selection = DifferenceFilter & { groups: Group[]; matched: number };
 type ViewRequest = Extract<LargeComparisonRequest, { action: 'page' | 'export' }>;
+type SaveReport = (format:'json'|'xlsx') => Promise<string | undefined>;
 const expired = '结果已过期、连接已变化或窗口已关闭，请重新对比。';
 
 class Report {
@@ -58,6 +60,13 @@ class Report {
   }
 
   // Keep one byte per candidate for the last query, never a second copy of the rows.
+  private visible(row: ComparedRow): ComparedRow {
+    if (!this.data.identities) return row;
+    const { keys, fields } = this.data.summary;
+    const project = (r: ComparedRow['left']) => r && Object.fromEntries([...keys,...fields].map(k=>[k,r[k]]));
+    return { ...row, left:project(row.left), right:project(row.right) };
+  }
+
   private async select({ filter, query }: DifferenceFilter, job: IoJob): Promise<Selection> {
     if ((filter !== 'differences' && !differenceTypes.includes(filter)) ||
         typeof query !== 'string' || query.length > 200) throw new ComparisonError('请检查差异类型和搜索条件。');
@@ -79,7 +88,8 @@ class Report {
       let at = 0;
       for await (const rows of spool.blocks(index)) {
         this.check(job);
-        for (const row of rows) {
+        for (const raw of rows) {
+          const row = this.visible(raw);
           const text = JSON.stringify([row.key, row.different, row.left, row.right]);
           if (text.toLowerCase().includes(query)) { hits[at] = 1; count++; }
           at++;
@@ -101,7 +111,7 @@ class Report {
       for await (const rows of this.data.spool.blocks(group.index, skip, take, group.hits)) {
         this.check(job);
         take -= rows.length;
-        yield rows;
+        yield rows.map(row => this.visible(row));
       }
       skip = 0;
     }
@@ -114,8 +124,12 @@ class Report {
     finally { if (req.action==='syncApply') await this.dispose(); }
   }
 
-  async view(req: ViewRequest, job: IoJob, choosePath: () => Promise<string | undefined>): Promise<LargeComparisonResult> {
+  async view(req: ViewRequest, job: IoJob, choosePath: SaveReport): Promise<LargeComparisonResult> {
     this.check(job);
+    if (req.action === 'export' && (req.format !== 'json' && req.format !== 'xlsx' ||
+        Object.keys(req).some(k=>!['requestId','action','format','filter','token','query'].includes(k)))) {
+      throw new ComparisonError('导出格式无效，请选择 JSON 或 Excel。');
+    }
     const selection = await this.select(req, job);
     const { matched } = selection;
     if (req.action === 'page') {
@@ -133,27 +147,36 @@ class Report {
     }
 
     if (!matched) throw new ComparisonError('没有符合条件的差异。');
-    const path = await choosePath();
+    const { format } = req;
+    const path = await choosePath(format);
     if (!path) return { kind: 'canceled' };
-    if (!/\.json$/i.test(path)) throw new ComparisonError('请选择 JSON 文件。');
+    if (!path.toLowerCase().endsWith('.' + format)) {
+      throw new ComparisonError(format === 'json' ? '请选择 JSON 文件。' : '请选择 Excel (.xlsx) 文件。');
+    }
     this.check(job);
     const { left, right, summary } = this.data;
     const { fields, keys, excluded, counts, leftRows, rightRows } = summary;
-    const scope = { left, right, fields, keys, excluded, leftRows, rightRows, counts,
+    const scope = { left, right, fields, keys, match:summary.match, excluded, leftRows, rightRows, counts,
       consistentSnapshot: false, range: comparisonRange, filter: req.filter, searched: !!selection.query, matched };
     let written = 0;
     await publishFile(path, async file => {
-      await file.writeFile('{"scope":' + JSON.stringify(scope) + ',"differences":[\n');
+      const book = format === 'xlsx' ? comparisonWorkbook(summary, left, right, req, matched) : undefined;
+      if (!book) await file.writeFile('{"scope":' + JSON.stringify(scope) + ',"differences":[\n');
       for await (const batch of this.read(selection, job)) {
-        await file.writeFile((written ? ',\n' : '') + batch.map(row => JSON.stringify(row)).join(',\n'));
+        if (book) {
+          for (const row of batch) book.add(row);
+        } else {
+          await file.writeFile((written ? ',\n' : '') + batch.map(row => JSON.stringify(row)).join(',\n'));
+        }
         written += batch.length;
         if (written % 1024 < batch.length || written === matched) job.progress('export', written, matched);
       }
       if (written !== matched) throw new ComparisonError(expired);
-      await file.writeFile('\n]}\n');
+      this.check(job);
+      await file.writeFile(book ? book.finish() : '\n]}\n');
       this.check(job);
     }, job.signal);
-    return { kind: 'export', rows: written };
+    return { kind: 'export', format, rows: written };
   }
 }
 
@@ -161,24 +184,30 @@ export class LargeComparisons {
   private reports = new Map<WebContents, Report>();
   private busy = new Set<WebContents>();
 
-  constructor(private registry: ConnectionRegistry, private choosePath: () => Promise<string | undefined>,
-    private approve?:ApproveSelection) {}
+  constructor(private registry: ConnectionRegistry, private choosePath: SaveReport,
+    private approve?:ApproveSelection, private approveExchange?: ApproveKeyExchange) {}
 
   async run(owner: WebContents, req: LargeComparisonRequest, job: IoJob, guard: () => void): Promise<LargeComparisonResult> {
     if (this.busy.has(owner)) throw new ComparisonError('当前窗口已有对比任务，请先停止。');
     this.busy.add(owner);
     try {
       guard();
+      req = structuredClone(req);
       if (req.action === 'sqlitePage') {
         return { kind: 'sqlitePage', rows: await readSqlitePage(this.registry, req, job, guard) };
       }
       const report = this.reports.get(owner);
-      if (req.action === 'compare') {
-        if (Object.keys(req).some(k => !['action', 'requestId', 'left', 'right'].includes(k))) {
+      if (req.action === 'compare' || req.action === 'keys') {
+        const allowed = ['action', 'requestId', 'left', 'right'];
+        if (req.action === 'compare') allowed.push('match');
+        if (Object.keys(req).some(k => !allowed.includes(k))) {
           throw new ComparisonError('全表对比请求无效。');
         }
         await report?.dispose();
-        const data = await compareLargeTables(this.registry, req.left, req.right, job, guard);
+        if (req.action === 'keys') {
+          return { kind:'keys', ...await listComparisonKeys(this.registry, req.left, req.right, job, guard) };
+        }
+        const data = await compareLargeTables(this.registry, req.left, req.right, req.match, job, guard, this.approveExchange);
         this.reports.set(owner, new Report(data, owner, () => this.reports.delete(owner),this.registry,this.approve));
         return structuredClone(data.summary);
       }

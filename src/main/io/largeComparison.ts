@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { assertReadOnlySql } from '../../../sdk/readOnlySql';
 import type { ColumnMeta } from '../../shared/types/database';
-import type { ComparedRow, ComparisonSummary, DifferenceType } from '../../shared/types/rowComparison';
+import type { ComparedRow, ComparisonMatch, ComparisonSummary, DifferenceType } from '../../shared/types/rowComparison';
 import { differenceTypes } from '../../shared/types/rowComparison';
 import type { TransferTable } from '../../shared/types/transfer';
 import { canonical, ComparisonError, comparisonTable, definition, inspect, projection, rowId } from '../../shared/utils/comparisonRows';
@@ -11,6 +11,7 @@ import { ComparisonSpool } from './comparisonSpool';
 import type { IoJob } from './jobs';
 import { tableReader } from './tableReader';
 import { captureScope, type SyncScope } from './comparisonScope';
+import { assertAbsent, assertBusinessKey, comparisonKeys } from './comparisonKeys';
 
 type Row = Record<string, unknown>;
 const partitions = 128;
@@ -67,6 +68,9 @@ function endpoint(registry: ConnectionRegistry, t: TransferTable) {
 export interface ComparisonData {
   summary: ComparisonSummary;
   leftColumns: ColumnMeta[];
+  // The encrypted spool retains internal IDs for verification. Only matching columns
+  // and comparable fields can be searched, displayed or exported.
+  identities?: { left: string[]; right: string[] };
   scope: SyncScope;
   left: TransferTable;
   right: TransferTable;
@@ -74,8 +78,10 @@ export interface ComparisonData {
   check: () => void;
 }
 
-export async function compareLargeTables(registry: ConnectionRegistry, left: TransferTable, right: TransferTable,
-  job: IoJob, guard: () => void): Promise<ComparisonData> {
+export type ApproveKeyExchange = (left: TransferTable, right: TransferTable, keys: string[]) => Promise<boolean>;
+
+async function inputs(registry: ConnectionRegistry, left: TransferTable, right: TransferTable,
+    job: IoJob, guard: () => void) {
   const a = endpoint(registry, left);
   const b = endpoint(registry, right);
   if (a.type !== b.type || (left.connectionId === right.connectionId && left.database === right.database &&
@@ -91,11 +97,52 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
   active();
   const cb = await b.columns(job.signal);
   active();
-  const { keys, fields, excluded } = projection(ca, cb);
-  const names = new Set([...keys, ...fields]);
+  const catalog = (signal: AbortSignal) => comparisonKeys(registry, a.table, b.table, [ca, cb], signal, check);
+  return { a, b, ca, cb, active, check, catalog };
+}
+
+export async function listComparisonKeys(registry: ConnectionRegistry, left: TransferTable, right: TransferTable,
+    job: IoJob, guard: () => void) {
+  const { catalog } = await inputs(registry, left, right, job, guard);
+  return catalog(job.signal);
+}
+
+function businessColumns(ca: ColumnMeta[], cb: ColumnMeta[], keys: string[]) {
+  const use = (cols: ColumnMeta[]) => cols.filter(c => !c.primaryKey).map(c => ({...c, primaryKey:keys.includes(c.name)}));
+  const { fields, excluded } = projection(use(ca), use(cb));
+  const primary = (cols: ColumnMeta[]) => cols.filter(c => c.primaryKey).map(c => c.name);
+  return { keys, fields, excluded, identities: { left: primary(ca), right: primary(cb) } };
+}
+
+export async function compareLargeTables(registry: ConnectionRegistry, left: TransferTable, right: TransferTable,
+  match: ComparisonMatch, job: IoJob, guard: () => void, approveExchange?: ApproveKeyExchange): Promise<ComparisonData> {
+  const invalidMatch = '匹配键或唯一索引已变化，请重新选择。';
+  if (!match || (match.kind === 'primary' ? Object.keys(match).length !== 1 :
+      match.kind !== 'unique' || Object.keys(match).length !== 5 || !Array.isArray(match.fields) ||
+      !match.fields.length || !match.stamp)) throw new ComparisonError(invalidMatch);
+  const { a, b, ca, cb, active, check, catalog } = await inputs(registry, left, right, job, guard);
+  const verifyMatch = async (signal: AbortSignal) => {
+    if (match.kind !== 'unique') return;
+    const { stamp, options } = await catalog(signal);
+    if (match.stamp !== stamp || !options.some(key => key.leftIndex === match.leftIndex &&
+        key.rightIndex === match.rightIndex && JSON.stringify(key.fields) === JSON.stringify(match.fields))) {
+      throw new ComparisonError(invalidMatch);
+    }
+  };
+  await verifyMatch(job.signal);
+  const { keys, fields, excluded, identities } = match.kind === 'unique'
+    ? businessColumns(ca, cb, match.fields) : { ...projection(ca, cb), identities: undefined };
+  const names = new Set([...keys, ...fields, ...identities?.left ?? [], ...identities?.right ?? []]);
   if ([...names].some(name => unsafeName.test(name))) throw new ComparisonError('列名含不支持的字符。');
   const signature = JSON.stringify([definition(ca), definition(cb)]);
-  const scope = await captureScope(registry,a.table,b.table,[ca,cb],excluded,job.signal);
+  const initial = await captureScope(registry,a.table,b.table,[ca,cb],excluded,job.signal);
+  const scope: SyncScope = identities ? {
+    sync: fields.length ? initial.sync : { ...initial.sync, disabled: '没有可更新的非键字段。' },
+    async recheck(signal) {
+      await initial.recheck(signal);
+      await verifyMatch(signal);
+    },
+  } : initial;
   active();
   const leftRows = await a.count(job.signal);
   active();
@@ -107,11 +154,17 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
     let seen = 0;
     active();
     job.progress('preview', 0, total, index);
-    const stream = tableReader(registry, table, columns.filter(c => names.has(c.name)), undefined, 'comparison');
+    const primary = index === 0 ? identities?.left : identities?.right;
+    const projected = new Set([...keys, ...fields, ...primary ?? []]);
+    const stream = tableReader(registry, table, columns.filter(c => projected.has(c.name)), undefined, 'comparison');
     await stream(async rows => {
       active();
       if (seen + rows.length > total) throw new ComparisonError(changed);
       for (const row of rows) {
+        if (primary) {
+          assertBusinessKey(row, keys, columns, a.type);
+          rowId(row, primary);
+        }
         const key = rowId(row, keys);
         // Hashes select a partition only. A collision cannot make two keys equal.
         const part = createHash('sha256').update(key).digest()[0] % partitions;
@@ -128,8 +181,27 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
   }
 
   const spool = await ComparisonSpool.create<ComparedRow>(768 * mib);
+  const missing = { left: [] as Row[], right: [] as Row[] };
+  let granted = left.connectionId === right.connectionId;
+  async function verifyMissing(side: 'left' | 'right') {
+    const rows = missing[side];
+    if (!rows.length) return;
+    active();
+    if (!granted) {
+      granted = await approveExchange?.(a.table,b.table,keys) === true;
+      active();
+      if (!granted) throw new ComparisonError('未允许跨连接核验业务键，已停止对比。');
+      await verifyMatch(job.signal);
+    }
+    await assertAbsent(registry, side === 'left' ? b.table : a.table, keys, rows, job.signal, active);
+    rows.length = 0;
+  }
   async function save(status: DifferenceType, row: Row, different: string[] = [], other?: Row) {
     const key = Object.fromEntries(keys.map(name => [name, row[name]]));
+    if (identities && status !== 'changed') {
+      missing[status].push(key);
+      if (missing[status].length === 100) await verifyMissing(status);
+    }
     counts[status]++;
     await spool.append(differenceTypes.indexOf(status), {
       status, key, different, left: status === 'right' ? undefined : row, right: status === 'right' ? row : other,
@@ -145,7 +217,7 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
         active();
         for (const row of rows) {
           const id = rowId(row, keys);
-          if (pending.has(id)) throw new ComparisonError(duplicate);
+          if (pending.has(id)) throw new ComparisonError(identities ? '左方业务键重复，已停止对比。' : duplicate);
           pending.set(id, row);
         }
         processed += rows.length;
@@ -154,7 +226,7 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
         active();
         for (const row of rows) {
           const id = rowId(row, keys);
-          if (seen.has(id)) throw new ComparisonError(duplicate);
+          if (seen.has(id)) throw new ComparisonError(identities ? '右方业务键重复，已停止对比。' : duplicate);
           seen.add(id);
           const l = pending.get(id);
           if (!l) await save('right', row);
@@ -173,6 +245,8 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
       }
       job.progress('preview', processed, leftRows + rightRows, 2);
     }
+    await verifyMissing('left');
+    await verifyMissing('right');
     await spool.flush();
   }
 
@@ -200,10 +274,11 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
     }
     active();
     if (!scope.sync.disabled) await scope.recheck(job.signal);
+    else await verifyMatch(job.signal);
     active();
     return {
-      left: a.table, right: b.table, check, spool, leftColumns:ca, scope,
-      summary: { kind: 'report', token: randomUUID(), counts, keys, fields, excluded, leftRows, rightRows,
+      left: a.table, right: b.table, check, spool, leftColumns:ca, scope, identities,
+      summary: { kind: 'report', token: randomUUID(), counts, keys, fields, excluded, leftRows, rightRows, match,
         sync:{...scope.sync} },
     };
   } catch (error) {

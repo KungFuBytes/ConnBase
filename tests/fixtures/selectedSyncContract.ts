@@ -41,7 +41,7 @@ export async function checkSelectedSync(registry: ConnectionRegistry, connection
     action: 'page', requestId: randomUUID(), token, page, filter: 'differences', query: '',
   });
   const preview = async (crossBatch = false) => {
-    const report = await run({ action: 'compare', requestId: randomUUID(), left, right });
+    const report = await run({ action: 'compare', requestId: randomUUID(), left, right, match:{kind:'primary'} });
     if (report.kind !== 'report') throw Error('Comparison report missing');
     const { token } = report;
     expect(report.counts).toEqual({ left: 2, right: 1, changed: 130, same: 1 });

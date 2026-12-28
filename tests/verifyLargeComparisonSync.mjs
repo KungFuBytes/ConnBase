@@ -52,16 +52,18 @@ const bundle = await build({
               test.requests.push(structuredClone(req));
               if (req.action === 'release') return { kind: 'released' };
               if (req.action === 'compare') {
-                report = { kind: 'report', token: crypto.randomUUID(), fields, keys, excluded: [],
+                report = { kind: 'report', match: { kind: 'primary' }, token: crypto.randomUUID(), fields, keys, excluded: [],
                   leftRows: 503, rightRows: 3, counts: { left: 501, right: 1, changed: 2, same: 0 },
                   sync: { production: test.production || false, disabled: mode === 'disabled' ? '目标连接只读。' : undefined } };
                 if (mode === 'legacy') delete report.sync;
+                if (mode === 'missing-match') delete report.match;
                 return report;
               }
               if (req.token !== report.token) throw Error('Unexpected report token');
-              if (req.action === 'page') {
+              if (req.action === 'page' || req.action === 'export') {
                 const hits = data.filter(row => (row.status === req.filter || req.filter === 'differences') &&
                   JSON.stringify(row).includes(req.query));
+                if (req.action === 'export') return { kind: 'export', format: req.format, rows: hits.length };
                 const rows = hits.slice((req.page-1)*comparisonPageSize, req.page*comparisonPageSize);
                 const rowIds = rows.map(r => report.sync.disabled || r.status === 'right' ? null : handle(r));
                 if (mode === 'bad-page') rowIds.pop();
@@ -136,6 +138,12 @@ try {
   await mode('legacy');
   await click('开始全表对比');
   await wait(/对比报告缺少同步权限/);
+  assert.deepEqual((await requests('compare'))[0].match, { kind: 'primary' });
+  assert.deepEqual(await requests('keys'), []);
+  await mode('missing-match');
+  await click('开始全表对比');
+  await wait(/对比报告.*匹配键/);
+  assert.equal((await requests('page')).length, 0);
   await mode('bad-page');
   await click('开始全表对比');
   await wait(/差异页缺少行标识/);
@@ -144,6 +152,9 @@ try {
   await wait('目标连接只读。');
   assert.equal(await dialog.getByRole('checkbox').count(), 0);
   assert.equal(await button('预览同步').count(), 0);
+  await click('导出匹配差异 JSON (504)');
+  await wait('已导出 504 条差异。');
+  assert.equal((await requests('export')).at(-1).format, 'json');
   await mode('normal');
   await click('重新全表对比');
   await row(1).waitFor();
@@ -156,6 +167,16 @@ try {
   }
   await wait('已选 500 / 500 条 · 当前页外 500 条');
   assert.ok(await row(501).isDisabled() && await button('选择本页').isDisabled());
+  await field('差异导出格式').selectOption('xlsx');
+  await click('导出匹配差异 Excel (501)');
+  await wait('已导出 501 条差异。');
+  const allPages = (await requests('export')).at(-1);
+  assert.deepEqual(Object.keys(allPages).sort(), ['action', 'filter', 'format', 'query', 'requestId', 'token']);
+  assert.equal(allPages.format, 'xlsx');
+  assert.equal(allPages.filter, 'left');
+  assert.equal(allPages.query, '');
+  assert.equal(allPages.token, (await requests('page')).at(-1).token);
+  await wait('已选 500 / 500 条 · 当前页外 500 条');
   await click('清空选择');
   await row(501).check();
   await click('差异上一页');
@@ -178,8 +199,10 @@ try {
   const search = field('搜索全表差异');
   await search.fill('not-present');
   assert.ok(await button('预览同步').isDisabled());
+  assert.ok(await button('导出匹配差异 Excel (2)').isDisabled());
   await search.press('Enter');
   await wait('匹配 0 条');
+  assert.ok(await button('导出匹配差异 Excel (0)').isDisabled());
   await wait('已选 2 / 500 条 · 当前页外 2 条');
   await page.setViewportSize({ width: 380, height: 600 });
   await page.evaluate(() => { document.documentElement.dataset.cbTheme = 'dark'; });
@@ -215,8 +238,8 @@ try {
   assert.equal(apply.confirmTable, 'target');
   assert.equal(apply.token, preview.token);
   assert.equal(await row(1).count(), 0);
-  assert.deepEqual(await page.evaluate(() => test.refresh), ['two']);
-  assert.deepEqual(await page.evaluate(() => test.cache()), ['one::cache']);
+  assert.deepEqual(await page.evaluate(() => test.refresh), []);
+  assert.deepEqual(await page.evaluate(() => test.cache()), ['one::cache', 'two::cache']);
 
   await page.evaluate(() => { test.production = true; });
   await mode('normal');
@@ -266,7 +289,8 @@ try {
     assert.equal(await button('预览同步').count(), 0);
     assert.equal(await row(1).count(), 0);
   }
-  assert.deepEqual(await page.evaluate(() => test.refresh), ['two','two','two','two']);
+  assert.deepEqual(await page.evaluate(() => test.refresh), []);
+  assert.deepEqual(await page.evaluate(() => test.cache()), ['one::cache', 'two::cache']);
   await mode('normal');
   await start();
   await row(1).check();

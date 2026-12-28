@@ -45,13 +45,16 @@ export class SelectedSync {
     private readonly approve?:ApproveSelection) {}
 
   id(row:ComparedRow) {
+    if (this.data.identities && row.status !== 'changed') return null;
     if (this.data.scope.sync.disabled || (row.status!=='left' && row.status!=='changed')) return null;
     return createHmac('sha256',this.secret).update(row.status).update(rowId(row.key,this.data.summary.keys)).digest('hex');
   }
 
   private async resolve({selected,fields}:Selection,check:Check) {
     const {keys,fields:columns}=this.data.summary;
-    const all=[...keys,...columns];
+    const {identities}=this.data;
+    const leftFields=[...(identities?.left ?? []),...keys,...columns];
+    const all=[...(identities?.right ?? []),...keys,...columns];
     requireValid(Array.isArray(selected) && selected.length>0 && selected.length<=syncSelectionLimit &&
       selected.every(id=>typeof id==='string' && /^[a-f0-9]{64}$/.test(id)) && new Set(selected).size===selected.length);
     requireValid(Array.isArray(fields) && fields.length<=columns.length && new Set(fields).size===fields.length &&
@@ -60,6 +63,7 @@ export class SelectedSync {
     const normalized=new Set<string>();
     let bytes=0;
     for (const kind of ['left','changed'] as const) {
+      if (identities && kind === 'left') continue;
       for await (const rows of this.data.spool.blocks(differenceTypes.indexOf(kind))) {
         check();
         for (const item of rows) {
@@ -70,8 +74,11 @@ export class SelectedSync {
           requireValid(left && !found.has(id) && (insert?!right:!!right) && item.status===kind);
           bytes+=Buffer.byteLength(JSON.stringify(item));
           requireValid(bytes<=8*1024*1024,'所选差异超过 8 MiB，请分批同步。');
-          for (const row of right?[left,right]:[left]) requireValid(
-            Object.keys(row).length===all.length && all.every(k=>Object.hasOwn(row,k) && scalar(row[k])),unusable);
+          for (const row of right?[left,right]:[left]) {
+            const expected = row===left ? leftFields : all;
+            requireValid(Object.keys(row).length===expected.length &&
+              expected.every(k=>Object.hasOwn(row,k) && scalar(row[k])),unusable);
+          }
           requireValid(!right || keys.every(k=>left[k]===right[k]),drift);
           const key=sqlKey(left,keys);
           requireValid(!normalized.has(key),unusable);
@@ -92,7 +99,7 @@ export class SelectedSync {
 
   private async verifySource(changes:Change[],job:IoJob,check:Check) {
     const {left,leftColumns,summary:{keys,fields,leftRows}}=this.data;
-    const names=[...keys,...fields];
+    const names=[...(this.data.identities?.left ?? []),...keys,...fields];
     const expected=new Map(changes.map(c=>[sqlKey(c.source,keys),c.source]));
     const seen=new Set<string>();
     const read=tableReader(this.registry,left,leftColumns,undefined,'transfer');
@@ -117,10 +124,13 @@ export class SelectedSync {
   private async merge(changes:Change[],preview:boolean,job:IoJob,check:Check) {
     const {right,summary}=this.data;
     const {database,table,schema}=right;
-    const keys=[...summary.keys],fields=[...keys,...summary.fields];
+    const primary=this.data.identities?.right;
+    const keys=primary ? [...primary] : [...summary.keys];
+    const fields=[...(primary ?? []),...summary.keys,...summary.fields];
+    const mode=primary ? 'update' : 'upsert';
     const merge=this.registry.getSqlAdapter(right.connectionId).capabilities?.['sql.verified-merge'];
     requireValid(typeof merge==='function');
-    const review=new TransferReview('upsert',keys,fields);
+    const review=new TransferReview(mode,keys,fields);
     let current:Change[]|undefined,started=false,complete=false;
     const observe=async (entries:SqlMergeObservation[])=>{
       check();
@@ -135,7 +145,7 @@ export class SelectedSync {
       check();
     };
     try {
-      await merge({database,table,schema,keys,fields,mode:'upsert',preview},async push=>{
+      await merge({database,table,schema,keys,fields,mode,preview},async push=>{
         requireValid(!started);
         started=true;
         for (let i=0;i<changes.length;i+=128) {

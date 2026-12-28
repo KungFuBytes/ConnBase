@@ -86,13 +86,15 @@ async function sqliteCollations(execute: SqlBoundQuery, database: string, table:
   return result;
 }
 
-async function inspection(inspect: SqlSchemaSession, target: TransferTable) {
+async function inspection(inspect: SqlSchemaSession, target: TransferTable, signal: AbortSignal) {
+  signal.throwIfAborted();
   let snapshot: SchemaInspection | undefined;
   const { database, schema, table } = target;
   await inspect({ database, schema, table, write: false }, async session => {
     if (snapshot) throw Error(unavailable);
     snapshot = await inspectTable(session, target);
-  }, new AbortController().signal);
+  }, signal);
+  signal.throwIfAborted();
   if (!snapshot) throw Error(unavailable);
   return snapshot;
 }
@@ -141,28 +143,39 @@ async function candidates(execute: SqlBoundQuery, engine: 'sqlite' | 'mysql' | '
 
 export async function importKeys(req: ImportTarget, registry: ConnectionRegistry, columns: ColumnMeta[]):
     Promise<{ options: ImportUniqueKey[]; stamp: string }> {
-  const { connectionId, dbType, database, tableOrCollection: table } = req;
+  const { connectionId, dbType, database, schema, tableOrCollection: table } = req;
+  if (registry.getSession(connectionId).config.type !== dbType) throw Error(unavailable);
+  return tableUniqueKeys({ connectionId, database, schema, table }, registry, columns, new AbortController().signal);
+}
+
+export async function tableUniqueKeys(req: TransferTable, registry: ConnectionRegistry,
+    columns: ColumnMeta[], signal: AbortSignal): Promise<{ options: ImportUniqueKey[]; stamp: string }> {
+  signal.throwIfAborted();
+  const { connectionId, database, table } = req;
+  const current = registry.getSession(connectionId);
+  const dbType = current.config.type;
   const none = { options: [], stamp: '' };
   if (dbType !== 'mysql' && dbType !== 'postgresql' && dbType !== 'sqlite') return none;
   try {
-    const current = registry.getSession(connectionId);
-    if (current.config.type !== dbType) throw Error(unavailable);
     const adapter = registry.getSqlAdapter(connectionId);
     const inspect = adapter.capabilities?.['sql.schema-session'];
     const execute = adapter.capabilities?.['sql.bound-query'];
     if (typeof inspect !== 'function' || typeof execute !== 'function') return none;
     const schema = dbType === 'postgresql' ? req.schema ?? 'public' : req.schema;
     const target = { connectionId, database, schema, table };
-    const snapshot = await inspection(inspect, target);
+    const snapshot = await inspection(inspect, target, signal);
     const actual = snapshot.structure.columns;
     const primary = actual.filter(c => c.primaryKey).map(c => c.name);
     if (!primary.length || !primary.every(usable)) return none;
     if (actual.length !== columns.length || actual.some((c, i) => c.name !== columns[i].name ||
         c.primaryKey !== columns[i].primaryKey)) throw Error(unavailable);
-    const options = await candidates(execute, dbType, target, snapshot, primary);
+    const options = await candidates(async (sql, args, db) => {
+      signal.throwIfAborted();
+      return execute(sql, args, db, signal);
+    }, dbType, target, snapshot, primary);
     // SQLite leases its adapter exclusively during schema inspection. Bracket the
     // bound reads with separate inspections and discard mixed or stale evidence.
-    const after = await inspection(inspect, target);
+    const after = await inspection(inspect, target, signal);
     if (after.identity !== snapshot.identity || after.revision !== snapshot.revision ||
         registry.getSession(connectionId) !== current || registry.getSqlAdapter(connectionId) !== adapter) {
       throw Error(unavailable);
@@ -171,6 +184,7 @@ export async function importKeys(req: ImportTarget, registry: ConnectionRegistry
       snapshot.revision, primary, options])).digest('hex');
     return { options, stamp };
   } catch {
+    signal.throwIfAborted();
     throw Error(unavailable);
   }
 }

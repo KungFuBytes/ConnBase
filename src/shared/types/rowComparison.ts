@@ -29,14 +29,18 @@ export interface SelectedSyncPreview {
   rows:{id:string;action:'insert'|'update';fields:string[]}[];
 }
 export const comparisonIdleMs = 15 * 60 * 1000;
+export interface ComparisonKey { leftIndex: string; rightIndex: string; fields: string[] }
+export type ComparisonMatch = { kind: 'primary' } | (ComparisonKey & { kind: 'unique'; stamp: string });
+export interface ComparisonKeyChoices { kind: 'keys'; options: ComparisonKey[]; stamp: string }
 export type SqliteComparisonPage = {
   action: 'sqlitePage'; source: TransferTable; names: string[]; keys: string[]; offset: number; limit: number;
 };
 export type LargeComparisonRequest = { requestId: string } & (
   | SqliteComparisonPage
-  | { action: 'compare'; left: TransferTable; right: TransferTable }
+  | { action: 'keys'; left: TransferTable; right: TransferTable }
+  | { action: 'compare'; left: TransferTable; right: TransferTable; match: ComparisonMatch }
   | (DifferenceFilter & { action: 'page'; token: string; page: number })
-  | (DifferenceFilter & { action: 'export'; token: string })
+  | (DifferenceFilter & { action: 'export'; token: string; format: 'json' | 'xlsx' })
   | {action:'syncPreview';token:string;selected:string[];fields:string[]}
   | {action:'syncApply';token:string;approval:string;confirmTable:string}
   | { action: 'release'; token: string }
@@ -44,6 +48,7 @@ export type LargeComparisonRequest = { requestId: string } & (
 
 export interface ComparisonSummary {
   kind: 'report';
+  match: ComparisonMatch;
   sync:{production:boolean;disabled?:string};
   token: string;
   counts: Record<DifferenceType | 'same', number>;
@@ -60,10 +65,10 @@ export interface ComparisonPage {
   page: number;
   matched: number;
 }
-export type LargeComparisonResult = ComparisonSummary | ComparisonPage
+export type LargeComparisonResult = ComparisonSummary | ComparisonPage | ComparisonKeyChoices
   | SelectedSyncPreview
   | {kind:'synced';insert:number;update:number}
   | { kind: 'sqlitePage'; rows: Row[] }
-  | { kind: 'export'; rows: number }
+  | { kind: 'export'; rows: number; format: 'json' | 'xlsx' }
   | { kind: 'released' | 'canceled' }
   | { kind: 'error'; message: string };

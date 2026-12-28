@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import {
   comparisonLabels, syncSelectionLimit, type ComparedRow, type ComparisonPage, type ComparisonSummary,
-  type SelectedSyncPreview,
+  type ComparisonMatch, type SelectedSyncPreview,
 } from '../../../shared/types/rowComparison';
 import { Alert, Button, DialogBody, DialogFooter, Field, Input, Select } from '../../design-system';
 import { ComparisonRows } from './ComparisonRows';
@@ -16,6 +16,11 @@ export function validPage(page: ComparisonPage, report: ComparisonSummary, selec
   const columns = [...report.keys, ...report.fields];
   return page.rows.every((row, i) => {
     const id = page.rowIds[i];
+    if (report.match.kind === 'unique') {
+      if (id !== null && row.status !== 'changed') return false;
+      if (Object.keys(row.key).some(k => !report.keys.includes(k)) ||
+        [row.left, row.right].some(side => side && Object.keys(side).some(k => !columns.includes(k)))) return false;
+    }
     if (id === null) return true;
     if (!id || typeof id !== 'string' || seen.has(id) || (row.status !== 'left' && row.status !== 'changed')) return false;
     seen.add(id);
@@ -34,6 +39,7 @@ export function validPage(page: ComparisonPage, report: ComparisonSummary, selec
 export function validSyncPreview(plan: SelectedSyncPreview, report: ComparisonSummary, selected: Selection, fields: string[]) {
   const rows = [...selected];
   const insert = rows.filter(([, r]) => r.status === 'left').length;
+  if (report.match.kind === 'unique' && (insert || plan.insert || rows.some(([, r]) => r.status !== 'changed'))) return false;
   return typeof plan.approval === 'string' && plan.approval.length > 0 && Number.isSafeInteger(plan.expiresAt) &&
     plan.production === report.sync.production && sameList(plan.fields, fields) && plan.insert === insert &&
     plan.update === rows.length - insert && Array.isArray(plan.rows) && plan.rows.length === rows.length &&
@@ -58,9 +64,11 @@ interface ChoicesProps {
 }
 
 export function SyncChoices({ report, page, disabled, selected, setSelected, fields, setFields, unmatched }: ChoicesProps) {
+  const business = report.match.kind === 'unique';
+  const keyLabel = business ? '业务键' : '主键';
   if (report.sync.disabled) return <>
     <Alert tone="warning">{report.sync.disabled}</Alert>
-    <ComparisonRows rows={page.rows} />
+    <ComparisonRows rows={page.rows} keyLabel={keyLabel} />
   </>;
   const ids = page.rowIds.filter((id): id is string => id !== null);
   const visible = ids.filter(id => selected.has(id)).length;
@@ -87,7 +95,8 @@ export function SyncChoices({ report, page, disabled, selected, setSelected, fie
         </Button>
         <Button size="sm" disabled={disabled || !selected.size} onClick={() => setSelected(new Map())}>清空选择</Button>
       </div>
-      <p>跨页和搜索保留勾选。仅左方的行整行新增，值不同的行只更新勾选的差异字段。保留仅右方的行。</p>
+      <p>跨页和搜索保留勾选。{business ? '只更新业务键匹配且值不同的记录，不新增或删除记录。'
+        : '仅左方的行整行新增，值不同的行只更新勾选的差异字段。保留仅右方的行。'}</p>
       {!remaining ? <p>已达 {syncSelectionLimit} 条上限，请先取消部分选择。</p>
         : full && <p>本页超过剩余 {remaining} 个名额，请逐条选择。</p>}
       {!!updates && <fieldset disabled={disabled} className="min-w-0 space-y-2">
@@ -105,11 +114,11 @@ export function SyncChoices({ report, page, disabled, selected, setSelected, fie
         </div>
         {!!unmatched.length && <Alert tone="warning">
           有 {unmatched.length} 条更新未选中任何差异字段。请为每条更新至少勾选一个差异字段，或取消相应行。
-          首条主键 {JSON.stringify(unmatched[0].key)}，差异字段 {unmatched[0].different.join('、')}。
+          首条{keyLabel} {JSON.stringify(unmatched[0].key)}，差异字段 {unmatched[0].different.join('、')}。
         </Alert>}
       </fieldset>}
     </div>
-    <ComparisonRows rows={page.rows} renderStatus={(row, i) => {
+    <ComparisonRows rows={page.rows} keyLabel={keyLabel} renderStatus={(row, i) => {
       const id = page.rowIds[i];
       if (!id) return comparisonLabels[row.status];
       const checked = selected.has(id);
@@ -134,6 +143,7 @@ function value(data: unknown) {
 
 interface ReviewProps {
   plan: SelectedSyncPreview;
+  match: ComparisonMatch;
   left: string;
   right: string;
   table: string;
@@ -145,7 +155,8 @@ interface ReviewProps {
   apply: (name: string) => void;
 }
 
-export function SyncReview({ plan, left, right, table, selected, progress, stop, message, edit, apply }: ReviewProps) {
+export function SyncReview({ plan, match, left, right, table, selected, progress, stop, message, edit, apply }: ReviewProps) {
+  const keyLabel = match.kind === 'unique' ? '业务键' : '主键';
   const [index, setIndex] = useState(0);
   const [checked, setChecked] = useState(false);
   const [name, setName] = useState('');
@@ -164,9 +175,11 @@ export function SyncReview({ plan, left, right, table, selected, progress, stop,
         <div className="space-y-1">
           <p>左方来源 · {left}</p>
           <p>右方目标 · <strong>{right}</strong></p>
+          {match.kind === 'unique' && <p>业务键 {match.fields.join('、')} · 左方唯一索引 {match.leftIndex} · 右方唯一索引 {match.rightIndex}</p>}
         </div>
         <Alert tone="warning">将提交全部 {plan.rows.length} 条勾选记录，包括其他页和搜索隐藏的记录。
-          仅左方整行新增，更新只写入下方列出的差异字段，不删除记录。
+          {match.kind === 'unique' ? '只写入勾选的差异字段，不修改业务键或主键，不新增或删除记录。'
+            : '仅左方整行新增，更新只写入下方列出的差异字段，不删除记录。'}
           {plan.production && ' 生产环境还需在系统弹窗确认。'}
         </Alert>
         {message}
@@ -180,7 +193,7 @@ export function SyncReview({ plan, left, right, table, selected, progress, stop,
           </Select>
           <Button size="sm" disabled={index + 1 === plan.rows.length} onClick={() => setIndex(index + 1)}>下一条</Button>
         </div>
-        <p className="select-text font-mono-code">完整主键 {JSON.stringify(row.key)}</p>
+        <p className="select-text font-mono-code">完整{keyLabel} {JSON.stringify(row.key)}</p>
         <table className="cbui-table table-fixed" aria-label="同步写入值">
           <thead><tr><th className="w-1/4">写入字段</th><th>右方原值</th><th>左方新值</th></tr></thead>
           <tbody>{item.fields.map(k => <tr key={k}>
@@ -193,7 +206,7 @@ export function SyncReview({ plan, left, right, table, selected, progress, stop,
           error={name && name !== table ? '请按原样输入表名，区分大小写。' : undefined}>
           <Input mono required autoComplete="off" spellCheck={false} value={name} onChange={e => setName(e.target.value)}/>
         </Field> : <label className="cbui-row"><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)}/>
-          已核对右方目标、主键和写入值
+          已核对右方目标、{keyLabel}和写入值
         </label>)}
       </div>
     </DialogBody>

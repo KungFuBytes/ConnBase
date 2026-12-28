@@ -1,0 +1,147 @@
+import { comparisonLabels, differenceTypes, type ComparedRow, type ComparisonSummary, type DifferenceFilter } from '../../shared/types/rowComparison';
+import type { TransferTable } from '../../shared/types/transfer';
+import { canonical, ComparisonError, rowId } from '../../shared/utils/comparisonRows';
+import { textWorkbook, WorkbookError } from './textWorkbook';
+
+function tableName(table: TransferTable) {
+  const quote = (name: string) => /[."]/.test(name) ? '"' + name.replace(/"/g, '""') + '"' : name;
+  return [table.database, ...(table.schema ? [table.schema] : []), table.table].map(quote).join('.');
+}
+
+const invalid = '差异记录与对比范围不符，未生成报告。';
+const encode = (value: unknown) => JSON.stringify(canonical(value));
+
+function ensure(ok: unknown): asserts ok {
+  if (!ok) throw new ComparisonError(invalid);
+}
+
+function losslessJson(value: unknown) {
+  // JSON otherwise turns sparse arrays into NULLs, -0 into 0 and malformed UTF-16
+  // into escape sequences that hide the invalid characters from the XML encoder.
+  return JSON.stringify(value, (name, item) => {
+    ensure(item !== undefined && !Object.is(item, -0) && !/[\ud800-\udfff]/u.test(name) &&
+      (typeof item !== 'string' || !/[\ud800-\udfff]/u.test(item)));
+    return item;
+  });
+}
+
+function safely<T>(work: () => T): T {
+  try { return work(); }
+  catch (error) {
+    if (error instanceof ComparisonError) throw error;
+    throw new ComparisonError(error instanceof WorkbookError ? error.message : invalid);
+  }
+}
+
+function cell(row: ComparedRow['left'], field: string | undefined): [string, string] {
+  if (!row) return ['—', '无此行'];
+  if (field === undefined) return ['—', '仅匹配键'];
+  const value = row[field];
+  if (value === null) return ['NULL', '数据库 NULL'];
+  if (value === '') return ['""', '空字符串'];
+  if (typeof value === 'string') return [value, '文本'];
+  if (typeof value === 'boolean') return [String(value), '布尔'];
+  if (typeof value === 'number') return [Object.is(value, -0) ? '-0' : String(value), '数字'];
+  if (value instanceof Date) return [value.toISOString(), '日期时间（UTC）'];
+  if (value instanceof Uint8Array) return [Buffer.from(value).toString('hex').toUpperCase(), '二进制（十六进制）'];
+  // Reject values JSON would silently coerce, such as nested dates or binary fields.
+  const json = losslessJson(value);
+  if (encode(value) !== encode(JSON.parse(json))) throw new ComparisonError('复杂值无法无损写入 Excel。');
+  return [json, Array.isArray(value) ? '数组（JSON）' : '对象（JSON）'];
+}
+
+export function comparisonWorkbook(summary: ComparisonSummary, left: TransferTable, right: TransferTable,
+    filter: DifferenceFilter, matched: number): { add: (row: ComparedRow) => void; finish: () => Uint8Array } {
+  return safely(() => build(summary, left, right, filter, matched));
+}
+
+function build(summary: ComparisonSummary, left: TransferTable, right: TransferTable,
+    filter: DifferenceFilter, matched: number) {
+  const keys = [...summary.keys], fields = [...summary.fields];
+  const remaining = { ...summary.counts };
+  const mode = filter.filter;
+  const searched = !!filter.query.trim();
+  ensure(mode === 'differences' || differenceTypes.includes(mode));
+  const total = mode === 'differences' ? remaining.left + remaining.right + remaining.changed : remaining[mode];
+  ensure([remaining.same, remaining.left, remaining.right, remaining.changed].every(n => Number.isSafeInteger(n) && n >= 0) &&
+    remaining.same + remaining.changed + remaining.left === summary.leftRows &&
+    remaining.same + remaining.changed + remaining.right === summary.rightRows &&
+    Number.isSafeInteger(matched) && matched > 0 && matched <= total && (searched || matched === total));
+  ensure(keys.length && new Set([...keys, ...fields]).size === keys.length + fields.length &&
+    [...keys, ...fields].every(s => typeof s === 'string' && s.length && !/[\0\ufffd\ud800-\udfff]/u.test(s)));
+  ensure(summary.match.kind === 'primary' || (summary.match.kind === 'unique' &&
+    JSON.stringify(summary.match.fields) === JSON.stringify(keys)));
+  const book = textWorkbook();
+  const write = book.worksheet('差异报告', [13, 42, 24, 34, 16, 34, 16, 30, 30]);
+  write(['状态', '匹配键', '字段名', '左值', '左类型', '右值', '右类型', '左库表', '右库表']);
+  const a = tableName(left), b = tableName(right);
+  const scope = book.worksheet('对比范围', [22, 76]);
+  scope(['项目', '范围']);
+  scope(['左库表', a]);
+  scope(['右库表', b]);
+  scope(['数据范围', '两侧分别读取会话可见数据，非同一快照']);
+  scope(['筛选', mode === 'differences' ? '全部差异' : comparisonLabels[mode]]);
+  scope(['已搜索', searched ? '是' : '否']);
+  scope(['匹配方式', summary.match.kind === 'primary' ? '主键' : '业务键']);
+  scope(['匹配字段', JSON.stringify(summary.keys)]);
+  if (summary.match.kind === 'unique') {
+    scope(['左方唯一索引', summary.match.leftIndex]);
+    scope(['右方唯一索引', summary.match.rightIndex]);
+  }
+  scope(['左表行数', String(summary.leftRows)]);
+  scope(['右表行数', String(summary.rightRows)]);
+  for (const status of [...differenceTypes, 'same'] as const) {
+    scope(['全表 · ' + comparisonLabels[status], String(remaining[status])]);
+  }
+  scope(['命中记录数', String(matched)]);
+  scope(['未参与对比的列数', String(summary.excluded.length)]);
+  scope(['明细规则', '每个差异字段一行，单侧记录列出全部参与对比的字段。']);
+
+  const seen = new Set<string>();
+  let closed = false;
+  function append(row: ComparedRow) {
+    const { status, different } = row;
+    ensure(status === 'changed' || status === 'left' || status === 'right');
+    ensure((mode === 'differences' || mode === status) && remaining[status] > 0 && seen.size < matched);
+    ensure((status === 'right' ? row.left === undefined : !!row.left) &&
+      (status === 'left' ? row.right === undefined : !!row.right));
+    const identity = rowId(row.key, keys);
+    ensure(Object.keys(row.key).length === keys.length && !seen.has(identity));
+    for (const side of [row.left, row.right]) {
+      if (!side) continue;
+      ensure(rowId(side, keys) === identity && fields.every(f => Object.hasOwn(side, f)));
+    }
+    const delta: string[] = [];
+    for (const f of fields) {
+      const l = row.left && encode(row.left[f]);
+      const r = row.right && encode(row.right[f]);
+      if (status === 'changed' && l !== r) delta.push(f);
+    }
+    ensure(Array.isArray(different) && JSON.stringify(different) === JSON.stringify(delta) &&
+      (status !== 'changed' || delta.length));
+    // Use only the public comparison projection, never enumerate private row identities.
+    const key = '{' + keys.map(k => JSON.stringify(k) + ':' + losslessJson(row.key[k])).join(',') + '}';
+    const detail = status === 'changed' ? delta : fields;
+    for (const field of detail.length ? detail : [undefined]) {
+      write([comparisonLabels[status], key, field ?? '（仅匹配键）',
+        ...cell(row.left, field), ...cell(row.right, field), a, b]);
+    }
+    seen.add(identity);
+    remaining[status]--;
+  }
+  return {
+    add(row: ComparedRow) {
+      ensure(!closed);
+      closed = true;
+      safely(() => append(row));
+      closed = false;
+    },
+    finish() {
+      ensure(!closed);
+      closed = true;
+      ensure(seen.size === matched);
+      seen.clear();
+      return safely(book.finish);
+    },
+  };
+}

@@ -54,14 +54,23 @@ const bundle = await build({
               };
             });
             return {
-              kind: 'report', token: 'session', keys: ['tenant', 'id'], fields: ['name'], excluded: ['note'],
-              sync: { production: false, disabled: '两表字段不一致，仅支持对比。' },
+              kind: 'report', token: 'session', match: { kind: 'primary' },
+              keys: ['tenant', 'id'], fields: ['name'], excluded: test.enableSync ? [] : ['note'],
+              sync: test.enableSync ? { production: false } : { production: false, disabled: '两表字段不一致，仅支持对比。' },
               counts: { left: 50, right: 0, same: 119949, changed: 1 }, leftRows: 120000, rightRows: 119950,
             };
           }
           if (req.action === 'export') {
             test.largeExport = req;
-            return { kind: 'export', rows: 1 };
+            return { kind: 'export', format: req.format, rows: 1 };
+          }
+          if (req.action === 'syncPreview') return {
+            kind: 'syncPreview', approval: 'review', production: false, expiresAt: Date.now() + 60000,
+            insert: 0, update: 1, fields: ['name'], rows: [{ id: 'changed-row', action: 'update', fields: ['name'] }],
+          };
+          if (req.action === 'syncApply') {
+            test.applied = req;
+            return { kind: 'synced', insert: 0, update: 1 };
           }
           const filtered = req.filter === 'changed' || req.query === 'latest';
           const rows = req.page === 2 || filtered
@@ -69,7 +78,8 @@ const bundle = await build({
                  left: { tenant: 'A', id: 119999, name: 'old' }, right: { tenant: 'A', id: 119999, name: 'latest' } }]
             : Array.from({ length: 50 }, (_, id) => ({ key: { tenant: 'A', id }, status: 'left',
                 different: [], left: { tenant: 'A', id, name: 'local' } }));
-          return { kind: 'page', page: req.page, matched: filtered ? 1 : 51, rows, rowIds: rows.map(() => null) };
+          const rowIds = rows.map(row => test.enableSync && row.status === 'changed' ? 'changed-row' : null);
+          return { kind: 'page', page: req.page, matched: filtered ? 1 : 51, rows, rowIds };
         },
       },
       sql: {
@@ -182,6 +192,7 @@ try {
   await dialog.getByText('匹配 51 条').waitFor();
   assert.equal(await page.evaluate(() => gridTest.fullRequest.left.table), 'orders');
   assert.equal(await page.evaluate(() => gridTest.fullRequest.right.table), 'copy');
+  assert.deepEqual(await page.evaluate(() => gridTest.fullRequest.match), { kind: 'primary' });
   assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
   await click('差异下一页');
   await dialog.getByText('name = "latest"', { exact: true }).waitFor();
@@ -193,10 +204,35 @@ try {
   await search.press('Enter');
   await click('导出匹配差异 JSON (1)');
   await dialog.getByText('已导出 1 条差异。').waitFor();
+  assert.equal(await page.evaluate(() => gridTest.largeExport.format), 'json');
   assert.equal(await page.evaluate(() => gridTest.largeExport.filter), 'changed');
   assert.equal(await page.evaluate(() => gridTest.largeExport.query), 'latest');
+  const format = page.getByLabel('差异导出格式', { exact: true });
+  assert.equal(await format.inputValue(), 'json');
+  await format.selectOption('xlsx');
+  await dialog.getByText(/每个字段一行.*32 MiB/).waitFor();
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await click('导出匹配差异 Excel (1)');
+  await dialog.getByText('已导出 1 条差异。').waitFor();
+  const { requestId, ...exported } = await page.evaluate(() => gridTest.largeExport);
+  assert.ok(requestId);
+  assert.deepEqual(exported, { action: 'export', token: 'session', query: 'latest', filter: 'changed', format: 'xlsx' });
   await click('返回选表');
   assert.equal(await page.evaluate(() => gridTest.released), 'session');
+  // Same-connection DML must retain the catalog used by the parent table picker.
+  await page.evaluate(() => { gridTest.enableSync = true; });
+  await click('大表全量对比');
+  await click('开始全表对比');
+  await page.getByLabel('差异类型').selectOption('changed');
+  await page.getByLabel('同步 {"tenant":"A","id":119999}', { exact: true }).check();
+  await click('预览同步');
+  await page.getByLabel('已核对右方目标、主键和写入值').check();
+  await click('确认同步 1 行');
+  await dialog.getByText(/已同步 1 行 · 新增 0 · 更新 1.*手动刷新/).waitFor();
+  assert.equal(await page.evaluate(() => gridTest.applied.confirmTable), 'copy');
+  assert.equal(await button('预览同步').count(), 0);
+  await click('返回选表');
+  assert.equal(await page.getByLabel('右方表').inputValue(), 'copy');
   await click('大表全量对比');
   await click('开始全表对比');
   await dialog.getByText('匹配 51 条').waitFor();

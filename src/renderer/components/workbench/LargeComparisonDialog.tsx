@@ -2,7 +2,8 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeftRight, ChevronLeft, ChevronRight, Download } from 'lucide-react';
 import {
   comparisonIdleMs, comparisonLabels, comparisonPageSize, differenceTypes, type ComparisonPage, type ComparisonSummary,
-  syncSelectionLimit, type DifferenceFilter, type LargeComparisonRequest, type SelectedSyncPreview,
+  syncSelectionLimit, type ComparisonKeyChoices, type ComparisonMatch, type DifferenceFilter, type LargeComparisonRequest,
+  type SelectedSyncPreview,
 } from '../../../shared/types/rowComparison';
 import type { IoProgress } from '../../../shared/types/transfer';
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Input, Select } from '../../design-system';
@@ -14,8 +15,24 @@ import { SyncChoices, SyncReview, validPage, validSyncPreview, type Selection } 
 const path = (t: CompareTable) => [t.connectionName, t.database, t.schema, t.table].filter(Boolean).join(' / ');
 const reference = ({ connectionId, database, schema, table }: CompareTable) => ({ connectionId, database, schema, table });
 const initialFilter: DifferenceFilter = { query: '', filter: 'differences' };
-const stages = ['读取左方', '读取右方', '按主键核对', '搜索差异'];
+const stages = ['读取左方', '读取右方', '按匹配键核对', '搜索差异'];
 const unknown = '无法确认同步结果，请回查右方并重新全表对比，勿重复提交。';
+
+function validKeys(choices: ComparisonKeyChoices) {
+  const name = (v: unknown) => typeof v === 'string' && !!v.trim();
+  return Array.isArray(choices.options) && typeof choices.stamp === 'string' && (!choices.options.length || name(choices.stamp)) &&
+    choices.options.every(key =>
+    key && name(key.leftIndex) && name(key.rightIndex) && Array.isArray(key.fields) && key.fields.length &&
+    key.fields.every(name) && new Set(key.fields).size === key.fields.length);
+}
+
+function matches(report: ComparisonSummary, expected: ComparisonMatch) {
+  const actual = report.match;
+  if (expected.kind === 'primary') return actual?.kind === 'primary';
+  const fields = JSON.stringify(expected.fields);
+  return actual?.kind === 'unique' && actual.stamp === expected.stamp && actual.leftIndex === expected.leftIndex &&
+    actual.rightIndex === expected.rightIndex && JSON.stringify(actual.fields) === fields && JSON.stringify(report.keys) === fields;
+}
 
 function bind(table: CompareTable) {
   const id = table.connectionId;
@@ -39,9 +56,16 @@ interface Props {
 }
 
 export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
+  const [choices, setChoices] = useState<ComparisonKeyChoices>();
+  const [matchId, setMatchId] = useState('primary');
+  const business = matchId.startsWith('unique:') ? choices?.options[Number(matchId.slice('unique:'.length))] : undefined;
+  const match: ComparisonMatch | undefined = matchId === 'primary' ? { kind: 'primary' } :
+    business && choices ? { kind: 'unique', leftIndex: business.leftIndex, rightIndex: business.rightIndex,
+      fields: business.fields, stamp: choices.stamp } : undefined;
   const [report, setReport] = useState<ComparisonSummary>();
   const [page, setPage] = useState<ComparisonPage>();
   const [filter, setFilter] = useState(initialFilter);
+  const [exportFormat, setExportFormat] = useState<'json' | 'xlsx'>('json');
   const [query, setQuery] = useState('');
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
@@ -59,6 +83,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
   const active = useRef<LargeComparisonRequest | undefined>(undefined);
   const canceling = useRef('');
   const token = useRef('');
+  const releasing = useRef<Promise<void>>(Promise.resolve());
   const message = useRef<HTMLDivElement>(null);
   const preview = useRef<HTMLButtonElement>(null);
   const busy = !!progress;
@@ -71,7 +96,8 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
 
   function release() {
     if (!token.current) return;
-    void getApi().io.compareRows({ action: 'release', token: token.current, requestId: crypto.randomUUID() }).catch(() => {});
+    releasing.current = getApi().io.compareRows({ action: 'release', token: token.current, requestId: crypto.randomUUID() })
+      .then(() => {}, () => {});
     token.current = '';
   }
 
@@ -83,6 +109,15 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
     setPage(undefined);
     setQuery('');
     setFilter(initialFilter);
+  }
+
+  function changeMatch(value: string) {
+    if (active.current || !current()) return;
+    release();
+    clearReport();
+    setMatchId(value);
+    setError('');
+    setNotice('');
   }
 
   function expire() {
@@ -112,6 +147,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
   useLayoutEffect(() => {
     if (!stale) return;
     invalidated.current = true;
+    setChoices(undefined);
     clearReport();
     if (active.current) void getApi().io.cancelJob(active.current.requestId).catch(() => {});
     else release();
@@ -157,10 +193,24 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
     active.current = req;
     setError('');
     setNotice('');
-    setProgress(req.action === 'export' ? '准备导出…' : applying ? '正在同步到右方…' : '正在核对…');
-    if (req.action === 'compare') clearReport();
+    setProgress(req.action === 'keys' ? '正在核实两侧唯一索引…' : req.action === 'export' ? '准备导出…'
+      : applying ? '正在同步到右方…' : '正在核对…');
+    if (req.action === 'compare' || req.action === 'keys') {
+      release();
+      clearReport();
+      if (req.action === 'keys') {
+        setChoices(undefined);
+        if (business) setMatchId('');
+      }
+    }
     let summary = report;
     try {
+      // The host serializes all comparison work, including disposal, per window.
+      if (req.action === 'compare' || req.action === 'keys') {
+        await releasing.current;
+        if (!alive.current || !current()) return;
+        if (canceling.current) return setNotice('操作已取消。');
+      }
       let result = await getApi().io.compareRows(req);
       if (req.action === 'compare' && result.kind === 'report') {
         token.current = result.token;
@@ -175,6 +225,10 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
           release();
           return setError('对比报告缺少同步权限或字段信息，请重新对比。');
         }
+        if (!matches(result, req.match)) {
+          release();
+          return setError('对比报告与所选匹配键不一致，请重新对比。');
+        }
         summary = result;
         setReport(result);
         setFields(new Set(result.fields));
@@ -184,13 +238,19 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
       }
       if (!alive.current || !current()) return;
       if (result.kind === 'error') return setError(result.message + (applying ? ' 请重新全表对比。' : ''));
-      if (result.kind === 'canceled' || (canceling.current && req.action === 'syncPreview'))
+      if (result.kind === 'canceled' || (canceling.current && (req.action === 'syncPreview' || req.action === 'keys')))
         return setNotice(applying ? '同步已取消，请重新全表对比。' : '操作已取消。');
+      if (req.action === 'keys') {
+        if (result.kind !== 'keys' || !validKeys(result)) return setError('业务键列表无效，请重新加载。');
+        setChoices(result);
+        if (!result.options.length) setNotice('两表没有可共同使用的业务唯一键。');
+        return;
+      }
       if (applying) {
         if (result.kind !== 'synced' || !plan || result.insert !== plan.insert || result.update !== plan.update)
           return setError(unknown);
         return setNotice('已同步 ' + (result.insert + result.update) + ' 行 · 新增 ' + result.insert +
-          ' · 更新 ' + result.update + '。请重新全表对比。');
+          ' · 更新 ' + result.update + '。已打开的右方表请手动刷新。再次同步前请重新全表对比。');
       }
       if (req.action === 'syncPreview') {
         if (result.kind !== 'syncPreview' || !summary || !validSyncPreview(result, summary, selected, req.fields))
@@ -207,7 +267,13 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
         setFilter({ query: req.query, filter: req.filter });
         return setPage(result);
       }
-      if (result.kind === 'export' && req.action === 'export') return setNotice('已导出 ' + result.rows + ' 条差异。');
+      if (req.action === 'export') {
+        if (result.kind !== 'export' || result.format !== req.format || !Number.isSafeInteger(result.rows) ||
+            result.rows <= 0 || result.rows !== page?.matched) {
+          return setError('导出格式或记录数与当前筛选不符，请核对目标文件。');
+        }
+        return setNotice('已导出 ' + result.rows + ' 条差异。');
+      }
       setError('对比结果不符合请求，请重新对比。');
     } catch {
       if (alive.current && current()) setError(applying ? unknown : '对比请求未完成，请检查连接与工作空间。');
@@ -215,7 +281,6 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
       active.current = undefined;
       canceling.current = '';
       if (applying || !alive.current || !current()) release();
-      if (applying && endpoints[1](right)) void useAppStore.getState().refreshSchema(right.connectionId,true,'automatic');
       if (alive.current) {
         if (applying) clearReport();
         setStopping(false);
@@ -246,7 +311,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
   return (
     <Dialog open title="大表全量对比" icon={<ArrowLeftRight size={16} />} width={970}
       onClose={() => { if (!busy) { if (plan) edit(); else onClose(); } }}>
-      {plan && report && !stale ? <SyncReview key={plan.approval} plan={plan}
+      {plan && report && !stale ? <SyncReview key={plan.approval} plan={plan} match={report.match}
         left={path(left)} right={path(right)} table={right.table} selected={selected}
         progress={progress} stop={cancel} message={status} edit={edit} apply={confirmTable => {
           if (busy || !canPreview || confirmTable !== right.table) return;
@@ -260,6 +325,32 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
             <span>左方 · {path(left)}</span>
             <span>右方 · {path(right)}</span>
           </div>
+          {!stale && <>
+            <div className="cbui-row">
+              <label className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="shrink-0">匹配键</span>
+                <Select aria-label="全表匹配键" size="sm" className="min-w-0" value={matchId}
+                  disabled={busy} onChange={e => changeMatch(e.target.value)}>
+                  {!matchId && <option disabled value="">请重新选择匹配键</option>}
+                  <option value="primary">完整主键</option>
+                  {choices?.options.map((key, i) => <option key={i} value={'unique:' + i}>
+                    业务键 · {key.fields.join('、')}（左 {key.leftIndex} / 右 {key.rightIndex}）
+                  </option>)}
+                </Select>
+              </label>
+              <Button size="sm" disabled={busy} onClick={() => run({
+                action: 'keys', requestId: crypto.randomUUID(), left: reference(left), right: reference(right),
+              })}>{choices ? '刷新业务键' : '加载业务键'}</Button>
+            </div>
+            {report && <p className="text-[var(--cb-secondary)]">切换匹配键或重新加载索引会清除当前差异和勾选。</p>}
+            {business && <div className="space-y-1 break-all">
+              <p>业务键 {business.fields.join('、')} · 左方唯一索引 {business.leftIndex} · 右方唯一索引 {business.rightIndex}</p>
+              <Alert tone="warning">核实未配对的记录时，会将业务键值发送至对方数据库进行参数查询。
+                {left.connectionId !== right.connectionId && '跨连接核对前还需在系统弹窗确认。'}
+                仅更新已匹配记录，业务键和两侧主键均不修改。
+              </Alert>
+            </div>}
+          </>}
           <p className="text-[var(--cb-secondary)]">
             读取各自会话可见的数据，忽略筛选和草稿。两表没有共同快照，行数不变的并发更新可能影响结果。
             {left.dialect === 'sqlite' && 'SQLite 只比较 main，可能包含未提交的修改。'}
@@ -269,8 +360,8 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
           {stale && <Alert tone="warning">连接或表已变化，请返回选表并重新对比。若已提交同步，请先回查右方。</Alert>}
           {report && <>
             <div className="break-all">
-              已核对左方 {report.leftRows} 行、右方 {report.rightRows} 行 · 主键 {report.keys.join('、')} ·
-              比较 {report.fields.length} 个非主键字段
+              已核对左方 {report.leftRows} 行、右方 {report.rightRows} 行 · {business ? '业务键' : '主键'} {report.keys.join('、')} ·
+              比较 {report.fields.length} 个非键字段
             </div>
             {!!report.excluded.length && <Alert tone="warning">名称或类型不同，已排除 {report.excluded.join('、')}。</Alert>}
             <div className="flex flex-wrap gap-4 tabular-nums" aria-label="全表对比统计">
@@ -284,7 +375,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
                 {differenceTypes.map(s => <option key={s} value={s}>{comparisonLabels[s]}</option>)}
               </Select>
               <Input aria-label="搜索全表差异" size="sm" className="max-w-60" disabled={busy} maxLength={200}
-                placeholder="主键、字段名或值" value={query} onChange={e => setQuery(e.target.value)}
+                placeholder={business ? '业务键、字段名或值' : '主键、字段名或值'} value={query} onChange={e => setQuery(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) load(1); }} />
               <Button size="sm" disabled={busy} onClick={() => load(1)}>搜索差异</Button>
               {page && <>
@@ -300,11 +391,24 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
             </div>
             {page && <>
               <div className="flex flex-wrap gap-2 items-center">
+                <Select aria-label="差异导出格式" size="sm" className="max-w-36" disabled={busy} value={exportFormat}
+                  onChange={e => {
+                    setExportFormat(e.target.value as 'json' | 'xlsx');
+                    setError('');
+                    setNotice('');
+                  }}>
+                  <option value="json">JSON</option>
+                  <option value="xlsx">Excel (.xlsx)</option>
+                </Select>
                 <Button size="sm" disabled={busy || changed || !page.matched}
-                  onClick={() => run({ action: 'export', requestId: crypto.randomUUID(), token: report.token, ...filter })}>
-                  <Download size={14} />导出匹配差异 JSON ({page.matched})
+                  onClick={() => run({ action: 'export', requestId: crypto.randomUUID(), token: report.token,
+                    format: exportFormat, ...filter })}>
+                  <Download size={14} />导出匹配差异 {exportFormat === 'xlsx' ? 'Excel' : 'JSON'} ({page.matched})
                 </Button>
-                <span className="text-[var(--cb-secondary)]">含所有匹配页的原始行值，请核对敏感字段。</span>
+                <span className="text-[var(--cb-secondary)]">
+                  {exportFormat === 'xlsx' && 'Excel 长表每个字段一行，最多 32 MiB。'}
+                  导出当前筛选的所有匹配页，忽略同步勾选。文件含明文数据，请妥善保管敏感信息。
+                </span>
               </div>
               <SyncChoices report={report} page={page} selected={selected} fields={fields} unmatched={unmatched}
                 setSelected={setSelected} setFields={setFields} disabled={busy || changed}/>
@@ -316,8 +420,9 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
         <Button disabled={busy} onClick={onBack}>返回选表</Button>
         <Button disabled={busy} onClick={onClose}>返回表格</Button>
         {busy ? cancel : !stale && <>
-          <Button variant={selected.size ? 'secondary' : 'primary'} onClick={() => run({
+          <Button disabled={!match} variant={selected.size ? 'secondary' : 'primary'} onClick={() => match && run({
             action: 'compare', requestId: crypto.randomUUID(), left: reference(left), right: reference(right),
+            match,
           })}>{report ? '重新全表对比' : '开始全表对比'}</Button>
           {report && page && !report.sync.disabled && <Button ref={preview} disabled={!canPreview}
             variant={selected.size ? 'primary' : 'secondary'} onClick={() => run({

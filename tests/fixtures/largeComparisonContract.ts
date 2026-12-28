@@ -1,6 +1,7 @@
 import { expect } from 'vitest';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
 import { compareLargeTables } from '../../src/main/io/largeComparison';
+import { checkBusinessComparison } from './businessComparisonContract';
 import type { ConnectionConfig } from '../../src/shared/types/connection';
 
 // Test fixtures only. Exercise the signed driver's stream across batch boundaries.
@@ -24,7 +25,7 @@ export async function checkLargeComparison(registry: ConnectionRegistry, writer:
   }
   await insert(left.table, 0);
   await insert(right.table, 1);
-  const report = await compareLargeTables(registry, left, right,
+  const report = await compareLargeTables(registry, left, right, { kind: 'primary' },
     { signal: new AbortController().signal, progress() {} }, () => {});
   try {
     expect(report.summary).toMatchObject({
@@ -32,4 +33,5 @@ export async function checkLargeComparison(registry: ConnectionRegistry, writer:
     });
   } finally { await report.spool.close(); }
   await sql('DROP TABLE cb_compare_a, cb_compare_b');
+  await checkBusinessComparison(registry,writer.id,database);
 }

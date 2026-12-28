@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { mkdtemp, rm, readdir } from 'node:fs/promises';
+import { strFromU8, unzipSync } from 'fflate';
 import { EventEmitter } from 'node:events';
 import { readFile, stat, truncate, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -15,7 +18,7 @@ const row = (id: number | string, val: unknown = 'v', tenant = 'x') => ({ id, te
 const left = { connectionId: 'test', database: 'memory', table: 'a' };
 const right = { ...left, table: 'b' };
 const owner = () => Object.assign(new EventEmitter(), { isDestroyed: () => false, send() {} }) as unknown as WebContents;
-const compare = { requestId: randomUUID(), action: 'compare', left, right } as const;
+const compare = { requestId: randomUUID(), action: 'compare', left, right, match:{kind:'primary'} } as const;
 
 function fixture(a = [row(1)], b = [row(2)]) {
   const sender = owner();
@@ -35,7 +38,7 @@ function fixture(a = [row(1)], b = [row(2)]) {
     getSqlAdapter: vi.fn(() => adapter),
     getSession: () => ({ config: { type: 'postgresql' } }),
   };
-  const save = vi.fn(async () => undefined);
+  const save = vi.fn(async (_format: 'json'|'xlsx'): Promise<string|undefined> => undefined);
   const service = new LargeComparisons(registry as unknown as ConnectionRegistry, save);
   const run = (req: LargeComparisonRequest, window = sender) =>
     jobs.run(window, req.requestId, job => service.run(window, req, job, () => {}));
@@ -50,6 +53,39 @@ function fixture(a = [row(1)], b = [row(2)]) {
 }
 
 describe('大表全量对比', () => {
+  it('全量筛选的 Excel 导出跨页、拒绝无格式请求且不覆盖失败的文件', async () => {
+    const root = await mkdtemp(join(tmpdir(),'cb-compare-xlsx-'));
+    const path = join(root,'差异.xlsx');
+    const ids = Array.from({length:69},(_,i)=>String(i).padStart(5,'0'));
+    const f = fixture(ids.map(k=>row(k,'=1+1')),ids.map(k=>row(k,k==='00001'?'z'.repeat(32768):'中文')));
+    const {summary,release} = await f.report();
+    const req = {action:'export' as const,requestId:randomUUID(),token:summary.token,filter:'differences' as const,query:'中文'};
+    try {
+      f.save.mockResolvedValue(path);
+      await expect(f.run(req as never)).rejects.toThrow(/格式/);
+      expect(f.save).not.toHaveBeenCalled();
+      const exportRows = (query:string)=>f.run({...req,query,format:'xlsx'});
+      f.save.mockResolvedValueOnce(path+'.json');
+      await expect(exportRows(req.query)).rejects.toThrow(/Excel|xlsx/);
+      await writeFile(path,'original');
+      await expect(exportRows('')).rejects.toThrow(/Excel|单元格/);
+      expect(await readFile(path,'utf8')).toBe('original');
+      expect(await readdir(root)).toEqual(['差异.xlsx']);
+      expect(await exportRows(req.query)).toEqual({kind:'export',format:'xlsx',rows:68});
+      expect(f.save).toHaveBeenLastCalledWith('xlsx');
+      const files=unzipSync(await readFile(path));
+      const xml=strFromU8(files['xl/worksheets/sheet1.xml']);
+      expect(xml.match(/<row\b/g)).toHaveLength(69);
+      expect(xml).toContain('00068');
+      expect(xml).not.toMatch(/<f[ >]|00001[^0-9]/);
+      expect(xml.match(/=1\+1/g)).toHaveLength(68);
+      expect(strFromU8(files['xl/worksheets/sheet2.xml'])).not.toContain('中文');
+    } finally {
+      await release();
+      await rm(root,{recursive:true,force:true});
+    }
+  });
+
   it('按完整的带类型复合主键比较，保持 NULL、空文本、二进制和数值语义', async () => {
     const f = fixture(
       [row(1), row(1, null, 'y'), row(2, new Uint8Array([1, 2])), row('3'), row(4, false)],
@@ -117,7 +153,7 @@ describe('大表全量对比', () => {
       await expect(f.run({ ...page, query: 'z'.repeat(201) })).rejects.toThrow();
       await expect(f.run({ ...page, page: 2 })).rejects.toThrow();
       f.registry.getSqlAdapter.mockImplementation(() => ({ ...f.registry.getSqlAdapter.mock.results[0].value }));
-      await expect(f.run({ ...page, action: 'export' })).rejects.toThrow(/变化/);
+      await expect(f.run({ ...page, action: 'export',format:'json' })).rejects.toThrow(/变化/);
       expect(f.save).not.toHaveBeenCalled();
     } finally { await release(); }
   });

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
+import {strFromU8,unzipSync} from 'fflate';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -405,7 +406,7 @@ try {
     },protectedId);
     const selectRows=()=>page.evaluate(async ({source,id})=>{
       const {io}=window.nexusApi;
-      const report=await io.compareRows({action:'compare',requestId:crypto.randomUUID(),
+      const report=await io.compareRows({action:'compare',match:{kind:'primary'},requestId:crypto.randomUUID(),
         left:{connectionId:source,database:'shop',table:'ipc_pick_source'},
         right:{connectionId:id,database:'shop',table:'ipc_pick_target'}});
       if(report.kind!=='report' || !report.sync.production || report.sync.disabled ||
@@ -473,6 +474,76 @@ try {
     const prompts=await desktop.evaluate((_,offset)=>globalThis.writePrompts.slice(offset),start);
     assert.ok(prompts.every(d=>/同步所选差异.*新增 1 行.*更新 1 行.*shop.*ipc_pick_target/.test(d) && !d.includes('pick-')));
     console.log('PASS — protected selected sync rejected drift and replay, preserved other rows and fields, verified MySQL independently.');
+    await pickDb.query('ALTER TABLE ipc_pick_source ADD UNIQUE INDEX idx_left(title)');
+    await pickDb.query('ALTER TABLE ipc_pick_target ADD UNIQUE INDEX idx_right(title)');
+    await pickDb.query('UPDATE ipc_pick_target SET id=33 WHERE id=3');
+    const exchangeFile=join(profile,'cross-key.json');
+    const promptStart=await desktop.evaluate(({dialog},path)=>{
+      const original=dialog.showMessageBox;
+      globalThis.exchangePrompts=[];
+      globalThis.allowExchange=false;
+      dialog.showSaveDialog=async(_owner,options)=>({canceled:false,
+        filePath:options.defaultPath.endsWith('.xlsx') ? path+'.xlsx' : path});
+      dialog.showMessageBox=async(win,opts)=>{
+        if(opts.title!=='跨连接业务键核验') return original(win,opts);
+        if(opts.cancelId!==0 || opts.defaultId!==0) throw Error('Unsafe default key transfer');
+        globalThis.exchangePrompts.push(opts.detail);
+        return {response:globalThis.allowExchange?1:0};
+      };
+      return globalThis.writePrompts.length;
+    },exchangeFile);
+    const compareBusiness=()=>page.evaluate(async({from,to})=>{
+      const {io}=window.nexusApi;
+      const base={left:{connectionId:from,database:'shop',table:'ipc_pick_source'},
+        right:{connectionId:to,database:'shop',table:'ipc_pick_target'}};
+      const keys=await io.compareRows({...base,action:'keys',requestId:crypto.randomUUID()});
+      if(keys.kind!=='keys' || keys.options.length!==1) throw Error('Missing key option');
+      const match={kind:'unique',stamp:keys.stamp,...keys.options[0]};
+      const report=await io.compareRows({...base,action:'compare',match,requestId:crypto.randomUUID()});
+      if(report.kind==='error') return report;
+      if(report.kind!=='report' || !report.sync.production || report.sync.disabled || report.counts.changed!==1 ||
+          report.counts.left!==2 || report.counts.right!==2) throw Error('Wrong business comparison');
+      const {token}=report;
+      const run=req=>io.compareRows({...req,requestId:crypto.randomUUID(),token});
+      const view=await run({action:'page',page:1,query:'',filter:'differences'});
+      if(view.kind!=='page' || view.rowIds.filter(Boolean).length!==1) throw Error('Unexpected selectable rows');
+      for (const format of ['json','xlsx']) {
+        const exported=await run({action:'export',format,query:'',filter:'differences'});
+        if(exported.kind!=='export' || exported.format!==format || exported.rows!==5)
+          throw Error(exported.message || 'Incomplete business export');
+      }
+      const plan=await run({action:'syncPreview',selected:view.rowIds.filter(Boolean),fields:['note']});
+      if(plan.kind!=='syncPreview' || plan.insert || plan.update!==1) throw Error('Unexpected business action');
+      return run({action:'syncApply',approval:plan.approval,confirmTable:'ipc_pick_target'});
+    },{from:pickSource,to:protectedId});
+    const denied=await compareBusiness();
+    assert.equal(denied.kind,'error');
+    assert.match(denied.message,/未允许跨连接/);
+    assert.equal(await desktop.evaluate(()=>globalThis.writePrompts.length),promptStart);
+    await desktop.evaluate(()=>{globalThis.allowExchange=true;globalThis.allowWrite=false;});
+    assert.equal((await compareBusiness()).kind,'error');
+    assert.deepEqual((await readPicked()).at(-1),[33,'pick-revised','pick-keep']);
+    await desktop.evaluate(()=>{globalThis.allowWrite=true;});
+    assert.deepEqual(await compareBusiness(),{kind:'synced',insert:0,update:1});
+    const audit=await desktop.evaluate((_,offset)=>({
+      exchange:globalThis.exchangePrompts,writes:globalThis.writePrompts.slice(offset),
+    }),promptStart);
+    assert.equal(audit.exchange.length,3);
+    assert.equal(audit.writes.length,2);
+    assert.ok(audit.exchange.every(d=>d.includes('ipc_pick_source') && d.includes('ipc_pick_target') && d.includes('title')));
+    assert.ok(!JSON.stringify(audit).includes('pick-'));
+    const exported=JSON.parse(await readFile(exchangeFile,'utf8'));
+    assert.equal(exported.scope.match.kind,'unique');
+    assert.ok(exported.differences.every(r=>[r.left,r.right].every(side=>!side || !Object.hasOwn(side,'id'))));
+    const xlsx=unzipSync(await readFile(exchangeFile+'.xlsx'));
+    const values=strFromU8(xlsx['xl/worksheets/sheet1.xml']);
+    assert.ok(values.includes('pick-ignore') && values.includes('pick-keep') && values.includes('pick-right'));
+    assert.ok(!values.includes('>id<') && !values.includes('>33<'));
+    const scope=strFromU8(xlsx['xl/worksheets/sheet2.xml']);
+    assert.ok(scope.includes('idx_left') && scope.includes('idx_right'));
+    assert.deepEqual(await readPicked(),[[1,'pick-new','pick-whole'],[4,'pick-stay',null],[5,'pick-right',null],
+      [33,'pick-revised','pick-ignore']]);
+    console.log('PASS cross-connection key exchange and production write have separate approvals, hidden IDs and independent MySQL readback.');
   } finally {
     try {
       if(pickSource) await page.evaluate(async ids=>{

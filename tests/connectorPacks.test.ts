@@ -127,14 +127,21 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
   });
 },150000);
 
-it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在独立临时库中验证对比、传输、结构部署与对象目录',async()=>{
+it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在独立临时库中按主键与业务键对比和勾选同步',async()=>{
+  await withPostgres(async(_directory,port,password)=>{
+    await exercise('postgresql',undefined,async(registry,config)=>{
+      await checkLargeComparison(registry,config);
+      await checkSelectedSync(registry,config.id,'postgres');
+    },{port,username:'postgres',password,database:'postgres'});
+  });
+},150000);
+
+it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在独立临时库中验证传输、结构部署与对象目录',async()=>{
   await withPostgres(async(directory,port,password)=>{
     await exercise('postgresql',undefined,async(registry,config)=>{
       const {id}=config;
-      await checkLargeComparison(registry,config);
       await checkTransfers(config,directory);
       await checkSchemaDeployment(registry,id,'postgres');
-      await checkSelectedSync(registry,id,'postgres');
       await checkCatalog(registry,id,'postgres',config);
       await checkDesignerScope(registry,id,'postgres');
     },{port,username:'postgres',password,database:'postgres'});
