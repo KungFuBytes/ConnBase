@@ -38,7 +38,7 @@ export function SqlParameterDialog({prompt, onClose, onRun}: {
   };
   return <Dialog open title="填写 SQL 参数" width={580} initialFocusRef={first} onClose={onClose}
     description={prompt.temporary ? '下一步核对语句和参数，取消会恢复只读。历史仅保存操作摘要。' :
-      prompt.preview ? '只读影响预览，历史仅保存操作摘要。数据库日志和样本可能包含参数值。' : '历史仅保存模板。数据库日志、执行计划和查询结果可能包含参数值。'}>
+      prompt.preview ? '只读预览不会执行写入，历史仅保存操作摘要。INSERT 拟写值、匹配样本和数据库日志可能包含参数值。' : '历史仅保存模板。数据库日志、执行计划和查询结果可能包含参数值。'}>
     <DialogBody>
       <div className="space-y-3 text-xs">
         <div className="break-all">{prompt.database || '默认库'} · {prompt.temporary ? '临时写入' : prompt.preview ? '只读预览' : prompt.transaction ? '手动事务' : '普通执行'}</div>

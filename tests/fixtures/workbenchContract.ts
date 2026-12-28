@@ -162,6 +162,63 @@ export async function checkWorkbench(registry:ConnectionRegistry, connectionId:s
   const remove=await previewDml(registry,{connectionId,database,requestId:'remove',
     sql:'DELETE FROM '+dmlTarget,params:[]},guard);
   expect(remove).toMatchObject({unfiltered:true,matched:2,rows:[['1','A'],['2',null]]});
+  const insertTarget=dialect==='postgresql'?'public.drafts':database+'.drafts';
+  const insert='INSERT INTO '+insertTarget+' (label,id) VALUES ';
+  const records:unknown[]=[];
+  const inspect=(sql:string,label?:string)=>previewDml(registry,{
+    connectionId,database,requestId:randomUUID(),sql,
+    params:label===undefined?[]:[{name:'label',type:'text',value:label}],
+  },{...guard,audit:entry=>{records.push(entry);}});
+  const proposed=await inspect(insert+"(:label,3),(NULL,4),(:label,5),('001',6),('O''Neil',7),('',8);",value);
+  if(proposed.kind!=='INSERT') throw Error('Expected an insert preview');
+  expect(proposed.proposedRows).toBe(6);
+  expect(proposed.columns).toMatchObject([{name:'label',primaryKey:false},{name:'id',primaryKey:true}]);
+  expect(proposed).not.toHaveProperty('matched');
+  expect(proposed).not.toHaveProperty('unfiltered');
+  expect(proposed.rows).toEqual([value,null,value,'001',"O'Neil",''].map((v,i)=>[
+    {type:v===null?'null':'text',value:v,truncated:false},
+    {type:'number',value:String(i+3),truncated:false},
+  ]));
+  expect(records).toHaveLength(1);
+  expect(records[0]).toMatchObject({status:'success',statement:expect.stringMatching(/INSERT.*drafts.*拟新增 6 行/i)});
+  expect(records[0]).not.toHaveProperty('rowCount');
+  expect(JSON.stringify(records)).not.toMatch(/Neil|DELETE FROM|:label|'001'/);
+  const tuples=(n:number)=>Array.from({length:n},(_,i)=>'(:label,'+(i+10)+')').join(',');
+  const long='😀'.repeat(512);
+  const limited=await inspect(insert+tuples(100),long+'末');
+  expect(limited).toMatchObject({kind:'INSERT',proposedRows:100});
+  expect(limited.rows).toHaveLength(20);
+  expect(limited.rows[19]).toEqual([
+    {type:'text',value:long,truncated:true},{type:'number',value:'29',truncated:false},
+  ]);
+  await expect(inspect(insert+tuples(101),value)).rejects.toThrow();
+  await expect(inspect(insert+tuples(21)+',(:label)',value)).rejects.toThrow();
+  const ambiguous=dialect==='postgresql'?'drafts':dialect==='sqlite'?'temp.drafts':'outside.drafts';
+  for(const sql of [
+    'INSERT INTO '+ambiguous+" (label,id) VALUES ('a',3)",
+    'INSERT INTO '+insertTarget+" VALUES (3,'a')",
+    'INSERT INTO '+insertTarget+" (label,label) VALUES ('a','b')",
+    'INSERT INTO '+insertTarget+" (missing,id) VALUES ('a',3)",
+    'INSERT INTO '+insertTarget+" (label,id) SELECT label,id FROM "+insertTarget,
+    insert+"('x',3); DELETE FROM "+insertTarget,
+    insert+"('x',3) RETURNING id",insert+'(DEFAULT,3)',insert+'(random(),3)',
+    insert+"('x',3),('y')",insert+'(:missing,3)',insert+"('"+'x'.repeat(16384)+"',3)",
+  ]) await expect(inspect(sql)).rejects.toThrow();
+  if(dialect==='sqlite') {
+    // A file-backed sql.js export would drop TEMP objects. Keep both names live in memory.
+    const id=randomUUID();
+    try {
+      expect((await registry.connect({...config,id,filePath:':memory:',database})).status).toBe('connected');
+      const session=registry.getSqlAdapter(id);
+      const setup=await session.executeQuery('CREATE TABLE drafts (id INT); CREATE TEMP TABLE drafts (id INT)',database);
+      expect(setup.hasError).toBe(false);
+      await expect(previewDml(registry,{connectionId:id,database,requestId:randomUUID(),
+        sql:'INSERT INTO drafts (id) VALUES (1)',params:[]},guard)).rejects.toThrow();
+      const totals=await session.executeQuery(
+        'SELECT (SELECT COUNT(*) FROM main.drafts) AS main_count,(SELECT COUNT(*) FROM temp.drafts) AS temp_count',database);
+      expect(totals.results[0].rows).toEqual([{main_count:0,temp_count:0}]);
+    } finally {await registry.disconnect(id);}
+  }
   expect(await query('SELECT * FROM drafts ORDER BY id')).toEqual([{id:1,label:'A'},{id:2,label:null}]);
   expect(() => buildExplainStatement('SELECT id FROM drafts; DELETE FROM drafts', dialect)).toThrow();
   expect((await query(buildExplainStatement("SELECT id FROM drafts WHERE label=';'", dialect))).length).toBeGreaterThan(0);

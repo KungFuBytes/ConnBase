@@ -16,6 +16,7 @@ const fixture = await build({
     useAppStore.setState({
       settings:{...store.settings, theme:'dark', confirmBeforeDestructive:true},
       connections:[{id:'c',name:'isolated',env:'prod',type:'sqlite'}],
+      statuses:{c:{status:'connected',connectionId:'c'}},
       sqlTrees:{c:{databases:[db('first'),db('second')]}},
       tableStructures:{[structureCacheKey('c','first','items')]:{database:'first',table:'items',columns:[{name:'one'}]},
         [structureCacheKey('c','second','stale')]:{database:'first',table:'stale',columns:[{name:'wrong_database'}]},
@@ -193,6 +194,7 @@ async function verifyEditor(boundEdit=false) {
   assert.deepEqual(await page.evaluate(()=>[window.impact.sql,window.impact.database,window.calls.length]),
     ['UPDATE items SET two=:next WHERE id=1','second',6]);
   await button('关闭预览').click();
+  await verifyInsertPreview(page,replace,impact);
   await replace("SELECT 'a;b';\nDELETE FROM t;");
   assert.equal(await page.evaluate(()=>window.calls.length),6);
   await editor.focus();
@@ -245,7 +247,126 @@ async function verifyEditor(boundEdit=false) {
   assert.deepEqual(await page.evaluate(()=>window.saves.at(-1)),[null,last.statement+' -- edit 2']);
   assert.ok(await page.evaluate(()=>window.released.includes('local')));
   assert.deepEqual(errors,[]);
-  console.log('CodeMirror execution, local alias hints, diagnostics, plans, production guard, 200k rows, named parameters and script conflict recovery OK');
+  console.log('CodeMirror execution, local alias hints, diagnostics, plans, INSERT/UPDATE/DELETE previews, production guard, 200k rows, named parameters and script conflict recovery OK');
+}
+
+async function verifyInsertPreview(page,replace,impact) {
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const preview=button('影响预览');
+  const template="INSERT INTO items (id, name, label, amount, active, note) VALUES " +
+    "('0007', :name, 'NULL', -3.20, TRUE, NULL), ('0008', '', :description, 0, FALSE, 'x')";
+  const secret="O'Brien_preview_98";
+  const long='🧪'.repeat(512);
+  const previous=await page.evaluate(()=>{
+    const io=window.insert={requests:[],cancels:[],history:[],slow:false};
+    const {sql,workspace}=window.nexusApi;
+    const restore={...sql};
+    const add=workspace.addHistory;
+    workspace.addHistory=async x=>{io.history.push(x);return add(x);};
+    io.restore=()=>{Object.assign(sql,restore);workspace.addHistory=add;};
+    sql.cancelQuery=async id=>io.cancels.push(id);
+    sql.previewDml=async req=>{
+      io.requests.push(req);
+      const base={target:req.database+'.items',production:true,readOnly:true};
+      if (io.slow) await new Promise(resolve=>{io.finish=resolve;});
+      const column=(name,primaryKey=false)=>({name,primaryKey});
+      if (req.sql.startsWith('DELETE')) return {...base,kind:'DELETE',matched:2,unfiltered:true,
+        columns:[column('id',true)],rows:[['1'],['2']],omittedColumns:0};
+      const cell=(type,value,truncated=false)=>({type,value,truncated});
+      const text=value=>cell('text',value);
+      if (!req.params.length) return {...base,kind:'INSERT',columns:[column('id',true)],omittedColumns:5,
+        proposedRows:21,rows:Array.from({length:20},(_,i)=>[cell('number',String(i+1))])};
+      const [name,description]=req.params;
+      return {...base,kind:'INSERT',proposedRows:2,omittedColumns:1,
+        columns:[column('id',true),...['name','label','amount','active','note'].map(n=>column(n))],
+        rows:[[text('0007'),text(name.value),text('NULL'),cell('number','-3.20'),cell('boolean','TRUE'),cell('null',null)],
+          [text('0008'),text(''),cell('text',Array.from(description.value).slice(0,512).join(''),true),
+            cell('number','0'),cell('boolean','FALSE'),text('x')]]};
+    };
+    return window.state().history;
+  });
+  await page.setViewportSize({width:390,height:540});
+  await page.evaluate(()=>{document.documentElement.dataset.cbTheme='dark';});
+  await replace(template);
+  assert.match(await preview.getAttribute('title'),/INSERT/);
+  await preview.click();
+  const params=page.getByRole('dialog',{name:'填写 SQL 参数'});
+  await params.getByText(/拟写值.*参数值/).waitFor();
+  await params.getByLabel('name 值').fill(secret);
+  await params.getByLabel('description 值').fill(long+'hidden-tail');
+  await button('只读预览').click();
+  await impact.getByText('拟新增 2 行').waitFor();
+  const body=await impact.innerText();
+  for (const label of ['生产环境','只读连接','second.items','未执行 INSERT','不检查唯一键冲突','类型转换','未指定 1 列'])
+    assert.ok(body.includes(label),label);
+  assert.doesNotMatch(body,/匹配|已执行|执行成功|hidden-tail|没有 WHERE/);
+  assert.equal(await impact.getByRole('button',{name:/执行|提交|运行/}).count(),0);
+  assert.equal(await impact.locator('pre').textContent(),template);
+  const table=impact.getByRole('table',{name:'拟新增样本'});
+  assert.deepEqual((await table.getByRole('columnheader').allTextContents()).slice(1),
+    ['id · 主键','name','label','amount','active','note']);
+  const rows=table.locator('tbody tr');
+  const cell=(row,col)=>rows.nth(row).locator('td').nth(col);
+  assert.equal(await rows.count(),2);
+  assert.match(await cell(0,1).innerText(),/'0007'.*文本/s);
+  assert.match(await cell(0,2).innerText(),/'O''Brien_preview_98'/);
+  assert.match(await cell(0,3).innerText(),/'NULL'.*文本/s);
+  assert.match(await cell(0,4).innerText(),/-3\.20.*数值/s);
+  assert.match(await cell(0,5).innerText(),/TRUE.*布尔/s);
+  assert.equal(await cell(0,6).innerText(),'NULL');
+  assert.match(await cell(1,2).innerText(),/''.*空文本/s);
+  assert.ok((await cell(1,3).innerText()).includes("'" + long + "'"));
+  assert.match(await cell(1,3).innerText(),/已截断/);
+  const fits=()=>impact.evaluate(el=>[el,el.querySelector('.cbui-dialog-body')].every(n=>n.scrollWidth<=n.clientWidth));
+  assert.ok(await fits());
+  assert.ok(await button('关闭预览').evaluate(el=>el===document.activeElement));
+  await page.keyboard.press('Escape');
+  await impact.waitFor({state:'hidden'});
+  const {requestId,...request}=await page.evaluate(()=>window.insert.requests[0]);
+  assert.ok(requestId);
+  assert.deepEqual(request,{connectionId:'c',database:'second',sql:template,params:[
+    {name:'name',type:'text',value:secret},{name:'description',type:'text',value:long+'hidden-tail'},
+  ]});
+  await page.evaluate(()=>{document.documentElement.dataset.cbTheme='light';});
+  const batch='INSERT INTO items (id) VALUES '+Array.from({length:21},(_,i)=>'('+(i+1)+')').join(', ');
+  await replace(batch);
+  await preview.click();
+  await impact.getByText('拟新增 21 行').waitFor();
+  assert.equal(await rows.count(),20);
+  assert.match(await impact.innerText(),/前 20 行/);
+  assert.ok(await fits());
+  await button('关闭预览').click();
+  await replace('DELETE FROM items');
+  await preview.click();
+  await impact.getByText('匹配 2 行').waitFor();
+  assert.match(await impact.innerText(),/没有 WHERE 条件/);
+  assert.equal(await impact.getByRole('table',{name:'匹配样本'}).locator('tbody tr').count(),2);
+  await button('关闭预览').click();
+  await replace(batch);
+  await page.evaluate(()=>{window.insert.slow=true;});
+  for (const event of ['cancel','switch','reconnect']) {
+    await preview.click();
+    await button('取消查询').waitFor();
+    const current=page.getByLabel('当前数据库');
+    assert.ok(await current.isDisabled());
+    if (event==='cancel') await button('取消查询').click();
+    if (event==='switch') {
+      // The picker is disabled during a request. Force its change event to cover a late response anyway.
+      await current.evaluate(el=>{el.value='first';el.dispatchEvent(new Event('change',{bubbles:true}));});
+      assert.equal(await current.inputValue(),'first');
+    }
+    if (event==='reconnect') await page.evaluate(()=>window.setState({statuses:{c:{status:'connected',connectionId:'c'}}}));
+    await page.evaluate(()=>window.insert.finish());
+    await button('取消查询').waitFor({state:'hidden'});
+    assert.equal(await impact.count(),0);
+  }
+  assert.ok(await page.evaluate(()=>window.insert.cancels.includes(window.insert.requests[3].requestId)));
+  await page.getByLabel('当前数据库').selectOption('second');
+  assert.deepEqual(await page.evaluate(()=>window.state().history),previous);
+  assert.deepEqual(await page.evaluate(()=>window.insert.history),[]);
+  assert.doesNotMatch(await page.evaluate(()=>JSON.stringify([window.state().toasts,window.state().history])),/Brien_preview|hidden-tail/);
+  await page.evaluate(()=>window.insert.restore());
+  await page.setViewportSize({width:720,height:480});
 }
 
 async function verifyBoundEdit(page,replace) {

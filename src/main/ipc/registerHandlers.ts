@@ -490,12 +490,15 @@ export function registerIpcHandlers(params: {
     const epoch=params.access.epoch;
     return cancellable(event,req.requestId,signal=>previewDml(registry,req,{
       check:()=>{params.access.requireOpen(epoch);params.access.requireOwner(event);},
-      approve:async target=>{
+      approve:async (target,kind)=>{
         const win=getMainWindow();
         if (!win || win.isDestroyed()) return false;
         const result=await dialog.showMessageBox(win,{
-          type:'warning',title:'生产环境 · 影响预览',message:'只读核对匹配范围？',
-          detail:target+'\n将统计匹配行并读取最多 20 行样本，可能扫描整张表。不会执行写入。',
+          type:'warning',title:'生产环境 · 影响预览',
+          message:kind==='INSERT'?'只读核对拟新增的输入？':'只读核对匹配范围？',
+          detail:target+(kind==='INSERT'
+            ? '\n仅读取表结构并在本地展示拟新增值。不检查唯一键冲突，不执行写入。'
+            : '\n将统计匹配行并读取最多 20 行样本，可能扫描整张表。不会执行写入。'),
           buttons:['取消','只读预览'],defaultId:0,cancelId:0,noLink:true,
         });
         return result.response===1;

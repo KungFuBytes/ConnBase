@@ -1,5 +1,5 @@
 import { Button } from '../../design-system';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bookmark,
@@ -99,6 +99,7 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
   const script = useSqlScript(tab, database, sqlText);
   const [prompt, setPrompt] = useState<ParameterPrompt>();
   const [impact,setImpact] = useState<{preview:DmlPreview;sql:string}>();
+  const previewRequest = useRef<string | undefined>(undefined);
   const [temporaryBusy,setTemporaryBusy] = useState(false);
   const ordinaryBusy = running || tx.changing || !!tx.notice || !!prompt || script.busy;
   const busy = ordinaryBusy || temporaryBusy;
@@ -110,9 +111,16 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
     return () => clearInterval(timer);
   }, [running, tab.connectionId]);
   const cancelQuery=()=>{
+    previewRequest.current=undefined;
     if(queryId.current)void getApi().sql.cancelQuery(queryId.current).catch(()=>{});
   };
-  useEffect(()=>()=>{cancelQuery();},[]);
+  useLayoutEffect(()=>()=>{cancelQuery();},[]);
+  useLayoutEffect(()=>{
+    // An old request can finish even after cancellation. Invalidate it before the next paint.
+    if (previewRequest.current) cancelQuery();
+    setImpact(undefined);
+    setPrompt(previous=>previous?.preview ? undefined : previous);
+  },[tab.id,tab.connectionId,tab.database,database,dialect,conn,activeSession]);
   const [response, setResponse] = useState<QueryExecutionResponse | null>(null);
   const [activeResultIdx, setActiveResultIdx] = useState(0);
   const [editorHeightPct, setEditorHeightPct] = useState(44);
@@ -152,19 +160,24 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
   }, [sqlTree, tableStructures, tab.connectionId, database,conn?.deferCatalog]);
 
   async function previewImpact(sql:string,params:SqlParameter[]) {
-    if (queryId.current || running || tx.token || tx.notice || tx.changing || script.busy) return;
-    const requestId=queryId.current=crypto.randomUUID();
+    if (queryId.current || running || tx.token || tx.notice || tx.changing || script.busy || activeSession?.status!=='connected') return;
+    const requestId=previewRequest.current=queryId.current=crypto.randomUUID();
     setRunning(true);
     setElapsed(0);
     try {
       const result=await getApi().sql.previewDml({connectionId:tab.connectionId,database,requestId,sql,params});
-      setImpact({preview:result,sql});
+      if(previewRequest.current===requestId) setImpact({preview:result,sql});
     } catch (error) {
-      pushToast({level:'warning',title:'未完成只读影响预览',detail:formatError(error)});
+      if(previewRequest.current===requestId)
+        pushToast({level:'warning',title:'未完成只读影响预览',detail:formatError(error)});
     } finally {
+      previewRequest.current=undefined;
       queryId.current=undefined;
       setRunning(false);
-      void getApi().workspace.getHistory().then(history=>useAppStore.setState({history})).catch(()=>{});
+      const before=useAppStore.getState().history;
+      void getApi().workspace.getHistory().then(history=>{
+        if(useAppStore.getState().history===before) useAppStore.setState({history});
+      }).catch(()=>{});
     }
   }
 
@@ -325,8 +338,9 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
 
           {isProduction(conn,database) && <strong className="text-xs text-[var(--cb-danger)]">生产环境</strong>}
           {['mysql','sqlite','postgresql'].includes(dialect) &&
-            <Button size="sm" disabled={busy || !!tx.token || !sqlText.trim()} onClick={()=>runSql(undefined,false,true)}
-              title="仅统计单表 UPDATE 或 DELETE 的匹配行并读取样本，不执行写入">影响预览</Button>}
+            <Button size="sm" disabled={busy || !!tx.token || !sqlText.trim() || activeSession?.status!=='connected'}
+              onClick={()=>runSql(undefined,false,true)}
+              title="只读预览单表 INSERT 的拟写值，或 UPDATE、DELETE 的匹配行与样本，不执行写入">影响预览</Button>}
           {online.error && <Button size="sm" disabled={busy} title={online.error}
             onClick={online.retry}>重新读取库名</Button>}
           {(databases.length > 0 || (conn?.deferCatalog && database)) && (

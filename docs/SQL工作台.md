@@ -13,7 +13,7 @@
 | 运行 / Ctrl+Enter | 优先执行选区。没有选区时只取光标所在语句，空白行不自动执行整段 |
 | 运行全部 / Ctrl+Shift+Enter | 忽略选区，按顺序运行整个脚本。遇错后检查失败的结果标签和此前语句的执行情况 |
 | 执行计划 | 只接受一条可确认只读的 SELECT 或 WITH，主进程按实际连接选择方言。拒绝多语句、带写入的 CTE 和 EXPLAIN ANALYZE。SQL Server 暂未提供独立 SHOWPLAN 会话 |
-| 影响预览 | 读取单表 UPDATE 或 DELETE 目前匹配的行数和最多 20 行样本。不会执行写入。手动事务中不可用 |
+| 影响预览 | 核对 INSERT 的拟写入值，或读取单表 UPDATE、DELETE 当前匹配的行数和样本。不会执行写入。手动事务中不可用 |
 | 取消查询 | 仅在驱动支持时可用。普通执行中已经提交的写入不会撤销 |
 | 固定结果 | 在本标签内保留至多 4 个结果，每个最多 10,000 行。切换库前会提示清除。固定结果是查询当时的快照 |
 
@@ -76,9 +76,24 @@ SELECT id, label FROM items WHERE id >= :minimum AND label = :label;
 - 保存前重新读取并核对原文件。如果文件已删除、被替换或内容有变，编辑器会保留你的修改。先另存再比较。新文件要求文件系统支持硬链接；已有文件使用同目录临时文件替换。请避免与其他程序同时写入同一文件。
 - 脚本修改后会显示未保存标记，关闭标签、窗口或重新加载前可选择保存、放弃或取消。若存在手动事务，需先提交或回滚。自动锁屏和异常退出不会自动保存明文脚本。
 
-## 核对更新或删除范围
+## 核对新增输入和更新删除范围
 
-在 MySQL 8、PostgreSQL 或 SQLite 的查询标签中，选中一条语句或把光标放在该语句上，点「影响预览」。例如在 MySQL 中可写：
+在 MySQL 8、PostgreSQL 或 SQLite 的查询标签中，选中一条语句或把光标放在该语句上，点「影响预览」。若有命名参数，请填写类型和值，再点「只读预览」。以下示例假设当前库已有 `items` 表。
+
+### 新增前核对输入
+
+```sql
+INSERT INTO items (id, label) VALUES (10, '001'), (11, :label), (12, NULL);
+```
+
+为 `label` 选择文本，输入 `NULL`。预览会显示「拟新增 3 行」。第一行保留编号的前导零，第二行是文本 `'NULL'`，最后一行是数据库空值。未指定的列只显示数量。
+
+主进程核对表结构，按写出的列顺序在本地展示输入，不向数据库提交这条语句或其中的值。**拟新增数量仅指 VALUES 中的输入组数。** 不检查唯一键冲突、列约束、权限或类型转换，不推算默认值、自增、序列或触发器。关闭预览不会写入数据。
+
+- 一次仅支持一条带明确列名的 `INSERT INTO … VALUES`，最多 24 列、100 行，列不可重复。逐行检查列数和输入形式，显示前 20 行，每个值最多显示 512 个 Unicode 码点，超长会标记截断。
+- 只允许标量常量和命名参数。省略列清单、DEFAULT、函数、INSERT SELECT、冲突处理及 RETURNING 都会停止预览。三种操作均限制为 16,384 个 UTF-16 单元和 32 个不同参数。
+
+### 核对更新或删除范围
 
 ```sql
 UPDATE items SET label = :new_label WHERE id >= :minimum AND label IS NOT NULL;
@@ -86,9 +101,9 @@ UPDATE items SET label = :new_label WHERE id >= :minimum AND label IS NOT NULL;
 
 预览单独读取表结构，再通过一条带窗口计数的 SELECT 同时得到匹配总数和样本。更新显示主键、条件列、旧值与拟写值。删除显示最多 24 列。单值超过 512 个字符会截断，二进制数据仅显示标记。没有 WHERE 会提示整表范围。预览可能扫描整表，大表请先缩小范围。
 
-- 表名和列名限简单英文标识符。PostgreSQL 必须明确写出 Schema，例如 `public.items`。只允许当前库的单个目标。SQLite 使用 main。
+- 表名和列名限简单英文标识符。PostgreSQL 必须明确写出 Schema，例如 `public.items`。只允许当前库的单个目标。SQLite 在界面选择实际文件或内存库，SQL 中可用 `main.items` 或 `items`。三种预览都要求能核实当前主库与普通表，遇到同名临时表或视图会停止。请使用支持目录查找和参数绑定的 SQLite 连接器。
 - 最多 8 个赋值和 12 个以 AND 连接的条件。支持整数、小数、单引号文本、布尔、NULL、命名参数，以及等值、大小、不等、IS NULL 和 IS NOT NULL 比较。拒绝多语句、注释、函数、子查询、计算表达式、别名、联表、排序和 LIMIT。
-- 只读连接也能预览，仍受数据库读取权限限制。生产环境读取前由主窗口单独确认。历史中只记录预览摘要和统计，不保存预览 SQL、样本或参数。数据库日志仍可能记录条件值。
+- 只读连接也能预览，仍受数据库读取权限限制。生产环境读取目标表前由主窗口单独确认。历史只记录预览摘要和数量，新增预览不会记录已写入行数。历史中不保存预览 SQL、样本或参数。数据库日志仍可能记录更新或删除的查询条件值。
 - 这是查询时刻的快照。并发修改、行权限、约束、类型转换、触发器和级联可能让最终效果与预览不同。关闭预览后需另行选择「运行」，参数重新填写，生产环境写入确认独立生效。
 
 ## 看计划与结果
@@ -121,6 +136,12 @@ MySQL 显示访问方式、使用的索引和估算行数，PostgreSQL 和 SQLit
 手动事务只开放给实现这一能力的 MySQL 与 PostgreSQL 协议连接器。MySQL 写入只允许核实为 InnoDB 的基表。为防止隐式提交和语句边界歧义，暂不支持 DDL、事务控制语句、多语句脚本、注释、存储过程、复杂函数和多表语句。一个桌面实例最多同时开启 4 个手动事务。
 
 ## 本地验收
+
+影响预览可以分三层验证。
+
+1. 运行 `pnpm test tests/dmlPreview.test.ts tests/productionScope.test.ts tests/sqliteDmlTarget.test.ts`。检查输入解析、只读边界、生产审批和目标名称。设置 `CONNBASE_TEST_DEV_CBP_DIR` 指向对应工程的签名开发包后，会同时验证 SQLite 文件和内存库中同名临时表、视图与事务可见值。
+2. 使用下方的隔离 MySQL 和 PostgreSQL 运行工作台测试，复核多行拟新增、重复参数、NULL、截断和越界拒绝。构建后用 `node scripts/verify-sql-ipc.mjs` 验证生产环境拒绝和批准预览都不会写入。
+3. 在 Windows 上运行 `node scripts/verify-insert-preview-ui.mjs <ConnBase.exe 路径> <签名 sqlite.cbp 路径>`。脚本为解压版创建临时配置与带有触发器的 SQLite 示例表，通过 SQL 编辑器预览新增、更新、删除，最后核对表、触发器旁表与文件字节。
 
 运行 `pnpm test tests/dmlPreview.test.ts tests/sqlSemantics.test.ts tests/sqlParameters.test.ts tests/sqlScript.test.ts tests/sqlExecution.test.ts tests/manualSql.test.ts tests/queryResults.test.ts tests/tableDdl.test.ts` 检查只读影响预览、别名补全、列检查、命名参数、文件冲突、语句范围、会话生命周期、结果排序和 DDL 回读。运行 `node scripts/verify-sql-editor.mjs --semantics` 单独核对切库、CTE 输出、同名列消歧、检查定位与未执行 SQL。运行 `node scripts/verify-sql-editor.mjs`，用 Playwright 在临时页面验证真实编辑器、模拟 IPC、草稿保护、参数历史脱敏与 20 万行结果的界面交互。
 

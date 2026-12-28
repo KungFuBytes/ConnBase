@@ -230,8 +230,14 @@ try {
   // Exercise the native production gate directly through IPC, without the editor.
   await desktop.evaluate(({dialog})=>{
     globalThis.writePrompts=[];
+    globalThis.inputPrompts=[];
+    globalThis.allowInput=false;
     globalThis.allowWrite=false;
     dialog.showMessageBox=async(_owner,options)=>{
+      if(options.title==='生产环境 · 影响预览' && options.defaultId===0 && options.cancelId===0) {
+        globalThis.inputPrompts.push([options.message,options.detail]);
+        return {response:globalThis.allowInput?1:0};
+      }
       if (options.title==='确认生产环境操作') return {response:1};
       if (options.title!=='生产环境保护' || options.defaultId!==0 || options.cancelId!==0) throw Error('Unexpected prompt');
       globalThis.writePrompts.push(options.detail);
@@ -301,6 +307,39 @@ try {
   assert.ok(!JSON.stringify(await page.evaluate(()=>window.nexusApi.workspace.getHistory())).includes('private-bound-filter'));
   console.log('PASS — bound SELECT edit, redacted preview, production denial, approved row and replay protection.');
   console.log('PASS — production guard, single-row result edits, bound SQL, EXPLAIN, transaction rollback and one-use approval.');
+  for(const accepted of [false,true]) {
+    await desktop.evaluate((_,value)=>{globalThis.allowInput=value;},accepted);
+    await page.evaluate(async ({id,accepted})=>{
+      const {sql,connections,workspace}=window.nexusApi;
+      if((await connections.connect(id)).status!=='connected') throw Error('Protected connection unavailable');
+      try {
+        const preview=sql.previewDml({connectionId:id,database:'shop',requestId:crypto.randomUUID(),
+          sql:"INSERT INTO ipc_data (id,label) VALUES (781,:name),(782,'protected-literal')",
+          params:[{name:'name',type:'text',value:'protected-input'}]});
+        if(!accepted) {
+          if(!await preview.then(()=>false,e=>/取消/.test(String(e)))) throw Error('Expected production denial');
+        } else {
+          const value=await preview;
+          const [record]=await workspace.getHistory();
+          if(value.kind!=='INSERT'||value.proposedRows!==2||!value.production||value.rows[0][1].value!=='protected-input'||
+              value.rows[1][1].value!=='protected-literal'||record.rowCount!==undefined||
+              !record.statement.includes('拟新增 2 行')||JSON.stringify(record).includes('protected-'))
+            throw Error('Incorrect INSERT preview or history');
+        }
+        const check=await sql.executeQuery(id,'SELECT id FROM ipc_data WHERE id IN (781,782)','shop');
+        if(check.hasError || check.results[0].rows.length) throw Error('INSERT preview changed table');
+      } finally {await connections.disconnect(id);}
+    },{id:protectedId,accepted});
+  }
+  const inputs=await desktop.evaluate(()=>globalThis.inputPrompts);
+  assert.equal(inputs.length,2);
+  for(const [question,detail] of inputs) {
+    assert.match(question,/拟新增/);
+    assert.match(detail,/shop\.ipc_data.*\n.*表结构/);
+    assert.doesNotMatch(detail,/protected-|781|782|VALUES|扫描整张表/);
+  }
+  assert.equal(await desktop.evaluate(()=>globalThis.writePrompts.length),9);
+  console.log('PASS protected INSERT input denial, typed preview, no row writes, redacted native dialog and history.');
   // The production dialog must distinguish a primary-key update from a plain append.
   const prepareSync=async id=>page.evaluate(async id=>{
     const {connections,io}=window.nexusApi;

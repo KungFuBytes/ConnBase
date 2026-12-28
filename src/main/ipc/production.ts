@@ -21,10 +21,12 @@ export function needsProductionReview(config:ConnectionConfig,database?:string,s
   if (!database || isProduction(config,database)) return true;
   // Only a proven single-table DML operation can bypass the dialog outside the protected database.
   // Arbitrary SQL can switch databases or qualify another target.
-  if (config.type==='mysql'||config.type==='postgresql'||config.type==='sqlite') {
+  // SQLite labels are display names, not evidence of which file a statement touches.
+  // An INSERT input preview does not prove the effects of defaults or triggers.
+  if (config.type==='mysql'||config.type==='postgresql') {
     try {
-      parseDml({database,sql,params:[],connectionId:config.id,requestId:'scope'},config.type);
-      return false;
+      const {kind}=parseDml({database,sql,params:[],connectionId:config.id,requestId:'scope'},config.type);
+      return kind==='INSERT';
     } catch {return true;}
   }
   return true;

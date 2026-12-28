@@ -4,12 +4,13 @@ import type { HistoryEntry } from '../../shared/types/workspace';
 import { qualifyTable, quoteIdent } from '../../shared/utils/sqlUtils';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { parseDml } from './dmlStatement';
-import { bindParameters } from '../../shared/utils/sqlParameters';
+import { sqliteDmlTarget, verifySqliteDmlTable } from './sqliteDmlTarget';
+import { bindParameters, type ParameterType } from '../../shared/utils/sqlParameters';
 import { isProduction } from '../../shared/utils/production';
 
 interface Guard {
   check:()=>void;
-  approve:(target:string)=>Promise<boolean>;
+  approve:(target:string,kind:DmlPreview['kind'])=>Promise<boolean>;
   audit:(event:Omit<HistoryEntry,'id'|'executedAt'>)=>void;
 }
 
@@ -23,35 +24,67 @@ function trimValue(value:unknown):string|null {
   return chars.length>512 ? chars.slice(0,512).join('')+'…' : value;
 }
 
-/** Only generated SELECT reaches executeQuery. No DML, temporary writes or transaction probes. */
+function inputCell({type,display}:{type:ParameterType;display:string|null}) {
+  if (display===null) return {type,value:null,truncated:false};
+  const chars=Array.from(display);
+  return {type,value:chars.slice(0,512).join(''),truncated:chars.length>512};
+}
+
+/** Only metadata and generated reads reach the adapter. INSERT values never leave the host for evaluation. */
 export async function previewDml(registry:ConnectionRegistry, req:DmlPreviewRequest, guard:Guard, signal?:AbortSignal):Promise<DmlPreview> {
-  if (!req || typeof req.connectionId!=='string' || typeof req.requestId!=='string' || !req.requestId) throw Error('预览参数不完整。');
-  const {connectionId,database}=req;
+  if (!req || typeof req.connectionId!=='string' || typeof req.requestId!=='string' || !req.requestId ||
+      Object.keys(req).some(k=>!['connectionId','requestId','database','sql','params'].includes(k))) throw Error('预览参数不完整。');
+  const {connectionId}=req;
   const {config}=registry.getSession(connectionId);
   const dialect=config.type;
   if (dialect!=='mysql' && dialect!=='postgresql' && dialect!=='sqlite') throw Error('当前连接器不支持单表影响预览。');
   const adapter=registry.getSqlAdapter(connectionId);
-  const {kind,table,schema,conditions,assignments}=parseDml(req,dialect);
-  const production=isProduction(config,database);
-  const target=[database,schema,table].filter(Boolean).join('.');
+  const parsed=parseDml(req,dialect);
+  const {kind,table,schema}=parsed;
+  const abort=signal??new AbortController().signal;
   const start=Date.now();
   const validate=()=>{
     guard.check();
-    if (signal?.aborted || registry.getSqlAdapter(connectionId)!==adapter) throw Error(cancelled);
+    if (abort.aborted || registry.getSqlAdapter(connectionId)!==adapter) throw Error(cancelled);
   };
   validate();
-  if (production && !await guard.approve(config.name+' / '+target)) throw Error(cancelled);
+  const database=dialect==='sqlite' ? await sqliteDmlTarget(adapter,req.database,abort) : req.database;
   validate();
+  const production=isProduction(config,database) || (dialect==='sqlite' && isProduction(config,'main'));
+  const target=dialect==='sqlite' ? database+' / main.'+table : [database,schema,table].filter(Boolean).join('.');
+  if (production && !await guard.approve(config.name+' / '+target,kind)) throw Error(cancelled);
+  validate();
+  const verifyTarget=async()=>{
+    validate();
+    if (dialect==='sqlite') await verifySqliteDmlTable(adapter,database,table,abort);
+    validate();
+  };
   let status:HistoryEntry['status']='error';
   let matched:number|undefined;
   try {
+    await verifyTarget();
     const structure=await adapter.getTableStructure(database,table,schema)
       .catch(()=>{throw Error('无法读取目标表结构。');});
     validate();
     const meta=new Map(structure.columns.map(c=>[c.name,c]));
+    if (structure.database!==database || structure.table!==table || structure.schema!==schema ||
+        !meta.size || meta.size!==structure.columns.length) throw Error('无法核对目标表结构。');
+    if (parsed.kind==='INSERT') {
+      const columns=parsed.names.map(name=>{
+        const column=meta.get(name);
+        if (!column) throw Error('请核对表名、列名和大小写。');
+        return {name,primaryKey:column.primaryKey};
+      });
+      await verifyTarget();
+      const rows=parsed.rows.slice(0,20).map(row=>row.map(inputCell));
+      status='success';
+      return {kind:'INSERT',target,production,readOnly:!!config.readOnly,columns,rows,
+        proposedRows:parsed.rows.length,omittedColumns:meta.size-columns.length};
+    }
+    const {conditions,assignments}=parsed;
     const pk=structure.columns.filter(c=>c.primaryKey).map(c=>c.name);
     const names=[...new Set([...pk,...assignments.keys(),...conditions.map(c=>c.name)])];
-    if (!meta.size || names.some(n=>!meta.has(n))) throw Error('请核对表名、列名和大小写。');
+    if (names.some(n=>!meta.has(n))) throw Error('请核对表名、列名和大小写。');
     if (names.length>24) throw Error('预览最多同时核对 24 列。');
     if (kind==='DELETE') {
       for (const col of structure.columns) {
@@ -75,7 +108,7 @@ export async function previewDml(registry:ConnectionRegistry, req:DmlPreviewRequ
     });
     const where=conditions.map(c=>q(c.name)+' '+c.operator+' '+c.literal).join(' AND ');
     const query='SELECT COUNT(*) OVER() AS cb_total, '+ projections.join(', ') +
-      ' FROM '+qualifyTable(table,dialect,database,schema) +
+      ' FROM '+(dialect==='sqlite'?'main.'+q(table):qualifyTable(table,dialect,database,schema)) +
       (where ? ' WHERE '+where : '') +
       (pk.length ? ' ORDER BY '+pk.map(q).join(', ') : '')+' LIMIT 20';
     const predicates=req.params.filter(p=>conditions.some(c=>c.literal===':'+p.name));
@@ -86,7 +119,7 @@ export async function previewDml(registry:ConnectionRegistry, req:DmlPreviewRequ
     validate();
     const response=await (bound?execute!(bound.sql,bound.values,database,signal):adapter.executeQuery(query,database,signal))
       .catch(()=>{throw Error(signal?.aborted ? cancelled : failed);});
-    validate();
+    await verifyTarget();
     const result=response.results[0];
     if (response.hasError || response.results.length!==1 || result.error || result.cancelled ||
         result.rows.length>20 || result.columns.length!==columns.length+1) throw Error(failed);
@@ -98,14 +131,15 @@ export async function previewDml(registry:ConnectionRegistry, req:DmlPreviewRequ
     });
     status='success';
     matched=total;
-    return {kind,target,production,readOnly:!!config.readOnly,unfiltered:!where,matched,rows,columns,
+    return {kind:parsed.kind,target,production,readOnly:!!config.readOnly,unfiltered:!where,matched,rows,columns,
       omittedColumns:structure.columns.length-columns.length};
   } finally {
     guard.check();
     guard.audit({
       connectionId,connectionName:config.name,dbType:dialect,database,
-      statement:'-- 只读影响预览 · '+(production?'生产环境 · ':'')+kind+' · '+target,
-      rowCount:matched,durationMs:Date.now()-start,status:signal?.aborted?'cancelled':status,
+      statement:'-- 只读影响预览 · '+(production?'生产环境 · ':'')+kind+' · '+target+
+        (parsed.kind==='INSERT'?' · 拟新增 '+parsed.rows.length+' 行':''),
+      ...(matched!==undefined && {rowCount:matched}),durationMs:Date.now()-start,status:abort.aborted?'cancelled':status,
     });
   }
 }

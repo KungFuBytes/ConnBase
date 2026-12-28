@@ -1,4 +1,4 @@
-import type { SqlParameter } from '../utils/sqlParameters';
+import type { ParameterType, SqlParameter } from '../utils/sqlParameters';
 
 export interface DmlPreviewRequest {
   connectionId:string;
@@ -8,14 +8,20 @@ export interface DmlPreviewRequest {
   requestId:string;
 }
 
-export interface DmlPreview {
-  kind:'UPDATE'|'DELETE';
+interface PreviewTarget {
   target:string;
   production:boolean;
   readOnly:boolean;
-  unfiltered:boolean;
-  matched:number;
   columns:Array<{name:string; primaryKey:boolean; proposed?:string|null}>;
   omittedColumns:number;
-  rows:Array<Array<string|null>>;
 }
+export interface InsertInput {
+  type:ParameterType;
+  value:string|null;
+  truncated:boolean;
+}
+
+export type DmlPreview = PreviewTarget & (
+  | {kind:'UPDATE'|'DELETE';unfiltered:boolean;matched:number;rows:Array<Array<string|null>>}
+  | {kind:'INSERT';proposedRows:number;rows:InsertInput[][]}
+);

@@ -5,6 +5,15 @@ import type {ConnectionConfig} from '../src/shared/types/connection';
 
 const config = {type:'mysql',name:'testing',env:'dev',productionDatabases:['billing','orders']} as ConnectionConfig;
 describe('指定库生产写入保护',()=>{
+  it('新增预览能力不扩大未经确认的写入范围，SQLite 的显示名不能证明实际目标',()=>{
+    for (const type of ['mysql','postgresql','sqlite'] as const) {
+      const target=type==='postgresql'?'public.items':'items';
+      expect(needsProductionReview({...config,type},'scratch','INSERT INTO '+target+' (id) VALUES (1)')).toBe(true);
+    }
+    for (const db of ['main','memory','other.sqlite']) {
+      expect(needsProductionReview({...config,type:'sqlite'},db,'UPDATE items SET id=1')).toBe(true);
+    }
+  });
   it('保护默认未知库和完整匹配项，拒绝歧义设置',()=>{
     expect(isProduction(config,'BillING')).toBe(true);
     expect(isProduction(config,'billing_tmp')).toBe(false);
