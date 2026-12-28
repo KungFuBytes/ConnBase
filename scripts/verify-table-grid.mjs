@@ -55,6 +55,7 @@ const bundle = await build({
             });
             return {
               kind: 'report', token: 'session', keys: ['tenant', 'id'], fields: ['name'], excluded: ['note'],
+              sync: { production: false, disabled: '两表字段不一致，仅支持对比。' },
               counts: { left: 50, right: 0, same: 119949, changed: 1 }, leftRows: 120000, rightRows: 119950,
             };
           }
@@ -64,9 +65,11 @@ const bundle = await build({
           }
           const filtered = req.filter === 'changed' || req.query === 'latest';
           const rows = req.page === 2 || filtered
-            ? [{ key: { id: 119999 }, status: 'changed', different: ['name'], left: { name: 'old' }, right: { name: 'latest' } }]
-            : Array.from({ length: 50 }, (_, id) => ({ key: { id }, status: 'left', different: [], left: { name: 'local' } }));
-          return { kind: 'page', page: req.page, matched: filtered ? 1 : 51, rows };
+            ? [{ key: { tenant: 'A', id: 119999 }, status: 'changed', different: ['name'],
+                 left: { tenant: 'A', id: 119999, name: 'old' }, right: { tenant: 'A', id: 119999, name: 'latest' } }]
+            : Array.from({ length: 50 }, (_, id) => ({ key: { tenant: 'A', id }, status: 'left',
+                different: [], left: { tenant: 'A', id, name: 'local' } }));
+          return { kind: 'page', page: req.page, matched: filtered ? 1 : 51, rows, rowIds: rows.map(() => null) };
         },
       },
       sql: {

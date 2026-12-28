@@ -1,19 +1,35 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeftRight, ChevronLeft, ChevronRight, Download } from 'lucide-react';
 import {
   comparisonIdleMs, comparisonLabels, comparisonPageSize, differenceTypes, type ComparisonPage, type ComparisonSummary,
-  type DifferenceFilter, type LargeComparisonRequest,
+  syncSelectionLimit, type DifferenceFilter, type LargeComparisonRequest, type SelectedSyncPreview,
 } from '../../../shared/types/rowComparison';
 import type { IoProgress } from '../../../shared/types/transfer';
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Input, Select } from '../../design-system';
 import { getApi } from '../../services/api';
-import { ComparisonRows } from './ComparisonRows';
-import type { CompareTable } from './rowComparison';
+import { useAppStore } from '../../store/useAppStore';
+import { sameTable, type CompareTable } from './rowComparison';
+import { SyncChoices, SyncReview, validPage, validSyncPreview, type Selection } from './SelectedSync';
 
 const path = (t: CompareTable) => [t.connectionName, t.database, t.schema, t.table].filter(Boolean).join(' / ');
 const reference = ({ connectionId, database, schema, table }: CompareTable) => ({ connectionId, database, schema, table });
 const initialFilter: DifferenceFilter = { query: '', filter: 'differences' };
 const stages = ['读取左方', '读取右方', '按主键核对', '搜索差异'];
+const unknown = '无法确认同步结果，请回查右方并重新全表对比，勿重复提交。';
+
+function bind(table: CompareTable) {
+  const id = table.connectionId;
+  const session = useAppStore.getState().statuses[id];
+  const config = useAppStore.getState().connections.find(c => c.id === id);
+  return (next: CompareTable) => {
+    const state = useAppStore.getState();
+    const current = state.connections.find(c => c.id === id);
+    return sameTable(table, next) && session?.status === 'connected' && state.statuses[id] === session &&
+      !!config && !!current && current.type === table.dialect && current.updatedAt === config.updatedAt &&
+      current.readOnly === config.readOnly && current.env === config.env &&
+      JSON.stringify(current.productionDatabases) === JSON.stringify(config.productionDatabases);
+  };
+}
 
 interface Props {
   left: CompareTable;
@@ -31,12 +47,27 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [stopping, setStopping] = useState(false);
+  const [selected, setSelected] = useState<Selection>(new Map());
+  const [fields, setFields] = useState(new Set<string>());
+  const [plan, setPlan] = useState<SelectedSyncPreview>();
+  const [committing, setCommitting] = useState(false);
+  const [endpoints] = useState(() => [bind(left), bind(right)]);
+  const invalidated = useRef(false);
+  const current = () => !invalidated.current && endpoints[0](left) && endpoints[1](right);
+  const stale = useAppStore(() => !current());
   const alive = useRef(false);
-  const active = useRef('');
+  const active = useRef<LargeComparisonRequest | undefined>(undefined);
+  const canceling = useRef('');
   const token = useRef('');
+  const message = useRef<HTMLDivElement>(null);
+  const preview = useRef<HTMLButtonElement>(null);
   const busy = !!progress;
   const changed = filter.query !== query;
   const pages = Math.max(1, Math.ceil((page?.matched ?? 0) / comparisonPageSize));
+  const updates = [...selected.values()].filter(row => row.status === 'changed');
+  const unmatched = updates.filter(row => !row.different.some(k => fields.has(k)));
+  const canPreview = !!report && !!page && !report.sync.disabled && !changed && !stale &&
+    selected.size > 0 && selected.size <= syncSelectionLimit && !unmatched.length;
 
   function release() {
     if (!token.current) return;
@@ -44,80 +75,151 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
     token.current = '';
   }
 
-  useEffect(() => {
+  function clearReport() {
+    setPlan(undefined);
+    setSelected(new Map());
+    setFields(new Set());
+    setReport(undefined);
+    setPage(undefined);
+    setQuery('');
+    setFilter(initialFilter);
+  }
+
+  function expire() {
+    setPlan(undefined);
+    setError('同步预览已过期，请重新预览。');
+  }
+
+  useLayoutEffect(() => {
     alive.current = true;
     const remove = getApi().io.onProgress((event: IoProgress) => {
-      if (event.requestId !== active.current) return;
-      const phase = event.phase === 'export' ? '导出差异' : stages[event.tableIndex ?? 0];
-      setProgress(phase + ' · ' + event.rows + ' / ' + event.total + ' 行');
+      const req = active.current;
+      if (!req || event.requestId !== req.requestId) return;
+      const phase = event.phase === 'export' ? '导出差异' : event.phase === 'commit' ? '正在提交，无法中止' :
+        event.phase === 'write' ? '写入右方' : req.action === 'syncPreview' || req.action === 'syncApply'
+          ? '复核勾选记录' : stages[event.tableIndex ?? 0];
+      if (event.phase === 'commit') setCommitting(true);
+      setProgress(phase + ' · ' + event.rows + (event.total === undefined ? '' : ' / ' + event.total) + ' 行');
     });
     return () => {
       alive.current = false;
       remove();
-      if (active.current) void getApi().io.cancelJob(active.current).catch(() => {});
+      if (active.current) void getApi().io.cancelJob(active.current.requestId).catch(() => {});
       else release();
     };
   }, []);
+
+  useLayoutEffect(() => {
+    if (!stale) return;
+    invalidated.current = true;
+    clearReport();
+    if (active.current) void getApi().io.cancelJob(active.current.requestId).catch(() => {});
+    else release();
+  }, [stale]);
+
+  useLayoutEffect(() => {
+    if (error || notice) message.current?.focus();
+  }, [error, notice]);
 
   useEffect(() => {
     if (!report || busy) return;
     const timer = setTimeout(() => {
       release();
-      setReport(undefined);
-      setPage(undefined);
-      setQuery('');
-      setFilter(initialFilter);
+      clearReport();
       setError('');
       setNotice('闲置 15 分钟，已清理对比结果。');
     }, comparisonIdleMs);
     return () => clearTimeout(timer);
   }, [report, busy]);
 
+  useEffect(() => {
+    if (!plan || busy) return;
+    const timer = setTimeout(expire, Math.max(0, plan.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [plan, busy]);
+
   function stop() {
-    if (!active.current) return;
+    if (!active.current || canceling.current || committing) return;
+    const id = active.current.requestId;
+    canceling.current = id;
     setStopping(true);
-    void getApi().io.cancelJob(active.current).catch(() => {
+    void getApi().io.cancelJob(id).catch(() => {
+      if (active.current?.requestId !== id || !alive.current) return;
+      canceling.current = '';
       setStopping(false);
       setError('取消请求未送达，请重试。');
     });
   }
 
   async function run(req: LargeComparisonRequest) {
-    if (active.current) return;
-    active.current = req.requestId;
+    if (active.current || !current()) return;
+    const applying = req.action === 'syncApply';
+    active.current = req;
     setError('');
     setNotice('');
-    setProgress(req.action === 'export' ? '准备导出…' : '正在核对…');
-    if (req.action === 'compare') {
-      setReport(undefined);
-      setPage(undefined);
-      setFilter(initialFilter);
-      setQuery('');
-    }
+    setProgress(req.action === 'export' ? '准备导出…' : applying ? '正在同步到右方…' : '正在核对…');
+    if (req.action === 'compare') clearReport();
+    let summary = report;
     try {
       let result = await getApi().io.compareRows(req);
-      if (result.kind === 'report') {
+      if (req.action === 'compare' && result.kind === 'report') {
         token.current = result.token;
-        if (!alive.current) return;
+        if (!alive.current || !current()) return;
+        if (canceling.current) {
+          release();
+          return setNotice('操作已取消。');
+        }
+        if (!result.token || typeof result.sync?.production !== 'boolean' ||
+            (result.sync.disabled !== undefined && (typeof result.sync.disabled !== 'string' || !result.sync.disabled)) ||
+            !result.keys.length || new Set([...result.keys, ...result.fields]).size !== result.keys.length + result.fields.length) {
+          release();
+          return setError('对比报告缺少同步权限或字段信息，请重新对比。');
+        }
+        summary = result;
         setReport(result);
+        setFields(new Set(result.fields));
         req = { action: 'page', token: result.token, page: 1, requestId: req.requestId, ...initialFilter };
+        active.current = req;
         result = await getApi().io.compareRows(req);
       }
-      if (!alive.current) return;
-      if (result.kind === 'error') setError(result.message);
-      if (result.kind === 'canceled') setNotice('操作已取消。');
-      if (result.kind === 'page' && req.action === 'page') {
-        setFilter({ query: req.query, filter: req.filter });
-        setPage(result);
+      if (!alive.current || !current()) return;
+      if (result.kind === 'error') return setError(result.message + (applying ? ' 请重新全表对比。' : ''));
+      if (result.kind === 'canceled' || (canceling.current && req.action === 'syncPreview'))
+        return setNotice(applying ? '同步已取消，请重新全表对比。' : '操作已取消。');
+      if (applying) {
+        if (result.kind !== 'synced' || !plan || result.insert !== plan.insert || result.update !== plan.update)
+          return setError(unknown);
+        return setNotice('已同步 ' + (result.insert + result.update) + ' 行 · 新增 ' + result.insert +
+          ' · 更新 ' + result.update + '。请重新全表对比。');
       }
-      if (result.kind === 'export') setNotice('已导出 ' + result.rows + ' 条差异。');
+      if (req.action === 'syncPreview') {
+        if (result.kind !== 'syncPreview' || !summary || !validSyncPreview(result, summary, selected, req.fields))
+          return setError('同步预览与勾选的记录或字段不符，请重新对比。');
+        if (result.expiresAt <= Date.now()) return expire();
+        return setPlan(result);
+      }
+      if (result.kind === 'page' && req.action === 'page' && summary) {
+        if (result.page !== req.page || !validPage(result, summary, selected)) {
+          release();
+          clearReport();
+          return setError('差异页缺少行标识或记录不一致，请重新对比。');
+        }
+        setFilter({ query: req.query, filter: req.filter });
+        return setPage(result);
+      }
+      if (result.kind === 'export' && req.action === 'export') return setNotice('已导出 ' + result.rows + ' 条差异。');
+      setError('对比结果不符合请求，请重新对比。');
     } catch {
-      if (alive.current) setError('对比请求未完成，请检查连接与工作空间。');
+      if (alive.current && current()) setError(applying ? unknown : '对比请求未完成，请检查连接与工作空间。');
     } finally {
-      active.current = '';
-      if (!alive.current) release();
-      else {
+      active.current = undefined;
+      canceling.current = '';
+      if (applying || !alive.current || !current()) release();
+      if (applying && endpoints[1](right)) void useAppStore.getState().refreshSchema(right.connectionId, true);
+      if (alive.current) {
+        if (applying) clearReport();
         setStopping(false);
+        setCommitting(false);
         setProgress('');
       }
     }
@@ -127,9 +229,31 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
     if (report) void run({ action: 'page', requestId: crypto.randomUUID(), token: report.token, query, filter: status, page });
   }
 
+  function edit() {
+    setPlan(undefined);
+    requestAnimationFrame(() => preview.current?.focus());
+  }
+
+  const status = <>
+    {progress && <Alert>{stopping && !committing ? '正在停止，等待当前操作结束…' : progress}</Alert>}
+    {error && <Alert ref={message} tabIndex={-1} tone="danger">{error}</Alert>}
+    {notice && <Alert ref={message} tabIndex={-1}>{notice}</Alert>}
+  </>;
+  const cancel = <Button variant="primary" disabled={stopping || committing} onClick={stop}>
+    {committing ? '提交中，无法停止' : '停止任务'}
+  </Button>;
+
   return (
     <Dialog open title="大表全量对比" icon={<ArrowLeftRight size={16} />} width={970}
-      onClose={() => { if (!busy) onClose(); }}>
+      onClose={() => { if (!busy) { if (plan) edit(); else onClose(); } }}>
+      {plan && report && !stale ? <SyncReview key={plan.approval} plan={plan}
+        left={path(left)} right={path(right)} table={right.table} selected={selected}
+        progress={progress} stop={cancel} message={status} edit={edit} apply={confirmTable => {
+          if (busy || !canPreview || confirmTable !== right.table) return;
+          if (plan.expiresAt <= Date.now()) return expire();
+          void run({ action: 'syncApply', requestId: crypto.randomUUID(), token: report.token,
+            approval: plan.approval, confirmTable });
+        }}/> : <>
       <DialogBody>
         <div className="cbui-stack text-xs">
           <div className="grid gap-1 break-all">
@@ -141,9 +265,8 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
             {left.dialect === 'sqlite' && 'SQLite 只比较 main，可能包含未提交的修改。'}
             每侧最多 100 万行、256 MiB，单行最多 64 KiB。临时文件加密，返回或闲置 15 分钟后清理。
           </p>
-          {progress && <Alert>{stopping ? '正在停止，等待当前操作结束…' : progress}</Alert>}
-          {error && <Alert tone="danger">{error}</Alert>}
-          {notice && <Alert>{notice}</Alert>}
+          {status}
+          {stale && <Alert tone="warning">连接或表已变化，请返回选表并重新对比。若已提交同步，请先回查右方。</Alert>}
           {report && <>
             <div className="break-all">
               已核对左方 {report.leftRows} 行、右方 {report.rightRows} 行 · 主键 {report.keys.join('、')} ·
@@ -183,7 +306,8 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
                 </Button>
                 <span className="text-[var(--cb-secondary)]">含所有匹配页的原始行值，请核对敏感字段。</span>
               </div>
-              <ComparisonRows rows={page.rows} />
+              <SyncChoices report={report} page={page} selected={selected} fields={fields} unmatched={unmatched}
+                setSelected={setSelected} setFields={setFields} disabled={busy || changed}/>
             </>}
           </>}
         </div>
@@ -191,11 +315,18 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
       <DialogFooter>
         <Button disabled={busy} onClick={onBack}>返回选表</Button>
         <Button disabled={busy} onClick={onClose}>返回表格</Button>
-        {busy ? <Button variant="primary" disabled={stopping} onClick={stop}>停止任务</Button> :
-          <Button variant="primary" onClick={() => run({
+        {busy ? cancel : !stale && <>
+          <Button variant={selected.size ? 'secondary' : 'primary'} onClick={() => run({
             action: 'compare', requestId: crypto.randomUUID(), left: reference(left), right: reference(right),
-          })}>{report ? '重新全表对比' : '开始全表对比'}</Button>}
+          })}>{report ? '重新全表对比' : '开始全表对比'}</Button>
+          {report && page && !report.sync.disabled && <Button ref={preview} disabled={!canPreview}
+            variant={selected.size ? 'primary' : 'secondary'} onClick={() => run({
+              action: 'syncPreview', requestId: crypto.randomUUID(), token: report.token, selected: [...selected.keys()],
+              fields: updates.length ? report.fields.filter(k => fields.has(k)) : [],
+            })}>预览同步</Button>}
+        </>}
       </DialogFooter>
+      </>}
     </Dialog>
   );
 }

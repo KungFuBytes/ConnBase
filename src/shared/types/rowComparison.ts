@@ -17,6 +17,17 @@ export const differenceTypes = ['left', 'right', 'changed'] as const;
 export type DifferenceType = typeof differenceTypes[number];
 export type DifferenceFilter = { filter: DifferenceType | 'differences'; query: string };
 export const comparisonPageSize = 50;
+export const syncSelectionLimit = 500;
+export interface SelectedSyncPreview {
+  kind:'syncPreview';
+  approval:string;
+  expiresAt:number;
+  production:boolean;
+  insert:number;
+  update:number;
+  fields:string[];
+  rows:{id:string;action:'insert'|'update';fields:string[]}[];
+}
 export const comparisonIdleMs = 15 * 60 * 1000;
 export type SqliteComparisonPage = {
   action: 'sqlitePage'; source: TransferTable; names: string[]; keys: string[]; offset: number; limit: number;
@@ -26,11 +37,14 @@ export type LargeComparisonRequest = { requestId: string } & (
   | { action: 'compare'; left: TransferTable; right: TransferTable }
   | (DifferenceFilter & { action: 'page'; token: string; page: number })
   | (DifferenceFilter & { action: 'export'; token: string })
+  | {action:'syncPreview';token:string;selected:string[];fields:string[]}
+  | {action:'syncApply';token:string;approval:string;confirmTable:string}
   | { action: 'release'; token: string }
 );
 
 export interface ComparisonSummary {
   kind: 'report';
+  sync:{production:boolean;disabled?:string};
   token: string;
   counts: Record<DifferenceType | 'same', number>;
   keys: string[];
@@ -41,11 +55,14 @@ export interface ComparisonSummary {
 }
 export interface ComparisonPage {
   kind: 'page';
+  rowIds:(string|null)[];
   rows: ComparedRow[];
   page: number;
   matched: number;
 }
 export type LargeComparisonResult = ComparisonSummary | ComparisonPage
+  | SelectedSyncPreview
+  | {kind:'synced';insert:number;update:number}
   | { kind: 'sqlitePage'; rows: Row[] }
   | { kind: 'export'; rows: number }
   | { kind: 'released' | 'canceled' }

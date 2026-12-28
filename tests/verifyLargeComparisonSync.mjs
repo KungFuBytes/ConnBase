@@ -1,0 +1,281 @@
+// Exercise the actual comparison UI and store with in-memory records and an offline Chromium bridge.
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { build } from 'vite';
+import { chromium } from 'playwright';
+
+const entry = resolve('tests/syntheticSelectedSync.tsx');
+const bundle = await build({
+  logLevel: 'error', build: { write: false, rollupOptions: { input: entry } },
+  plugins: [{
+    name: 'synthetic-selected-sync',
+    resolveId(id) { if (id === entry) return entry; },
+    load(id) {
+      if (id === entry) return `
+        import { createRoot } from 'react-dom/client';
+        import '../src/renderer/index.css';
+        import { LargeComparisonDialog } from '../src/renderer/components/workbench/LargeComparisonDialog';
+        import { useAppStore } from '../src/renderer/store/useAppStore';
+        import { comparisonPageSize } from '../src/shared/types/rowComparison';
+        const make = (connectionId, table) => ({ connectionId, connectionName: connectionId, database: 'db',
+          schema: 'public', table, dialect: 'postgresql' });
+        const left = make('one', 'source'), right = make('two', 'target');
+        const tree = { databases: [{ name: 'db', schemas: [{ name: 'public', tables: [{ name: 'target', type: 'table' }] }] }] };
+        useAppStore.setState({
+          connections: ['one','two'].map(id => ({ id, type: 'postgresql', env: 'dev', name: id, updatedAt: 'v1' })),
+          statuses: { one: { status: 'connected' }, two: { status: 'connected' } },
+          sqlTrees: { two: tree }, tableStructures: { 'one::cache': {}, 'two::cache': {} },
+        });
+        const test = window.test = { mode: 'normal', requests: [], canceled: [], refresh: [] };
+        test.cache = () => Object.keys(useAppStore.getState().tableStructures);
+        test.reconnect = () => useAppStore.setState(s => ({ statuses: { ...s.statuses, two: { status: 'connected' } } }));
+        const key = id => ({ tenant: 'A', id });
+        const values = id => ({ ...key(id), title: 'label-' + id, note: null });
+        const edits = [700,701].map(id => ({ key: key(id), status: 'changed',
+          different: id === 700 ? ['title','note'] : ['note'],
+          left: { ...values(id), title: id === 700 ? 'x'.repeat(1300) : 'label-701' },
+          right: { ...values(id), note: 'keep-' + id } }));
+        const data = [
+          ...Array.from({ length: 501 }, (_, i) => ({ key: key(i+1), status: 'left', different: [], left: values(i+1) })),
+          { key: key(800), status: 'right', different: [], right: values(800) }, ...edits,
+        ];
+        const fields = ['title','note'], keys = ['tenant','id'];
+        const handle = row => 'r' + row.key.id;
+        let report, preview;
+        window.nexusApi = {
+          sql: { getSchemaTree: async id => { test.refresh.push(id); return tree; } },
+          io: {
+            onProgress: fn => { test.progress = fn; return () => { test.progress = null; }; },
+            cancelJob: async id => { test.canceled.push(id); },
+            compareRows: async req => {
+              const mode = test.mode;
+              test.requests.push(structuredClone(req));
+              if (req.action === 'release') return { kind: 'released' };
+              if (req.action === 'compare') {
+                report = { kind: 'report', token: crypto.randomUUID(), fields, keys, excluded: [],
+                  leftRows: 503, rightRows: 3, counts: { left: 501, right: 1, changed: 2, same: 0 },
+                  sync: { production: test.production || false, disabled: mode === 'disabled' ? '目标连接只读。' : undefined } };
+                if (mode === 'legacy') delete report.sync;
+                return report;
+              }
+              if (req.token !== report.token) throw Error('Unexpected report token');
+              if (req.action === 'page') {
+                const hits = data.filter(row => (row.status === req.filter || req.filter === 'differences') &&
+                  JSON.stringify(row).includes(req.query));
+                const rows = hits.slice((req.page-1)*comparisonPageSize, req.page*comparisonPageSize);
+                const rowIds = rows.map(r => report.sync.disabled || r.status === 'right' ? null : handle(r));
+                if (mode === 'bad-page') rowIds.pop();
+                return { kind: 'page', page: req.page, matched: hits.length, rows, rowIds };
+              }
+              if (req.action === 'syncPreview') {
+                const rows = req.selected.map(id => {
+                  const row = data.find(r => handle(r) === id);
+                  if (!row || row.status === 'right') throw Error('Cannot sync this row');
+                  const add = row.status === 'left';
+                  return { id, action: add ? 'insert' : 'update',
+                    fields: add ? [...keys, ...fields] : req.fields.filter(f => row.different.includes(f)) };
+                });
+                const insert = rows.filter(r => r.action === 'insert').length;
+                preview = { kind: 'syncPreview', approval: crypto.randomUUID(), production: report.sync.production,
+                  expiresAt: Date.now() + (mode === 'expiry' ? 1500 : 300000), insert, update: rows.length - insert,
+                  fields: req.fields, rows };
+                if (mode === 'bad-fields') rows[0].fields.pop();
+                if (mode === 'bad-id') rows[0].id = 'unknown';
+                if (mode === 'bad-env') preview.production = !report.sync.production;
+                if (mode === 'slow') await new Promise(resolve => { test.finish = resolve; });
+                return preview;
+              }
+              if (req.action !== 'syncApply' || req.approval !== preview.approval || req.confirmTable !== 'target')
+                throw Error('Unexpected apply');
+              if (mode === 'drift') return { kind: 'error', message: '所选行原值已变化。' };
+              if (mode === 'cancel') {
+                await new Promise(resolve => { test.finish = resolve; });
+                return { kind: 'canceled' };
+              }
+              if (mode === 'commit') {
+                test.progress({ requestId: req.requestId, phase: 'commit', rows: 2, total: 2 });
+                await new Promise(resolve => { test.finish = resolve; });
+              }
+              return { kind: 'synced', insert: preview.insert, update: preview.update + (mode === 'wrong-count' ? 1 : 0) };
+            },
+          },
+        };
+        const root = createRoot(document.getElementById('root'));
+        const close = () => root.unmount();
+        root.render(<LargeComparisonDialog left={left} right={right} onBack={close} onClose={close}/>);
+      `;
+    },
+  }],
+});
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage({ offline: true, viewport: { width: 1000, height: 650 } });
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.route('http://localhost/', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div>' }));
+  await page.goto('http://localhost/');
+  for (const item of bundle.output) {
+    if (item.fileName.endsWith('.css')) await page.addStyleTag({ content: item.source });
+    if (item.type === 'chunk' && item.isEntry) await page.addScriptTag({ content: item.code, type: 'module' });
+  }
+  const dialog = page.getByRole('dialog', { name: '大表全量对比' });
+  const button = name => dialog.getByRole('button', { name, exact: true });
+  const click = name => button(name).click();
+  const field = name => dialog.getByLabel(name, { exact: true });
+  const row = id => field('同步 ' + JSON.stringify({ tenant: 'A', id }));
+  const mode = value => page.evaluate(name => { test.mode = name; }, value);
+  const requests = action => page.evaluate(name => test.requests.filter(r => r.action === name), action);
+  const filter = value => field('差异类型').selectOption(value);
+  const fits = () => dialog.evaluate(el => [el, el.querySelector('.cbui-dialog-body')].every(n => n.scrollWidth <= n.clientWidth));
+  const wait = text => dialog.getByText(text, { exact: true }).waitFor();
+  const finish = () => page.evaluate(() => test.finish());
+  const normal = '已核对右方目标、主键和写入值';
+  const start = async () => { await click('开始全表对比'); await row(1).waitFor(); };
+
+  await mode('legacy');
+  await click('开始全表对比');
+  await wait(/对比报告缺少同步权限/);
+  await mode('bad-page');
+  await click('开始全表对比');
+  await wait(/差异页缺少行标识/);
+  await mode('disabled');
+  await click('开始全表对比');
+  await wait('目标连接只读。');
+  assert.equal(await dialog.getByRole('checkbox').count(), 0);
+  assert.equal(await button('预览同步').count(), 0);
+  await mode('normal');
+  await click('重新全表对比');
+  await row(1).waitFor();
+  await filter('left');
+  await wait('匹配 501 条');
+  for (let i = 0; i < 10; i++) {
+    await click('选择本页');
+    await wait('已选 ' + (i+1)*50 + ' / 500 条 · 当前页外 ' + i*50 + ' 条');
+    await click('差异下一页');
+  }
+  await wait('已选 500 / 500 条 · 当前页外 500 条');
+  assert.ok(await row(501).isDisabled() && await button('选择本页').isDisabled());
+  await click('清空选择');
+  await row(501).check();
+  await click('差异上一页');
+  await row(451).check();
+  await click('差异下一页');
+  assert.ok(await row(501).isChecked());
+  await row(501).uncheck();
+  await filter('right');
+  await wait('匹配 1 条');
+  assert.equal(await row(800).count(), 0);
+  await filter('changed');
+  await row(700).check();
+  await row(701).check();
+  assert.ok(await field('更新字段 title').isChecked() && await field('更新字段 note').isChecked());
+  assert.equal(await field('更新字段 id').count(), 0);
+  await field('更新字段 note').uncheck();
+  await wait(/有 1 条更新未选中任何差异字段/);
+  assert.ok(await button('预览同步').isDisabled());
+  await row(701).uncheck();
+  const search = field('搜索全表差异');
+  await search.fill('not-present');
+  assert.ok(await button('预览同步').isDisabled());
+  await search.press('Enter');
+  await wait('匹配 0 条');
+  await wait('已选 2 / 500 条 · 当前页外 2 条');
+  await page.setViewportSize({ width: 380, height: 600 });
+  await page.evaluate(() => { document.documentElement.dataset.cbTheme = 'dark'; });
+  assert.ok(await fits());
+  await click('预览同步');
+  await wait('核对同步 · 新增 1 · 更新 1');
+  const preview = (await requests('syncPreview')).at(-1);
+  assert.deepEqual(Object.keys(preview).sort(), ['action','fields','requestId','selected','token']);
+  assert.deepEqual(preview.selected, ['r451','r700']);
+  assert.deepEqual(preview.fields, ['title']);
+  await wait('完整主键 {"tenant":"A","id":451}');
+  const writes = dialog.getByRole('table', { name: '同步写入值' });
+  assert.deepEqual(await writes.locator('tbody tr td:first-child').allTextContents(), ['tenant','id','title','note']);
+  await writes.getByText('NULL', { exact: true }).waitFor();
+  await click('下一条');
+  await wait('完整主键 {"tenant":"A","id":700}');
+  assert.deepEqual(await writes.locator('tbody tr td').allTextContents(), ['title','"label-700"','"' + 'x'.repeat(1300) + '"']);
+  assert.ok(await fits());
+  await field(normal).check();
+  await page.keyboard.press('Escape');
+  assert.equal((await requests('syncApply')).length, 0);
+  await click('预览同步');
+  assert.ok(!await field(normal).isChecked() && await button('确认同步 2 行').isDisabled());
+  await field(normal).focus();
+  await page.keyboard.press('Space');
+  await mode('commit');
+  await click('确认同步 2 行');
+  assert.ok(await button('提交中，无法停止').isDisabled());
+  await finish();
+  await wait(/已同步 2 行 · 新增 1 · 更新 1/);
+  const [apply] = await requests('syncApply');
+  assert.deepEqual(Object.keys(apply).sort(), ['action','approval','confirmTable','requestId','token']);
+  assert.equal(apply.confirmTable, 'target');
+  assert.equal(apply.token, preview.token);
+  assert.equal(await row(1).count(), 0);
+  assert.deepEqual(await page.evaluate(() => test.refresh), ['two']);
+  assert.deepEqual(await page.evaluate(() => test.cache()), ['one::cache']);
+
+  await page.evaluate(() => { test.production = true; });
+  await mode('normal');
+  await start();
+  await row(1).check();
+  for (const scenario of ['bad-id','bad-fields','bad-env']) {
+    await mode(scenario);
+    await click('预览同步');
+    await wait(/同步预览与勾选的记录或字段不符/);
+    assert.equal(await button('确认同步 1 行').count(), 0);
+  }
+  await mode('slow');
+  await click('预览同步');
+  await click('停止任务');
+  await finish();
+  await wait('操作已取消。');
+  assert.equal(await button('确认同步 1 行').count(), 0);
+  await mode('expiry');
+  await click('预览同步');
+  const production = field('输入完整目标表名 target *');
+  await production.waitFor();
+  await wait(/同步预览已过期/);
+  assert.equal(await production.count(), 0);
+  await mode('drift');
+  await click('预览同步');
+  await production.fill('Target');
+  await wait('请按原样输入表名，区分大小写。');
+  assert.ok(await button('确认同步 1 行').isDisabled());
+  assert.deepEqual((await requests('syncPreview')).at(-1).fields, []);
+  await production.fill('target');
+  await click('确认同步 1 行');
+  await wait(/所选行原值已变化/);
+  assert.equal(await button('预览同步').count(), 0);
+  for (const scenario of ['wrong-count','cancel']) {
+    await mode(scenario);
+    await start();
+    await row(1).check();
+    await click('预览同步');
+    await production.fill('target');
+    await click('确认同步 1 行');
+    if (scenario === 'cancel') {
+      await click('停止任务');
+      assert.equal(await page.evaluate(() => test.canceled.at(-1)), (await requests('syncApply')).at(-1).requestId);
+      await finish();
+      await wait(/同步已取消/);
+    } else await wait(/无法确认同步结果/);
+    assert.equal(await button('预览同步').count(), 0);
+    assert.equal(await row(1).count(), 0);
+  }
+  assert.deepEqual(await page.evaluate(() => test.refresh), ['two','two','two','two']);
+  await mode('normal');
+  await start();
+  await row(1).check();
+  await click('预览同步');
+  await production.fill('target');
+  await page.evaluate(() => test.reconnect());
+  await wait(/连接或表已变化/);
+  assert.equal(await button('确认同步 1 行').count(), 0);
+  assert.equal((await requests('syncApply')).length, 4);
+  assert.deepEqual(errors, []);
+  console.log('Selected sync UI passed: cross-page selection, 500-row limit, mixed writes, production, expiry, cancel and stale sessions.');
+} finally { await browser.close(); }

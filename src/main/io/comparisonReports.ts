@@ -9,6 +9,7 @@ import type { ConnectionRegistry } from '../drivers/registry';
 import { publishFile } from './importExport';
 import type { IoJob } from './jobs';
 import { compareLargeTables, type ComparisonData } from './largeComparison';
+import { SelectedSync, type ApproveSelection } from './selectedSync';
 
 type Group = { index: number; count: number; hits?: Uint8Array };
 type Selection = DifferenceFilter & { groups: Group[]; matched: number };
@@ -16,12 +17,15 @@ type ViewRequest = Extract<LargeComparisonRequest, { action: 'page' | 'export' }
 const expired = '结果已过期、连接已变化或窗口已关闭，请重新对比。';
 
 class Report {
+  private readonly sync:SelectedSync;
   private cached?: Selection;
   private timer: NodeJS.Timeout;
   private active = true;
   private lastAccess = Date.now();
 
-  constructor(readonly data: ComparisonData, private owner: WebContents, private remove: () => void) {
+  constructor(readonly data: ComparisonData, private owner: WebContents, private remove: () => void,
+      registry:ConnectionRegistry,approve?:ApproveSelection) {
+    this.sync=new SelectedSync(data,registry,approve);
     owner.once('destroyed', this.dispose);
     owner.once('did-navigate', this.dispose);
     owner.once('render-process-gone', this.dispose);
@@ -48,7 +52,7 @@ class Report {
 
   private check(job: IoJob) {
     job.signal.throwIfAborted();
-    if (!this.active) throw new ComparisonError(expired);
+    if (!this.active || Date.now()-this.lastAccess>comparisonIdleMs) throw new ComparisonError(expired);
     this.data.check();
     this.lastAccess = Date.now();
   }
@@ -105,6 +109,11 @@ class Report {
     if (take) throw new ComparisonError(expired);
   }
 
+  async synchronize(req: Extract<LargeComparisonRequest,{action:'syncPreview'|'syncApply'}>,job:IoJob) {
+    try { return await this.sync.run(req,job,()=>this.check(job)); }
+    finally { if (req.action==='syncApply') await this.dispose(); }
+  }
+
   async view(req: ViewRequest, job: IoJob, choosePath: () => Promise<string | undefined>): Promise<LargeComparisonResult> {
     this.check(job);
     const selection = await this.select(req, job);
@@ -120,7 +129,7 @@ class Report {
         rows.push(...batch);
       }
       this.check(job);
-      return { kind: 'page', matched, page, rows };
+      return { kind: 'page', matched, page, rows, rowIds:rows.map(r=>this.sync.id(r)) };
     }
 
     if (!matched) throw new ComparisonError('没有符合条件的差异。');
@@ -152,7 +161,8 @@ export class LargeComparisons {
   private reports = new Map<WebContents, Report>();
   private busy = new Set<WebContents>();
 
-  constructor(private registry: ConnectionRegistry, private choosePath: () => Promise<string | undefined>) {}
+  constructor(private registry: ConnectionRegistry, private choosePath: () => Promise<string | undefined>,
+    private approve?:ApproveSelection) {}
 
   async run(owner: WebContents, req: LargeComparisonRequest, job: IoJob, guard: () => void): Promise<LargeComparisonResult> {
     if (this.busy.has(owner)) throw new ComparisonError('当前窗口已有对比任务，请先停止。');
@@ -169,14 +179,15 @@ export class LargeComparisons {
         }
         await report?.dispose();
         const data = await compareLargeTables(this.registry, req.left, req.right, job, guard);
-        this.reports.set(owner, new Report(data, owner, () => this.reports.delete(owner)));
-        return data.summary;
+        this.reports.set(owner, new Report(data, owner, () => this.reports.delete(owner),this.registry,this.approve));
+        return structuredClone(data.summary);
       }
       if (!report || report.data.summary.token !== req.token) throw new ComparisonError(expired);
       if (req.action === 'release') {
         await report.dispose();
         return { kind: 'released' };
       }
+      if (req.action==='syncPreview' || req.action==='syncApply') return await report.synchronize(req,job);
       if (req.action !== 'page' && req.action !== 'export') throw new ComparisonError('无效操作。');
       return await report.view(req, job, this.choosePath);
     } finally { this.busy.delete(owner); }

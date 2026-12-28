@@ -322,6 +322,105 @@ try {
     assert.ok(details.every(d=>/部署表结构.*1 步.*shop.*ipc_schema_target/.test(d) && !d.includes('ALTER TABLE')));
     console.log('PASS — protected schema preview, refusal, one-use approval and independent MySQL readback.');
   } finally {await schemaFixture.end();}
+  // A comparison token authorizes only the selected differences, never an entire page.
+  const pickDb=await mysql.createConnection({...db.options,database:'shop'});
+  let pickSource;
+  try {
+    for(const name of ['ipc_pick_source','ipc_pick_target']) {
+      await pickDb.query('CREATE TABLE '+name+' (id INT PRIMARY KEY,title VARCHAR(32),note VARCHAR(32)) ENGINE=InnoDB');
+    }
+    await pickDb.query("INSERT INTO ipc_pick_source VALUES (1,'pick-new','pick-whole'),(2,'pick-skip',NULL),"+
+      "(3,'pick-revised','pick-ignore'),(4,'pick-unused','pick-ignore')");
+    await pickDb.query("INSERT INTO ipc_pick_target VALUES (3,'pick-old','pick-keep'),(4,'pick-stay',NULL),(5,'pick-right',NULL)");
+    const readPicked=async()=>{
+      const [rows]=await pickDb.query('SELECT id,title,note FROM ipc_pick_target ORDER BY id');
+      return rows.map(r=>[r.id,r.title,r.note]);
+    };
+    const before=[[3,'pick-old','pick-keep'],[4,'pick-stay',null],[5,'pick-right',null]];
+    const start=await desktop.evaluate(()=>{globalThis.allowWrite=false;return globalThis.writePrompts.length;});
+    pickSource=await page.evaluate(async id=>{
+      const {connections}=window.nexusApi;
+      const source=(await connections.list()).connections.find(c=>c.name==='Isolated');
+      for(const key of [source.id,id]) if((await connections.connect(key)).status!=='connected') throw Error('Sync login failed');
+      return source.id;
+    },protectedId);
+    const selectRows=()=>page.evaluate(async ({source,id})=>{
+      const {io}=window.nexusApi;
+      const report=await io.compareRows({action:'compare',requestId:crypto.randomUUID(),
+        left:{connectionId:source,database:'shop',table:'ipc_pick_source'},
+        right:{connectionId:id,database:'shop',table:'ipc_pick_target'}});
+      if(report.kind!=='report' || !report.sync.production || report.sync.disabled ||
+          report.counts.left!==2 || report.counts.changed!==2 || report.counts.right!==1)
+        throw Error('Missing protected row comparison');
+      const {token}=report;
+      const page=await io.compareRows({action:'page',requestId:crypto.randomUUID(),token,page:1,filter:'differences',query:''});
+      if(page.kind!=='page' || page.matched!==5 || page.rowIds.length!==5) throw Error('Incomplete comparison page');
+      const handle=key=>page.rowIds[page.rows.findIndex(row=>row.key.id===key)];
+      const selected=[handle(1),handle(3)];
+      if(handle(5)!==null || selected.some(key=>!key) || new Set(selected).size!==2) throw Error('Invalid row selection');
+      return {token,selected,fields:['title']};
+    },{source:pickSource,id:protectedId});
+    const previewRows=selection=>page.evaluate(async selection=>{
+      const result=await window.nexusApi.io.compareRows({action:'syncPreview',requestId:crypto.randomUUID(),...selection});
+      if(/pick-(whole|ignore|revised|keep|old|new)/.test(JSON.stringify(result))) throw Error('Sync preview leaked row values');
+      return result;
+    },selection);
+    const stale=await selectRows();
+    await pickDb.query("UPDATE ipc_pick_target SET title='pick-raced' WHERE id=3");
+    const conflict=await previewRows(stale);
+    assert.equal(conflict.kind,'error');
+    assert.match(conflict.message,/已变化/);
+    await pickDb.query("UPDATE ipc_pick_target SET title='pick-old' WHERE id=3");
+    for(const [attempt,scenario] of ['decline','conflict','accept'].entries()) {
+      const selection=await selectRows();
+      const preview=await previewRows(selection);
+      assert.equal(preview.kind,'syncPreview');
+      assert.equal(preview.production,true);
+      assert.deepEqual([preview.insert,preview.update,preview.fields],[1,1,['title']]);
+      assert.equal(preview.rows.length,2);
+      const insert=preview.rows.find(row=>row.id===selection.selected[0]);
+      assert.equal(insert?.action,'insert');
+      assert.deepEqual(insert.fields,['id','title','note']);
+      const update=preview.rows.find(row=>row.id===selection.selected[1]);
+      assert.equal(update?.action,'update');
+      assert.deepEqual(update.fields,['title']);
+      assert.deepEqual(await readPicked(),before);
+      // Even a change outside the chosen update fields invalidates the captured full original.
+      if(scenario==='conflict') await pickDb.query("UPDATE ipc_pick_target SET note='pick-raced' WHERE id=3");
+      await desktop.evaluate((_,value)=>{globalThis.allowWrite=value;},scenario!=='decline');
+      const result=await page.evaluate(async ({approval,token})=>{
+        const {io}=window.nexusApi;
+        const apply=()=>io.compareRows({action:'syncApply',requestId:crypto.randomUUID(),approval,token,confirmTable:'ipc_pick_target'});
+        const result=await apply();
+        const replay=await apply();
+        const old=await io.compareRows({action:'page',requestId:crypto.randomUUID(),token,page:1,filter:'differences',query:''});
+        if(replay.kind!=='error' || old.kind!=='error') throw Error('Old preview or comparison was reusable');
+        return result;
+      },{approval:preview.approval,token:selection.token});
+      if(scenario==='accept') {
+        assert.deepEqual(result,{kind:'synced',insert:1,update:1});
+        assert.deepEqual(await readPicked(),[[1,'pick-new','pick-whole'],[3,'pick-revised','pick-keep'],...before.slice(1)]);
+      } else if(scenario==='conflict') {
+        assert.equal(result.kind,'error');
+        assert.match(result.message,/已变化/);
+        assert.deepEqual(await readPicked(),[[3,'pick-old','pick-raced'],...before.slice(1)]);
+        await pickDb.query("UPDATE ipc_pick_target SET note='pick-keep' WHERE id=3");
+      } else {
+        assert.ok(result.kind==='canceled' || (result.kind==='error' && /取消生产环境/.test(result.message)));
+        assert.deepEqual(await readPicked(),before);
+      }
+      assert.equal(await desktop.evaluate(()=>globalThis.writePrompts.length),start+attempt+1);
+    }
+    const prompts=await desktop.evaluate((_,offset)=>globalThis.writePrompts.slice(offset),start);
+    assert.ok(prompts.every(d=>/同步所选差异.*新增 1 行.*更新 1 行.*shop.*ipc_pick_target/.test(d) && !d.includes('pick-')));
+    console.log('PASS — protected selected sync rejected drift and replay, preserved other rows and fields, verified MySQL independently.');
+  } finally {
+    try {
+      if(pickSource) await page.evaluate(async ids=>{
+        for(const id of ids) await window.nexusApi.connections.disconnect(id);
+      },[protectedId,pickSource]);
+    } finally {await pickDb.end();}
+  }
   // The temporary profile has no workspace password. OS lock must still revoke every grant.
   await desktop.evaluate(({dialog})=>{
     globalThis.canUnlock=false;

@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { checkTransfers } from './fixtures/transferContract';
 import { checkSchemaDeployment } from './fixtures/schemaDeploymentContract';
+import { checkSelectedSync } from './fixtures/selectedSyncContract';
 import { checkDesignerScope } from './fixtures/designerScope';
 import { checkTemporaryPostgres } from './fixtures/temporaryPostgres';
 import {checkWorkbench, driverPath} from './fixtures/workbenchContract';
@@ -109,6 +110,7 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkLargeComparison(registry,config);
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkTransfers(config,directory);
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSchemaDeployment(registry,id,'postgres');
+          if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSelectedSync(registry,id,'postgres');
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkDesignerScope(registry,id,'postgres');
           const schema=await db.getSchemaTree();
           expect(schema.databases[0].name).toBe('postgres');
@@ -127,6 +129,7 @@ it('SQLite 包可创建临时文件，在重连后通过只读会话查询持久
   await exercise('sqlite',undefined,async(registry,config)=>{
     if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkWorkbench(registry,config.id,'main');
     if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSchemaDeployment(registry,config.id,'main');
+    if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSelectedSync(registry,config.id,'main');
     if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkDesignerScope(registry,config.id,'main');
     const response = await registry.getSqlAdapter(config.id).executeQuery(
       "CREATE TABLE demo(id INTEGER); INSERT INTO demo VALUES (7);"

@@ -10,6 +10,7 @@ import type { ConnectionRegistry } from '../drivers/registry';
 import { ComparisonSpool } from './comparisonSpool';
 import type { IoJob } from './jobs';
 import { tableReader } from './tableReader';
+import { captureScope, type SyncScope } from './comparisonScope';
 
 type Row = Record<string, unknown>;
 const partitions = 128;
@@ -65,6 +66,8 @@ function endpoint(registry: ConnectionRegistry, t: TransferTable) {
 
 export interface ComparisonData {
   summary: ComparisonSummary;
+  leftColumns: ColumnMeta[];
+  scope: SyncScope;
   left: TransferTable;
   right: TransferTable;
   spool: ComparisonSpool<ComparedRow>;
@@ -92,6 +95,8 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
   const names = new Set([...keys, ...fields]);
   if ([...names].some(name => unsafeName.test(name))) throw new ComparisonError('列名含不支持的字符。');
   const signature = JSON.stringify([definition(ca), definition(cb)]);
+  const scope = await captureScope(registry,a.table,b.table,[ca,cb],excluded,job.signal);
+  active();
   const leftRows = await a.count(job.signal);
   active();
   const rightRows = await b.count(job.signal);
@@ -194,9 +199,12 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
       throw new ComparisonError(changed);
     }
     active();
+    if (!scope.sync.disabled) await scope.recheck(job.signal);
+    active();
     return {
-      left: a.table, right: b.table, check, spool,
-      summary: { kind: 'report', token: randomUUID(), counts, keys, fields, excluded, leftRows, rightRows },
+      left: a.table, right: b.table, check, spool, leftColumns:ca, scope,
+      summary: { kind: 'report', token: randomUUID(), counts, keys, fields, excluded, leftRows, rightRows,
+        sync:{...scope.sync} },
     };
   } catch (error) {
     await spool.close();

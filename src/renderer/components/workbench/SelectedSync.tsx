@@ -1,0 +1,208 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import {
+  comparisonLabels, syncSelectionLimit, type ComparedRow, type ComparisonPage, type ComparisonSummary,
+  type SelectedSyncPreview,
+} from '../../../shared/types/rowComparison';
+import { Alert, Button, DialogBody, DialogFooter, Field, Input, Select } from '../../design-system';
+import { ComparisonRows } from './ComparisonRows';
+
+export type Selection = Map<string, ComparedRow>;
+const sameList = (items: string[], expected: string[]) => Array.isArray(items) && items.length === expected.length &&
+  items.every((item, i) => item === expected[i]);
+
+export function validPage(page: ComparisonPage, report: ComparisonSummary, selected: Selection) {
+  if (!Array.isArray(page.rowIds) || page.rowIds.length !== page.rows.length) return false;
+  const seen = new Set<string>();
+  const columns = [...report.keys, ...report.fields];
+  return page.rows.every((row, i) => {
+    const id = page.rowIds[i];
+    if (id === null) return true;
+    if (!id || typeof id !== 'string' || seen.has(id) || (row.status !== 'left' && row.status !== 'changed')) return false;
+    seen.add(id);
+    const previous = selected.get(id);
+    if (previous && JSON.stringify(previous) !== JSON.stringify(row)) return false;
+    const { left, right } = row;
+    return !!left && report.keys.every(k => Object.hasOwn(row.key, k) && row.key[k] === left[k]) &&
+      columns.every(k => Object.hasOwn(left, k) && left[k] !== undefined) &&
+      (row.status === 'left' ? !right : !!right && report.keys.every(k => row.key[k] === right[k]) &&
+        columns.every(k => Object.hasOwn(right, k) && right[k] !== undefined) &&
+        !!row.different.length && row.different.every(k => report.fields.includes(k)));
+  });
+}
+
+// The host owns the values and approvals. Only show a review that covers precisely the rows and fields chosen here.
+export function validSyncPreview(plan: SelectedSyncPreview, report: ComparisonSummary, selected: Selection, fields: string[]) {
+  const rows = [...selected];
+  const insert = rows.filter(([, r]) => r.status === 'left').length;
+  return typeof plan.approval === 'string' && plan.approval.length > 0 && Number.isSafeInteger(plan.expiresAt) &&
+    plan.production === report.sync.production && sameList(plan.fields, fields) && plan.insert === insert &&
+    plan.update === rows.length - insert && Array.isArray(plan.rows) && plan.rows.length === rows.length &&
+    plan.rows.every((item, i) => {
+      const [id, row] = rows[i];
+      const adding = row.status === 'left';
+      const expected = adding ? [...report.keys, ...report.fields] : fields.filter(k => row.different.includes(k));
+      return expected.length > 0 && item.id === id && item.action === (adding ? 'insert' : 'update') &&
+        sameList(item.fields, expected);
+    });
+}
+
+interface ChoicesProps {
+  report: ComparisonSummary;
+  page: ComparisonPage;
+  disabled: boolean;
+  selected: Selection;
+  setSelected: (rows: Selection) => void;
+  fields: Set<string>;
+  setFields: (fields: Set<string>) => void;
+  unmatched: ComparedRow[];
+}
+
+export function SyncChoices({ report, page, disabled, selected, setSelected, fields, setFields, unmatched }: ChoicesProps) {
+  if (report.sync.disabled) return <>
+    <Alert tone="warning">{report.sync.disabled}</Alert>
+    <ComparisonRows rows={page.rows} />
+  </>;
+  const ids = page.rowIds.filter((id): id is string => id !== null);
+  const visible = ids.filter(id => selected.has(id)).length;
+  const all = ids.length > 0 && visible === ids.length;
+  const remaining = syncSelectionLimit - selected.size;
+  const full = ids.length - visible > remaining;
+  const updates = [...selected.values()].filter(r => r.status === 'changed').length;
+  function togglePage() {
+    const next = new Map(selected);
+    page.rowIds.forEach((id, i) => {
+      if (!id) return;
+      if (all) next.delete(id); else next.set(id, page.rows[i]);
+    });
+    if (next.size <= syncSelectionLimit) setSelected(next);
+  }
+  return <>
+    <div className="space-y-2">
+      <div className="cbui-row">
+        <strong>同步到右方</strong>
+        {report.sync.production && <strong className="text-[var(--cb-danger)]">生产环境</strong>}
+        <span role="status">已选 {selected.size} / {syncSelectionLimit} 条 · 当前页外 {selected.size - visible} 条</span>
+        <Button size="sm" disabled={disabled || !ids.length || full} onClick={togglePage}>
+          {all ? '取消本页' : '选择本页'}
+        </Button>
+        <Button size="sm" disabled={disabled || !selected.size} onClick={() => setSelected(new Map())}>清空选择</Button>
+      </div>
+      <p>跨页和搜索保留勾选。仅左方的行整行新增，值不同的行只更新勾选的差异字段。保留仅右方的行。</p>
+      {!remaining ? <p>已达 {syncSelectionLimit} 条上限，请先取消部分选择。</p>
+        : full && <p>本页超过剩余 {remaining} 个名额，请逐条选择。</p>}
+      {!!updates && <fieldset disabled={disabled} className="min-w-0 space-y-2">
+        <legend>更新字段 · 已选 {fields.size} / {report.fields.length}，仅影响 {updates} 条更新</legend>
+        <div className="cbui-row max-h-28 overflow-auto">
+          {report.fields.map(name => <label key={name} className="flex items-center gap-1 min-w-0 break-all">
+            <input type="checkbox" aria-label={'更新字段 ' + name} checked={fields.has(name)} onChange={e => {
+              const next = new Set(fields);
+              if (e.target.checked) next.add(name); else next.delete(name);
+              setFields(next);
+            }} />{name}
+          </label>)}
+          <Button size="sm" onClick={() => setFields(new Set(report.fields))} disabled={fields.size === report.fields.length}>全选字段</Button>
+          <Button size="sm" onClick={() => setFields(new Set())} disabled={!fields.size}>清空字段</Button>
+        </div>
+        {!!unmatched.length && <Alert tone="warning">
+          有 {unmatched.length} 条更新未选中任何差异字段。请为每条更新至少勾选一个差异字段，或取消相应行。
+          首条主键 {JSON.stringify(unmatched[0].key)}，差异字段 {unmatched[0].different.join('、')}。
+        </Alert>}
+      </fieldset>}
+    </div>
+    <ComparisonRows rows={page.rows} renderStatus={(row, i) => {
+      const id = page.rowIds[i];
+      if (!id) return comparisonLabels[row.status];
+      const checked = selected.has(id);
+      return <label className="flex items-center gap-1">
+        <input type="checkbox" aria-label={'同步 ' + JSON.stringify(row.key)} checked={checked}
+          disabled={disabled || (!checked && !remaining)} onChange={() => {
+            const next = new Map(selected);
+            if (checked) next.delete(id); else next.set(id, row);
+            setSelected(next);
+          }}/>
+        {comparisonLabels[row.status]}
+      </label>;
+    }} />
+  </>;
+}
+
+function value(data: unknown) {
+  if (data === null) return 'NULL';
+  if (data instanceof Uint8Array) return '0x' + [...data].map(n => n.toString(16).padStart(2, '0')).join('');
+  return JSON.stringify(data);
+}
+
+interface ReviewProps {
+  plan: SelectedSyncPreview;
+  left: string;
+  right: string;
+  table: string;
+  selected: Selection;
+  progress: string;
+  stop: React.ReactNode;
+  message: React.ReactNode;
+  edit: () => void;
+  apply: (name: string) => void;
+}
+
+export function SyncReview({ plan, left, right, table, selected, progress, stop, message, edit, apply }: ReviewProps) {
+  const [index, setIndex] = useState(0);
+  const [checked, setChecked] = useState(false);
+  const [name, setName] = useState('');
+  const heading = useRef<HTMLHeadingElement>(null);
+  const item = plan.rows[index];
+  const row = selected.get(item.id)!;
+  const adding = item.action === 'insert';
+  useLayoutEffect(() => { heading.current?.focus(); }, []);
+  return <>
+    <DialogBody>
+      <div className="cbui-stack text-xs break-all">
+        <h3 tabIndex={-1} ref={heading} className="font-semibold text-sm">
+          核对同步 · 新增 {plan.insert} · 更新 {plan.update}
+          {plan.production && <strong className="ml-2 text-[var(--cb-danger)]">生产环境</strong>}
+        </h3>
+        <div className="space-y-1">
+          <p>左方来源 · {left}</p>
+          <p>右方目标 · <strong>{right}</strong></p>
+        </div>
+        <Alert tone="warning">将提交全部 {plan.rows.length} 条勾选记录，包括其他页和搜索隐藏的记录。
+          仅左方整行新增，更新只写入下方列出的差异字段，不删除记录。
+          {plan.production && ' 生产环境还需在系统弹窗确认。'}
+        </Alert>
+        {message}
+        <div className="cbui-row">
+          <Button size="sm" disabled={!index} onClick={() => setIndex(index - 1)}>上一条</Button>
+          <Select size="sm" className="max-w-44" aria-label="核对同步记录" value={index}
+            onChange={e => setIndex(Number(e.target.value))}>
+            {plan.rows.map((r, i) => <option key={r.id} value={i}>
+              {i + 1} / {plan.rows.length} · {r.action === 'insert' ? '整行新增' : '更新'}
+            </option>)}
+          </Select>
+          <Button size="sm" disabled={index + 1 === plan.rows.length} onClick={() => setIndex(index + 1)}>下一条</Button>
+        </div>
+        <p className="select-text font-mono-code">完整主键 {JSON.stringify(row.key)}</p>
+        <table className="cbui-table table-fixed" aria-label="同步写入值">
+          <thead><tr><th className="w-1/4">写入字段</th><th>右方原值</th><th>左方新值</th></tr></thead>
+          <tbody>{item.fields.map(k => <tr key={k}>
+            <td>{k}</td>
+            <td className="select-text font-mono-code whitespace-pre-wrap">{adding ? '无此主键' : value(row.right![k])}</td>
+            <td className="select-text font-mono-code whitespace-pre-wrap">{value(row.left![k])}</td>
+          </tr>)}</tbody>
+        </table>
+        {!progress && (plan.production ? <Field label={'输入完整目标表名 ' + table + ' *'}
+          error={name && name !== table ? '请按原样输入表名，区分大小写。' : undefined}>
+          <Input mono required autoComplete="off" spellCheck={false} value={name} onChange={e => setName(e.target.value)}/>
+        </Field> : <label className="cbui-row"><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)}/>
+          已核对右方目标、主键和写入值
+        </label>)}
+      </div>
+    </DialogBody>
+    <DialogFooter>
+      {progress ? stop : <>
+        <Button onClick={edit}>调整选择</Button>
+        <Button variant={plan.production ? 'danger' : 'primary'} disabled={plan.production ? name !== table : !checked}
+          onClick={() => apply(plan.production ? name : table)}>确认同步 {plan.rows.length} 行</Button>
+      </>}
+    </DialogFooter>
+  </>;
+}

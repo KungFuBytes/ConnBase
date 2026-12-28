@@ -874,7 +874,10 @@ export function registerIpcHandlers(params: {
       filters: [{ name: 'JSON', extensions: ['json'] }],
     });
     return result.canceled ? undefined : result.filePath;
-  });
+  },(target,counts)=>reviewWrite(target.connectionId,{
+    database:target.database,table:[target.schema,target.table].filter(Boolean).join('.'),
+    action:'同步所选差异 · 新增 '+counts.insert+' 行，更新 '+counts.update+' 行',
+  }));
   handle('io:compareRows', async (event, req: LargeComparisonRequest): Promise<LargeComparisonResult> => {
     const epoch = params.access.epoch;
     try {
