@@ -1012,13 +1012,23 @@ export function registerIpcHandlers(params: {
   const csvImports=new CsvImports(registry,async()=>{
     const win=getMainWindow();
     if(!win || win.isDestroyed()) throw Error('窗口已关闭。');
-    const result=await dialog.showOpenDialog(win,{title:'选择大文件 CSV',properties:['openFile'],
+    const result=await dialog.showOpenDialog(win,{title:'选择大文件 CSV',properties:['openFile','dontAddToRecent'],
       filters:[{name:'CSV',extensions:['csv']}]});
     return result.canceled?undefined:result.filePaths[0];
-  },async(target,total)=>{
+  },async(target,total,mode)=>{
     await reviewWrite(target.connectionId,{database:target.database,table:[target.schema,target.table].filter(Boolean).join('.'),
-      action:'CSV 严格追加 · '+total+' 行',unscoped:registry.getSession(target.connectionId).config.type==='sqlite'});
+      action:(mode==='update'?'CSV 更新已有记录':'CSV 严格追加')+' · '+total+' 行',
+      unscoped:registry.getSession(target.connectionId).config.type==='sqlite'});
+  },async()=>{
+    const win=getMainWindow();
+    if(!win || win.isDestroyed()) throw Error('窗口已关闭。');
+    const result=await dialog.showSaveDialog(win,{title:'导出 CSV 核对结果',defaultPath:'CSV 核对报告.xlsx',
+      filters:[{name:'Excel',extensions:['xlsx']}],properties:['dontAddToRecent','showOverwriteConfirmation']});
+    return result.canceled?undefined:result.filePath;
   });
+  powerMonitor.on('lock-screen',()=>csvImports.clear());
+  powerMonitor.on('suspend',()=>csvImports.clear());
+  app.on('before-quit',()=>csvImports.clear());
   handle('io:importCsvStream',async(event,req:CsvStreamRequest):Promise<ImportResult>=>{
     const epoch=params.access.epoch;
     try {

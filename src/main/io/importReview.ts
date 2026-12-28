@@ -13,10 +13,11 @@ type Values = Record<string, unknown>;
 type Update = Extract<RowMutation, { type: 'update' }>;
 const blank = (v: unknown) => v == null || (typeof v === 'string' && !v.trim());
 
-export function sessionRestriction(req: ImportTarget, registry: ConnectionRegistry, match: ImportMatch) {
+export function sessionRestriction(req: ImportTarget, registry: ConnectionRegistry, match: ImportMatch,
+    verifiedMerge = match.kind === 'unique') {
   if (registry.getSession(req.connectionId).config.readOnly) return '只读连接仅可核对差异。';
   const capabilities = registry.getSqlAdapter(req.connectionId).capabilities;
-  if (match.kind === 'unique' ? typeof capabilities?.['sql.verified-merge'] !== 'function' : !capabilities?.['sql.safe-mutations']) {
+  if (verifiedMerge ? typeof capabilities?.['sql.verified-merge'] !== 'function' : !capabilities?.['sql.safe-mutations']) {
     return '该连接器不能在事务中校验原值和受影响行数，仅可核对差异。';
   }
 }
@@ -57,9 +58,30 @@ async function lookup(req: ImportTarget, registry: ConnectionRegistry, keys: str
   return found;
 }
 
+// Both CSV passes and the in-memory importer must canonicalize keys identically.
+export function readImportKey({ position, values }: ImportPreview['sample'][number],
+    keys: string[], keyMappings: ImportMapping[]): ImportDifference {
+  const row: ImportDifference = { position, matchValues: {}, cells: [], status: 'missing' };
+  try {
+    row.matchValues = Object.fromEntries(keyMappings.map(({ target, source, conversion }) => {
+      const raw = Object.hasOwn(values, source) ? values[source] : undefined;
+      if (!blank(raw) && !scalar(raw)) throw Error('匹配键值无法精确表示。');
+      return [target, blank(raw) ? undefined : convertImportValue(raw, conversion)];
+    }));
+    if (keys.some(k => blank(row.matchValues[k]))) return row;
+    if (keys.some(k => !scalar(row.matchValues[k]))) throw Error('匹配键值无法精确表示。');
+    row.status = 'unmatched';
+  } catch (error) {
+    row.status = 'invalid';
+    row.reason = error instanceof Error ? error.message : String(error);
+  }
+  return row;
+}
+
 export async function compareImport(
   req: ImportTarget, registry: ConnectionRegistry, columns: ColumnMeta[], sample: ImportPreview['sample'],
   sources: string[], mapping: ImportMapping[], match: ImportMatch, check: () => void, scope?: BusinessScope,
+  duplicate?: (id: string) => boolean,
 ): Promise<Omit<ImportReview, 'token'>> {
   if (sample.length > 10000) throw new Error('一次最多核对 10,000 条记录，请拆分文件。');
   checkMapping(mapping, sources, columns);
@@ -68,31 +90,19 @@ export async function compareImport(
   const candidates = new Map<string, { row: ImportDifference; values: Values }>();
   const keyMappings = mapping.filter(m => m.target !== null && keys.includes(m.target));
   const fieldMappings = mapping.filter(m => m.target !== null && fields.includes(m.target));
-  for (const { position, values } of sample) {
-    const row: ImportDifference = { position, matchValues: {}, cells: [], status: 'missing' };
+  for (const entry of sample) {
+    const row = readImportKey(entry, keys, keyMappings);
     rows.push(row);
-    try {
-      // Detect duplicate keys before converting non-key fields. A malformed
-      // price on one line must not make a second line for the same key eligible.
-      row.matchValues = Object.fromEntries(keyMappings.map(({ target, source, conversion }) => {
-        const raw = Object.hasOwn(values, source) ? values[source] : undefined;
-        if (!blank(raw) && !scalar(raw)) throw Error('匹配键值无法精确表示。');
-        return [target, blank(raw) ? undefined : convertImportValue(raw, conversion)];
-      }));
-      if (keys.some(k => blank(row.matchValues[k]))) continue;
-      if (keys.some(k => !scalar(row.matchValues[k]))) throw new Error('匹配键值无法精确表示。');
-      const id = keyOf(row.matchValues, keys);
-      const other = candidates.get(id);
-      if (other) {
-        other.row.status = row.status = 'duplicate';
-        continue;
-      }
-      row.status = 'unmatched';
-      candidates.set(id, { row, values });
-    } catch (error) {
-      row.status = 'invalid';
-      row.reason = error instanceof Error ? error.message : String(error);
+    if (row.status !== 'unmatched') continue;
+    // Mark every duplicate before looking up or converting any ordinary fields.
+    const id = keyOf(row.matchValues, keys);
+    const other = candidates.get(id);
+    if (other || duplicate?.(id)) {
+      row.status = 'duplicate';
+      if (other) other.row.status = 'duplicate';
+      continue;
     }
+    candidates.set(id, { row, values: entry.values });
   }
 
   const wanted = rows.filter(row => row.status === 'unmatched').map(row => row.matchValues);
@@ -127,7 +137,7 @@ export async function compareImport(
     }
     if (row.status !== 'invalid') row.status = row.cells.length ? 'changed' : 'unchanged';
   }
-  return { match, rows, writeRestriction: sessionRestriction(req, registry, match) };
+  return { match, rows, writeRestriction: sessionRestriction(req, registry, match, !!scope || match.kind === 'unique') };
 }
 
 export async function verifyUpdates(

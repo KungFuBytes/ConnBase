@@ -17,7 +17,7 @@ function identity({type,table,adapter}:Endpoint) {
 
 // A table can be recreated with identical columns and values, even at the same
 // SQLite root page. Two unavailable proofs never authorize a write.
-async function generation({type,table,adapter}:Endpoint,signal:AbortSignal) {
+export async function tableGeneration({type,table,adapter}:Endpoint,signal:AbortSignal) {
   const execute=adapter.capabilities?.['sql.bound-query'];
   if (!execute) return null;
   const {database,table:name,schema}=table;
@@ -56,7 +56,7 @@ async function generation({type,table,adapter}:Endpoint,signal:AbortSignal) {
 export async function mappingVersions(a:Endpoint,b:Endpoint,signal:AbortSignal,check:()=>void) {
   const read=async (endpoint:Endpoint)=>{
     signal.throwIfAborted();
-    const id=await generation(endpoint,signal);
+    const id=await tableGeneration(endpoint,signal);
     signal.throwIfAborted();
     check();
     return id;

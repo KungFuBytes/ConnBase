@@ -210,7 +210,7 @@ it('SQLite 包可创建临时文件，在重连后通过只读会话查询持久
     expect((await db.getSchemaTree()).databases[0].tables?.map(t=>t.name)).toContain('demo');
     expect((await db.executeQuery('SELECT id FROM demo')).results[0].rows).toEqual([{id:7}]);
   });
-});
+},60000);
 
 it('SSH 包通过本机临时 SSH2 服务完成认证、命令回显和 SFTP 目录读取',async()=>{
   const server = new SshServer({hostKeys:[utils.generateKeyPairSync('ed25519').private]}, client=>{

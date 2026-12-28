@@ -2,6 +2,7 @@ import type { SqlMergeObservation } from '../../../sdk/adapter';
 import type { ImportTarget } from '../../shared/types/workspace';
 import { qualifyTable, quoteIdent } from '../../shared/utils/sqlUtils';
 import type { ConnectionRegistry } from '../drivers/registry';
+import type { IoJob } from './jobs';
 import { decodeSqliteText, sqliteProjection } from './sqliteComparison';
 
 type Values = Record<string, unknown>;
@@ -10,6 +11,7 @@ export interface BusinessScope {
   primary: string[];
   // Never accept identities from the file or renderer.
   identities: Map<number, Values>;
+  signal?: AbortSignal;
 }
 export interface BusinessUpdate {
   before: Values;
@@ -57,7 +59,10 @@ export async function businessLookup(req: ImportTarget, registry: ConnectionRegi
       return 'SELECT ' + i + ' AS ' + quote(slot) + ', ' + projection + ' FROM ' + target +
         ' WHERE ' + where.join(' AND ');
     }).join(' UNION ALL ');
-    const response = await execute(sql, args, database).catch(() => { throw Error(unavailable); });
+    const response = await execute(sql, args, database, scope.signal).catch(() => {
+      scope.signal?.throwIfAborted();
+      throw Error(unavailable);
+    });
     check();
     const [set] = response.results;
     if (response.hasError || response.results.length !== 1 || set.error || set.cancelled ||
@@ -82,7 +87,7 @@ export async function businessLookup(req: ImportTarget, registry: ConnectionRegi
 }
 
 export async function updateBusiness(req: ImportTarget, registry: ConnectionRegistry, scope: BusinessScope,
-    changes: BusinessUpdate[], check: () => void) {
+    changes: BusinessUpdate[], check: () => void, job?: IoJob) {
   const { connectionId, database, tableOrCollection: table } = req;
   const schema = req.dbType === 'postgresql' ? req.schema ?? 'public' : req.schema;
   const merge = registry.getSqlAdapter(connectionId).capabilities?.['sql.verified-merge'];
@@ -111,13 +116,16 @@ export async function updateBusiness(req: ImportTarget, registry: ConnectionRegi
         current = changes.slice(i, i + 128);
         await push(current.map(c => ({ ...c.before, ...c.changes })));
         if (current) throw Error(drift);
+        job?.progress('write', Math.min(i + 128, changes.length), changes.length);
       }
       check();
+      job?.progress('commit', changes.length, changes.length);
       complete = true;
-    }, observe, new AbortController().signal);
+    }, observe, job?.signal ?? scope.signal ?? new AbortController().signal);
     if (!complete) throw Error(unknown);
   } catch (error) {
     if (complete || (error instanceof Error && error.message.startsWith('提交结果未知'))) throw Error(unknown);
+    job?.signal.throwIfAborted();
     throw Error('未完成业务键更新，请检查记录冲突、表约束和连接状态后重新核对。');
   }
   return changes.length;

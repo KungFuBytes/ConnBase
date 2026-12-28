@@ -755,6 +755,38 @@ try {
     assert.equal(businessDetails.length,2);
     assert.ok(businessDetails.every(d=>/业务键.*2 行.*2 个单元格.*shop.*ipc_csv/.test(d) && !/private-csv|导入验收/.test(d)));
     console.log('PASS protected business update, masked confirmation, denial, single use and independent MySQL readback');
+    await writeFile(path,'label,price\r\nprivate-csv-one,72\r\n"列,二",33');
+    const beforeReview=await desktop.evaluate(()=>globalThis.writePrompts.length);
+    for(const allow of [false,true]){
+      await desktop.evaluate((_,flag)=>{globalThis.allowWrite=flag;},allow);
+      const result=await page.evaluate(async connectionId=>{
+        const {connections,io}=window.nexusApi;
+        if((await connections.connect(connectionId)).status!=='connected') throw Error('CSV review connection failed');
+        try {
+          const send=command=>io.importCsvStream({connectionId,dbType:'mysql',database:'shop',
+            tableOrCollection:'ipc_csv',format:'csv',requestId:crypto.randomUUID(),...command});
+          const preview=await send({action:'review-preview'});
+          if(!preview.preview || preview.preview.total!==2) throw Error(preview.error || 'CSV preview failed');
+          const {token,mapping}=preview.preview;
+          mapping[1].conversion='integer';
+          const {csvReview,error}=await send({action:'compare',match:{kind:'unique',index:'uq_label'},token,mapping});
+          if(!csvReview || csvReview.writeRestriction || csvReview.counts.changed!==2)
+            throw Error(error || csvReview?.writeRestriction || 'Missing CSV price differences');
+          const request={action:'update',token:csvReview.token,selection:[{position:2,fields:['price']}]};
+          const saved=await send(request);
+          if((await send(request)).success) throw Error('Reused CSV review token');
+          return saved;
+        } finally {await connections.disconnect(connectionId);}
+      },protectedId);
+      if(allow) assert.equal(result.importedCount,1,result.error);
+      else assert.equal(result.canceled,true,result.error);
+      assert.deepEqual((await csvDb.query('SELECT price FROM ipc_csv ORDER BY id'))[0],
+        [{price:allow?72:50},{price:30}]);
+    }
+    const notices=await desktop.evaluate((_,start)=>globalThis.writePrompts.slice(start),beforeReview);
+    assert.equal(notices.length,2);
+    assert.ok(notices.every(d=>/CSV 更新已有记录.*1 行.*shop.*ipc_csv/.test(d) && !/private-csv|导入验收|列,二/.test(d)));
+    console.log('PASS protected paged CSV update, masked denial and approval, one price persisted, no token reuse');
   } finally {await csvDb.end();}
   // The temporary profile has no workspace password. OS lock must still revoke every grant.
   await desktop.evaluate(({dialog})=>{

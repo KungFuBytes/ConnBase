@@ -8,6 +8,7 @@ import {expect} from 'vitest';
 import {CsvImports} from '../../src/main/io/csvImports';
 import type {ConnectionRegistry} from '../../src/main/drivers/registry';
 import type {ImportMapping} from '../../src/shared/types/workspace';
+import {checkCsvUpdates} from './csvUpdateContract';
 
 export async function checkCsvImport(registry:ConnectionRegistry,connectionId:string,database:string) {
   const db=registry.getSqlAdapter(connectionId);
@@ -69,4 +70,5 @@ export async function checkCsvImport(registry:ConnectionRegistry,connectionId:st
     await rm(root,{recursive:true,force:true,maxRetries:4});
     await query('DROP TABLE IF EXISTS '+table);
   }
+  await checkCsvUpdates(registry,connectionId,database);
 }

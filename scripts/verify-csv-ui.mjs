@@ -10,6 +10,8 @@ import {tmpdir} from 'node:os';
 import {basename,dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {_electron} from 'playwright';
+import {products,csvPriceFile,verifyProducts} from './verify-business-key.mjs';
+import {readSheet} from 'read-excel-file/universal-single-thread';
 
 assert.equal(process.platform,'win32');
 assert.equal(process.argv.length,4,'Pass win-unpacked/ConnBase.exe and sqlite.cbp');
@@ -28,7 +30,7 @@ const root=await realpath(tmpdir());
 const profile=await mkdtemp(join(root,'ConnBase-csv-ui-'));
 assert.equal(dirname(profile),root);
 assert.equal(await realpath(profile),profile);
-const database='import.sqlite';
+const database='products.sqlite';
 const file=join(profile,database);
 const errors=[];
 let desktop,page;
@@ -97,6 +99,8 @@ try {
   }
   const inputBytes=(await stat(valid)).size;
   assert.ok(inputBytes>32*1024**2);
+  assert.equal((await products(profile)).database,file);
+  const prices=await csvPriceFile(profile);
   const id=await page.evaluate(async filePath=>{
     const {connections,sql}=window.nexusApi;
     const now=new Date().toISOString();
@@ -144,7 +148,7 @@ try {
     window.csvCheck={log,off};
   });
   const progress=()=>page.evaluate(()=>window.csvCheck.log.splice(0));
-  const selectFile=async path=>{
+  const selectFile=async (path,picker=dialog)=>{
     await desktop.evaluate(({dialog},path)=>{
       const open=dialog.showOpenDialog;
       dialog.showOpenDialog=async (_owner,options)=>{
@@ -153,7 +157,7 @@ try {
         return {canceled:false,filePaths:[path]};
       };
     },path);
-    await action('选择文件并预览').click();
+    await button(picker,'选择文件并预览').click();
   };
   const preview=async path=>{
     await selectFile(path);
@@ -213,12 +217,98 @@ try {
   assert.ok(events.some(e=>e.phase==='preview' && e.rows===260));
   assert.ok(events.some(e=>e.phase==='write' && e.rows===260));
   assert.deepEqual(events.filter(e=>e.phase==='commit'),[{phase:'commit',rows:260}]);
+  verifyProducts(file,'initial');
+  const beforeReview=await readFile(file);
+  await page.getByLabel('搜索数据源',{exact:true}).fill('products');
+  await page.getByRole('button',{name:/^打开 .*products$/}).click();
+  await page.getByRole('cell',{name:'200000-A',exact:true}).waitFor();
+  await button(page,'导入').click();
+  const mapping=page.getByRole('dialog',{name:'导入数据 · products',exact:true});
+  await mapping.getByLabel('导入方式').selectOption('stream-review');
+  await selectFile(prices,mapping);
+  await mapping.getByLabel('匹配键',{exact:true}).selectOption('unique:ux_products_sku');
+  await mapping.getByLabel('price 的转换方式',{exact:true}).selectOption('integer');
+  await button(mapping,'核对差异').click();
+  const review=page.getByRole('dialog',{name:'大文件核对 · products',exact:true});
+  await review.waitFor({timeout:120000});
+  for(const text of ['有差异 129','无变化 9,867','未匹配 1','重复匹配键 2','缺少匹配键 1','无效值 1'])
+    await review.getByText(text,{exact:true}).waitFor();
+  const filter=review.getByLabel('核对状态',{exact:true});
+  await filter.selectOption('duplicate');
+  await review.getByRole('cell',{name:'10002',exact:true}).waitFor();
+  assert.equal(await review.getByRole('cell',{name:'sku="000001-A"',exact:true}).count(),2);
+  assert.equal(await review.getByRole('checkbox').count(),0);
+  await filter.selectOption('changed');
+  const select=pos=>review.getByLabel('第 '+pos+' 行 price',{exact:true}).check();
+  await select(3);
+  await button(review,'下一页').click();
+  await select(53);
+  await button(review,'下一页').click();
+  await select(131);
+  const report=join(profile,'批量调价报告.xlsx');
+  await desktop.evaluate(({dialog},path)=>{
+    const save=dialog.showSaveDialog;
+    dialog.showSaveDialog=async (_owner,options)=>{
+      dialog.showSaveDialog=save;
+      if(options.title!=='导出 CSV 核对结果') throw Error('Unexpected destination dialog');
+      return {canceled:false,filePath:path};
+    };
+  },report);
+  await button(review,'导出筛选结果').click();
+  await review.getByText('已导出 129 条记录。',{exact:true}).waitFor();
+  const bytes=await readFile(report);
+  const [head,...rows]=await readSheet(bytes,'差异报告');
+  assert.equal(head[2],'业务键 · ux_products_sku');
+  assert.equal(rows.length,258);
+  assert.deepEqual(rows.filter(r=>r[6]==='是').map(r=>[r[0],r[3],r[5]]),
+    [['3','price','102'],['53','price','152'],['131','price','230']]);
+  const scope=new Map(await readSheet(bytes,'对比范围'));
+  assert.equal(scope.get('总记录数'),'10001');
+  assert.equal(scope.get('导出记录数'),'129');
+  assert.equal(scope.get('筛选条件'),'有差异');
+  console.log('PASS 129 filtered records and three selected prices across pages in the Excel report');
+  await filter.selectOption('unmatched');
+  await review.getByRole('cell',{name:'sku="200001-A"',exact:true}).waitFor();
+  await button(review,'复核已选').click();
+  const summary=review.getByRole('table',{name:'核对更新值'});
+  await summary.waitFor();
+  assert.equal(await summary.getByRole('row').count(),4);
+  for(const i of [2,52,130]) {
+    const key=String(i).padStart(6,'0')+'-A';
+    const row=summary.getByRole('row').filter({hasText:key});
+    await row.getByText('price · 10 → '+(100+i),{exact:true}).waitFor();
+    assert.doesNotMatch(await row.innerText(),/note|待确认备注/);
+  }
+  assert.deepEqual(await readFile(file),beforeReview);
+  const submit=button(review,'确认更新 3 条');
+  assert.ok(await submit.isDisabled());
+  console.log('PASS duplicate file endpoints, invalid amount, three pages, selected prices only and no pre-approval writes');
+  await review.getByLabel('已核对目标与全部更新值',{exact:true}).check();
+  await submit.click();
+  await page.getByText('已更新 3 条记录',{exact:true}).waitFor();
+  await review.waitFor({state:'hidden'});
+  const result=await progress();
+  assert.deepEqual(result.filter(e=>e.phase==='commit'),[{phase:'commit',rows:3}]);
   await page.evaluate(async id=>{
     window.csvCheck.off();
     delete window.csvCheck;
     await window.nexusApi.connections.disconnect(id);
   },id);
   assert.deepEqual(read(),[sentinel,...Array.from({length:260},(_,i)=>entry(i+1))]);
+  const db=new DatabaseSync(file,{readOnly:true});
+  try {
+    const expected=[2,52,130];
+    let count=0;
+    for(const row of db.prepare('SELECT * FROM products ORDER BY id').iterate()) {
+      const n=200001-++count;
+      assert.equal(row.id,count);
+      assert.equal(row.sku,String(n).padStart(6,'0')+'-A');
+      assert.equal(row.price,expected.includes(n)?100+n:10);
+      assert.equal(row.note,'原备注');
+    }
+    assert.equal(count,200000);
+  } finally {db.close();}
+  console.log('PASS 10,001 CSV records and 200,000 products verified independently, exactly three prices changed');
   assert.deepEqual(errors,[]);
   console.log('PASS full validation and single commit, refreshed grid and 261 independently checked rows');
 } finally {

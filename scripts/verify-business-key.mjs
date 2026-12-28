@@ -66,6 +66,20 @@ export async function products(directory) {
   return {database,file,report:join(directory,'核对报告.xlsx')};
 }
 
+// Reuse the 200,000-row target for the streaming CSV flow. The first and last
+// records have the same SKU and deliberately disagree on conversion validity.
+export async function csvPriceFile(directory) {
+  const rows=['\ufeffsku,price,note'];
+  for(let i=1;i<=10001;i++) {
+    const code=i===10001?sku(1):i===10000?'':i===9999?sku(size+1):sku(i);
+    const price=i===9998 || i===10001?'无效金额':i<=130?100+i:10;
+    rows.push([code,price,i<=130?'待确认备注':'原备注'].join(','));
+  }
+  const path=join(directory,'批量调价.csv');
+  await writeFile(path,rows.join('\r\n'),{flag:'wx'});
+  return path;
+}
+
 export function verifyProducts(database,stage) {
   assert.ok(['initial','conflict','updated'].includes(stage));
   const expected=new Map();

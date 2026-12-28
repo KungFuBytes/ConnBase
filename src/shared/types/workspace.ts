@@ -135,6 +135,12 @@ export type CsvStreamRequest = ImportTarget & {format:'csv';requestId:string} & 
   | {action:'preview'}
   | {action:'apply';token:string;mapping:ImportMapping[]}
   | {action:'discard';token:string}
+  | {action:'review-preview'}
+  | {action:'compare';token:string;mapping:ImportMapping[];match:ImportMatch}
+  | {action:'page';token:string;page:number;filter:CsvReviewFilter}
+  | {action:'export-review';token:string;filter:CsvReviewFilter;selection:ImportSelection[]}
+  | {action:'update';token:string;selection:ImportSelection[]}
+  | {action:'discard-review';token:string}
 );
 export interface ImportSelection {
   position: number;
@@ -165,6 +171,15 @@ export interface ImportReview {
   writeRestriction?: string;
 }
 
+export type CsvReviewFilter = 'all' | ImportDifference['status'];
+export interface CsvReviewPage extends ImportReview {
+  page: number;
+  pageSize: number;
+  filter: CsvReviewFilter;
+  total: number;
+  counts: Record<ImportDifference['status'], number>;
+}
+
 export interface ImportPreview {
   token: string;
   uniqueKeys?: ImportUniqueKey[];
@@ -183,6 +198,9 @@ export interface ImportResult {
   importedCount?: number;
   preview?: ImportPreview;
   review?: ImportReview;
+  csvReview?: CsvReviewPage;
+  exportedCount?: number;
+  reviewExpired?: boolean;
   canRemap?: boolean;
   error?: string;
 }

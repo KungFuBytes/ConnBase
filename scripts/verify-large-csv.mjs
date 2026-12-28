@@ -1,11 +1,11 @@
-// node scripts/verify-large-csv.mjs <signed sqlite.cbp>
+// node scripts/verify-large-csv.mjs <signed sqlite.cbp> [--review]
 // Use only newly created fixtures. Each scenario has a fresh process and SQLite image.
 import assert from 'node:assert/strict';
 import {fork} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {EventEmitter,once} from 'node:events';
 import {createReadStream,createWriteStream,readFileSync} from 'node:fs';
-import {mkdtemp,rm,rmdir,stat} from 'node:fs/promises';
+import {mkdtemp,realpath,rm,rmdir,stat,writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {basename,dirname,join,resolve} from 'node:path';
@@ -228,8 +228,115 @@ async function scenarioTest(scenario,plugin) {
   }
 }
 
+async function reviewCapacity(plugin) {
+  const {DatabaseSync}=await import('node:sqlite');
+  const {products}=await import('./verify-business-key.mjs');
+  const {ConnectionRegistry,CsvImports,IoJobs,parsePublishManifest,parseCbpBytes}=loadHost();
+  const pack=parseCbpBytes(readFileSync(plugin));
+  const item=parsePublishManifest(pack.manifest,pack.code,pack.panel,pack.archiveHash);
+  assert.equal(item.id,'drivers.sqlite');
+  assert.equal(item.connector.driver,'sqlite');
+  assert.ok(item.connector.profile.capabilities.includes('sql.verified-merge'));
+  const registry=new ConnectionRegistry(), jobs=new IoJobs();
+  registry.plugins.attach({list:()=>[item],driverSource:t=>{assert.equal(t.id,item.id);return pack.code;}});
+  const connectionId=randomUUID();
+  const temp=await realpath(tmpdir()),dir=await mkdtemp(join(temp,'connbase-csv-boundary-'));
+  assert.equal(dirname(dir),temp);
+  assert.equal(await realpath(dir),dir);
+  const file=join(dir,'price.csv');
+  const progress=[];
+  const owner=Object.assign(new EventEmitter(),{isDestroyed:()=>false,send:(_channel,p)=>{
+    if(p.phase!=='preview') progress.push([p.phase,p.rows]);
+  }});
+  let approvals=0;
+  const service=new CsvImports(registry,async()=>file,async(table,n,mode)=>{
+    assert.equal(table.table,'products');
+    assert.equal(mode,'update');
+    assert.equal(n,500);
+    approvals++;
+  });
+  const command=cmd=>{
+    const requestId=randomUUID();
+    return jobs.run(owner,requestId,job=>service.run(owner,{
+      connectionId,database:'main',dbType:'sqlite',format:'csv',tableOrCollection:'products',...cmd,requestId,
+    },job,1,()=>{}));
+  };
+  async function compare() {
+    const start=performance.now();
+    const pre=await command({action:'review-preview'});
+    assert.ok(pre.success,pre.error);
+    const {mapping,token,total}=pre.preview;
+    mapping[1].conversion='integer';
+    const view=await command({action:'compare',mapping,match:{kind:'unique',index:'ux_products_sku'},token});
+    assert.ok(view.success,view.error);
+    console.log({total,previewAndCompareMs:Math.round(performance.now()-start),counts:view.csvReview.counts});
+    return view.csvReview;
+  }
+  try {
+    const {database}=await products(dir);
+    const cfg={id:connectionId,type:'sqlite',connectorSource:'local',connectorId:item.id,env:'local',
+      name:'isolated',filePath:database,host:'localhost',port:0,createdAt:'',updatedAt:'',readOnly:true,deferCatalog:true,
+      ssh:{enabled:false,host:'',port:22,username:'',authMethod:'password'},ssl:{enabled:false,rejectUnauthorized:true}};
+    const n=100000;
+    const price=i=>String(i).padStart(6,'0')+'-A,'+(i+200);
+    const header='sku,price\n';
+    await writeFile(file,header+price(1),{flag:'wx'});
+    assert.equal((await registry.connect(cfg)).status,'connected');
+    const ro=await compare();
+    assert.match(ro.writeRestriction,/只读/);
+    const denied=await command({action:'update',token:ro.token,selection:[{position:2,fields:['price']}]});
+    assert.equal(denied.success,false);
+    assert.equal(approvals,0);
+    await registry.disconnect(connectionId);
+    assert.equal((await registry.connect({...cfg,readOnly:false})).status,'connected');
+    const csv=header+Array.from({length:n},(_,i)=>price(i+1)).join('\n');
+    await writeFile(file,csv+'\n'+price(n+1));
+    const overflow=await command({action:'review-preview'});
+    assert.equal(overflow.success,false);
+    assert.match(overflow.error,/100,000/);
+    await writeFile(file,csv);
+    const view=await compare();
+    assert.equal(view.counts.changed,n);
+    const selection=[];
+    for(const page of [1,2,3,4,5,1996,1997,1998,1999,2000]){
+      const report=await command({action:'page',token:view.token,page,filter:'changed'});
+      for(const row of report.csvReview.rows) selection.push({position:row.position,fields:['price']});
+    }
+    const saved=await command({action:'update',token:view.token,selection});
+    assert.ok(saved.success,saved.error);
+    assert.equal(approvals,1);
+    assert.equal(saved.importedCount,500);
+    assert.deepEqual(progress,[['write',128],['write',256],['write',384],['write',500],['commit',500]]);
+    await registry.disconnect(connectionId);
+    const db=new DatabaseSync(database,{readOnly:true});
+    try {
+      let total=0;
+      for(const {id,sku,price,note} of db.prepare('SELECT * FROM products ORDER BY id').iterate()) {
+        const k=200001-++total;
+        assert.equal(id,total);
+        assert.equal(sku,String(k).padStart(6,'0')+'-A');
+        assert.equal(note,'原备注');
+        assert.equal(price,k<=250 || (k<=n && k>n-250)?k+200:10);
+      }
+      assert.equal(total,200000);
+    } finally {db.close();}
+    console.log('PASS read-only denied, 100001 refused, 100000 reviewed, 500 updated on ten pages, 200000 verified.',
+      'Max RSS KiB',process.resourceUsage().maxRSS);
+  } finally {
+    service.clear();
+    await registry.disconnectAll();
+    assert.equal(await realpath(dir),dir);
+    assert.equal(dirname(dir),temp);
+    assert.match(basename(dir),/^connbase-csv-boundary-[a-zA-Z0-9]+$/);
+    await rm(dir,{recursive:true,maxRetries:5,retryDelay:250});
+  }
+}
+
 try {
-  if(process.send && process.argv.length===4 && cases.includes(process.argv[3])) {
+  if(process.argv.length===4 && process.argv[3]==='--review') {
+    stage='十万行核对及跨页勾选';
+    await reviewCapacity(resolve(process.argv[2]));
+  } else if(process.send && process.argv.length===4 && cases.includes(process.argv[3])) {
     console.log(JSON.stringify(await scenarioTest(process.argv[3],process.argv[2])));
   } else {
     assert.equal(process.argv.length,3);
