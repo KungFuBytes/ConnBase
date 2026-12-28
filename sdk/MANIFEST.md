@@ -116,8 +116,9 @@
 2. 无默认值时 `defaultValue` 为 `null`。常量仅接受 `{kind, value}`，如 `{"kind":"number","value":"-12.30"}`。保留十进制文本，不经过 JS 浮点转换。`text` 传解码后的原字符串，布尔值仅限 PostgreSQL 的 `"true"` 或 `"false"`。值最多 4096 个 UTF-16 码元，拒绝控制字符、双向文本控制符和无法按列类型精确表示的值。禁止拼接目录返回的默认表达式或求值。文本生成 SQL 时单引号双写。
 3. `indexes` 每项为 `{"name":"ux_region_sku","columns":["region","sku"],"unique":true}` 这样的对象，普通索引传 `false`。按名称的 UTF-16 码元升序排列，以下两种引擎需保留唯一键冲突的检查顺序。MySQL 先按 `SHOW CREATE TABLE` 顺序列出所有唯一键，再按名列出普通索引。SQLite 保留按名排序后的普通索引位置，剩余位置按来源 `PRAGMA index_list` 的 `seq` 降序依次填入独立唯一索引。若无法复现主键和唯一约束的相对顺序，拒绝生成。每个索引按键序保留列名，不能重复。MySQL 限 1 至 16 列，PostgreSQL 和 SQLite 限 1 至 32 列。
 4. `uniqueConstraints` 每项仅含 `name`、`columns`，不重复列出其内部索引。PostgreSQL 传约束名称并按名升序。SQLite 按声明顺序，无名称传 `null`。MySQL 的唯一键归入 `indexes`，此处恒为空数组。两类合计每表最多 32 项。`primaryKey`、`indexes`、`uniqueConstraints` 均必填，没有时传空数组。不支持的索引及约束须拒绝。
-5. `probe` 接收定义，核实可写范围、权限、表与索引名称可用性，返回目标身份、限定表名的单条建表语句 `sql` 及有序数组 `indexSql`。MySQL 将各 `KEY` 或 `UNIQUE KEY` 内联到 `sql`，`indexSql` 固定为空数组。其他两种引擎唯一约束放进建表语句，独立索引每项一条语句。不得将目录读取失败解释为目标缺失。身份和修订均为 64 位小写十六进制摘要。宿主独立重建并逐字核对全部语句。
-6. `create` 只接受同一范围、定义、预期身份 `expected` 与已审核的 `sql`、`indexSql`。驱动须重新探测并独立生成相同语句，逐条执行，提交前检查取消信号。拼接文本只供展示。禁止覆盖、使用 `IF NOT EXISTS` 或自动重试。创建后回读对象身份、完整定义和行数，只有验证一致且 `rows: 0` 才能确认成功。结果无法核实时禁止自行删除目标。
+5. `foreignKeys` 必填，每表最多 32 项，没有时传空数组。例如 `{"name":"fk_parent","columns":["tenant","code"],"table":"catalog","references":["tenant","id"],"onDelete":"CASCADE","onUpdate":"RESTRICT"}`。引用属于当前库与 Schema，子列、父列按位置一一对应。只允许完整主键或唯一键。动作是 NO ACTION、RESTRICT、CASCADE、SET NULL 或 SET DEFAULT，MySQL 禁止 SET DEFAULT。MySQL 与 PostgreSQL 按外键名升序，SQLite 按声明顺序，匿名外键仅 SQLite 允许，名称传 `null`。源定义使用实际父表名，宿主根据表对改写引用和自引用。拒绝缺失的父表映射、跨表循环和无法复现的约束。
+6. `probe` 接收定义，无须提前创建父表。核实可写范围、权限、表与索引名称可用性，返回目标身份、限定表名的单条建表语句 `sql` 及有序数组 `indexSql`。MySQL 将各 `KEY` 或 `UNIQUE KEY` 内联到 `sql`，`indexSql` 固定为空数组。其他两种引擎唯一约束放进建表语句，独立索引每项一条语句。不得将目录读取失败解释为目标缺失。身份和修订均为 64 位小写十六进制摘要。宿主独立重建并逐字核对全部语句。
+7. `create` 只接受同一范围、定义、父表数组 `parents`、预期身份 `expected` 与已审核的 `sql`、`indexSql`。按外键首次出现顺序列出已创建的外部父表，去重并排除自引用，没有时传空数组。每项为 `{table,identity,definition}`，身份和完整定义来自对应父表的创建回执。驱动须验证父表身份、完整定义和空表状态。建子表时要重新探测并独立生成相同语句，逐条执行，提交前检查取消信号。拼接文本只供展示。禁止覆盖、使用 `IF NOT EXISTS` 或自动重试。创建后回读对象身份、完整定义和行数，只有验证一致且 `rows: 0` 才能确认成功。结果无法核实时禁止自行删除目标。
 
 例如更新一行可传入 `{ "type":"update", "primaryKeys":{"id":7}, "originalValues":{"city":null}, "changes":{"city":"苏州"} }`。不要把真实数据、密码或会话标识写入清单和日志。
 

@@ -21,7 +21,7 @@ async function ephemeralPort() {
   return port;
 }
 
-export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls=false,activity=false,slowLog=false,secondDatabase=false,limitedTriggerTarget=false,partialRevokes=false,nonStrict=false}={}){
+export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls=false,activity=false,slowLog=false,secondDatabase=false,foreignTarget=false,limitedTriggerTarget=false,partialRevokes=false,nonStrict=false}={}){
   if (!['FULL','MINIMAL'].includes(rowImage)) throw Error('Unsupported test row image.');
   const home=process.env.CONNBASE_TEST_MYSQL_HOME;
   if (!home) throw Error('Set CONNBASE_TEST_MYSQL_HOME to the local MySQL 8 distribution.');
@@ -81,6 +81,10 @@ export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls
       ...(limitedTriggerTarget ? [
         'CREATE TABLE shop.cb_hidden_target (id INT PRIMARY KEY, label VARCHAR(40) NOT NULL) ENGINE=InnoDB;',
         "GRANT INSERT ON shop.cb_hidden_target TO 'cb_read'@'127.0.0.1';"
+      ] : []),
+      ...(foreignTarget ? [
+        'CREATE DATABASE fk_target CHARACTER SET utf8mb4;',
+        "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, TRIGGER, REFERENCES ON fk_target.* TO 'cb_test'@'127.0.0.1';"
       ] : []),
       ...(secondDatabase ? [
         'CREATE DATABASE shopmirror CHARACTER SET utf8mb4;',

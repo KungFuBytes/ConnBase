@@ -2,7 +2,7 @@ import {EventEmitter} from 'node:events';
 import {expect,it,vi} from 'vitest';
 import type {WebContents} from 'electron';
 import type {CreateDefinition,SqlSchemaCreate} from '../sdk/adapter';
-import type {SchemaDeploymentRequest} from '../src/shared/types/schemaDeployment';
+import {deploymentOrder,type SchemaDeploymentRequest} from '../src/shared/types/schemaDeployment';
 import {SchemaDeployments} from '../src/main/ipc/schemaDeployment';
 
 function startup() {
@@ -10,7 +10,7 @@ function startup() {
   const scope={database:'shop',connectionId:'secret-session'};
   const pairs=['a','b'].map(n=>({mode:'create' as const,source:{...scope,table:'from_'+n},target:{...scope,table:'to_'+n}}));
   const definition:CreateDefinition={columns:[{name:'sku',type:'TEXT',nullable:false,defaultValue:null},
-    {name:'amount',type:'INTEGER',nullable:true,defaultValue:null}],primaryKey:['sku'],indexes:[],uniqueConstraints:[]};
+    {name:'amount',type:'INTEGER',nullable:true,defaultValue:null}],primaryKey:['sku'],indexes:[],uniqueConstraints:[],foreignKeys:[]};
   const options={tamper:false,lost:false,revision:'9',namespace:'1',mismatch:false,deny:'',failSource:false};
   const occupied=new Set<string>(),writes:string[]=[];
   const driver:SqlSchemaCreate=async req=>{
@@ -54,6 +54,95 @@ function startup() {
   }
   return {run,prepare,preview,options,occupied,writes,approve,definition,session,adapter,saved:()=>saved};
 }
+
+it('visits a shared ancestor once, follows declared dependencies and refuses a cycle through either branch',()=>{
+  const create=(id:string,...dependsOn:string[])=>({mode:'create' as const,
+    steps:[{id,dependsOn,name:id,kind:'table' as const,sql:''}]});
+  const leaf=create('leaf','second','first'),first=create('first','root');
+  const second=create('second','root'),root=create('root'),other=create('other');
+  const graph=[leaf,first,other,root,second];
+  const ordered=[root,second,first,leaf,other];
+  expect(deploymentOrder(graph)).toEqual(ordered);
+  expect(deploymentOrder(ordered)).toEqual(ordered);
+  expect(deploymentOrder([leaf,first,second])).toBeUndefined();
+  for(const id of ['first','second','leaf']){
+    root.steps[0].dependsOn=[id];
+    expect(deploymentOrder(graph)).toBeUndefined();
+  }
+});
+
+function related() {
+  const h=startup();
+  const parent=structuredClone(h.definition),child=structuredClone(h.definition);
+  child.foreignKeys=[{name:'fk_parent',columns:['sku'],table:'from_b',references:['sku'],
+    onDelete:'CASCADE',onUpdate:'RESTRICT'}];
+  const changes={drift:false,swap:false};
+  h.adapter.capabilities['sql.schema-create']=async req=>{
+    const a=req.table.endsWith('a');
+    const original=a?child:parent;
+    if(req.action==='source')return {kind:'source',identity:(a?'a':'b').repeat(64),revision:'f'.repeat(64),definition:original};
+    const identity=(a?'2':'3').repeat(64);
+    const references=req.definition.foreignKeys.map(k=>', CONSTRAINT "'+k.name+'" FOREIGN KEY ("sku") REFERENCES "'+
+      (changes.swap?'from_b':k.table)+'" ("sku") ON DELETE '+k.onDelete+' ON UPDATE '+k.onUpdate).join('');
+    const sql='CREATE TABLE main."'+req.table+'" ("sku" TEXT NOT NULL, "amount" INTEGER, PRIMARY KEY ("sku")'+references+')';
+    if(req.action==='probe')return {kind:'missing',identity,sql,indexSql:[]};
+    if(req.table==='to_a' && req.definition.foreignKeys[0].table!=='to_a'){
+      expect(req.parents).toEqual([{table:'to_b',identity:'d'.repeat(64),definition:parent}]);
+    } else expect(req.parents).toEqual([]);
+    h.writes.push(req.table);
+    if(!a && changes.drift)child.foreignKeys[0].onDelete='RESTRICT';
+    return {kind:'created',identity:(a?'c':'d').repeat(64),definition:req.definition,rows:0};
+  };
+  return {...h,parent,child,changes};
+}
+
+it('orders renamed parent first and checks the approved foreign key and parent proof before the child',async()=>{
+  for(const mode of ['success','missing-step','out-of-order','source-drift','late-drift','forged-sql','cycle','absent','wrong-key']){
+    const h=related();
+    if(mode==='forged-sql')h.changes.swap=true;
+    if(mode==='cycle')h.parent.foreignKeys=[{...h.child.foreignKeys[0],table:'from_a'}];
+    if(mode==='absent')h.child.foreignKeys[0].table='external';
+    if(mode==='wrong-key')h.parent.primaryKey=[];
+    const response=await h.run(h.preview);
+    if(['forged-sql','cycle','absent','wrong-key'].includes(mode)){
+      expect(response.kind,mode).toBe('error');
+      if(mode==='cycle'||mode==='absent')expect(JSON.stringify(response)).toMatch(/循环|父表/);
+      expect(h.writes).toEqual([]);
+      continue;
+    }
+    if(response.kind!=='preview')throw Error(JSON.stringify(response));
+    const {plan}=response;
+    expect(plan.tables.map(t=>t.targetTable)).toEqual(['to_b','to_a']);
+    const [p,c]=plan.tables.map(t=>t.steps[0]);
+    expect(c.dependsOn).toEqual([p.id]);
+    expect(c.sql).toContain('CONSTRAINT "fk_parent" FOREIGN KEY ("sku") REFERENCES "to_b" ("sku") ON DELETE CASCADE ON UPDATE RESTRICT');
+    if(mode==='source-drift')h.child.foreignKeys[0].onDelete='RESTRICT';
+    h.changes.drift=mode==='late-drift';
+    const selected=mode==='missing-step'?[c.id]:mode==='out-of-order'?[c.id,p.id]:[p.id,c.id];
+    const confirmTables=mode==='missing-step'?['to_a']:['to_b','to_a'];
+    const result=await h.run({action:'apply',requestId:'apply',token:plan.token,selected,confirmTables});
+    if(mode==='success'||mode==='late-drift'){
+      expect(result).toMatchObject({kind:'report',report:{steps:[{status:'applied'},
+        {status:mode==='success'?'applied':'not-run'}]}});
+      expect(h.writes).toEqual(mode==='success'?['to_b','to_a']:['to_b']);
+      expect(h.approve.mock.calls[1][1]).toMatchObject({action:expect.stringContaining('1 个外键')});
+      expect(JSON.stringify(result)).not.toMatch(/fk_parent|REFERENCES|CASCADE/);
+    }else {
+      expect(result.kind).toBe('error');
+      expect(h.writes).toEqual([]);
+    }
+  }
+});
+
+it('rewrites a self-reference without introducing a dependency on its own step',async()=>{
+  const h=related();
+  h.child.foreignKeys[0].table='from_a';
+  const {plan,apply}=await h.prepare();
+  const [self]=plan.tables[0].steps;
+  expect(self.dependsOn).toEqual([]);
+  expect(self.sql).toContain('REFERENCES "to_a"');
+  expect(await h.run(apply)).toMatchObject({kind:'report',report:{steps:[{status:'applied'},{status:'applied'}]}});
+});
 
 it('previews only empty tables, verifies host-owned DDL and exports a redacted one-shot receipt',async()=>{
   const h=startup();

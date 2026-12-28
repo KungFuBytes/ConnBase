@@ -47,7 +47,7 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台'
       const create=adapter.capabilities?.['sql.schema-create'];
       if(typeof create!=='function')throw Error('Signed driver lacks sql.schema-create');
       const definition={columns:[{name:'sku',type:'varchar(1000)',nullable:false,defaultValue:null}],primaryKey:[],
-        indexes:[{name:'ix_sku',columns:['sku'],unique:false}],uniqueConstraints:[],mysql:{charset:'utf8mb4',collation:'utf8mb4_bin'}};
+        indexes:[{name:'ix_sku',columns:['sku'],unique:false}],uniqueConstraints:[],foreignKeys:[],mysql:{charset:'utf8mb4',collation:'utf8mb4_bin'}};
       const signal=new AbortController().signal;
       await expect(create({action:'source',database:'shop',table:'cb_control'},signal)).rejects.toThrow();
       await expect(create({action:'probe',database:'shop',table:'cb_protected',definition},signal)).rejects.toThrow();
@@ -100,7 +100,7 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台'
 
   it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('核对异名列映射与选择性写入，按来源创建空表并阻止名称冲突',async()=>{
     const path='./fixtures/isolatedMysql.mjs';
-    const db=await (await import(path)).startIsolatedMysql({activity:true});
+    const db=await (await import(path)).startIsolatedMysql({activity:true,foreignTarget:true});
     const registry=new ConnectionRegistry();
     try {
       const binding=attachTestDriver(registry,'mysql');
@@ -112,7 +112,9 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台'
       const limited={...config,id:'without-process',username:db.limited.user,password:db.limited.password};
       expect((await registry.connect(limited)).status).toBe('connected');
       await checkMappedComparison(registry,config.id,'shop',limited.id);
-      await checkSchemaCreate(registry,config.id,'shop');
+      const target={...config,id:'fk-target',database:'fk_target'};
+      expect((await registry.connect(target)).status).toBe('connected');
+      await checkSchemaCreate(registry,config.id,'shop',config.id,target.id);
     } finally {await registry.disconnectAll();await db.close();}
   },150000);
 

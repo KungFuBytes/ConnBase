@@ -28,6 +28,28 @@ export interface DeploymentPlan {
   engine:'mysql'|'postgresql'|'sqlite';
   tables:DeploymentTable[];
 }
+
+// Visit dependencies in declaration order, preserving input order between
+// unrelated branches. Reuse this order when checking the preview in the UI.
+export function deploymentOrder<T extends Pick<DeploymentTable,'mode'|'steps'>>(tables:T[]):T[]|undefined {
+  const creates=new Map(tables.filter(t=>t.mode==='create').map(t=>[t.steps[0].id,t]));
+  const done=new Set<T>(), visiting=new Set<T>();
+  function visit(table:T):boolean {
+    if(done.has(table))return true;
+    if(visiting.has(table))return false;
+    visiting.add(table);
+    if(table.mode==='create'){
+      for(const id of table.steps[0].dependsOn){
+        const parent=creates.get(id);
+        if(!parent || !visit(parent))return false;
+      }
+    }
+    visiting.delete(table);
+    done.add(table);
+    return true;
+  }
+  return tables.every(visit)?[...done]:undefined;
+}
 export type DeploymentStatus = 'applied'|'failed'|'rolled-back'|'unknown'|'not-run';
 export interface DeploymentResult {
   targetTable:string;

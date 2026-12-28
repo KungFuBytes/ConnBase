@@ -105,10 +105,9 @@ export function DeploymentPairs({ pairs, sourceTables, targetTables, update }: P
 
 const stepKind = { table: '新建表', column: '新增列', index: '新建索引' };
 
-export function DeploymentChoices({ table, selected, toggle }: {
-  table: DeploymentTable; selected: Set<string>; toggle?: (id: string) => void;
+export function DeploymentChoices({ table, names, selected, toggle }: {
+  table: DeploymentTable; names: ReadonlyMap<string,string>; selected: Set<string>; toggle?: (id: string) => void;
 }) {
-  const names = new Map(table.steps.map(s => [s.id, s.name]));
   return <section className="space-y-1 break-all">
     <strong>{table.mode === 'create' ? '创建缺表' : '变更已有表'} · {table.sourceTable} → {table.targetTable}</strong>
     {toggle && table.blocked.map((reason, i) => <p key={i} className="text-xs text-[var(--cb-warning)]">无法部署 · {reason}</p>)}

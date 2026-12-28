@@ -93,7 +93,7 @@ it('rejects a mixed batch when a new table would occupy a selected index name',a
   const {source,target}=h.preview.pairs[0];
   Object.assign(h.adapter.capabilities,{'sql.schema-create':async(req:{action:string})=>req.action==='source' ?
     {kind:'source',identity:'c'.repeat(64),revision:'e'.repeat(64),
-      definition:{columns:[{name:'id',type:'INTEGER',nullable:true,defaultValue:null}],primaryKey:[],indexes:[],uniqueConstraints:[]}} :
+      definition:{columns:[{name:'id',type:'INTEGER',nullable:true,defaultValue:null}],primaryKey:[],indexes:[],uniqueConstraints:[],foreignKeys:[]}} :
     {kind:'missing',identity:'d'.repeat(64),sql:'CREATE TABLE main."IX" ("id" INTEGER)',indexSql:[]}});
   const result=await h.run({...h.preview,pairs:[...h.preview.pairs,
     {mode:'create',source:{...source,table:'second'},target:{...target,table:'IX'}}]});

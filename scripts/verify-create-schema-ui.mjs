@@ -78,14 +78,16 @@ try {
   const pathsDb={source:join(profile,'reference.sqlite'),target:join(profile,'空目标.sqlite')};
   const seed=new DatabaseSync(pathsDb.source);
   try {
-    seed.exec(`CREATE TABLE catalog_source(id INTEGER PRIMARY KEY, label TEXT);
+    seed.exec(`PRAGMA foreign_keys=ON;
+      CREATE TABLE catalog_source(id INTEGER PRIMARY KEY, label TEXT);
       CREATE TABLE detail_source(tenant INTEGER NOT NULL, seq INTEGER NOT NULL, note TEXT DEFAULT '待''签',
         sku TEXT NOT NULL, qty INTEGER NOT NULL DEFAULT -37, PRIMARY KEY(seq,tenant),
-        CONSTRAINT uq_tenant_sku UNIQUE(tenant,sku));
+        CONSTRAINT uq_tenant_sku UNIQUE(tenant,sku),
+        CONSTRAINT fk_detail_catalog FOREIGN KEY(tenant) REFERENCES catalog_source(id) ON DELETE CASCADE ON UPDATE RESTRICT);
       CREATE INDEX ix_z_note ON detail_source(note);
       CREATE UNIQUE INDEX ix_m_sku_seq ON detail_source(sku,seq);
       CREATE INDEX ix_a_tenant ON detail_source(tenant,seq);
-      INSERT INTO catalog_source VALUES(17,'private-label');
+      INSERT INTO catalog_source VALUES(9,'private-label');
       INSERT INTO detail_source(tenant,seq,note,sku) VALUES(9,7,'private-note','A-7'),(9,8,NULL,'A-8');`);
   } finally { seed.close(); }
   const blank=new DatabaseSync(pathsDb.target);
@@ -105,7 +107,10 @@ try {
   const tables='SELECT name FROM main.sqlite_schema WHERE type=\'table\' ORDER BY name';
   const verifySource=()=>inspect(pathsDb.source,rows=>{
     assert.deepEqual(rows(tables),[['catalog_source'],['detail_source']]);
-    assert.deepEqual(rows('SELECT * FROM catalog_source'),[[17,'private-label']]);
+    assert.deepEqual(rows('SELECT * FROM catalog_source'),[[9,'private-label']]);
+    assert.deepEqual(rows('PRAGMA main.foreign_key_list(detail_source)'),
+      [[0,0,'catalog_source','tenant','id','RESTRICT','CASCADE','NONE']]);
+    assert.deepEqual(rows('PRAGMA main.foreign_key_check'),[]);
     assert.deepEqual(rows('SELECT * FROM detail_source ORDER BY seq'),[[9,7,'private-note','A-7',-37],[9,8,null,'A-8',-37]]);
   });
   verifySource();
@@ -168,8 +173,16 @@ try {
   await button('重新预览').click();
   await second.waitFor();
   assert.ok(!await first.isChecked() && !await second.isChecked());
+  assert.ok(await first.isEnabled() && await second.isDisabled());
   assert.ok(await button('核对部署').isDisabled());
   await first.check();
+  assert.ok(await second.isEnabled());
+  await second.check();
+  await first.uncheck();
+  assert.ok(!await second.isChecked() && await second.isDisabled());
+  assert.ok(await button('核对部署').isDisabled());
+  await first.check();
+  assert.ok(await second.isEnabled() && !await second.isChecked());
   await second.check();
   await button('核对部署').click();
   const confirm=button('确认部署 2 步');
@@ -183,18 +196,20 @@ try {
     'CREATE TABLE main."catalog_target" ("id" INTEGER, "label" TEXT, PRIMARY KEY ("id"))',
     'CREATE TABLE main."detail_target" ("tenant" INTEGER NOT NULL, "seq" INTEGER NOT NULL, '+
       `"note" TEXT DEFAULT '待''签', "sku" TEXT NOT NULL, "qty" INTEGER NOT NULL DEFAULT -37, `+
-      'PRIMARY KEY ("seq", "tenant"), CONSTRAINT "uq_tenant_sku" UNIQUE ("tenant", "sku"));\n'+
+      'PRIMARY KEY ("seq", "tenant"), CONSTRAINT "uq_tenant_sku" UNIQUE ("tenant", "sku"), '+
+      'CONSTRAINT "fk_detail_catalog" FOREIGN KEY ("tenant") REFERENCES "catalog_target" ("id") ON DELETE CASCADE ON UPDATE RESTRICT);\n'+
       'CREATE INDEX main."ix_a_tenant" ON "detail_target" ("tenant", "seq");\n'+
       'CREATE UNIQUE INDEX main."ix_m_sku_seq" ON "detail_target" ("sku", "seq");\n'+
       'CREATE INDEX main."ix_z_note" ON "detail_target" ("note")',
   ];
   for (const [i,step] of expected.entries()) {
     const table=deploy.getByRole('table',{name:'变更步骤 '+step.targetTable,exact:true});
-    assert.deepEqual(await table.locator('tbody tr td').allTextContents(),['新建表 '+step.name,statements[i]]);
+    const label=i===0?'新建表 catalog_target':'新建表 detail_target依赖 catalog_target';
+    assert.deepEqual(await table.locator('tbody tr td').allTextContents(),[label,statements[i]]);
   }
   assert.deepEqual(await readFile(pathsDb.source),initialSource);
   assert.deepEqual(await readFile(pathsDb.target),initialTarget);
-  console.log('PASS two renamed tables, duplicate rejection, exact CREATE SQL and no pre-confirmation writes');
+  console.log('PASS parent selection, dependent child reset, renamed foreign key, exact CREATE SQL and no pre-confirmation writes');
   await field('已核对上述目标表和 SQL，确认变更结构').check();
   await confirm.click();
   await deploy.getByText(/已生效 2 \/ 2 步/).waitFor();
@@ -220,7 +235,7 @@ try {
   assert.ok(Number.isFinite(Date.parse(exported.completedAt)));
   assert.equal(typeof exported.message,'string');
   assert.deepEqual(exported.steps,expected);
-  const sensitive=/待'{1,2}签|-37|DEFAULT|CREATE|ix_a_tenant|ix_m_sku_seq|ix_z_note|uq_tenant_sku|sqlite_autoindex/iu;
+  const sensitive=/待'{1,2}签|-37|DEFAULT|CREATE|ix_a_tenant|ix_m_sku_seq|ix_z_note|uq_tenant_sku|fk_detail_catalog|FOREIGN KEY|REFERENCES|sqlite_autoindex/iu;
   assert.doesNotMatch(raw,sensitive);
   assert.doesNotMatch(raw,/private-(label|note)|A-[78]|\.sqlite|catalog_source|detail_source|reportToken|ConnBase-create-schema-|[a-f0-9]{64}/iu);
   assert.ok(!raw.includes(source.id) && !raw.includes(target.id));
@@ -246,8 +261,12 @@ try {
       [0,'tenant','INTEGER',1,null,2],[1,'seq','INTEGER',1,null,1],[2,'note','TEXT',0,"'待''签'",0],
       [3,'sku','TEXT',1,null,0],[4,'qty','INTEGER',1,'-37',0],
     ]);
-    assert.match(rows("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name='detail_target'")[0][0],
-      /CONSTRAINT "uq_tenant_sku" UNIQUE \("tenant", "sku"\)/);
+    const ddl=rows("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name='detail_target'")[0][0];
+    assert.match(ddl,/CONSTRAINT "uq_tenant_sku" UNIQUE \("tenant", "sku"\)/);
+    assert.match(ddl,/CONSTRAINT "fk_detail_catalog" FOREIGN KEY \("tenant"\) REFERENCES "catalog_target" \("id"\) ON DELETE CASCADE ON UPDATE RESTRICT/);
+    assert.deepEqual(rows('PRAGMA main.foreign_key_list(detail_target)'),
+      [[0,0,'catalog_target','tenant','id','RESTRICT','CASCADE','NONE']]);
+    assert.deepEqual(rows('PRAGMA main.foreign_key_check'),[]);
     assert.deepEqual(rows(`SELECT CASE WHEN origin='c' THEN name END AS idx,origin,[unique],partial
       FROM pragma_index_list('detail_target','main') ORDER BY origin,name`),[
       ['ix_a_tenant','c',0,0],['ix_m_sku_seq','c',1,0],['ix_z_note','c',0,0],[null,'pk',1,0],[null,'u',1,0],
@@ -275,7 +294,9 @@ try {
       if(opts.title==='确认生产环境操作' && opts.message==='连接到生产环境？' &&
           opts.detail.startsWith('逐库保护 · ') && opts.defaultId===0 && opts.cancelId===0) return {response:1};
       globalThis.aliasPrompts.push({title:opts.title,detail:opts.detail,cancel:opts.cancelId,initial:opts.defaultId});
-      return {response:0};
+      const parent=globalThis.aliasPrompts.length===1 && opts.title==='生产环境保护' &&
+        opts.detail.split('\n')[0]==='部署表结构（新建空表） · 逐库保护 / main / catalog_target';
+      return {response:parent?1:0};
     };
   });
   const denied=await page.evaluate(async({source,protectedName,filePath})=>{
@@ -290,14 +311,18 @@ try {
     if((await connections.connect(source.id)).status!=='connected' ||
        (await connections.connect(guard.id)).status!=='connected') throw Error('Cannot reopen alias fixture');
     try {
-      const preview=await sql.schemaDeployment({action:'preview',requestId:crypto.randomUUID(),pairs:[{
-        mode:'create',source:{connectionId:source.id,database:source.database,table:'detail_source'},
-        target:{connectionId:guard.id,database:'main',table:'alias_guard_target'},
-      }]});
+      const pairs=['catalog','detail'].map(name=>({
+        mode:'create',source:{connectionId:source.id,database:source.database,table:name+'_source'},
+        target:{connectionId:guard.id,database:'main',table:name+'_target'},
+      }));
+      const preview=await sql.schemaDeployment({action:'preview',requestId:crypto.randomUUID(),pairs});
       if(preview.kind!=='preview' || !preview.plan.production) throw Error('Unprotected SQLite alias');
       const {token,tables}=preview.plan;
+      if(tables.length!==2 || tables.some((t,i)=>t.targetTable!==pairs[i].target.table||t.steps.length!==1) ||
+        tables[1].steps[0].dependsOn.length!==1||tables[1].steps[0].dependsOn[0]!==tables[0].steps[0].id)
+        throw Error('Missing parent-first approval dependency');
       return await sql.schemaDeployment({action:'apply',requestId:crypto.randomUUID(),token,
-        selected:[tables[0].steps[0].id],confirmTables:['alias_guard_target']});
+        selected:tables.map(t=>t.steps[0].id),confirmTables:pairs.map(p=>p.target.table)});
     } finally {
       await connections.disconnect(guard.id);
       await connections.disconnect(source.id);
@@ -306,37 +331,83 @@ try {
   assert.equal(denied.kind,'error');
   assert.match(denied.message,/取消生产环境/);
   const prompts=await desktop.evaluate(()=>globalThis.aliasPrompts);
-  assert.equal(prompts.length,1);
-  assert.equal(prompts[0].title,'生产环境保护');
-  assert.deepEqual([prompts[0].cancel,prompts[0].initial],[0,0]);
-  assert.equal(prompts[0].detail.split('\n')[0],
-    '部署表结构（新建空表，2 个普通索引，1 个唯一索引，1 个唯一约束，2 个默认值） · 逐库保护 / main / alias_guard_target');
-  assert.doesNotMatch(prompts[0].detail,sensitive);
+  assert.equal(prompts.length,2);
+  for (const prompt of prompts) {
+    assert.equal(prompt.title,'生产环境保护');
+    assert.deepEqual([prompt.cancel,prompt.initial],[0,0]);
+    assert.doesNotMatch(prompt.detail,sensitive);
+  }
+  assert.deepEqual(prompts.map(p=>p.detail.split('\n')[0]),[
+    '部署表结构（新建空表） · 逐库保护 / main / catalog_target',
+    '部署表结构（新建空表，2 个普通索引，1 个唯一索引，1 个唯一约束，1 个外键，2 个默认值） · 逐库保护 / main / detail_target',
+  ]);
   assert.deepEqual(await readFile(guardedFile),initialTarget);
   assert.deepEqual(await readFile(pathsDb.target),beforeDenial);
   assert.deepEqual(await readFile(pathsDb.source),initialSource);
   assert.deepEqual(errors,[]);
-  console.log('PASS filename-protected SQLite main alias, exact counts in prompt, confirmation denied, no file changes');
+  console.log('PASS filename-protected SQLite main alias, parent approved, child denied, exact counts and no file changes');
 
   // After both connections are closed, exercise the deployed defaults and each
   // distinct unique tuple independently. No test row survives the transaction.
   const probe=new DatabaseSync(pathsDb.target);
   try {
-    probe.exec('BEGIN IMMEDIATE');
+    probe.exec('PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
     try {
+      probe.exec('INSERT INTO main.catalog_target(id) VALUES(9),(10)');
       const insert=probe.prepare('INSERT INTO main.detail_target(tenant,seq,sku) VALUES(?,?,?)');
+      assert.throws(()=>insert.run(99,1,'orphan'),/FOREIGN KEY constraint failed/);
       insert.run(9,7,'probe');
       assert.deepEqual(Object.values(probe.prepare('SELECT note,qty FROM main.detail_target').get()),["待'签",-37]);
       assert.throws(()=>insert.run(9,8,'probe'),/UNIQUE constraint failed: detail_target\.tenant, detail_target\.sku/);
       assert.throws(()=>insert.run(10,7,'probe'),/UNIQUE constraint failed: detail_target\.sku, detail_target\.seq/);
       insert.run(10,8,'probe');
       assert.equal(probe.prepare('SELECT count(*) AS n FROM main.detail_target').get().n,2);
+      assert.throws(()=>probe.exec('UPDATE main.catalog_target SET id=11 WHERE id=9'),/FOREIGN KEY constraint failed/);
+      probe.exec('DELETE FROM main.catalog_target WHERE id=9');
+      assert.deepEqual(probe.prepare('SELECT tenant,seq FROM main.detail_target').all().map(Object.values),[[10,8]]);
+      assert.deepEqual(probe.prepare('PRAGMA main.foreign_key_check').all(),[]);
     } finally { probe.exec('ROLLBACK'); }
   } finally { probe.close(); }
   inspect(pathsDb.target,rows=>{
     for(const {targetTable} of expected) assert.deepEqual(rows('SELECT count(*) FROM main.'+targetTable),[[0]]);
   });
-  console.log('PASS omitted defaults, separate uniqueness checks and rollback leave the deployed tables empty');
+  console.log('PASS defaults, uniqueness, orphan rejection, restricted updates and cascading delete with full rollback');
+
+  // A successful schema approval must not authorize any row writes. Reopen
+  // the files, review the separate append batch and check the saved bytes.
+  const transfer=await page.evaluate(async ({source,target})=>{
+    const {connections,io}=window.nexusApi;
+    if((await connections.connect(source.id)).status!=='connected' ||
+       (await connections.connect(target.id)).status!=='connected') throw Error('Cannot reopen transfer fixture');
+    try {
+      const items=['catalog','detail'].map((name,i)=>({
+        mode:'append',source:{connectionId:source.id,database:source.database,table:name+'_source'},
+        target:{connectionId:target.id,database:target.database,table:name+'_target'},
+        mapping:(i?['tenant','seq','note','sku','qty']:['id','label']).map(field=>({source:field,target:field})),
+      }));
+      const plan=await io.transferBatch({action:'preview',requestId:crypto.randomUUID(),items});
+      if(plan.kind!=='preview'||plan.preview.tables.length!==2||
+          !plan.preview.tables.every((t,i)=>t.targetTable===items[i].target.table&&t.counts.insert===i+1))
+        throw Error('Expected append of one catalog entry and two details');
+      return await io.transferBatch({action:'apply',requestId:crypto.randomUUID(),token:plan.preview.token,
+        confirmTables:items.map(t=>t.target.table)});
+    } finally {
+      await connections.disconnect(target.id);
+      await connections.disconnect(source.id);
+    }
+  },{source,target});
+  assert.equal(transfer.kind,'report');
+  assert.deepEqual(transfer.report.checks.map(c=>[c.targetTable,c.status,c.verifiedRows]),
+    [['catalog_target','committed',1],['detail_target','committed',2]]);
+  inspect(pathsDb.target,rows=>{
+    assert.deepEqual(rows('SELECT * FROM catalog_target'),[[9,'private-label']]);
+    assert.deepEqual(rows('SELECT * FROM detail_target ORDER BY seq'),[[9,7,'private-note','A-7',-37],[9,8,null,'A-8',-37]]);
+    assert.deepEqual(rows('PRAGMA main.foreign_key_check'),[]);
+  });
+  verifySource();
+  assert.deepEqual(await readFile(pathsDb.source),initialSource);
+  assert.deepEqual(errors,[]);
+  console.log('PASS separate signed SQLite transfer, committed parent before two details, verified file integrity and unchanged source');
 
 } finally {
   await desktop?.close();

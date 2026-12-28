@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { DeploymentPlan, DeploymentReport, DeploymentTable, SchemaPair } from '../../../shared/types/schemaDeployment';
+import { deploymentOrder, type DeploymentPlan, type DeploymentReport, type DeploymentTable, type SchemaPair } from '../../../shared/types/schemaDeployment';
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input } from '../../design-system';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
@@ -17,21 +17,29 @@ function validPlan(plan: DeploymentPlan, pairs: SchemaPair[], engine: string) {
   if (!plan?.token || plan.engine !== engine || !Number.isSafeInteger(plan.expiresAt) ||
       typeof plan.production !== 'boolean' || !Array.isArray(plan.tables) || plan.tables.length !== pairs.length) return false;
   const ids = new Set<string>();
-  return plan.tables.every((t, i) => {
-    if (t.mode !== pairs[i].mode || t.sourceTable !== pairs[i].source.table || t.targetTable !== pairs[i].target.table ||
+  const parents = new Set<string>();
+  const pending = new Map(pairs.map(p => [p.target.table, p]));
+  const valid = plan.tables.every(t => {
+    const pair = pending.get(t.targetTable);
+    if (!pair || t.mode !== pair.mode || t.sourceTable !== pair.source.table ||
         !Array.isArray(t.steps) || !Array.isArray(t.blocked) || !t.blocked.every(s => typeof s === 'string')) return false;
+    pending.delete(t.targetTable);
     if (t.mode === 'create' && (t.steps.length !== 1 || t.steps[0].kind !== 'table' ||
         t.steps[0].name !== t.targetTable)) return false;
-    const preceding = new Set<string>();
+    const preceding = t.mode === 'create' ? parents : new Set<string>();
     for (const step of t.steps) {
       if (!step.id || ids.has(step.id) || (t.mode === 'alter' && !['column', 'index'].includes(step.kind)) ||
           !step.name || typeof step.sql !== 'string' || !step.sql.trim() ||
-          !Array.isArray(step.dependsOn) || !step.dependsOn.every(id => preceding.has(id))) return false;
+          !Array.isArray(step.dependsOn) || new Set(step.dependsOn).size !== step.dependsOn.length ||
+          !step.dependsOn.every(id => preceding.has(id))) return false;
       preceding.add(step.id);
       ids.add(step.id);
     }
     return true;
   });
+  if (!valid || pending.size) return false;
+  const original = pairs.map(p => plan.tables.find(t => t.targetTable === p.target.table)!);
+  return deploymentOrder(original)?.every((t, i) => t === plan.tables[i]) === true;
 }
 
 function validReport(report: DeploymentReport, chosen: DeploymentTable[]) {
@@ -107,6 +115,8 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
     .filter(t => t.steps.length) ?? [];
   const confirmed = plan?.production ? chosen.every((t, i) => t.targetTable === names[i]) : checked;
   const shown = review ? chosen : plan?.tables ?? [];
+  const stepNames = new Map(shown.flatMap(t => t.steps.map(s => [s.id, s.name] as const)));
+  const hasParents = shown.some(t => t.mode === 'create' && t.steps[0]?.dependsOn.length);
 
   function edit() {
     setReview(false);
@@ -250,7 +260,8 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
           </fieldset>}
           {plan && <>
             <Alert tone="warning">
-              {shown.some(t => t.mode === 'create') && '请核对默认值、索引和唯一约束。只创建空表，不复制行数据，不覆盖已有对象。'}
+              {shown.some(t => t.mode === 'create') && '请核对默认值、索引和约束。只创建空表，不复制行数据，不覆盖已有对象。'}
+              {hasParents && '已按外键依赖排列，先创建父表。请核对引用的目标表名及删除、更新规则。'}
               {shown.some(t => t.mode === 'alter') && '新增可空列和创建普通索引可能锁表。'}
               {plan.engine === 'mysql' ? 'MySQL 每步独立生效，失败或中止无法回滚已执行的步骤。'
                 : '每表独立提交，中止时放弃尚未提交的当前表，其他已提交的表保持生效。'}
@@ -258,7 +269,7 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
             </Alert>
             {!review && <p>仅部署勾选的步骤。{shown.some(t => t.steps.some(s => s.dependsOn.length)) &&
               '请先勾选前置步骤，取消时依赖项会一并移除。'}</p>}
-            {shown.map(t => <DeploymentChoices key={t.targetTable} table={t}
+            {shown.map(t => <DeploymentChoices key={t.targetTable} table={t} names={stepNames}
               selected={selected} toggle={review ? undefined : toggle}/>)}
             {review && busy !== 'apply' && (plan.production ? chosen.map((t, i) => {
               const value = names[i] ?? '';

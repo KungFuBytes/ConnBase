@@ -3,11 +3,14 @@ import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { expect } from 'vitest';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
+import { IoJobs } from '../../src/main/io/jobs';
+import { TransferBatches } from '../../src/main/io/transferBatch';
+import type { TransferBatchRequest } from '../../src/shared/types/transfer';
 import { SchemaDeployments } from '../../src/main/ipc/schemaDeployment';
 import type { DeploymentPlan, SchemaDeploymentRequest, SchemaPair } from '../../src/shared/types/schemaDeployment';
 
 export async function checkSchemaCreate(registry: ConnectionRegistry, connectionId: string, database: string,
-    targetId = connectionId) {
+    targetId = connectionId, networkForeignTarget?: string) {
   const { config, tunnel } = registry.getSession(connectionId);
   const destination = registry.getSession(targetId);
   const pg = config.type === 'postgresql', sqlite = config.type === 'sqlite';
@@ -20,7 +23,7 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
   }
   const db = registry.getSqlAdapter(connectionId);
   const to = registry.getSqlAdapter(targetId);
-  const owner = Object.assign(new EventEmitter(), { isDestroyed: () => false }) as unknown as WebContents;
+  const owner = Object.assign(new EventEmitter(), { isDestroyed: () => false, send:()=>{} }) as unknown as WebContents;
   const host = new SchemaDeployments(registry, async () => false);
   const run = (request: SchemaDeploymentRequest) => host.run(owner, request, 1, () => {});
   const prefix = 'cb_make_' + randomUUID().replaceAll('-', '').slice(0, 16);
@@ -255,6 +258,122 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
       const affected=await query("SELECT id FROM "+src3+" WHERE credits=91");
       expect(affected).toHaveLength(1);
       expect(await targetQuery("SELECT id FROM "+dst3+" WHERE credits=91")).toEqual(affected);
+    }
+
+    // Declare the child first. A same-named source table must never be the
+    // implicit fallback for the renamed (or missing) parent.
+    const fkDatabase=pg||sqlite?database:'fk_target';
+    const fkConnection=sqlite?targetId:networkForeignTarget!;
+    const destination=registry.getSession(fkConnection);
+    if(!sqlite && (fkConnection===connectionId||destination.tunnel||destination.config.type!==config.type||destination.config.env!=='local'||
+        destination.config.host!=='127.0.0.1'||destination.config.port!==config.port||destination.config.database!==fkDatabase||
+        destination.config.readOnly||destination.config.connectorId!==config.connectorId))throw Error('Expected disposable FK target');
+    const fkAdapter=registry.getSqlAdapter(fkConnection);
+    const family:SchemaPair[]=['child','parent','tree'].map(key=>({
+      mode:'create',source:{...scope,table:prefix+'_from_'+key},
+      target:{...pairs[0].target,connectionId:fkConnection,database:fkDatabase,table:prefix+'_to_'+key},
+    }));
+    const [child,parent,tree]=family.map(p=>name(p.source.table));
+    const [newChild,newParent,newTree]=family.map(p=>targetName(p.target.table));
+    const local=(table:string)=>sqlite?table.slice(5):table;
+    const execute=async (sql:string,ok=true)=>{
+      const result=await fkAdapter.executeQuery(sql,fkDatabase);
+      expect(result.hasError,ok?result.results[0]?.error:undefined).toBe(!ok);
+      return result.results[0].rows;
+    };
+    const tryFamily=(items=family)=>run({action:'preview',requestId:randomUUID(),pairs:items});
+    const acquire=async()=>{
+      const preview=await tryFamily();
+      if(preview.kind!=='preview')throw Error(JSON.stringify(preview));
+      return preview.plan;
+    };
+    try {
+      await query('CREATE TABLE '+parent+' (code INTEGER NOT NULL, tenant INTEGER NOT NULL, PRIMARY KEY (tenant,code))');
+      await query('CREATE TABLE '+child+' (id INTEGER PRIMARY KEY, code INTEGER NOT NULL, tenant INTEGER NOT NULL, '+
+        'CONSTRAINT '+prefix+'_fk_child FOREIGN KEY (tenant,code) REFERENCES '+local(parent)+' (tenant,code) ON DELETE CASCADE ON UPDATE RESTRICT)');
+      await query('CREATE TABLE '+tree+' (id INTEGER PRIMARY KEY, root_id INTEGER, CONSTRAINT '+prefix+
+        '_fk_tree FOREIGN KEY (root_id) REFERENCES '+local(tree)+' (id) ON DELETE SET NULL ON UPDATE CASCADE)');
+      await query('INSERT INTO '+parent+' VALUES (27,5)');
+      await query('INSERT INTO '+child+' VALUES (1,27,5)');
+      expect((await tryFamily([family[0]])).kind).toBe('error');
+      if(pg){
+        // Creating a table also creates a composite array type. A later
+        // table would reuse that type name even in a brand-new schema.
+        const collision=structuredClone(family.slice(0,2));
+        collision[0].target.table='_'+collision[1].target.table;
+        const before=await tryFamily(collision);
+        if(before.kind!=='preview')throw Error(JSON.stringify(before));
+        const stopped=await apply(before.plan);
+        expect(stopped.kind).toBe('error');
+        expect(JSON.stringify(stopped)).toContain('数组类型');
+        expect(await execute("SELECT to_regclass('"+newParent+"') AS existing")).toEqual([{existing:null}]);
+      }
+      const denied=await acquire();
+      const order=[family[1],family[0],family[2]].map(p=>p.target.table);
+      expect(denied.tables.map(t=>t.targetTable)).toEqual(order);
+      const [p,c,root]=denied.tables.map(t=>t.steps[0]);
+      expect(c.dependsOn).toEqual([p.id]);
+      expect(root.dependsOn).toEqual([]);
+      expect(c.sql).toContain(order[0]);
+      expect(c.sql).toContain('ON DELETE CASCADE ON UPDATE RESTRICT');
+      expect(c.sql).not.toContain(family[1].source.table);
+      expect(root.sql).toContain('ON DELETE SET NULL ON UPDATE CASCADE');
+      expect((await run({action:'apply',requestId:randomUUID(),token:denied.token,
+        selected:[c.id],confirmTables:[order[1]]})).kind).toBe('error');
+      const fresh=await acquire();
+      const done=await apply(fresh);
+      expect(done).toMatchObject({kind:'report',report:{steps:order.map(targetTable=>({targetTable,status:'applied'}))}});
+      expect(JSON.stringify(done)).not.toMatch(/_fk_child|_from_|_fk_tree|CASCADE/);
+      for(const table of [newParent,newChild,newTree])expect(await execute('SELECT * FROM '+table)).toEqual([]);
+      // Distinguish a reversed composite reference, an absent FK, and the wrong action.
+      await execute('INSERT INTO '+newParent+' VALUES (27,5)');
+      await execute('INSERT INTO '+newChild+' VALUES (2,5,27)',false);
+      await execute('INSERT INTO '+newChild+' VALUES (3,27,5)');
+      await execute('UPDATE '+newParent+' SET code=33 WHERE tenant=5',false);
+      expect(await execute('SELECT code FROM '+newParent)).toEqual([{code:27}]);
+      expect(await execute('SELECT id FROM '+newChild)).toEqual([{id:3}]);
+      await execute('DELETE FROM '+newParent+' WHERE tenant=5');
+      expect(await execute('SELECT * FROM '+newChild)).toEqual([]);
+      // InnoDB rejects a cascading update back into the same table. Compare
+      // native behavior on both sides, including SET NULL after deletion.
+      const cascade=pg||sqlite;
+      await query('INSERT INTO '+tree+' VALUES (1,NULL),(2,1)');
+      const original=await db.executeQuery('UPDATE '+tree+' SET id=3 WHERE id=1',database);
+      expect(original.hasError).toBe(!cascade);
+      await execute('INSERT INTO '+newTree+' VALUES (1,NULL),(2,1)');
+      await execute('UPDATE '+newTree+' SET id=3 WHERE id=1',cascade);
+      const id=cascade?3:1;
+      const observed=await query('SELECT root_id FROM '+tree+' WHERE id=2');
+      expect(observed).toEqual([{root_id:id}]);
+      expect(await execute('SELECT root_id FROM '+newTree+' WHERE id=2')).toEqual(observed);
+      await execute('DELETE FROM '+newTree+' WHERE id='+id);
+      expect(await execute('SELECT * FROM '+newTree)).toEqual([{id:2,root_id:null}]);
+      // Fill the two empty targets through the real transfer workflow. Data
+      // needs its own preview and approval, even after successful DDL.
+      {
+        const jobs=new IoJobs(),batches=new TransferBatches(registry);
+        const transfer=(req:TransferBatchRequest)=>jobs.run(owner,req.requestId,job=>batches.run(owner,req,job,()=>{}));
+        const items=[family[1],family[0]].map(({source,target},i)=>({
+          source,target,mode:'append' as const,
+          mapping:(i?['id','code','tenant']:['code','tenant']).map(field=>({source:field,target:field})),
+        }));
+        const check=await transfer({action:'preview',requestId:randomUUID(),items});
+        if(check.kind!=='preview')throw Error(JSON.stringify(check));
+        expect(check.preview.tables.map(t=>t.counts.insert)).toEqual([1,1]);
+        for(const table of [newParent,newChild])expect(await execute('SELECT * FROM '+table)).toEqual([]);
+        const fill=await transfer({action:'apply',requestId:randomUUID(),token:check.preview.token,
+          confirmTables:items.map(i=>i.target.table)});
+        expect(fill).toMatchObject({kind:'report',report:{checks:items.map(i=>({
+          targetTable:i.target.table,status:'committed',verifiedRows:1,
+        }))}});
+        expect(await execute('SELECT * FROM '+newParent)).toEqual([{code:27,tenant:5}]);
+        expect(await execute('SELECT * FROM '+newChild)).toEqual([{id:1,code:27,tenant:5}]);
+      }
+      expect(await query('SELECT * FROM '+child)).toEqual([{id:1,code:27,tenant:5}]);
+      expect(await query('SELECT * FROM '+parent)).toEqual([{code:27,tenant:5}]);
+    }finally{
+      for(const t of [newChild,newTree,newParent])await execute('DROP TABLE IF EXISTS '+t);
+      for(const t of [child,tree,parent])await query('DROP TABLE IF EXISTS '+t);
     }
   } finally {
     owner.emit('destroyed');

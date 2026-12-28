@@ -1,12 +1,12 @@
 import type {WebContents} from 'electron';
-import type {SchemaSession} from '../../../sdk/adapter';
+import type {CreateParent,SchemaSession} from '../../../sdk/adapter';
 import type {ConnectionRegistry} from '../drivers/registry';
 import {isProduction,reviewDatabase} from '../../shared/utils/production';
 import type {TransferTable} from '../../shared/types/transfer';
-import {schemaTableLimit, type DeploymentPlan, type DeploymentResult, type DeploymentStep, type SchemaDeploymentRequest,
+import {deploymentOrder,schemaTableLimit, type DeploymentPlan, type DeploymentResult, type DeploymentStep, type SchemaDeploymentRequest,
   type SchemaDeploymentResponse, type SchemaPair} from '../../shared/types/schemaDeployment';
 import {inspectTable,planPair,unchanged,verified,type TablePlan} from './schemaPlan';
-import {CreateRefused,executeCreate,planCreate,sameCreatePlan,type CreatePlan} from './schemaCreate';
+import {CreateRefused,executeCreate,externalParents,planCreate,sameCreatePlan,validateParent,type CreatePlan} from './schemaCreate';
 import {ProductionDeclined,type WriteTarget} from './production';
 import {WindowTickets} from './windowTickets';
 
@@ -17,16 +17,17 @@ type Engine=DeploymentPlan['engine'];
 type Guard=()=>void;
 type Job={owner:WebContents;epoch:number;controller:AbortController;check:Guard;cancelled:boolean};
 type Plan=TablePlan|CreatePlan;
-type Batch={engine:Engine;production:boolean;tables:Plan[];current:Guard};
+type Batch={engine:Engine;production:boolean;tables:Plan[];mapping:ReadonlyMap<string,string>;current:Guard};
 type Selection={table:Plan;steps:DeploymentStep[]};
 function createReview(table:CreatePlan) {
-  const {indexes,uniqueConstraints,columns}=table.source.definition;
+  const {indexes,uniqueConstraints,columns,foreignKeys}=table.definition;
   const unique=indexes.filter(i=>i.unique).length;
   const defaults=columns.filter(c=>c.defaultValue!==null).length;
   const parts=['新建空表'];
   if(indexes.length>unique)parts.push((indexes.length-unique)+' 个普通索引');
   if(unique)parts.push(unique+' 个唯一索引');
   if(uniqueConstraints.length)parts.push(uniqueConstraints.length+' 个唯一约束');
+  if(foreignKeys.length)parts.push(foreignKeys.length+' 个外键');
   if(defaults)parts.push(defaults+' 个默认值');
   return '部署表结构（'+parts.join('，')+'）';
 }
@@ -59,6 +60,22 @@ function validate(pairs:SchemaPair[]) {
     '请排除重复表和同时作为源与目标的表。');
 }
 
+function orderTables(engine:Engine,plans:Plan[]) {
+  const creates=new Map(plans.filter((p):p is CreatePlan=>p.mode==='create').map(t=>[t.pair.target.table,t]));
+  for(const child of creates.values()){
+    for(const fk of child.definition.foreignKeys){
+      const parent=creates.get(fk.table);
+      insist(parent,'请添加被引用的父表。');
+      try {validateParent(engine,child.definition,fk,parent.definition);}
+      catch {throw new Refused('请核对「'+child.pair.target.table+'」与父表「'+fk.table+'」的列类型、唯一键和键序。');}
+    }
+    child.steps[0].dependsOn=externalParents(child).map(t=>creates.get(t)!.steps[0].id);
+  }
+  const ordered=deploymentOrder(plans);
+  insist(ordered,'表之间有循环外键，无法逐表创建。请手工审核建表和补加外键的顺序。');
+  return ordered;
+}
+
 function select(batch:Batch,req:Apply) {
   const {selected,confirmTables}=req;
   insist(Array.isArray(selected) && selected.length>0 && selected.length<=256 && Array.isArray(confirmTables));
@@ -69,9 +86,17 @@ function select(batch:Batch,req:Apply) {
     '所选步骤缺少依赖或顺序不正确，请重新预览。');
   insist(items.length===confirmTables.length && items.every((x,i)=>x.table.pair.target.table===confirmTables[i]),
     '请逐表确认所选目标。');
-  if(batch.engine!=='mysql'){
-    // Tables and indexes share a namespace. Check only selected operations.
+  if(batch.engine==='mysql'){
     const names=new Set<string>();
+    for(const {table} of items)if(table.mode==='create')for(const key of table.definition.foreignKeys){
+      const name=key.name!.toLowerCase();
+      insist(!names.has(name),'所选表的外键名称在目标库中重复，请重新核对。');
+      names.add(name);
+    }
+  }else{
+    // Tables and indexes share a namespace. PostgreSQL also creates a
+    // composite type and an array type, separate from the index namespace.
+    const names=new Set<string>(),pgTypes=new Set<string>();
     const reserve=(name:string)=>{
       const key=batch.engine==='sqlite'?name.toLowerCase():name;
       insist(!names.has(key),'所选建表或索引步骤的名称冲突，请重新核对。');
@@ -82,7 +107,19 @@ function select(batch:Batch,req:Apply) {
       if (table.mode==='create') {
         for(const index of table.source.definition.indexes)reserve(index.name);
         if(batch.engine==='postgresql'){
-          if(table.source.definition.primaryKey.length)reserve(table.pair.target.table+'_pkey');
+          const target=table.pair.target.table;
+          insist(!pgTypes.has(target),'目标表「'+target+'」与本批次先创建的 PostgreSQL 数组类型重名，请修改表名。');
+          pgTypes.add(target);
+          // Keep whole UTF-8 characters when clipping a 63-byte identifier.
+          for(let n=1;n<=63;n++){
+            let arrayName='_'.repeat(n);
+            for(const c of target){
+              if(Buffer.byteLength(arrayName+c)>63)break;
+              arrayName+=c;
+            }
+            if(!pgTypes.has(arrayName)){pgTypes.add(arrayName);break;}
+          }
+          if(table.source.definition.primaryKey.length)reserve(target+'_pkey');
           for(const constraint of table.source.definition.uniqueConstraints)reserve(constraint.name!);
         }
       }
@@ -188,9 +225,9 @@ export class SchemaDeployments {
     return fn;
   }
 
-  private missing(job:Job,engine:Engine,pair:SchemaPair,check:Guard) {
+  private missing(job:Job,engine:Engine,pair:SchemaPair,mapping:ReadonlyMap<string,string>,check:Guard) {
     check();
-    return planCreate(engine,pair,this.creator(pair.source),this.creator(pair.target),job.controller.signal,check);
+    return planCreate(engine,pair,mapping,this.creator(pair.source),this.creator(pair.target),job.controller.signal,check);
   }
 
   private async preview(job:Job,pairs:SchemaPair[]):Promise<SchemaDeploymentResponse> {
@@ -220,11 +257,12 @@ export class SchemaDeployments {
         '连接或环境已变化，请重新预览。');
       insist(!to.config.readOnly,'只读连接不能作为部署目标。');
     };
-    const tables:Plan[]=[];
+    const plans:Plan[]=[];
+    const mapping=new Map(pairs.filter(p=>p.mode==='create').map(p=>[p.source.table,p.target.table]));
     current();
     for (const pair of pairs) {
       if (pair.mode==='create') {
-        tables.push(await this.missing(job,engine,pair,()=>{job.check();current();}));
+        plans.push(await this.missing(job,engine,pair,mapping,()=>{job.check();current();}));
         continue;
       }
       const left=await this.read(job,pair.source);
@@ -235,15 +273,16 @@ export class SchemaDeployments {
       });
       job.check();
       current();
-      tables.push(plan);
+      plans.push(plan);
     }
+    const tables=orderTables(engine,plans);
     insist(tables.reduce((n,t)=>n+t.steps.length+(t.mode==='create'?
-      t.source.definition.indexes.length+t.source.definition.uniqueConstraints.length:0),0)<=256 &&
+      t.definition.indexes.length+t.definition.uniqueConstraints.length+t.definition.foreignKeys.length:0),0)<=256 &&
       JSON.stringify(tables).length<=4_000_000,
       '结构计划过大，请缩小表范围。');
     const identities=new Set(tables.flatMap(t=>[t.source.identity,t.target.identity]));
     insist(identities.size===2*tables.length,'多个连接指向同一个表，请移除重复项。');
-    const token=this.plans.issue(job.owner,job.epoch,{tables,engine,production,current});
+    const token=this.plans.issue(job.owner,job.epoch,{tables,engine,production,current,mapping});
     expiresAt=token.expiresAt;
     return {kind:'preview',plan:{...token,engine,production,tables:tables.map(({pair,steps,blocked})=>({
       mode:pair.mode,sourceTable:pair.source.table,targetTable:pair.target.table,blocked,
@@ -268,7 +307,7 @@ export class SchemaDeployments {
     for (const {table} of selected) {
       check();
       if (table.mode==='create') {
-        insist(sameCreatePlan(table,await this.missing(job,batch.engine,table.pair,check)),stale);
+        insist(sameCreatePlan(table,await this.missing(job,batch.engine,table.pair,batch.mapping,check)),stale);
         continue;
       }
       insist(unchanged(table.source,await this.read(job,table.pair.source)),stale);
@@ -280,6 +319,7 @@ export class SchemaDeployments {
       targetTable:table.pair.target.table,kind:step.kind,name:step.name,status:'not-run',
     });
     const atomic=batch.engine!=='mysql';
+    const created=new Map<string,CreateParent>();
     for (const {table,steps} of selected) {
       const {source,target}=table.pair;
       const provisional:DeploymentResult[]=[];
@@ -287,11 +327,18 @@ export class SchemaDeployments {
       try {
         check();
         if (table.mode==='create') {
-          insist(sameCreatePlan(table,await this.missing(job,batch.engine,table.pair,check)),stale);
+          insist(sameCreatePlan(table,await this.missing(job,batch.engine,table.pair,batch.mapping,check)),stale);
           check();
+          const parents=externalParents(table).map(name=>{
+            const proof=created.get(name);
+            insist(proof,stale);
+            return proof;
+          });
           const row=results.get(steps[0])!;
           row.status='unknown';
-          await executeCreate(table,this.creator(target),job.controller.signal);
+          const proof=await executeCreate(table,this.creator(target),job.controller.signal,parents);
+          insist(![...created.values()].some(p=>p.identity===proof.identity),stale);
+          created.set(proof.table,proof);
           row.status='applied';
           continue;
         }

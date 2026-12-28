@@ -89,17 +89,24 @@ export type SqlSchemaSession = (
 ) => Promise<void>;
 
 export type CreateDefault = {kind:'number'|'text'|'boolean';value:string};
+export type CreateAction = 'NO ACTION'|'RESTRICT'|'CASCADE'|'SET NULL'|'SET DEFAULT';
+export type CreateForeignKey = {
+  name:string|null; columns:string[]; table:string; references:string[];
+  onDelete:CreateAction; onUpdate:CreateAction;
+};
 export type CreateDefinition = {
   columns: {name:string;type:string;nullable:boolean;defaultValue:CreateDefault|null}[];
   primaryKey:string[];
   indexes:{name:string;columns:string[];unique:boolean}[];
   uniqueConstraints:{name:string|null;columns:string[]}[];
+  foreignKeys:CreateForeignKey[];
   mysql?:{charset:string;collation:string};
 };
+export type CreateParent = {table:string;identity:string;definition:CreateDefinition};
 export type CreateRequest = {database:string;schema?:string;table:string} & (
   | {action:'source'}
   | {action:'probe';definition:CreateDefinition}
-  | {action:'create';definition:CreateDefinition;expected:string;sql:string;indexSql:string[]}
+  | {action:'create';definition:CreateDefinition;expected:string;sql:string;indexSql:string[];parents:CreateParent[]}
 );
 export type CreateResult =
   | {kind:'source';identity:string;revision:string;definition:CreateDefinition}

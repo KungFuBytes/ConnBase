@@ -90,6 +90,14 @@ const bundle = await build({
                 expiresAt: Date.now() + (mode === 'expires' ? 1400 : 300000), tables: request.pairs.map(build) };
               if (mode === 'mismatch') current.tables[0].targetTable = 'unexpected';
               if (mode === 'missing') current.tables[0].steps[1].dependsOn = ['absent'];
+              if (mode === 'fk' || mode === 'fk-order' || mode === 'fk-cycle' || mode === 'fk-extra') {
+                const [child, parent] = current.tables;
+                child.steps[0].dependsOn = ['step-1'];
+                child.steps[0].sql += ' REFERENCES new_space.notes_copy (id)';
+                if (mode === 'fk-cycle') parent.steps[0].dependsOn = ['step-0'];
+                if (mode === 'fk-extra') parent.targetTable = child.targetTable;
+                if (mode !== 'fk-order') current.tables.reverse();
+              }
               if (mode === 'legacy') delete current.tables[0].mode;
               if (mode === 'wrong-mode') current.tables[0].mode = 'alter';
               if (mode === 'wrong-name') current.tables[0].steps[0].name = 'another';
@@ -380,6 +388,13 @@ try {
   assert.ok(await button('重新预览').isDisabled());
   await moreName.fill('notes_copy');
   assert.ok(await fits());
+  for (const bad of ['fk-order','fk-cycle','fk-extra']) {
+    await mode(bad);
+    await press('重新预览');
+    await deploy.getByText(/预览中的表或前置步骤与请求不符/).waitFor();
+    assert.equal(await button('核对部署').count(),0);
+  }
+  await mode('fk');
   await press('重新预览');
   const creations = (await requests('preview')).at(-1);
   assert.deepEqual(creations.pairs, ['items','notes'].map(table => ({
@@ -388,9 +403,17 @@ try {
   })));
   assert.equal(await page.evaluate(() => window.calls), countBefore);
   assert.equal((await requests('apply')).length, 1);
-  await field(tableName('items_copy')).focus();
-  await page.keyboard.press('Space');
+  await field(tableName('notes_copy')).waitFor();
+  assert.ok(await field(tableName('items_copy')).isDisabled());
+  await deploy.getByText('请先勾选 notes_copy',{ exact:true }).waitFor();
   await check(tableName('notes_copy'));
+  await check(tableName('items_copy'));
+  await field(tableName('notes_copy')).uncheck();
+  assert.ok(await field(tableName('items_copy')).isDisabled());
+  assert.ok(!await field(tableName('items_copy')).isChecked());
+  await field(tableName('notes_copy')).focus();
+  await page.keyboard.press('Space');
+  await check(tableName('items_copy'));
   await press('核对部署');
   await field('输入完整目标表名 items_copy *').fill('items_copy');
   assert.ok(await button('确认部署 2 步').isDisabled());
@@ -399,8 +422,8 @@ try {
   await button('确认部署 2 步').focus();
   await page.keyboard.press('Enter');
   await deploy.getByText(/已生效 2 \/ 2 步/).waitFor();
-  assert.deepEqual((await requests('apply')).at(-1).confirmTables, ['items_copy','notes_copy']);
-  assert.deepEqual((await requests('apply')).at(-1).selected, ['step-0','step-1']);
+  assert.deepEqual((await requests('apply')).at(-1).confirmTables, ['notes_copy','items_copy']);
+  assert.deepEqual((await requests('apply')).at(-1).selected, ['step-1','step-0']);
   assert.equal(await deploy.getByText(/原预览已失效/).count(), 0);
   await deploy.getByText('新建表 items_copy', { exact: true }).waitFor();
   await press('导出审计记录');

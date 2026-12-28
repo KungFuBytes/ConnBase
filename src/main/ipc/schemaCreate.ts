@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import type {CreateDefinition,CreateResult,SqlSchemaCreate} from '../../../sdk/adapter';
+import type {CreateDefinition,CreateParent,CreateResult,SqlSchemaCreate} from '../../../sdk/adapter';
 import type {DeploymentStep,SchemaPair} from '../../shared/types/schemaDeployment';
 import type {TransferTable} from '../../shared/types/transfer';
 import {qualifyTable,quoteIdent} from '../../shared/utils/sqlUtils';
@@ -74,13 +74,28 @@ function defaultClause(engine:Engine,column:CreateDefinition['columns'][number])
   return ' DEFAULT '+value;
 }
 
+export function validateParent(engine:Engine,child:CreateDefinition,fk:CreateDefinition['foreignKeys'][number],
+    parent:CreateDefinition) {
+  const match=(key:string[])=>key.length===fk.references.length && key.every((k,i)=>k===fk.references[i]);
+  requireValid(match(parent.primaryKey) || parent.uniqueConstraints.some(k=>match(k.columns)) ||
+    (!(engine==='postgresql' && child===parent) && parent.indexes.some(k=>k.unique && match(k.columns))));
+  requireValid(fk.columns.every((column,i)=>{
+    const local=child.columns.find(c=>c.name===column);
+    const remote=parent.columns.find(c=>c.name===fk.references[i]);
+    return !!local && !!remote && local.type.toLowerCase()===remote.type.toLowerCase();
+  }));
+  if(engine==='mysql') requireValid(child.mysql?.charset===parent.mysql?.charset &&
+    child.mysql?.collation===parent.mysql?.collation);
+}
+
 function createStatements(engine:Engine,target:Target,definition:CreateDefinition) {
   const {database,schema,table}=target;
   const mysql=engine==='mysql', pg=engine==='postgresql';
   requireValid(schemaName(engine,table) && (engine==='sqlite' ? !/^sqlite_/i.test(table) : schemaName(engine,database)) &&
     (pg ? !!schema && schemaName(engine,schema) : schema===undefined));
-  shape(definition,['columns','primaryKey','indexes','uniqueConstraints',...(mysql?['mysql']:[])]);
-  const {columns,primaryKey,indexes,uniqueConstraints}=definition;
+  shape(definition,['columns','primaryKey','indexes','uniqueConstraints','foreignKeys',...(mysql?['mysql']:[])]);
+  const {columns,primaryKey,indexes,uniqueConstraints,foreignKeys}=definition;
+  array(foreignKeys,32);
   array(columns,512);
   array(primaryKey,mysql?16:32);
   array(indexes,32);
@@ -146,6 +161,32 @@ function createStatements(engine:Engine,target:Target,definition:CreateDefinitio
   const ordered=mysql ? [...uniqueKeys,...sorted.filter(i=>!i.unique)] :
     pg ? sorted : sorted.map(i=>i.unique?uniqueKeys[next++]:i);
   requireValid(ordered.every((key,i)=>indexes[i]===key));
+  const actions=['NO ACTION','CASCADE','RESTRICT','SET NULL',...(!mysql?['SET DEFAULT']:[])];
+  const foreignNames=new Set(uniqueConstraints.flatMap(c=>c.name===null?[]:[normalized(c.name)]));
+  if(pg && primaryKey.length)foreignNames.add(table+'_pkey');
+  for(const [i,fk] of foreignKeys.entries()) {
+    shape(fk,['name','columns','table','references','onDelete','onUpdate']);
+    const {name,columns:fields,table:parent,references,onUpdate,onDelete}=fk;
+    const local=keyColumns(fields);
+    array(references,mysql?16:32);
+    requireValid(schemaName(engine,parent) && !(engine==='sqlite' && /^sqlite_/i.test(parent)) &&
+      actions.includes(onUpdate) && actions.includes(onDelete) && fields.length===references.length &&
+      references.every(c=>schemaName(engine,c)) && new Set(references.map(normalized)).size===references.length);
+    if(name===null)requireValid(engine==='sqlite');
+    else {
+      requireValid(schemaName(engine,name) && !foreignNames.has(normalized(name)) &&
+        (engine==='sqlite' || i===0 || foreignKeys[i-1].name!<name));
+      foreignNames.add(normalized(name));
+    }
+    if(mysql) {
+      requireValid([primaryKey,...indexes.map(k=>k.columns)].some(k=>fields.every((f,j)=>k[j]===f)));
+      if(onDelete==='SET NULL'||onUpdate==='SET NULL')requireValid(fields.every(f=>columns.some(c=>c.name===f&&c.nullable)));
+    }
+    if(parent===table)validateParent(engine,definition,fk,definition);
+    const full=engine==='sqlite'?quote(parent):qualifyTable(parent,engine,database,schema);
+    terms.push((name===null?'':'CONSTRAINT '+quote(name)+' ')+'FOREIGN KEY'+local+' REFERENCES '+full+
+      ' ('+references.map(quote).join(', ')+') ON DELETE '+onDelete+' ON UPDATE '+onUpdate);
+  }
   let sql='CREATE TABLE '+qualified+' ('+terms.join(', ')+')';
   if (mysql) {
     const options=definition.mysql!;
@@ -162,6 +203,7 @@ export interface CreatePlan {
   mode:'create';
   pair:SchemaPair;
   source:Extract<CreateResult,{kind:'source'}>;
+  definition:CreateDefinition;
   target:Extract<CreateResult,{kind:'missing'}>;
   steps:[DeploymentStep];
   blocked:string[];
@@ -173,50 +215,67 @@ export class CreateRefused extends Error {}
 
 // Only a signed, affirmative probe proves absence. Never treat a failed lookup
 // as a missing object, and never use a connector's SQL without reconstructing it.
-export async function planCreate(engine:Engine,pair:SchemaPair,from:SqlSchemaCreate,to:SqlSchemaCreate,
+export async function planCreate(engine:Engine,pair:SchemaPair,mapping:ReadonlyMap<string,string>,from:SqlSchemaCreate,to:SqlSchemaCreate,
     signal:AbortSignal,check:()=>void):Promise<CreatePlan> {
   let source:CreatePlan['source'];
+  let definition:CreateDefinition;
   let sql:string,indexSql:string[];
   try {
     const value=structuredClone(await from({...scope(pair.source),action:'source'},signal));
     shape(value,['kind','identity','revision','definition']);
     requireValid(value.kind==='source' && digest(value.identity) && digest(value.revision));
     source=value;
-    ({sql,indexSql}=createStatements(engine,pair.target,source.definition));
-  } catch {
+    createStatements(engine,pair.source,source.definition);
+    // Only explicit pairs can redirect a foreign key. Never fall back to a
+    // same-named table in the destination, even if it already happens to exist.
+    definition={...source.definition,foreignKeys:source.definition.foreignKeys.map(fk=>{
+      const table=mapping.get(fk.table);
+      if(!table)throw new CreateRefused('「'+pair.source.table+'」引用父表「'+fk.table+'」，请将父表作为创建缺表的表对加入本次部署。');
+      return {...fk,table};
+    })};
+    ({sql,indexSql}=createStatements(engine,pair.target,definition));
+  } catch (error) {
     check();
+    if(error instanceof CreateRefused)throw error;
     throw new CreateRefused('无法完整复制来源表「'+pair.source.table+'」。请检查权限、列类型、非常量默认值、复杂约束、特殊索引及触发器。');
   }
   check();
   let target:CreatePlan['target'];
   try {
-    const value=structuredClone(await to({...scope(pair.target),action:'probe',definition:structuredClone(source.definition)},signal));
+    const value=structuredClone(await to({...scope(pair.target),action:'probe',definition:structuredClone(definition)},signal));
     shape(value,['kind','identity','sql','indexSql']);
     requireValid(value.kind==='missing' && digest(value.identity) && value.sql===sql && isDeepStrictEqual(value.indexSql,indexSql));
     target=value;
   } catch {
     check();
-    const hint=engine==='mysql'?' 请同时核对目标会话的 SQL 和 InnoDB 严格模式。':'';
+    const hint=engine==='mysql'?' 请同时核对目标会话的 SQL 和 InnoDB 严格模式、外键检查、外键重名与引用权限。':'';
     throw new CreateRefused('无法确认目标「'+pair.target.table+'」可新建。请检查表名和索引名冲突、库和 Schema、查看及创建权限。'+hint);
   }
   check();
-  return {mode:'create',pair,source,target,blocked:[],steps:[{
+  return {mode:'create',pair,source,definition,target,blocked:[],steps:[{
     // Display only. Execution uses separately verified statements.
     kind:'table',id:randomUUID(),name:pair.target.table,sql:[sql,...indexSql].join(';\n'),dependsOn:[],
   }]};
 }
 
 export function sameCreatePlan(before:CreatePlan,current:CreatePlan) {
-  return isDeepStrictEqual(before.source,current.source) && isDeepStrictEqual(before.target,current.target);
+  return isDeepStrictEqual(before.source,current.source) && isDeepStrictEqual(before.definition,current.definition) &&
+    isDeepStrictEqual(before.target,current.target);
 }
 
-export async function executeCreate(plan:CreatePlan,to:SqlSchemaCreate,signal:AbortSignal) {
-  const {source,target,pair}=plan;
+export function externalParents(plan:CreatePlan) {
+  return [...new Set(plan.definition.foreignKeys.map(k=>k.table).filter(t=>t!==plan.pair.target.table))];
+}
+
+export async function executeCreate(plan:CreatePlan,to:SqlSchemaCreate,signal:AbortSignal,
+    parents:CreateParent[]):Promise<CreateParent> {
+  const {source,target,pair,definition}=plan;
   const result=structuredClone(await to({...scope(pair.target),action:'create',expected:target.identity,
-    definition:structuredClone(source.definition),sql:target.sql,indexSql:[...target.indexSql]},signal));
+    definition:structuredClone(definition),parents:structuredClone(parents),sql:target.sql,indexSql:[...target.indexSql]},signal));
   // By the time the response reaches the host the table may have committed.
   // Missing or malformed evidence is never a failed transaction we can retry.
   shape(result,['kind','identity','definition','rows']);
   requireValid(result.kind==='created' && digest(result.identity) && result.identity!==source.identity &&
-    result.identity!==target.identity && result.rows===0 && isDeepStrictEqual(result.definition,source.definition));
+    result.identity!==target.identity && result.rows===0 && isDeepStrictEqual(result.definition,definition));
+  return {table:pair.target.table,identity:result.identity,definition};
 }

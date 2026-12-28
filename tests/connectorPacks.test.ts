@@ -186,7 +186,10 @@ it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在�
 it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 签名包按来源创建空表并阻止名称冲突',async()=>{
   await withPostgres(async(_directory,port,password)=>{
     await exercise('postgresql',undefined,async(registry,config)=>{
-      await checkSchemaCreate(registry,config.id,'postgres');
+      const target={...config,id:'create-target'};
+      const state=await registry.connect(target);
+      expect(state.status,state.error).toBe('connected');
+      await checkSchemaCreate(registry,config.id,'postgres',config.id,target.id);
     },{port,username:'postgres',password,database:'postgres'});
   });
 },150000);
