@@ -364,8 +364,9 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
               ))}
             </select>
           )}
-          {conn && (dialect==='mysql' || dialect==='postgresql') &&
-            <SqlActivityAction key={JSON.stringify([conn.id,database])} connectionId={conn.id} engine={dialect}
+          {conn && (dialect==='mysql' || dialect==='postgresql') && conn.type===dialect &&
+            activeSession?.status==='connected' && activeSession.connectionId===conn.id &&
+            <SqlActivityAction key={JSON.stringify([conn.id,database,dialect,activeSession.connectedAt])} connectionId={conn.id} engine={dialect}
               name={conn.name} database={database} production={isProduction(conn,database)} />}
           {tx.options.manual && !tx.token && <Button size="sm" disabled={busy} onClick={tx.begin}
             title="固定本标签的连接，每次执行一条读写语句，空闲 5 分钟后回滚">手动事务</Button>}

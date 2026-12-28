@@ -177,11 +177,13 @@ try {
     }),catalogId);
     assert.equal(gone.kind,'error');
     assert.deepEqual(await history(),before);
+    await verifyActivity(page,catalogId,catalogDb,db.options);
   } finally {
     await catalogDb.end();
     if(catalogId) await page.evaluate(id=>window.nexusApi.connections.disconnect(id),catalogId);
   }
   console.log('PASS — signed MySQL catalog IPC scopes search, rejects extra SQL and stale objects, and preserves SQL history.');
+  console.log('PASS — MySQL activity IPC observes a real lock wait and its release, then rejects stale sampling after reconnect.');
   // Both tables have the same primary keys and original labels. An optimistic
   // comparison alone would not prevent a write through the wrong database.
   const matchingFile=join(profile,'same-name-matches.json');
@@ -901,5 +903,82 @@ try {
   finally {
     try { await db?.close(); }
     finally { await rm(profile,{recursive:true,force:true,maxRetries:6,retryDelay:250}); }
+  }
+}
+
+// Both native clients belong to the disposable server. Keep snapshots and session
+// tokens inside the renderer, including failed assertions and reconnect checks.
+async function verifyActivity(page,connectionId,holder,options) {
+  let waiter,monitor,phase='initial sample';
+  try {
+    waiter=await mysql.createConnection({...options,database:'shop'});
+    monitor=await page.evaluateHandle(async ({connectionId,blocker,session})=>{
+      const {sql,connections,workspace}=window.nexusApi;
+      const history=JSON.stringify(await workspace.getHistory());
+      const request=extra=>sql.activity({connectionId,database:'shop',requestId:crypto.randomUUID(),...extra});
+      const rejected=extra=>request(extra).then(()=>false,()=>true);
+      let sessionToken=null;
+      async function sample() {
+        const result=await request({sessionToken});
+        if(result.engine!=='mysql'||result.database!=='shop'||result.notice||
+           typeof result.sessionToken!=='string'||!/^[0-9a-f]{64}$/.test(result.sessionToken)||
+           (sessionToken!==null&&sessionToken!==result.sessionToken)) throw Error();
+        sessionToken=result.sessionToken;
+        for(const part of [result.queries,result.transactions,result.locks]) {
+          if(part.error||part.truncated||!Array.isArray(part.rows)||part.rows.some(row=>
+            Object.keys(row).some(key=>!['session','seconds','operation','state','blocker'].includes(key)))) throw Error();
+        }
+        if(/ipc_data|ipc-private|127\.0\.0\.1/.test(JSON.stringify(result))) throw Error();
+        return result;
+      }
+      if(!(await rejected({}))||!(await rejected({sessionToken:'invalid'}))||(await sample()).locks.rows.length) throw Error();
+      return {
+        async waitForLock(waiting) {
+          const until=Date.now()+12000;
+          do {
+            const {queries,transactions,locks}=await sample();
+            const active=id=>transactions.rows.some(r=>r.session===id);
+            if(waiting) {
+              if(locks.rows.some(r=>r.session===session&&r.blocker===blocker&&r.seconds>=1)&&
+                 active(session)&&active(blocker)&&queries.rows.some(r=>r.session===session&&r.operation==='UPDATE')) return;
+            } else if(!locks.rows.length&&!active(session)&&!active(blocker)) return;
+            await new Promise(done=>setTimeout(done,250));
+          } while(Date.now()<until);
+          throw Error();
+        },
+        async reconnect() {
+          const previous=sessionToken;
+          await connections.disconnect(connectionId);
+          if((await connections.connect(connectionId)).status!=='connected'||!(await rejected({sessionToken:previous}))) throw Error();
+          sessionToken=null;
+          if((await sample()).locks.rows.length||sessionToken===previous) throw Error();
+          await sample();
+          if(JSON.stringify(await workspace.getHistory())!==history) throw Error();
+        },
+      };
+    },{connectionId,blocker:holder.threadId,session:waiter.threadId});
+    phase='lock wait';
+    await waiter.beginTransaction();
+    await holder.beginTransaction();
+    let pending;
+    try {
+      await holder.query("UPDATE ipc_data SET label='ipc-private-holder' WHERE id=1");
+      pending=waiter.query("UPDATE ipc_data SET label='ipc-private-waiter' WHERE id=1")
+        .then(([result])=>result.affectedRows===1,()=>false);
+      await monitor.evaluate(m=>m.waitForLock(true));
+    } finally {await holder.rollback();}
+    phase='lock release';
+    if(!await pending) throw Error();
+    await waiter.rollback();
+    await monitor.evaluate(m=>m.waitForLock(false));
+    const [[row]]=await holder.query('SELECT label FROM ipc_data WHERE id=1');
+    if(row.label!=='updated') throw Error();
+    phase='reconnect';
+    await monitor.evaluate(m=>m.reconnect());
+  } catch {
+    throw Error('MySQL activity IPC failed during '+phase);
+  } finally {
+    waiter?.destroy();
+    await monitor?.dispose();
   }
 }

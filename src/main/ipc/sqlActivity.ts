@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { assertReadOnlySql } from '../../../sdk/readOnlySql';
 import type { ActivityKind, ActivityRow, ActivitySample, SqlActivityRequest, SqlActivitySnapshot } from '../../shared/types/sqlActivity';
 import type { ConnectionRegistry } from '../drivers/registry';
@@ -29,12 +30,27 @@ const unavailable = {
   },
 };
 
+// A reconnect can have the same id and timestamp. Only the registry's live session
+// object owns this secret. No per-database state or connection credentials are stored.
+type Session = ReturnType<ConnectionRegistry['getSession']>;
+const seeds = new WeakMap<Session,Buffer>();
+function activityToken(session:Session, connectionId:string, database:string, epoch:number) {
+  let seed = seeds.get(session);
+  if (!seed) {
+    seed = randomBytes(32);
+    seeds.set(session,seed);
+  }
+  return createHmac('sha256',seed).update(JSON.stringify([connectionId,database,epoch])).digest('hex');
+}
+
 export function validateActivityRequest(value: unknown): asserts value is SqlActivityRequest {
   const req = value as Partial<SqlActivityRequest> | null;
   const valid = (s: unknown) => typeof s === 'string' && s.length > 0 && s.length <= 256 && !s.includes('\0');
-  if (!req || typeof req !== 'object' || Object.keys(req).length !== 3 ||
-      !valid(req.requestId) || !valid(req.connectionId) || !valid(req.database)) {
-    throw Error('会话诊断只接受当前连接、数据库和请求编号。');
+  if (!req || typeof req !== 'object' || Array.isArray(req) || Object.keys(req).length !== 4 ||
+      !['connectionId','database','requestId','sessionToken'].every(key=>Object.hasOwn(req,key)) ||
+      !valid(req.requestId) || !valid(req.connectionId) || !valid(req.database) ||
+      (req.sessionToken !== null && (typeof req.sessionToken !== 'string' || !/^[a-f0-9]{64}$/.test(req.sessionToken)))) {
+    throw Error('会话诊断只接受当前连接、数据库、请求编号和采样令牌。');
   }
 }
 
@@ -60,20 +76,28 @@ function project(kind: ActivityKind, row: Record<string,unknown>): ActivityRow {
 export async function readSqlActivity(
   registry: Pick<ConnectionRegistry,'getSession'|'getSqlAdapter'>,
   request: SqlActivityRequest,
+  epoch: number,
   check: () => void,
   signal?: AbortSignal,
 ): Promise<SqlActivitySnapshot> {
   validateActivityRequest(request);
   const {connectionId, database} = request;
-  const {config} = registry.getSession(connectionId);
+  const session = registry.getSession(connectionId);
+  const {config} = session;
   const engine = config.type;
   if (engine !== 'mysql' && engine !== 'postgresql') throw Error('会话诊断仅支持 MySQL 8 和 PostgreSQL。');
   if (config.database && config.database !== database) throw Error('请选择连接指定的数据库。');
+  const sessionToken = activityToken(session,connectionId,database,epoch);
+  if (request.sessionToken !== null && !timingSafeEqual(Buffer.from(sessionToken),Buffer.from(request.sessionToken))) {
+    throw Error('会话诊断范围已变化，请重新打开诊断。');
+  }
   const adapter = registry.getSqlAdapter(connectionId);
   const statements = activityQueries[engine];
   const validate = () => {
     check();
-    if (signal?.aborted || registry.getSqlAdapter(connectionId) !== adapter) throw Error('会话诊断已取消或连接已更换。');
+    if (signal?.aborted || registry.getSession(connectionId) !== session || registry.getSqlAdapter(connectionId) !== adapter) {
+      throw Error('会话诊断已取消或连接已更换。');
+    }
   };
 
   // Each section is independent. A missing grant must not turn into an empty result.
@@ -125,5 +149,5 @@ export async function readSqlActivity(
   const transactions = await sample('transactions');
   const locks = await sample('locks');
   validate();
-  return {engine, database, notice, queries, transactions, locks};
+  return {engine, database, sessionToken, notice, queries, transactions, locks};
 }

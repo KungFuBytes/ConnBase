@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, RefreshCw } from 'lucide-react';
-import type { ActivityKind, ActivityRow, SqlActivitySnapshot } from '../../../shared/types/sqlActivity';
-import { formatError } from '../../../shared/utils/formatters';
+import type { ActivityKind, ActivityRow } from '../../../shared/types/sqlActivity';
+import { ActivityTimeline } from './ActivityTimeline';
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Input, Select } from '../../design-system';
-import { getApi } from '../../services/api';
+import { useActivitySampler } from './useActivitySampler';
 import { SlowLogDialog } from './SlowLogDialog';
 
 interface Props {
@@ -43,38 +43,18 @@ export function SqlActivityAction(props:Props) {
 function SqlActivityDialog({connectionId,name,database,production,engine,onClose}:Props & {onClose:()=>void}) {
   const close = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  const [snapshot,setSnapshot] = useState<SqlActivitySnapshot>();
-  const [error,setError] = useState('');
-  const [revision,setRevision] = useState(0);
+  const sampler=useActivitySampler(connectionId,database,engine);
+  const {snapshot,error,loading}=sampler;
+  const initial=useRef(true);
   const [kind,setKind] = useState<ActivityKind>('queries');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [minimum,setMinimum] = useState({queries:5,transactions:60,locks:0});
   const [session,setSession] = useState('');
-  const loading = !snapshot && !error;
-
   useEffect(()=>{
-    let live = true;
-    let pending = false;
-    const requestId = crypto.randomUUID();
-    const api = getApi().sql;
-    // Strict mode can dispose an effect immediately. Only start for the live dialog.
-    queueMicrotask(async()=>{
-      if (!live) return;
-      pending=true;
-      try {
-        const report=await api.activity({connectionId,database,requestId});
-        if (!live) return;
-        setSnapshot(report);
-        if (!revision && report.locks.rows.length) setKind('locks');
-      } catch (reason) {
-        if (live) setError(formatError(reason));
-      } finally {pending=false;}
-    });
-    return ()=>{
-      live=false;
-      if (pending) void api.cancelQuery(requestId).catch(()=>{});
-    };
-  },[connectionId,database,revision]);
+    if (!snapshot || !initial.current) return;
+    initial.current=false;
+    if (snapshot.locks.rows.length) setKind('locks');
+  },[snapshot]);
 
   const sample = snapshot?.[kind];
   const filter = (group:ActivityKind) => (snapshot?.[group].rows ?? []).filter(row=>
@@ -102,11 +82,12 @@ function SqlActivityDialog({connectionId,name,database,production,engine,onClose
       <div className="space-y-3 text-xs">
         <div className="flex flex-wrap gap-2 items-center">
           {production && <strong className="text-[var(--cb-danger)]">生产环境</strong>}
-          <strong className="break-all">{name} / {database}</strong>
+          <strong className="min-w-0 max-w-full flex gap-1"><span className="min-w-0 truncate" title={name}>{name}</span><span className="shrink-0">/</span><span className="shrink-0 max-w-[65%] truncate" title={database}>{database}</span></strong>
           <span className="text-[var(--cb-secondary)]">只读采样 · 隐藏 SQL 原文和账号</span>
         </div>
+        <ActivityTimeline sampler={sampler}/>
         {loading && <p role="status">正在读取当前库的会话与锁…</p>}
-        {error && <Alert tone="danger">{error}</Alert>}
+        {error && <Alert tone="danger">{error}{snapshot && ' 已停止采样，下方保留之前的结果。'}</Alert>}
         {snapshot && sample && <>
           {snapshot.notice && <Alert tone="warning">{snapshot.notice}</Alert>}
           <div className="cbui-tabs" role="group" aria-label="诊断类别">
@@ -165,8 +146,8 @@ function SqlActivityDialog({connectionId,name,database,production,engine,onClose
     </DialogBody>
     <DialogFooter>
       <Button ref={close} onClick={onClose}>关闭诊断</Button>
-      <Button onClick={()=>setHistoryOpen(true)}>历史慢日志</Button>
-      <Button variant="primary" busy={loading} onClick={()=>{setError('');setSnapshot(undefined);setRevision(n=>n+1);}}>
+      <Button onClick={()=>{sampler.pause();setHistoryOpen(true);}}>历史慢日志</Button>
+      <Button variant="primary" busy={loading} onClick={()=>void sampler.refresh()}>
         {!loading && <RefreshCw size={14} aria-hidden="true"/>}刷新诊断
       </Button>
     </DialogFooter>

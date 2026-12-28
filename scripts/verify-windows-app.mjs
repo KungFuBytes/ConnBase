@@ -209,7 +209,7 @@ async function transferInPackage() {
 async function temporaryWriteInPackage() {
   const {startIsolatedMysql}=await import('../tests/fixtures/isolatedMysql.mjs');
   const mysql=await import('mysql2/promise');
-  const db=await startIsolatedMysql();
+  const db=await startIsolatedMysql({activity:true});
   let setup;
   try {
     setup=await mysql.createConnection({...db.options,database:'shop'});
@@ -259,8 +259,65 @@ async function temporaryWriteInPackage() {
     assert.doesNotMatch(await receipt.locator('..').innerText(),/qa_edit|Q'1|:v/);
     console.log('PASS persisted temporary write receipt, committed status and redaction');
     console.log('PASS signed MySQL update, temporary write, original read-only connection, revocation and external readback',result.version);
+    await activityInPackage(setup,db.options,mysql);
   } finally {
     try {await setup?.end();} finally {await db.close();}
+  }
+}
+
+// Exercise the real ten-second timer. The two writers belong to the disposable
+// database and are always rolled back. The desktop only has a read-only session.
+async function activityInPackage(holder,options,mysql) {
+  await page.reload();
+  const connection=page.getByRole('complementary').getByTitle(/^临时只读验收 · /);
+  await connection.click();
+  await connection.locator('..').getByRole('button',{name:/^浏览对象 · /}).waitFor();
+  await page.getByTitle('新建查询 (Ctrl+T)').click();
+  await page.waitForFunction(()=>document.querySelector('select[aria-label="当前数据库"]')?.value==='shop');
+  const history=()=>page.evaluate(async()=>JSON.stringify(await window.nexusApi.workspace.getHistory()));
+  const before=await history();
+  const dialog=page.getByRole('dialog',{name:'会话诊断',exact:true});
+  const choice=label=>button(label,dialog);
+  await button('会话诊断').click();
+  await choice('锁等待 0').click();
+  await choice('采样记录 1').click();
+  const entries=dialog.getByRole('table',{name:'采样记录'}).locator('tbody tr');
+  const locks=dialog.getByRole('table',{name:'锁等待',exact:true});
+  const waiter=await mysql.createConnection({...options,database:'shop'});
+  try {
+    await waiter.beginTransaction();
+    await holder.beginTransaction();
+    let pending;
+    try {
+      await holder.query("UPDATE qa_edit SET label='qa-private-holder' WHERE id=1");
+      pending=waiter.query("UPDATE qa_edit SET label='qa-private-waiter' WHERE id=1")
+        .then(([result])=>result.affectedRows===1,()=>false);
+      await choice('开始连续采样').click();
+      await choice('采样记录 2').waitFor({timeout:30000});
+      await choice('锁等待 1').waitFor();
+      await button(String(holder.threadId),locks).waitFor();
+      await button(String(waiter.threadId),locks).waitFor();
+    } finally {
+      await holder.rollback();
+    }
+    assert.equal(await pending,true);
+    await waiter.rollback();
+    await choice('采样记录 3').waitFor({timeout:30000});
+    await choice('锁等待 0').waitFor();
+    await entries.nth(1).getByRole('button').click();
+    await choice('开始连续采样').waitFor();
+    await button(String(waiter.threadId),locks).waitFor();
+    await button(String(holder.threadId),locks).click();
+    await dialog.getByRole('table',{name:'长事务'}).waitFor();
+    assert.doesNotMatch(await dialog.innerText(),/qa_edit|qa-private|127\.0\.0\.1|[0-9a-f]{64}/);
+    await choice('返回最新').click();
+    await choice('锁等待 0').waitFor();
+    await choice('关闭诊断').click();
+    assert.ok(await history()===before);
+    assert.equal((await holder.query('SELECT label FROM qa_edit WHERE id=1'))[0][0].label,"Q'1; --");
+    console.log('PASS packaged continuous sampling, real MySQL lock and release, historical blocker, unchanged row and history');
+  } finally {
+    waiter.destroy();
   }
 }
 

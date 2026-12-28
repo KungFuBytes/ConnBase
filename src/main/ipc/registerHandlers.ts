@@ -481,7 +481,7 @@ export function registerIpcHandlers(params: {
   handle('sql:activity', (event, request:unknown)=>{
     validateActivityRequest(request);
     const epoch=params.access.epoch;
-    return cancellable(event,request.requestId,signal=>readSqlActivity(registry,request,()=>{
+    return cancellable(event,request.requestId,signal=>readSqlActivity(registry,request,epoch,()=>{
       params.access.requireOpen(epoch);
       params.access.requireOwner(event);
     },signal));

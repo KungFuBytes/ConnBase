@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { assertReadOnlySql } from '../sdk/readOnlySql';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
-import { readSqlActivity } from '../src/main/ipc/sqlActivity';
+import { readSqlActivity, validateActivityRequest } from '../src/main/ipc/sqlActivity';
 import { activityQueries } from '../src/main/ipc/sqlActivityQueries';
+import type { SqlActivityRequest } from '../src/shared/types/sqlActivity';
 
-const req = {connectionId:'active',database:'db-private',requestId:'refresh-1'};
+const req:SqlActivityRequest = {connectionId:'active',database:'db-private',requestId:'refresh-1',sessionToken:null};
 const result = (rows:unknown[])=>({hasError:false,results:[{rows}]});
 const query = {sid:'42',elapsed:'8',status:'active',op:'SELECT'};
 const context = {db:req.database,monitoring:'on',broad:true,server_version:'140000'};
@@ -18,14 +19,62 @@ function fixture(type='postgresql') {
     return result([]);
   });
   const adapter = {executeQuery};
-  const config = {type,readOnly:true,database:req.database};
-  const registry = {getSession:()=>({config,adapter}), getSqlAdapter:()=>adapter} as unknown as ConnectionRegistry;
+  const config = {type,readOnly:true,database:req.database,password:'private-password'};
+  let session = {config,adapter,state:{connectedAt:'2026-12-29T00:00:00.000Z'}};
+  // Keep the timestamp, settings and even the adapter identical to exercise object identity.
+  const reconnect = () => { session = {...session}; };
+  const registry = {getSession:()=>session, getSqlAdapter:()=>adapter} as unknown as ConnectionRegistry;
   const check = vi.fn();
-  const read = (request=req, signal?:AbortSignal)=>readSqlActivity(registry,request,check,signal);
-  return {executeQuery,registry,read,check};
+  const read = (request=req, signal?:AbortSignal, epoch=0)=>readSqlActivity(registry,request,epoch,check,signal);
+  return {executeQuery,registry,read,check,reconnect,config};
 }
 
 describe('只读会话诊断',()=>{
+  it('首次请求必须显式传空令牌，拒绝旧格式、未知字段和无效令牌',()=>{
+    const {sessionToken,...old} = req;
+    expect(()=>validateActivityRequest(old)).toThrow(/只接受/);
+    for (const value of [undefined,'',false,'a'.repeat(63),'A'.repeat(64),'0'.repeat(65)]) {
+      expect(()=>validateActivityRequest({...req,sessionToken:value})).toThrow(/只接受/);
+    }
+    expect(()=>validateActivityRequest({...old,extra:null})).toThrow(/只接受/);
+    expect(()=>validateActivityRequest({...old,sessionToken})).not.toThrow();
+  });
+
+  it('令牌仅在同一会话、连接、库和访问周期内有效，错用时不发 SQL',async()=>{
+    const f=fixture();
+    f.config.database=''; // A server connection allows selecting different databases.
+    const {sessionToken}=await f.read();
+    expect(sessionToken).toMatch(/^[a-f0-9]{64}$/);
+    const next={...req,requestId:'refresh-2',sessionToken};
+    expect((await f.read(next)).sessionToken).toBe(sessionToken);
+    f.executeQuery.mockClear();
+    await expect(f.read({...next,connectionId:'other'})).rejects.toThrow(/已变化/);
+    await expect(f.read({...next,database:'other'})).rejects.toThrow(/已变化/);
+    await expect(f.read(next,undefined,1)).rejects.toThrow(/已变化/);
+    expect(f.executeQuery).not.toHaveBeenCalled();
+    const other=fixture();
+    await expect(other.read(next)).rejects.toThrow(/已变化/);
+    expect(other.executeQuery).not.toHaveBeenCalled();
+    expect((await f.read(req,undefined,1)).sessionToken).not.toBe(sessionToken);
+  });
+
+  it('同 ID 同时间重连后拒绝旧令牌，采样过程中更换会话也不能继续',async()=>{
+    const f=fixture();
+    const {sessionToken}=await f.read();
+    f.reconnect();
+    f.executeQuery.mockClear();
+    await expect(f.read({...req,sessionToken})).rejects.toThrow(/已变化/);
+    expect(f.executeQuery).not.toHaveBeenCalled();
+    const fresh=await f.read();
+    expect(fresh.sessionToken).not.toBe(sessionToken);
+    f.executeQuery.mockClear().mockImplementationOnce(async()=>{
+      f.reconnect();
+      return result([context]);
+    });
+    await expect(f.read({...req,sessionToken:fresh.sessionToken})).rejects.toThrow(/更换/);
+    expect(f.executeQuery).toHaveBeenCalledOnce();
+  });
+
   it.each(['mysql','postgresql'] as const)('仅执行作用于当前库的固定 SELECT，拒绝附加指令和切库 %s',async engine=>{
     const f = fixture(engine);
     const injected = {...req,sql:'KILL 42'};

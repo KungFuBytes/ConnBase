@@ -10,7 +10,8 @@ export async function checkSqlActivity(registry:ConnectionRegistry, writer:Conne
   const db = registry.getSqlAdapter(writer.id);
   const begin = db.capabilities!['sql.manual-transaction']!;
   const monitor = {...writer, id:'monitor', readOnly:true};
-  const snapshot = (connectionId = monitor.id) => readSqlActivity(registry, {connectionId,database,requestId:randomUUID()},()=>{});
+  const sample = (connectionId:string, sessionToken:string|null) => readSqlActivity(registry,
+    {connectionId,database,requestId:randomUUID(),sessionToken},0,()=>{});
   if (!limited) {
     const password = randomUUID();
     expect((await db.executeQuery("CREATE ROLE activity_reader LOGIN PASSWORD '"+password+"'")).hasError).toBe(false);
@@ -18,6 +19,9 @@ export async function checkSqlActivity(registry:ConnectionRegistry, writer:Conne
   }
   expect((await registry.connect(monitor)).status).toBe('connected');
   expect((await registry.connect(limited)).status).toBe('connected');
+  const {sessionToken}=await sample(monitor.id,null);
+  const snapshot=()=>sample(monitor.id,sessionToken);
+  await expect(sample(limited.id,sessionToken)).rejects.toThrow(/已变化/);
   const setup = await db.executeQuery("CREATE TABLE activity_probe(id INT PRIMARY KEY, label VARCHAR(60)); INSERT INTO activity_probe VALUES (1,'before')");
   expect(setup.hasError).toBe(false);
   const holder = await begin(database);
@@ -29,6 +33,7 @@ export async function checkSqlActivity(registry:ConnectionRegistry, writer:Conne
     try {
       await vi.waitFor(async()=>{
         const report = await snapshot();
+        expect(report.sessionToken).toBe(sessionToken);
         expect(report.notice).toBeUndefined();
         expect(report.locks.error).toBeUndefined();
         expect(report.transactions.error).toBeUndefined();
@@ -43,7 +48,8 @@ export async function checkSqlActivity(registry:ConnectionRegistry, writer:Conne
         expect(report.queries.rows.find(r=>r.session===session)?.seconds).toBeGreaterThanOrEqual(1);
         expect(JSON.stringify(report)).not.toMatch(/-private|activity_probe|127\.0\.0\.1|cb_test/);
       },{timeout:6000,interval:250});
-      const restricted = await snapshot(limited.id);
+      const restricted = await sample(limited.id,null);
+      expect(restricted.sessionToken).not.toBe(sessionToken);
       if (writer.type === 'mysql') {
         expect(restricted.queries.error).toContain('setup_consumers');
         expect(restricted.transactions.error).toContain('PROCESS');
@@ -68,4 +74,11 @@ export async function checkSqlActivity(registry:ConnectionRegistry, writer:Conne
   expect((await db.executeQuery('SELECT label FROM activity_probe')).results[0].rows).toEqual([{label:'before'}]);
   expect((await db.executeQuery('DROP TABLE activity_probe')).hasError).toBe(false);
   await registry.disconnect(monitor.id);
+  expect((await registry.connect(monitor)).status).toBe('connected');
+  try {
+    await expect(snapshot()).rejects.toThrow(/已变化/);
+    expect((await sample(monitor.id,null)).sessionToken).not.toBe(sessionToken);
+  } finally {
+    await registry.disconnect(monitor.id);
+  }
 }
