@@ -68,7 +68,7 @@ connbase plugin list --json
 connbase plugin run example.uppercase --text "hello" --json
 ```
 
-Binlog 分析脚本可通过 MCP 或 CLI 分析已连接 MySQL 的一页事件元数据。参数和权限限制见[底座调用权限](PLUGIN_API_1_3.md#底座调用权限)。
+Binlog 分析脚本可通过 MCP 或 CLI 分析已连接 MySQL 的一页事件元数据。参数和权限限制见[底座调用权限](../docs/PLUGIN_API_1_3.md#底座调用权限)。
 
 ## 让面板跟随桌面主题
 
@@ -83,7 +83,7 @@ Binlog 分析脚本可通过 MCP 或 CLI 分析已连接 MySQL 的一页事件�
 
 面板专用布局可以用 `var(--cb-space-3)` 表示 12 px 间距，正文、次要文字、边框和背景分别用 `--cb-text`、`--cb-secondary`、`--cb-border` 和 `--cb-panel`。为错误提示设置 `role="alert"`，长任务进度用 `role="status"`。保留键盘焦点样式。
 
-运行 `node cli.cjs pack panel panel.cbp` 后从桌面端导入。分别在浅色和深色下打开面板，输入文本并计算，再切换主题，检查输入和结果均保留。直接在浏览器打开 HTML 不会加载宿主样式或运行接口。更多说明见[面板协议](PLUGIN_API_1_3.md#自定义界面)。
+运行 `node cli.cjs pack panel panel.cbp` 后从桌面端导入。分别在浅色和深色下打开面板，输入文本并计算，再切换主题，检查输入和结果均保留。直接在浏览器打开 HTML 不会加载宿主样式或运行接口。更多说明见[面板协议](../docs/PLUGIN_API_1_3.md#自定义界面)。
 
 ## 离线测试协议
 
@@ -122,7 +122,7 @@ node cli.cjs pack event-count event-count.cbp
 
 桌面端首次启动时没有已安装的插件。在「扩展中心 → 导入本地插件」选择生成的 CBP，核对信息后确认安装。独立工具在「工具箱」中运行。带界面的插件也可在「扩展中心」中点击「打开面板」。
 
-在桌面端读取真实日志时，先安装提供 `mysql.binlog.read` 的 MySQL 连接器，例如运行 `pnpm setup:drivers` 后导入 `examples/optional/mysql.cbp`。连接有日志读取权限的 MySQL 后，打开已安装的筛选器或分析工具，选择文件和起始位置。连接器读取一页，桌面端仅向分析脚本提供允许的事件字段。筛选器和分析工具都无需额外的日志插件。
+在桌面端读取真实日志时，先安装提供 `mysql.binlog.read` 的 MySQL 连接器。从 [GitHub](https://github.com/KungFuBytes/ConnBase-Plugins) 或 [Gitee](https://gitee.com/chaolemen/connbase-plugins) 下载官方插件，或在含子模块的客户端仓库根目录运行 `pnpm setup:plugins` 后导入 `examples/optional/mysql.cbp`。连接有日志读取权限的 MySQL 后，打开已安装的筛选器或分析工具，选择文件和起始位置。连接器读取一页，桌面端仅向分析脚本提供允许的事件字段。筛选器和分析工具都无需额外的日志插件。
 
 在本地导入经过核对的包。CBP 包含可读的算法源码，请勿打入密钥或真实业务数据。
 

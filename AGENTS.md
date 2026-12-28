@@ -9,6 +9,8 @@
 
 ## 分支与发布
 
+- 官方插件源代码在 [ConnBase-Plugins](https://github.com/KungFuBytes/ConnBase-Plugins) 的 `dev` 分支维护。桌面端通过 `plugins` 子模块固定集成测试源码，用 `bundled-plugins.lock.json` 固定发行包。更新时一并检查来源、签名、摘要、第三方许可及实际安装。桌面端构建不使用驱动签名私钥。
+
 - 日常开发、修复和文档更新都在 `dev` 分支进行。动手前确认当前仓库与分支，禁止直接在 `main` 上开发或提交。
 - 在 `dev` 上完成自动化检查和本次改动涉及的集成测试、实际使用验收。发现问题先在 `dev` 修复并复测，确认稳定后再将 `dev` 合入 `main`。
 - 两个平台的 `main` 只通过本仓库的 `dev → main` 合并请求更新，禁止直推或绕过门禁。按[贡献指南](CONTRIBUTING.md#分支与发布)核对 GitHub 的 `verify`、`dev-to-main`，在可信本机运行 `node scripts/verify-dev.mjs --gitee` 同步同一提交的 `dev-verify`。新提交需重新验证。

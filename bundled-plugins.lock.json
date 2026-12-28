@@ -1,0 +1,164 @@
+{
+  "plugins": [
+    {
+      "id": "drivers.clickhouse",
+      "version": "2.0.2",
+      "file": "clickhouse.cbp",
+      "sha256": "c8373e39f075cdbab21cb14a7bc1163b74332b65564b7400dba6301fd52a97ba",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/drivers.clickhouse-v2.0.2/clickhouse.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/drivers.clickhouse-v2.0.2/clickhouse.cbp"
+      ]
+    },
+    {
+      "id": "drivers.elasticsearch",
+      "version": "2.0.2",
+      "file": "elasticsearch.cbp",
+      "sha256": "e19744a341c608be030fc499bee0ece800b627089105a49bd5dbf93d35a5f735",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/drivers.elasticsearch-v2.0.2/elasticsearch.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/drivers.elasticsearch-v2.0.2/elasticsearch.cbp"
+      ]
+    },
+    {
+      "id": "drivers.kingbase",
+      "version": "2.0.2",
+      "file": "kingbase.cbp",
+      "sha256": "184811c84131a79b23db08be23217f9aeabe53606f079f46aa9a4d16194871af",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/drivers.kingbase-v2.0.2/kingbase.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/drivers.kingbase-v2.0.2/kingbase.cbp"
+      ]
+    },
+    {
+      "id": "drivers.mongodb",
+      "version": "2.0.1",
+      "file": "mongodb.cbp",
+      "sha256": "a233a9a62fde2685db185063ff63497324a2972c8984ca129ee8fc46f39a7a93",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/drivers.mongodb-v2.0.1/mongodb.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/drivers.mongodb-v2.0.1/mongodb.cbp"
+      ]
+    },
+    {
+      "id": "drivers.mssql",
+      "version": "2.0.2",
+      "file": "mssql.cbp",
+      "sha256": "f66556256c7cb5043462b4b4af6da481cea95510551bc9248b2a6f484394b144",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/drivers.mssql-v2.0.2/mssql.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/drivers.mssql-v2.0.2/mssql.cbp"
+      ]
+    },
+    {
+      "id": "drivers.mysql",
+      "version": "2.1.2",
+      "file": "mysql.cbp",
+      "sha256": "91bfe67bd1d5fd7ccb44b62141eec49be69b3922a012037a48cbd5c853b549e4",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/drivers.mysql-v2.1.2/mysql.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/drivers.mysql-v2.1.2/mysql.cbp"
+      ]
+    },
+    {
+      "id": "drivers.oceanbase",
+      "version": "2.0.2",
+      "file": "oceanbase.cbp",
+      "sha256": "1ec059b1372be7ee5271306f8dd8a3d59b585f5902a11d045860c9ec9e0a5c65",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/drivers.oceanbase-v2.0.2/oceanbase.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/drivers.oceanbase-v2.0.2/oceanbase.cbp"
+      ]
+    },
+    {
+      "id": "drivers.opengauss",
+      "version": "2.0.2",
+      "file": "opengauss.cbp",
+      "sha256": "2f864c14b78ee68debd095b09adb7da8fcbe82527f812e4ebd7f003bf4aae87a",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/drivers.opengauss-v2.0.2/opengauss.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/drivers.opengauss-v2.0.2/opengauss.cbp"
+      ]
+    },
+    {
+      "id": "drivers.postgresql",
+      "version": "2.0.2",
+      "file": "postgresql.cbp",
+      "sha256": "dc75f0a3eefaa28c7d27ff9381c700bcc734ec5836e08a950e7e98707abbeebc",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/drivers.postgresql-v2.0.2/postgresql.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/drivers.postgresql-v2.0.2/postgresql.cbp"
+      ]
+    },
+    {
+      "id": "drivers.redis",
+      "version": "2.0.2",
+      "file": "redis.cbp",
+      "sha256": "079404e4b85965736c3a430ba8779e0b332af62f0e44eb4075134797a1c59c78",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/drivers.redis-v2.0.2/redis.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/drivers.redis-v2.0.2/redis.cbp"
+      ]
+    },
+    {
+      "id": "drivers.sqlite",
+      "version": "2.0.2",
+      "file": "sqlite.cbp",
+      "sha256": "13c627783535513ab6b2127561501803c7bbe64329352836d33a4b78e05f60df",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/drivers.sqlite-v2.0.2/sqlite.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/drivers.sqlite-v2.0.2/sqlite.cbp"
+      ]
+    },
+    {
+      "id": "drivers.ssh",
+      "version": "2.0.1",
+      "file": "ssh.cbp",
+      "sha256": "13a46e1caa3ba748acffa81140cbaa2cebfd75e8e5e60ac34e17bb3224ee7d11",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/drivers.ssh-v2.0.1/ssh.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/drivers.ssh-v2.0.1/ssh.cbp"
+      ]
+    },
+    {
+      "id": "tools.base64",
+      "version": "2.0.2",
+      "file": "base64.cbp",
+      "sha256": "a5aec85d26ae1d56048e1236ae5f17b417cc93b401dcd3d7927fa442c486edd6",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/tools.base64-v2.0.2/base64.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/tools.base64-v2.0.2/base64.cbp"
+      ]
+    },
+    {
+      "id": "tools.binlog",
+      "version": "2.0.1",
+      "file": "binlog.cbp",
+      "sha256": "471ce900debe5c4b8a981d06c630a68c12930d3d7187d111879584a6afdec780",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/tools.binlog-v2.0.1/binlog.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/tools.binlog-v2.0.1/binlog.cbp"
+      ]
+    },
+    {
+      "id": "tools.json",
+      "version": "2.0.2",
+      "file": "json.cbp",
+      "sha256": "b50223655de9aff778b0c1c228956f1114d67e48afe96926e621af9064b301ff",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/tools.json-v2.0.2/json.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/tools.json-v2.0.2/json.cbp"
+      ]
+    },
+    {
+      "id": "tools.url",
+      "version": "2.0.2",
+      "file": "url.cbp",
+      "sha256": "4a80c95c3c11ab32b22f804f53a522085f78ece9ddc9a45f15735e85331664ee",
+      "urls": [
+        "https://github.com/KungFuBytes/ConnBase-Plugins/releases/download/tools.url-v2.0.2/url.cbp",
+        "https://gitee.com/chaolemen/connbase-plugins/releases/download/tools.url-v2.0.2/url.cbp"
+      ]
+    }
+  ]
+}

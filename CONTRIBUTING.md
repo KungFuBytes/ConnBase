@@ -1,6 +1,6 @@
 # 参与 ConnBase
 
-这个仓库维护桌面端、插件、SDK 和配套文档。可在任一托管平台提交问题和合并请求。若同一问题已在另一处跟踪，请贴出链接，避免重复处理。
+这个仓库维护桌面端、SDK 和配套文档。官方连接器、驱动和工具由独立的 [ConnBase-Plugins（GitHub）](https://github.com/KungFuBytes/ConnBase-Plugins) 或 [Gitee 镜像](https://gitee.com/chaolemen/connbase-plugins) 维护。请在对应仓库提交问题和合并请求。若同一问题已在另一处跟踪，请贴出链接，避免重复处理。
 
 ## 分支与发布
 
@@ -17,7 +17,24 @@
 
 ## 准备开发环境
 
-先按 [安装说明](README.md#从源码安装) 安装依赖并执行 `pnpm setup:drivers`。在新分支中修改代码，保持每次改动聚焦一个问题。修改插件契约时，同时更新调用方、示例、文档和拒绝旧格式的测试。工作台文件读取失败时保留原始数据。
+按[安装说明](README.md#从源码安装)使用 `git clone --recurse-submodules` 克隆 GitHub 项目。若只使用 Gitee，可用以下命令指定插件镜像。该设置只作用于当前克隆，保留仓库中提交的子模块地址。
+
+```sh
+git clone https://gitee.com/chaolemen/connbase.git ConnBase
+cd ConnBase
+git config --local submodule.plugins.url https://gitee.com/chaolemen/connbase-plugins.git
+git submodule update --init --recursive
+pnpm install --frozen-lockfile
+pnpm setup:plugins
+```
+
+拉取客户端新提交后，用 `git submodule update --init --recursive` 同步锁定的源码，再执行 `pnpm setup:plugins` 准备发行包。修改插件契约时，同时更新调用方、示例、文档和拒绝旧格式的测试。工作台文件读取失败时保留原始数据。
+
+## 修改官方插件
+
+1. 在独立插件仓库的 `dev` 分支开发。客户端的 `plugins/` 子模块通常处于分离头指针状态，建议另行克隆插件仓库。按[独立插件开发](docs/独立插件开发.md)安装发布版 SDK，更新插件版本、变更记录、文档和测试。共享驱动或面板变更时请覆盖所有受影响的插件。
+2. 在插件仓库完成检查、实际安装和使用验证，测试稳定后通过合并请求进入 `main`。维护者从发布提交为每个变更的插件打独立标签，在 GitHub 和 Gitee 发布同版本的 CBP 与摘要。已发布的版本不可覆盖。
+3. 需要随客户端分发时，向客户端 `dev` 单独提交 `plugins` 子模块指针和 [bundled-plugins.lock.json](bundled-plugins.lock.json) 中对应的版本及摘要。核对两个平台都能获取相同提交与插件包，再验证全新安装和升级。独立发布插件无需同步升级客户端。
 
 ## 提交前检查
 
@@ -25,7 +42,6 @@
 pnpm typecheck
 pnpm build
 pnpm test
-pnpm test:connectors
 pnpm verify:sdk
 git diff --cached --check
 pnpm check:public

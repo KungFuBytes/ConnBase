@@ -22,5 +22,5 @@
       "@main/*": ["src/main/*"]
     }
   },
-  "include": ["design-system", "src", "tests", "plugins", "sdk", "vite.config.ts"]
+  "include": ["design-system", "src", "tests", "plugins/connectors/**/*.d.ts", "sdk", "vite.config.ts"]
 }

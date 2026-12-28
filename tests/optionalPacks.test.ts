@@ -17,7 +17,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 it('installs only the explicitly imported archive in each fresh profile', async () => {
   const connectors = [
-    'clickhouse','dameng','elasticsearch','kingbase','mongodb','mssql','mysql','oceanbase',
+    'clickhouse','elasticsearch','kingbase','mongodb','mssql','mysql','oceanbase',
     'opengauss','postgresql','redis','sqlite','ssh',
   ];
   const names = [...connectors, 'binlog', 'json', 'base64', 'url'];

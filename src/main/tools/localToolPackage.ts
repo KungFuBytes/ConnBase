@@ -1,4 +1,4 @@
-import { DRIVER_PUBLIC_KEY } from './driverPublicKey';
+import { DRIVER_PUBLIC_KEY } from './driverTrust';
 import { createHash, verify } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { extname } from 'node:path';

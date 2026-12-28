@@ -9,16 +9,18 @@ ConnBase 在桌面端建立数据库连接、读取日志并运行插件。Windo
 | 单元 | 入口 | 职责 |
 | --- | --- | --- |
 | 桌面工作台 | [Electron 主进程](../src/main/index.ts)、[渲染进程](../src/renderer) | 负责连接、工作区、工具使用、模型调用及本机权限确认。 |
-| 可选插件 | [连接器和工具](../examples/optional) | `pnpm setup:drivers` 本地生成 13 个连接器和 4 个工具。用户逐个导入 CBP，桌面启动时不扫描或安装这个目录。 |
+| 可选插件 | [连接器和工具](../examples/optional) | `pnpm setup:plugins` 从发行页下载并校验 12 个连接器和 4 个工具。源码开发模式下用户逐个导入 CBP，桌面启动时不扫描或安装这个目录。 |
 | 开发 SDK | [SDK 说明](../sdk/README.md)、[构建脚本](../scripts/build-sdk.mjs) | `pnpm build:sdk` 在 `dist-sdk/` 生成独立 Node.js CLI，提供模板、校验、样本试跑与打包。 |
 
 桌面工作台使用 Electron、React、TypeScript 和 Zustand。渲染进程通过 [preload](../src/main/preload.ts) 公开的有限接口请求主进程操作。公共 IPC 类型集中在 [ipc.ts](../src/shared/types/ipc.ts)。连接配置和数据库会话由桌面管理。
+
+官方插件源码独立维护于 [GitHub](https://github.com/KungFuBytes/ConnBase-Plugins) 和 [Gitee](https://gitee.com/chaolemen/connbase-plugins)。客户端通过 `plugins/` 子模块锁定源码提交，通过 [bundled-plugins.lock.json](../bundled-plugins.lock.json) 锁定已发布的插件包。SDK 由桌面项目维护，插件仓库使用锁定版本的发行 SDK。普通客户端构建不需要驱动签名私钥。
 
 ## 从用户动作到主进程
 
 | 操作 | 页面与状态 | 主进程处理 |
 | --- | --- | --- |
-| 新建和测试连接 | [工作台](../src/renderer/components/workbench/WelcomeView.tsx)、[状态管理](../src/renderer/store/useAppStore.ts) | [连接注册表](../src/main/drivers/registry.ts)、[连接器源码](../plugins/connectors)、[SSH 隧道](../plugins/connectors/ssh/tunnel.ts) |
+| 新建和测试连接 | [工作台](../src/renderer/components/workbench/WelcomeView.tsx)、[状态管理](../src/renderer/store/useAppStore.ts) | [连接注册表](../src/main/drivers/registry.ts)、[连接器源码](https://github.com/KungFuBytes/ConnBase-Plugins/tree/main/connectors)、[SSH 隧道](https://github.com/KungFuBytes/ConnBase-Plugins/blob/main/connectors/ssh/tunnel.ts) |
 | 打开查询、对象或终端 | [工作区标签页](../src/renderer/components/workbench) | [IPC 处理](../src/main/ipc/registerHandlers.ts)、驱动和 [I/O](../src/main/io) |
 | 安装、启停和运行插件 | [工具箱和扩展中心](../src/renderer/components/tools) | [工具 IPC](../src/main/ipc/toolHandlers.ts)、[插件宿主](../src/main/plugins/pluginHost.ts) |
 | 使用模型或本机桥接 | ConnBase AI、MCP 与 CLI 设置 | [模型编排与工具](../src/main/agent)、[本机桥接服务](../src/main/mcp/localBridgeServer.ts) |
@@ -66,11 +68,11 @@ ConnBase 在桌面端建立数据库连接、读取日志并运行插件。Windo
 
 ### MySQL Binlog 的数据路径
 
-[BinlogTab](../src/renderer/components/tools/BinlogTab.tsx) 将已安装工具的标识和版本、连接标识、文件、位置和页大小交给主进程。[宿主](../src/main/tools/binlog.ts)核验会话和能力，调用[连接器的日志读取实现](../plugins/connectors/mysql/binlog.ts)。分析脚本同时可接收用户输入的文本，但不会得到连接对象、凭据、原始 `Info` 或 SQL 正文。SDK 样本中的 `events` 只用于离线验证算法，桌面执行时由主进程从数据源构造。
+[BinlogTab](../src/renderer/components/tools/BinlogTab.tsx) 将已安装工具的标识和版本、连接标识、文件、位置和页大小交给主进程。[宿主](../src/main/tools/binlog.ts)核验会话和能力，调用[连接器的日志读取实现](https://github.com/KungFuBytes/ConnBase-Plugins/blob/main/connectors/mysql/binlog.ts)。分析脚本同时可接收用户输入的文本，但不会得到连接对象、凭据、原始 `Info` 或 SQL 正文。SDK 样本中的 `events` 只用于离线验证算法，桌面执行时由主进程从数据源构造。
 
 主进程可将事件页和分析结果一起返回，避免同次操作重复读取。重新分析时按原位置重新取一页。事件列表中的临时搜索只改变列表显示。日志详情仍可能包含敏感内容，不能把整个事件对象直接转发给脚本或模型。事件数与实际变更行数是不同的指标。
 
-[连接器范围扫描](../plugins/connectors/mysql/binlog.ts) 以单个文件和固定的结束位置为界，沿下一事件位置读取。每次扫描有独立的表映射，每页读前、读后核对会话与插件。MySQL 连接器汇总声明式筛选后的操作事件，跳过脚本执行，向界面发送数值进度和汇总。扫描以事件起始位置判断是否落在区间内，同一位置的一组事件不能拆开读取。导出时由主进程重新构建允许的字段，并用本次生成的对象别名替代库表名。
+[连接器范围扫描](https://github.com/KungFuBytes/ConnBase-Plugins/blob/main/connectors/mysql/binlog.ts) 以单个文件和固定的结束位置为界，沿下一事件位置读取。每次扫描有独立的表映射，每页读前、读后核对会话与插件。MySQL 连接器汇总声明式筛选后的操作事件，跳过脚本执行，向界面发送数值进度和汇总。扫描以事件起始位置判断是否落在区间内，同一位置的一组事件不能拆开读取。导出时由主进程重新构建允许的字段，并用本次生成的对象别名替代库表名。
 
 同一桌面进程最多同时运行 2 个扫描，每页最多 500 个事件，另读 1 个用于判断续页。每次最多接受 50,000 个事件，主进程在核验后检查 5 分钟时限。扫描按事件顺序处理一次，保留当前页、至多 1,024 个表映射和每个库表与操作的统计。取消时丢弃尚未核对的页面，出现日志缺口时不累计该页。相关证据和验证命令见 [Binlog 行级解析验证](Binlog-行级解析验证.md)。
 
@@ -83,11 +85,11 @@ ConnBase 在桌面端建立数据库连接、读取日志并运行插件。Windo
 
 ## 开发和验收
 
-准备 Node.js 和 pnpm，推荐 Node.js 24 与 pnpm 12。先完成本机驱动签名与插件构建。密钥管理见[独立插件开发](独立插件开发.md#签名与安装权限)。
+按[安装说明](../README.md#从源码安装)克隆含插件子模块的客户端。推荐 Node.js 24 和 pnpm 12.29.0。在客户端仓库根目录执行下列命令。独立构建和签名流程见[独立插件开发](独立插件开发.md#签名与安装权限)。
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm setup:drivers
+pnpm setup:plugins
 pnpm typecheck
 pnpm test
 pnpm verify:sdk

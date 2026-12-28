@@ -16,8 +16,7 @@
     "design:verify": "node scripts/build-design.mjs && node scripts/verify-design.mjs",
     "build:icon": "electron scripts/build-icon.cjs",
     "build:sdk": "node scripts/build-sdk.mjs",
-    "setup:drivers": "node scripts/setup-drivers.mjs && pnpm run build:optional",
-    "build:optional": "node scripts/build-sdk.mjs && node scripts/build-optional.mjs",
+    "setup:plugins": "pnpm --dir plugins install --frozen-lockfile && node plugins/scripts/setup-sdk.mjs && pnpm build:sdk && node scripts/fetch-plugins.mjs",
     "verify:sdk": "node scripts/build-sdk.mjs && node scripts/verify-sdk.mjs",
     "demo:binlog": "node scripts/demo-binlog.mjs",
     "dev": "node scripts/dev.mjs",
@@ -32,7 +31,7 @@
     "test:watch": "vitest",
     "check:public": "node scripts/check-public.mjs",
     "typecheck": "tsc --noEmit",
-    "prepare:win": "pnpm setup:drivers && pnpm build && node scripts/build-notices.mjs && node scripts/prepare-windows.mjs",
+    "prepare:win": "pnpm setup:plugins && pnpm build && node scripts/build-notices.mjs && node scripts/prepare-windows.mjs",
     "dist:win": "pnpm prepare:win && electron-builder --win --x64 --publish never --config electron-builder.windows.cjs",
     "verify:win": "node scripts/verify-windows-app.mjs",
     "dist:mac": "npm run build && electron-builder --mac",
@@ -40,8 +39,7 @@
     "dist:kylin-arm64": "npm run build && electron-builder --linux deb rpm --arm64",
     "dist:kylin-x64": "npm run build && electron-builder --linux deb rpm --x64",
     "dist:uos-arm64": "npm run build && electron-builder --linux deb --arm64",
-    "dist:uos-x64": "npm run build && electron-builder --linux deb --x64",
-    "test:connectors": "node --test plugins/connectors/build.test.mjs"
+    "dist:uos-x64": "npm run build && electron-builder --linux deb --x64"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.18.6",

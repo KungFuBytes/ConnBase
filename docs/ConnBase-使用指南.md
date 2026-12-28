@@ -29,21 +29,23 @@
 
 ## 从源码启动
 
-准备 Node.js 和 pnpm，推荐 Node.js 24 和 pnpm 12。在仓库根目录运行以下命令。
+准备 Git、Node.js 24 和 pnpm 12.29.0。首次获取源码时连同插件子模块一起克隆，已有工作区可在根目录执行 `git submodule update --init --recursive` 后从依赖安装开始。如需使用 Gitee，请参阅[镜像克隆步骤](../CONTRIBUTING.md#准备开发环境)。
 
 ```powershell
+git clone --recurse-submodules https://github.com/KungFuBytes/ConnBase.git
+cd ConnBase
 pnpm install --frozen-lockfile
-pnpm setup:drivers
+pnpm setup:plugins
 pnpm dev
 ```
 
-`pnpm setup:drivers` 会在本机准备签名密钥并生成插件包。请保存好私钥，勿随桌面应用分发。若需要安装到 Windows x64，完成前两步后执行 `pnpm dist:win`，在 `release/` 中运行安装程序，或直接启动便携版 EXE。Windows 打包版会在新配置中自动安装随附插件。源码开发模式下需手动导入。详见[安装与打包](../README.md)和[签名说明](独立插件开发.md#签名与安装权限)。
+`pnpm setup:plugins` 从官方插件发行页下载并校验锁定版本的插件包，无需签名私钥。若需要安装到 Windows x64，准备插件后执行 `pnpm dist:win`，在 `release/` 中运行安装程序，或直接启动便携版 EXE。Windows 打包版会在新配置中自动安装随附插件。源码开发模式下需手动导入。详见[安装与打包](../README.md)和[签名说明](独立插件开发.md#签名与安装权限)。
 
 「导入连接配置」用于恢复已有连接。保存或导入第一条连接后，左侧会展开连接列表。拖动分隔线调整宽度，双击恢复默认值。
 
 ### 手动安装插件（源码开发或补装时）
 
-1. 打开构建后的[可选插件目录](../examples/optional)，其中有 13 个连接器和 4 个工具。
+1. 官方插件免费开源。从 [GitHub](https://github.com/KungFuBytes/ConnBase-Plugins) 或 [Gitee](https://gitee.com/chaolemen/connbase-plugins) 的插件表下载所需版本，按上方方法核对发行页的 SHA-256。源码开发者也可打开已准备好的[可选插件目录](../examples/optional)，其中有 12 个连接器和 4 个工具。
 2. 在「扩展中心 → 导入本地插件」选择一个 `.cbp` 文件，检查插件信息和权限后确认安装。对需要的其他插件重复此步骤。
 3. 直连 MySQL 或 MariaDB 时导入 `mysql.cbp`。分析 MySQL 日志时再装 `binlog.cbp`。只需处理文本时可以单独安装 `json.cbp`，在「扩展中心」找到它并点击「打开面板」。
 
@@ -89,7 +91,7 @@ pnpm dev
 
 若 MySQL 8 首次连接提示需要受保护的认证方式，请在「编辑连接 → SSL / TLS」启用加密和证书校验，使用与服务器证书匹配的主机名并按需选择可信的 CA 根证书。先测试连接，再检测日志权限。
 
-1. 在「扩展中心」安装或启用 Binlog 分析工具（`binlog.cbp`）或一个独立的 Binlog 筛选器。打开「工具箱」。如果提示缺少依赖，按提示安装或启用支持 `mysql.binlog.read` 的 MySQL 连接器，再点「返回原任务」。本次配套的 MySQL 连接器为 2.1.0，缺少检测接口的驱动需先更新。
+1. 在「扩展中心」安装或启用 Binlog 分析工具（`binlog.cbp`）或一个独立的 Binlog 筛选器。打开「工具箱」。如果提示缺少依赖，按提示安装或启用支持 `mysql.binlog.read` 的 MySQL 连接器，再点「返回原任务」。若当前驱动缺少检测接口，请先[更新 MySQL 连接器](版本与更新.md#插件和连接器)。
 2. 选择已保存的匹配连接，点「打开」。也可点工具旁的「新建连接」，此时只能选兼容的连接器。「仅保存」回到工具等待连接，「保存并连接」会在连接成功后自动检测。切换连接可在同一工具中检查其他实例，不会改动原连接。
    - 预检只列出日志文件并尝试读取一条事件，不会修改数据库，也不会运行分析脚本。
    - 失败时可编辑连接、切换连接或点「重新检测」。未开启日志时请管理员核对 `log_bin`。能列文件不代表可以读取事件，请根据界面提示分别核对列举与读取权限。预检失败不影响已有 SQL 会话。

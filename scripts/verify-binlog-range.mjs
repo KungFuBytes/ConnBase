@@ -176,10 +176,11 @@ async function prepareConnector() {
   if (bundled) {
     assert.equal(tools.filter(t=>t.enabled).length,16);
     const driver=tools.find(t=>t.id==='drivers.mysql' && t.enabled);
-    assert.equal(driver?.version,'2.1.1');
+    const lock = JSON.parse(await readFile(join(root, 'bundled-plugins.lock.json'), 'utf8'));
+    assert.equal(driver?.version, lock.plugins.find(p => p.id === 'drivers.mysql').version);
     assert.ok(driver.connector.profile.capabilities.includes('mysql.binlog.read'));
     assert.ok(tools.some(t=>t.id==='tools.binlog' && t.enabled && t.script==='mysql-binlog'));
-    console.log('PASS — fresh profile uses the packaged MySQL 2.1.1 driver and Binlog tool');
+    console.log('PASS — fresh profile uses the packaged MySQL ' + driver.version + ' driver and Binlog tool');
     return {connectorId:driver.id, connectorSource:'local', type:driver.connector.driver};
   }
   assert.deepEqual(tools,[]);

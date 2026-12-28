@@ -10,6 +10,8 @@
 
 直接运行安装包，首次使用无需 Node.js、插件构建环境或数据库服务器。新配置已配好 12 个连接器和 4 个工具，可以直接打开 JSON 格式化面板或连接 SQLite。本测试版未做 Windows 代码签名，安装前请核对发行页上的 SHA-256。
 
+**免费开源插件**　[GitHub 源码与下载](https://github.com/KungFuBytes/ConnBase-Plugins) · [Gitee 源码与下载](https://gitee.com/chaolemen/connbase-plugins) · [安装或更新插件](#当前开源版本)
+
 **从 beta.3 升级**　请先退出客户端，备份配置，再手动运行上方安装包。若提示插件索引不受支持，可选择「备份并安装随附插件」。第三方插件需重新安装符合 1.3 规范的版本。详见[覆盖安装步骤](docs/ConnBase-使用指南.md#覆盖安装)。此后点击左上角 **ConnBase** 即可[检查客户端更新](docs/版本与更新.md)。
 
 [界面预览](#界面预览) · [从源码安装](#从源码安装) · [第一次使用](#第一次使用) · [打包安装](#打包安装) · [开发路线图](#开发路线图) · [开发插件](sdk/README.md) · [参与共建](#参与共建)
@@ -70,7 +72,7 @@
 ### 第一阶段 · 基础工作台
 
 - [x] 跨平台桌面客户端
-- [x] 13 种连接器
+- [x] 13 种连接器源码，随附其中 12 种。达梦仅提供适配器源码
 - [x] SQL 编辑与数据管理
 - [x] SSH / SFTP
 - [x] MySQL Binlog 分析
@@ -119,27 +121,31 @@ ConnBase 欢迎每一位开发者、运维工程师、数据库管理员和技�
 
 ConnBase 是基于 Electron、React 和 TypeScript 的桌面数据库工作台。你可以在同一窗口查询关系型数据库与 NoSQL 数据库、使用 SSH / SFTP、核对 MySQL Binlog 事件，或用 SDK 编写本地工具。
 
-本仓库按 [MIT 许可证](LICENSE) 公开桌面端、插件和 SDK。插件从本地文件安装，项目不提供托管服务。
+本仓库按 [MIT 许可证](LICENSE) 公开桌面端和 SDK。官方连接器和工具均免费开源，在独立的 **ConnBase-Plugins** 仓库维护，可在 [GitHub](https://github.com/KungFuBytes/ConnBase-Plugins) 或 [Gitee](https://gitee.com/chaolemen/connbase-plugins) 查看源码、版本记录和插件下载链接。
+
+只想补装或更新插件时，从插件仓库选择所需版本，下载 `.cbp` 并核对发行页的 SHA-256。在「扩展中心 → 导入本地插件」检查权限和依赖后确认安装。无需重新安装客户端。开源桌面版使用本地插件包。
 
 ## 从源码安装
 
-安装 [Node.js 24](https://nodejs.org/) 后，在终端执行 `npm install -g pnpm@12.29.0`，已有此版本可跳过。在仓库首页点击「Code」或「克隆/下载」，下载 ZIP 并解压，或使用 Git 克隆。进入包含 `package.json` 的目录，执行以下命令。
+准备 Git、[Node.js 24](https://nodejs.org/) 和 pnpm 12.29.0。需要安装 pnpm 时执行 `npm install -g pnpm@12.29.0`。插件源码由 Git 子模块固定到具体提交，下载仓库 ZIP 会缺少子模块。请在终端执行以下命令。
 
 ```sh
+git clone --recurse-submodules https://github.com/KungFuBytes/ConnBase.git
+cd ConnBase
 pnpm install --frozen-lockfile
-pnpm setup:drivers
+pnpm setup:plugins
 pnpm dev
 ```
 
-- `pnpm setup:drivers` 首次运行时生成本机 Ed25519 签名密钥，将 13 个连接器和 4 个工具构建到 [examples/optional](examples/optional)。仓库不提供预构建驱动包。
-- 默认私钥在 `~/.connbase/signing/driver.pem`，公钥在 `src/main/tools/driverPublicKey.ts`。两者都不提交。请妥善备份私钥。使用已有私钥时，先将环境变量 `CONNBASE_SIGNING_KEY` 指向仓库外的私钥文件。密钥不匹配时参阅[签名说明](docs/独立插件开发.md#签名与安装权限)。
+- 已有 Git 工作区时，先在根目录执行 `git submodule update --init --recursive`。也可参照[从 Gitee 克隆](CONTRIBUTING.md#准备开发环境)同时获取桌面和插件源码。
+- `pnpm setup:plugins` 按 [bundled-plugins.lock.json](bundled-plugins.lock.json) 从插件发行页下载 12 个连接器和 4 个工具，校验后放入 [examples/optional](examples/optional)。无需生成签名密钥。
 - `pnpm dev` 打开桌面工作台。开发时保留该终端，按 `Ctrl+C` 结束服务。若想脱离开发环境运行，可按下文生成安装包。
 
 ## 第一次使用
 
 **Windows 安装版**首次启动时会为新配置自动安装随包插件。已有配置不会被覆盖。如需补装，请从安装目录下的 `resources/bundled-plugins` 选择文件。
 
-**源码开发模式**需要手动安装插件。打开「扩展中心 → 导入本地插件」，选择刚构建的 `.cbp` 文件，核对名称和权限后确认安装。导入插件无需联网。
+**源码开发模式**需要手动安装插件。打开「扩展中心 → 导入本地插件」，选择 `examples/optional/` 中的 `.cbp` 文件，核对名称和权限后确认安装。导入插件无需联网。
 
 **不连接数据库也可以试用。** 在「扩展中心」找到「JSON 格式化」（源码开发模式先导入 `json.cbp`），点击「打开面板」，输入 `{"a":1}` 并格式化。
 
@@ -149,13 +155,13 @@ pnpm dev
 2. 填写测试实例的主机、端口和只读账号凭据。点击「测试连接」，成功后选择「保存并连接」。
 3. 在连接下打开 SQL 查询，输入 `SELECT 1 AS result` 并按 `Ctrl+Enter` 执行。结果应有一行，`result` 的值为 `1`。
 
-需要 SSH 跳板机时，确认 SSH 连接器已启用，启用 SSH 隧道并核对主机指纹。分析 MySQL Binlog 时，确认 Binlog 工具已启用，在工具箱选择匹配的 MySQL 连接或新建连接。连接后会自动检测二进制日志与读取权限。新版预检需要配套的 MySQL 连接器 2.1.0。
+需要 SSH 跳板机时，确认 SSH 连接器已启用，启用 SSH 隧道并核对主机指纹。分析 MySQL Binlog 时，确认 Binlog 工具已启用，在工具箱选择匹配的 MySQL 连接或新建连接。连接后会自动检测二进制日志与读取权限。若驱动缺少日志检测接口，请先[更新 MySQL 连接器](docs/版本与更新.md#插件和连接器)。
 
 **连接器驱动在桌面主进程中运行，可以读取当前连接凭据。** 只安装由可信密钥签名的驱动。工作台使用系统安全存储，应用锁默认关闭。共用设备请先阅读[本地安全说明](docs/本地安全.md)。启用模型服务前，检查允许发送的内容与工具权限。
 
 ## 打包安装
 
-先完成依赖安装和 `pnpm setup:drivers`，再在目标平台执行对应命令。桌面产物写入 `release/`。Windows 打包时会重建插件，并按清单随包分发 12 个连接器和 4 个工具。其他平台的插件包单独保存在 `examples/optional/`，驱动的签名必须与桌面端内置公钥匹配。
+先完成依赖安装和 `pnpm setup:plugins`，再在目标平台执行对应命令。桌面产物写入 `release/`。Windows 随包分发锁定版本的 12 个连接器和 4 个工具。其他平台的插件包单独保存在 `examples/optional/`，驱动的签名必须与桌面端内置公钥匹配。
 
 | 平台 | 打包命令 | 如何安装或启动 |
 | --- | --- | --- |
@@ -173,7 +179,7 @@ macOS 和 Linux 首次使用时，按上面的步骤导入所需插件。请勿�
 | `pnpm build` | 构建桌面端 |
 | `pnpm verify:win "安装目录/ConnBase.exe"` | 使用独立的临时配置，验证 Windows 打包版首次启动、JSON 格式化、SQLite 读写和重启后查询 |
 | `pnpm build:sdk`、`pnpm verify:sdk` | 在 `dist-sdk/` 生成 SDK，或重新构建并验证 |
-| `pnpm build:optional --only binlog` | 单独构建 Binlog 分析工具，无需驱动签名私钥 |
+| `pnpm setup:plugins` | 下载并校验客户端锁定的官方插件。单独构建 Binlog 请看[独立插件开发](docs/独立插件开发.md) |
 | `pnpm design:verify` | 重新生成并检查离线组件手册 |
 
 开发第一个插件时，可以先从词频工具模板开始。以下命令在仓库根目录执行。
@@ -191,5 +197,5 @@ node dist-sdk/cli.cjs pack my-tool my-tool.cbp
 
 - 使用工作台可查阅 [Windows 使用指南](docs/ConnBase-使用指南.md)和 [Binlog 行级解析验证](docs/Binlog-行级解析验证.md)。
 - 开发插件可查看 [manifest.json 清单规范](sdk/MANIFEST.md)、[JSON Schema](sdk/manifest.schema.json)、[SDK](sdk/README.md)、[本地开发与试跑](docs/本地工具.md)、[独立插件开发](docs/独立插件开发.md)和[插件规范 1.3](docs/PLUGIN_API_1_3.md)。
-- 阅读源码可从[技术架构](docs/TECH_SPEC_CONNBASE.md)、[连接器](plugins/connectors)、[工具](plugins/tools)、[设计规范](docs/ConnBase-Design-System.md)和[离线组件手册](docs/ConnBase-Design-System.html)入手。
+- 阅读源码可从[技术架构](docs/TECH_SPEC_CONNBASE.md)、[连接器与工具](https://github.com/KungFuBytes/ConnBase-Plugins)、[设计规范](docs/ConnBase-Design-System.md)和[离线组件手册](docs/ConnBase-Design-System.html)入手。
 - 贡献代码前请阅读[贡献指南](CONTRIBUTING.md)。报告安全问题请参阅[安全说明](SECURITY.md)，不要公开凭据、连接配置、真实业务数据或未经脱敏的日志。
