@@ -9,7 +9,7 @@ import {checkWorkbench} from './fixtures/workbenchContract';
 import {checkSqlActivity} from './fixtures/sqlActivityContract';
 import { checkLargeComparison } from './fixtures/largeComparisonContract';
 import {join} from 'node:path';
-import {readFile, writeFile} from 'node:fs/promises';
+import {readFile, realpath, writeFile} from 'node:fs/promises';
 import {describe,it,expect,vi} from 'vitest';
 import {ConnectionRegistry} from '../src/main/drivers/registry';
 import {attachTestDriver} from './fixtures/connector';
@@ -17,6 +17,47 @@ import {exportDatasetToFile,importDatasetFromFile} from '../src/main/io/importEx
 import type {ConnectionConfig} from '../src/shared/types/connection';
 
 describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台',()=>{
+  it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('partial_revokes 开启时签名驱动拒绝合并预览和写入，所有原值保持不变',async()=>{
+    const path='./fixtures/isolatedMysql.mjs';
+    const db=await (await import(path)).startIsolatedMysql({partialRevokes:true});
+    const registry=new ConnectionRegistry();
+    try {
+      const {host,port,user,password}=db.options;
+      expect(host).toBe('127.0.0.1');
+      const config:ConnectionConfig={...attachTestDriver(registry,'mysql'),id:'revokes',name:'revokes',
+        type:'mysql',env:'local',host,port,username:user,password,database:'shop',createdAt:'',updatedAt:'',
+        ssl:{enabled:false,rejectUnauthorized:true},ssh:{enabled:false,host:'',username:'',port:22,authMethod:'privateKey'}};
+      expect((await registry.connect(config)).status).toBe('connected');
+      const adapter=registry.getSqlAdapter(config.id);
+      const query=async(sql:string)=>{
+        const res=await adapter.executeQuery(sql,'shop');
+        expect(res.hasError).toBe(false);
+        return res.results[0].rows;
+      };
+      // Validate the signed driver's actual destination before creating any test data.
+      const [server]=await query('SELECT @@datadir AS dir, @@GLOBAL.partial_revokes AS enabled');
+      if(typeof server.dir!=='string' || await realpath(server.dir)!==await realpath(db.dataDir)) {
+        throw Error('Unexpected MySQL data directory');
+      }
+      expect(Number(server.enabled)).toBe(1);
+      const merge=adapter.capabilities?.['sql.verified-merge'];
+      if(typeof merge!=='function') throw Error('Signed MySQL driver lacks sql.verified-merge');
+      await query('CREATE TABLE cb_revokes (id INT PRIMARY KEY, price INT NOT NULL, note VARCHAR(32) NOT NULL) ENGINE=InnoDB');
+      await query("INSERT INTO cb_revokes VALUES (1,11,'keep'),(2,22,'untouched')");
+      const before=[{id:1,price:11,note:'keep'},{id:2,price:22,note:'untouched'}];
+      const read=()=>query('SELECT id,price,note FROM cb_revokes ORDER BY id');
+      expect(await read()).toEqual(before);
+      for(const preview of [true,false]) {
+        await expect(merge({database:'shop',table:'cb_revokes',mode:'upsert',keys:['id'],fields:['id','price','note'],preview},
+          push=>push([{id:1,price:99,note:'changed'},{id:3,price:33,note:'new'}]),async()=>{},
+          new AbortController().signal)).rejects.toThrow(/partial_revokes/);
+        expect(await read()).toEqual(before);
+      }
+    } finally {
+      try {await registry.disconnectAll();} finally {await db.close();}
+    }
+  },90000);
+
   it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('核对异名列映射与选择性写入，按来源创建空表并阻止名称冲突',async()=>{
     const path='./fixtures/isolatedMysql.mjs';
     const db=await (await import(path)).startIsolatedMysql({activity:true});

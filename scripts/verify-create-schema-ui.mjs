@@ -238,6 +238,55 @@ try {
   assert.deepEqual(errors,[]);
   console.log('PASS independently verified both empty tables, exact column and PK order and unchanged source');
 
+  // The live session does not retain filePath. Verify that requesting "main"
+  // cannot bypass a filename-only production mark, even on the direct IPC route.
+  const beforeDenial=await readFile(pathsDb.target);
+  await desktop.evaluate(({dialog})=>{
+    globalThis.aliasPrompts=[];
+    dialog.showMessageBox=async(_win,opts)=>{
+      if(opts.title==='确认生产环境操作' && opts.message==='连接到生产环境？' &&
+          opts.detail.startsWith('逐库保护 · ') && opts.defaultId===0 && opts.cancelId===0) return {response:1};
+      globalThis.aliasPrompts.push({title:opts.title,detail:opts.detail,cancel:opts.cancelId,initial:opts.defaultId});
+      return {response:0};
+    };
+  });
+  const denied=await page.evaluate(async({source,target,filePath})=>{
+    const {connections,sql}=window.nexusApi;
+    const now=new Date().toISOString();
+    const guard=await connections.save({
+      id:crypto.randomUUID(),type:'sqlite',env:'local',name:'逐库保护',filePath,productionDatabases:[target.database],
+      connectorId:'drivers.sqlite',connectorSource:'local',host:'localhost',port:0,readOnly:false,
+      ssh:{enabled:false,host:'',port:22,username:'',authMethod:'password'},
+      ssl:{enabled:false,rejectUnauthorized:true},createdAt:now,updatedAt:now,
+    });
+    if((await connections.connect(source.id)).status!=='connected' ||
+       (await connections.connect(guard.id)).status!=='connected') throw Error('Cannot reopen alias fixture');
+    try {
+      const preview=await sql.schemaDeployment({action:'preview',requestId:crypto.randomUUID(),pairs:[{
+        mode:'create',source:{connectionId:source.id,database:source.database,table:'catalog_source'},
+        target:{connectionId:guard.id,database:'main',table:'alias_guard_target'},
+      }]});
+      if(preview.kind!=='preview' || !preview.plan.production) throw Error('Unprotected SQLite alias');
+      const {token,tables}=preview.plan;
+      return await sql.schemaDeployment({action:'apply',requestId:crypto.randomUUID(),token,
+        selected:[tables[0].steps[0].id],confirmTables:['alias_guard_target']});
+    } finally {
+      await connections.disconnect(guard.id);
+      await connections.disconnect(source.id);
+    }
+  },{source,target,filePath:pathsDb.target});
+  assert.equal(denied.kind,'error');
+  assert.match(denied.message,/取消生产环境/);
+  const prompts=await desktop.evaluate(()=>globalThis.aliasPrompts);
+  assert.equal(prompts.length,1);
+  assert.equal(prompts[0].title,'生产环境保护');
+  assert.deepEqual([prompts[0].cancel,prompts[0].initial],[0,0]);
+  assert.match(prompts[0].detail,/alias_guard_target/);
+  assert.deepEqual(await readFile(pathsDb.target),beforeDenial);
+  assert.deepEqual(await readFile(pathsDb.source),initialSource);
+  assert.deepEqual(errors,[]);
+  console.log('PASS filename-protected SQLite main alias, system confirmation denied, no file changes');
+
 } finally {
   await desktop?.close();
   assert.equal(await realpath(profile),profile);

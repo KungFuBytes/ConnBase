@@ -11,7 +11,7 @@ import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { sameTable, type CompareTable } from './rowComparison';
 import { SyncChoices, SyncReview, sameList, validPage, validSyncPreview, type Selection } from './SelectedSync';
-import { ComparisonMappingEditor, matchesMapping, validMappingChoices } from './ComparisonMappingEditor';
+import { ComparisonMappingEditor, matchesMapping, OmittedColumns, validMappingChoices } from './ComparisonMappingEditor';
 import { fieldLabel } from './ComparisonRows';
 
 const path = (t: CompareTable) => [t.connectionName, t.database, t.schema, t.table].filter(Boolean).join(' / ');
@@ -59,8 +59,9 @@ interface Props {
 
 export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
   const [mapping, setMapping] = useState<ComparisonMapping>({ kind: 'names' });
+  const [recheckMapping, setRecheckMapping] = useState(false);
   const [editor, setEditor] = useState<ComparisonMappingChoices>();
-  const customKey = mapping.kind === 'pairs' ? mapping.key : undefined;
+  const customKey = mapping.kind === 'names' ? undefined : mapping.key;
   const label = (name: string) => fieldLabel(name, mapping);
   const available = (name: string) => mapping.kind === 'names' || mapping.pairs.some(pair => pair.left === name);
   const [choices, setChoices] = useState<ComparisonKeyChoices>();
@@ -130,6 +131,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
 
   function changeIgnored(names: string[]) {
     if (active.current || !current()) return;
+    if (mapping.kind === 'partial' && business && names.length + business.fields.length >= mapping.pairs.length) return;
     release();
     clearReport();
     setIgnored(names);
@@ -154,9 +156,10 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
 
   function changeMapping(next: ComparisonMapping) {
     if (active.current || !current()) return;
-    changeMatch(next.kind === 'pairs' && next.key === 'unique' ? '' : 'primary');
+    changeMatch(next.kind !== 'names' && next.key === 'unique' ? '' : 'primary');
     setChoices(undefined);
     setMapping(next);
+    setRecheckMapping(false);
     closeEditor();
   }
 
@@ -189,6 +192,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
     invalidated.current = true;
     setEditor(undefined);
     setMapping({ kind: 'names' });
+    setRecheckMapping(false);
     setChoices(undefined);
     resetColumns();
     clearReport();
@@ -232,6 +236,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
 
   async function run(req: LargeComparisonRequest) {
     if (active.current || !current()) return;
+    if (recheckMapping && req.action !== 'mapping') return;
     const applying = req.action === 'syncApply';
     active.current = req;
     setError('');
@@ -309,6 +314,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
         const keys = business?.fields ?? report?.keys ?? [];
         if (result.kind !== 'fields' || !Array.isArray(result.fields) ||
             result.fields.some(f => typeof f !== 'string' || !f.length || keys.includes(f) || !available(f)) ||
+            (mapping.kind === 'partial' && !sameList(result.fields, mapping.pairs.map(p => p.left).filter(f => !keys.includes(f)))) ||
             new Set(result.fields).size !== result.fields.length) {
           return setError('忽略列列表无效，请重新加载。');
         }
@@ -319,10 +325,13 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
         return;
       }
       if (req.action === 'keys') {
-        if (result.kind !== 'keys' || !validKeys(result) || !result.options.every(key => key.fields.every(available)))
+        if (result.kind !== 'keys' || !validKeys(result) || !result.options.every(key => key.fields.every(available) &&
+          (mapping.kind !== 'partial' || key.fields.length < mapping.pairs.length)))
           return setError('业务键列表无效，请重新加载。');
         setChoices(result);
-        if (!result.options.length) setNotice('两表没有可共同使用的业务唯一键。');
+        if (!result.options.length) setNotice(mapping.kind === 'partial'
+          ? '请调整映射，完整配对两侧业务唯一键并保留至少一个非键字段。'
+          : '两表没有可共同使用的业务唯一键。');
         return;
       }
       if (applying) {
@@ -361,7 +370,16 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
       canceling.current = '';
       if (applying || !alive.current || !current()) release();
       if (alive.current) {
-        if (applying) clearReport();
+        if (applying) {
+          clearReport();
+          // A write may invalidate the table revision. Keep the choices for review, never reuse the old stamp.
+          if (customKey && current()) {
+            setRecheckMapping(true);
+            setChoices(undefined);
+            setMatchId(customKey === 'primary' ? 'primary' : '');
+            resetColumns();
+          }
+        }
         setStopping(false);
         setCommitting(false);
         setProgress('');
@@ -399,7 +417,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
         mode={customKey ?? match?.kind ?? 'primary'} left={path(left)} right={path(right)}
         cancel={closeEditor} apply={changeMapping}/>
       : plan && report && !stale ? <SyncReview key={plan.approval} plan={plan} match={report.match} mapping={report.mapping}
-        left={path(left)} right={path(right)} table={right.table} selected={selected}
+        ignored={report.ignored} left={path(left)} right={path(right)} table={right.table} selected={selected}
         progress={progress} stop={cancel} message={status} edit={edit} apply={confirmTable => {
           if (busy || !canPreview || confirmTable !== right.table) return;
           if (plan.expiresAt <= Date.now()) return expire();
@@ -418,18 +436,23 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
                 action: 'mapping', requestId: crypto.randomUUID(), left: reference(left), right: reference(right),
               })}>字段映射</Button>
               {mapping.kind === 'names' ? <span>自动按同名列匹配</span> : <>
-                <span>自定义{mapping.key === 'primary' ? '主键' : '业务键'}映射 · {mapping.pairs.length} 列</span>
+                <span>{mapping.kind === 'partial' ? '局部业务键映射' : mapping.key === 'primary' ? '自定义主键映射' : '自定义业务键映射'} · {mapping.pairs.length} 列</span>
                 <Button size="sm" disabled={busy} onClick={() => changeMapping({ kind: 'names' })}>恢复同名匹配</Button>
               </>}
             </div>
-            {mapping.kind === 'pairs' && <div className="max-h-24 overflow-auto break-all">
+            {recheckMapping && <Alert tone="warning">同步后需重新核对自定义映射。请点击“字段映射”读取两侧最新列定义。</Alert>}
+            {mapping.kind !== 'names' && <div className="max-h-24 overflow-auto break-all">
               {mapping.pairs.map(p => <span className="inline-block max-w-full mr-3" key={p.left}>{label(p.left)}</span>)}
+            </div>}
+            {mapping.kind === 'partial' && <div>
+              <OmittedColumns omitted={mapping.omitted} />
+              <p>未映射列不参与对比或更新。忽略列从已映射的非键字段中选择，至少保留一个非键字段参与对比。</p>
             </div>}
             <div className="cbui-row">
               <label className="flex min-w-0 flex-1 items-center gap-2">
                 <span className="shrink-0">匹配键</span>
                 <Select aria-label="全表匹配键" size="sm" className="min-w-0" value={matchId}
-                  disabled={busy} onChange={e => changeMatch(e.target.value)}>
+                  disabled={busy || recheckMapping} onChange={e => changeMatch(e.target.value)}>
                   {!matchId && <option disabled value="">{customKey === 'unique' ? '请加载并选择业务键' : '请重新选择匹配键'}</option>}
                   {customKey !== 'unique' && <option value="primary">完整主键</option>}
                   {choices?.options.map((key, i) => <option key={i} value={'unique:' + i}>
@@ -437,7 +460,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
                   </option>)}
                 </Select>
               </label>
-              {customKey !== 'primary' && <Button size="sm" disabled={busy} onClick={() => run({
+              {customKey !== 'primary' && <Button size="sm" disabled={busy || recheckMapping} onClick={() => run({
                 action: 'keys', requestId: crypto.randomUUID(), left: reference(left), right: reference(right), mapping,
               })}>{choices ? '刷新业务键' : '加载业务键'}</Button>}
             </div>
@@ -451,14 +474,14 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
             </div>}
             <div className="space-y-2 break-all">
               <div className="cbui-row">
-                <Button size="sm" disabled={!match || busy} aria-expanded={choosing}
+                <Button size="sm" disabled={!match || busy || recheckMapping} aria-expanded={choosing}
                   onClick={() => ordinary ? setChoosing(!choosing) : readColumns()}>
                   {choosing ? '收起忽略列' : '选择忽略列'}
                 </Button>
                 <span>{ignored.length ? '已忽略 ' + ignored.length + ' 列：' + ignored.map(label).join('、') : '未忽略任何列'}</span>
                 {choosing && ordinary && <>
-                  <Button size="sm" disabled={busy || ignored.length === ordinary.length}
-                    onClick={() => changeIgnored(ordinary)}>忽略全部列</Button>
+                  {mapping.kind !== 'partial' && <Button size="sm" disabled={busy || ignored.length === ordinary.length}
+                    onClick={() => changeIgnored(ordinary)}>忽略全部列</Button>}
                   <Button size="sm" disabled={busy} onClick={readColumns}>刷新列</Button>
                 </>}
                 {!!ignored.length && <Button size="sm" disabled={busy} onClick={() => changeIgnored([])}>清空忽略</Button>}
@@ -468,6 +491,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
                 <div className="cbui-row max-h-28 overflow-auto">
                   {ordinary.map(name => <label key={name} className="flex min-w-0 items-center gap-1">
                     <input type="checkbox" aria-label={'忽略列 ' + name} checked={ignored.includes(name)}
+                      disabled={mapping.kind === 'partial' && !ignored.includes(name) && ignored.length + 1 >= ordinary.length}
                       onChange={e => changeIgnored(ordinary.filter(f => f === name ? e.target.checked : ignored.includes(f)))}/>
                     {label(name)}
                   </label>)}
@@ -539,6 +563,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
                 <span className="text-[var(--cb-secondary)]">
                   {exportFormat === 'xlsx' && 'Excel 长表每个字段一行，最多 32 MiB。'}
                   {customKey && '导出以左方列名为准，含两侧映射。Excel 另列右方字段名。'}
+                  {mapping.kind === 'partial' && '未映射列和忽略列只列出列名，不导出值。'}
                   导出当前筛选的所有匹配页，忽略同步勾选。文件含明文数据，请妥善保管敏感信息。
                 </span>
               </div>
@@ -552,7 +577,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
         <Button disabled={busy} onClick={onBack}>返回选表</Button>
         <Button disabled={busy} onClick={onClose}>返回表格</Button>
         {busy ? cancel : !stale && <>
-          <Button disabled={!match} variant={selected.size ? 'secondary' : 'primary'} onClick={() => match && run({
+          <Button disabled={!match || recheckMapping} variant={selected.size ? 'secondary' : 'primary'} onClick={() => match && run({
             action: 'compare', requestId: crypto.randomUUID(), left: reference(left), right: reference(right),
             match, ignored, mapping,
           })}>{report ? '重新全表对比' : '开始全表对比'}</Button>

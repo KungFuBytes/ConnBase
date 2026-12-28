@@ -74,15 +74,23 @@ function build(summary: ComparisonSummary, left: TransferTable, right: TransferT
   ensure(summary.match.kind === 'primary' || (summary.match.kind === 'unique' &&
     JSON.stringify(summary.match.fields) === JSON.stringify(keys)));
   const {mapping}=summary;
-  ensure(mapping.kind==='names' || mapping.kind==='pairs');
+  ensure(mapping.kind==='names' || mapping.kind==='pairs' || mapping.kind==='partial');
   const targets=new Map<string,string>();
-  if (mapping.kind==='pairs') {
+  if (mapping.kind!=='names') {
     ensure(mapping.key===summary.match.kind && mapping.pairs.length===names.length);
     for (const {left,right} of mapping.pairs) {
       ensure(names.includes(left) && !targets.has(left) && typeof right==='string' && right.length);
       targets.set(left,right);
     }
     ensure(new Set(targets.values()).size===names.length);
+    if (mapping.kind==='partial') {
+      ensure(mapping.key==='unique' && fields.length && !summary.excluded.length);
+      const {left,right}=mapping.omitted;
+      ensure(Array.isArray(left) && Array.isArray(right) && left.length+right.length>0);
+      const valid=(list:string[])=>list.every(name=>typeof name==='string' && name.length) &&
+        new Set(list).size===list.length;
+      ensure(valid([...names,...left]) && valid([...targets.values(),...right]));
+    }
   }
   const book = textWorkbook();
   const write = book.worksheet('差异报告', [13, 42, 24, 34, 16, 34, 16, 30, 30, ...(targets.size?[24]:[])]);
@@ -98,9 +106,13 @@ function build(summary: ComparisonSummary, left: TransferTable, right: TransferT
   scope(['已搜索', searched ? '是' : '否']);
   scope(['匹配方式', summary.match.kind === 'primary' ? '主键' : '业务键']);
   scope(['匹配字段', JSON.stringify(summary.keys)]);
-  if (mapping.kind==='pairs') {
+  if (mapping.kind!=='names') {
     scope(['右方匹配字段',losslessJson(keys.map(k=>targets.get(k)))]);
     scope(['字段映射',losslessJson(mapping.pairs)]);
+    if (mapping.kind==='partial') {
+      scope(['左方未映射列',losslessJson(mapping.omitted.left)]);
+      scope(['右方未映射列',losslessJson(mapping.omitted.right)]);
+    }
   }
   if (summary.match.kind === 'unique') {
     scope(['左方唯一索引', summary.match.leftIndex]);
@@ -113,7 +125,7 @@ function build(summary: ComparisonSummary, left: TransferTable, right: TransferT
   }
   scope(['命中记录数', String(matched)]);
   scope(['忽略列', JSON.stringify(summary.ignored)]);
-  scope(['未参与对比的列数', String(summary.excluded.length + summary.ignored.length)]);
+  if (mapping.kind!=='partial') scope(['未参与对比的列数', String(summary.excluded.length + summary.ignored.length)]);
   scope(['明细规则', '每个差异字段一行，单侧记录列出全部参与对比的字段。']);
 
   const seen = new Set<string>();

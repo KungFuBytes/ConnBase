@@ -21,7 +21,7 @@ async function ephemeralPort() {
   return port;
 }
 
-export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls=false,activity=false,slowLog=false,secondDatabase=false,limitedTriggerTarget=false}={}){
+export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls=false,activity=false,slowLog=false,secondDatabase=false,limitedTriggerTarget=false,partialRevokes=false}={}){
   if (!['FULL','MINIMAL'].includes(rowImage)) throw Error('Unsupported test row image.');
   const home=process.env.CONNBASE_TEST_MYSQL_HOME;
   if (!home) throw Error('Set CONNBASE_TEST_MYSQL_HOME to the local MySQL 8 distribution.');
@@ -96,6 +96,7 @@ export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls
     start(...certArgs,'--bind-address='+host,'--port='+port,'--mysqlx=0','--skip-name-resolve',
        ...(slowLog ? ['--slow-query-log=ON','--slow-query-log-file=slow-test.log','--long-query-time=0.02','--log-output=FILE'] : []),
        ...(limitedTriggerTarget ? ['--log-bin-trust-function-creators=1'] : []),
+       ...(partialRevokes ? ['--partial-revokes=ON'] : []),
        ...(logging ? ['--log-bin=cb-test-bin','--binlog-format=ROW','--binlog-row-image='+rowImage] : ['--skip-log-bin']),
        '--init-file='+init);
     const ca=await readFile(join(dataDir,'ca.pem'),'utf8');

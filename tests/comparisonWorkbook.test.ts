@@ -70,6 +70,26 @@ it('lists both physical column names and the key mapping without the host stamp'
   expect(xml(data)).not.toContain('private-proof');
 });
 
+it('records unmapped column names on each side without reading omitted values', async()=>{
+  const pairs=['price','sku','note','tenant'].map((left,i)=>({left,right:['amount','code','memo','store'][i]}));
+  const mapping={kind:'partial' as const,key:'unique' as const,stamp:'private-proof',pairs,
+    omitted:{left:['memo'],right:['note','approver']}};
+  const report=comparisonWorkbook({...summary,mapping},left,right,{filter:'left',query:''},1);
+  const row=makeLeft('new');
+  row.left!.memo='private-cost';
+  report.add(row);
+  const data=Buffer.from(report.finish());
+  const scope=await readSheet(data,'对比范围');
+  expect(scope).toEqual(expect.arrayContaining([['左方未映射列','["memo"]'],['右方未映射列','["note","approver"]']]));
+  expect(scope.map(r=>r[0])).not.toContain('未参与对比的列数');
+  expect(xml(data)).not.toContain('private-');
+  for (const omitted of [{left:[],right:[]},{left:['price'],right:[]},{left:[],right:['amount']},
+    {left:['memo','memo'],right:['approver']}]) {
+    expect(()=>comparisonWorkbook({...summary,mapping:{...mapping,omitted}},left,right,{filter:'left',query:''},1))
+      .toThrow(ComparisonError);
+  }
+});
+
 it('guards the complete report against malformed, hidden, partial or duplicate differences', () => {
   const changed: ComparedRow = { status: 'changed', key, different: ['note'],
     left: { ...key, note: 'first', price: 1 }, right: { ...key, note: 'second', price: 1 } };

@@ -40,7 +40,8 @@ const sqlKey=(row:Row,keys:string[])=>JSON.stringify(keys.map(k=>String(row[k]))
 // Keep private IDs separate: a right PK may also name an ordinary left column.
 function syncFields({summary:{mapping,keys,fields,ignored},identities}:ComparisonData) {
   const visible=[...keys,...fields,...ignored];
-  requireValid(mapping.kind==='names' || (mapping.kind==='pairs' && mapping.pairs.length===visible.length &&
+  requireValid(mapping.kind==='names' || ((mapping.kind==='pairs' || (mapping.kind==='partial' && identities && fields.length)) &&
+    mapping.pairs.length===visible.length &&
     mapping.key===(identities?'unique':'primary')));
   const toRight=new Map(visible.map(k=>[k,comparisonRightName(mapping,k)]));
   const rightName=(k:string)=>toRight.get(k)!;
@@ -122,7 +123,12 @@ export class SelectedSync {
     const {left,leftColumns,summary:{keys,leftRows}}=this.data;
     const expected=new Map(changes.map(c=>[sqlKey(c.source,keys),c.source]));
     const seen=new Set<string>();
-    const read=tableReader(this.registry,left,leftColumns,undefined,'transfer');
+    // Match the spool projection, including private primary keys and ignored
+    // mapped values. The scope still verifies the full physical schema.
+    const columns=this.data.summary.mapping.kind==='partial'
+      ? leftColumns.filter(column=>names.includes(column.name)) : leftColumns;
+    requireValid(columns.length===names.length,drift);
+    const read=tableReader(this.registry,left,columns,undefined,'transfer');
     let scanned=0;
     await read(async rows=>{
       check();

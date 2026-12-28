@@ -117,8 +117,13 @@ export async function listComparisonMapping(registry: ConnectionRegistry, left: 
 export async function listComparisonKeys(registry: ConnectionRegistry, left: TransferTable, right: TransferTable,
     mapping:ComparisonMapping, job: IoJob, guard: () => void) {
   const { catalog, choices } = await inputs(registry, left, right, job, guard);
-  const snapshot=mapping?.kind==='pairs' ? await choices(job.signal) : undefined;
-  return catalog(job.signal,resolveMapping(mapping,'unique',snapshot?.catalog));
+  const snapshot=mapping?.kind==='names' ? undefined : await choices(job.signal);
+  const names=resolveMapping(mapping,'unique',snapshot?.catalog);
+  const result=await catalog(job.signal,names);
+  if (mapping.kind==='partial') {
+    result.options=result.options.filter(option=>option.fields.length<mapping.pairs.length);
+  }
+  return result;
 }
 
 function businessColumns(ca: ColumnMeta[], cb: ColumnMeta[], keys: string[]) {
@@ -135,7 +140,7 @@ async function comparisonPlan(registry: ConnectionRegistry, left: TransferTable,
       match.kind !== 'unique' || Object.keys(match).length !== 5 || !Array.isArray(match.fields) ||
       !match.fields.length || !match.stamp)) throw new ComparisonError(invalidMatch);
   const { a, b, ca, cb, active, check, catalog, choices } = await inputs(registry, left, right, job, guard);
-  const snapshot=mapping?.kind==='pairs' ? await choices(job.signal) : undefined;
+  const snapshot=mapping?.kind==='names' ? undefined : await choices(job.signal);
   const rightNames=resolveMapping(mapping,match.kind,snapshot?.catalog);
   const verifyIndex = async (signal: AbortSignal) => {
     if (match.kind !== 'unique') return;
@@ -161,6 +166,7 @@ async function comparisonPlan(registry: ConnectionRegistry, left: TransferTable,
     return {keys, fields:[...rightNames.keys()].filter(f=>!keys.includes(f)), excluded:[], identities};
   }
   const { keys, fields, excluded, identities } = layout();
+  if (mapping.kind==='partial' && !fields.length) throw new ComparisonError('请在业务键以外至少配对一个普通列。');
   const names = new Set([...keys, ...fields, ...identities?.left ?? [], ...identities?.right ?? []]);
   if ([...names].some(name => unsafeName.test(name))) throw new ComparisonError('列名含不支持的字符。');
   active();
@@ -189,6 +195,7 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
     throw new ComparisonError(invalidIgnored);
   }
   const fields = ordinary.filter(name => !omit.has(name));
+  if (mapping.kind==='partial' && !fields.length) throw new ComparisonError('局部映射至少要保留一个普通列参与对比。');
   const rightFields=fields.map(targetName);
   const signature = JSON.stringify([definition(ca), definition(cb)]);
   const initial = await captureScope(registry,a.table,b.table,[ca,cb],excluded,job.signal);

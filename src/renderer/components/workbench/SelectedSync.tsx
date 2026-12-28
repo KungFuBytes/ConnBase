@@ -5,6 +5,7 @@ import {
 } from '../../../shared/types/rowComparison';
 import { Alert, Button, DialogBody, DialogFooter, Field, Input, Select } from '../../design-system';
 import { ComparisonRows, fieldLabel } from './ComparisonRows';
+import { OmittedColumns } from './ComparisonMappingEditor';
 
 export type Selection = Map<string, ComparedRow>;
 export const sameList = (items: string[], expected: string[]) => Array.isArray(items) && items.length === expected.length &&
@@ -154,6 +155,7 @@ interface ReviewProps {
   plan: SelectedSyncPreview;
   match: ComparisonMatch;
   mapping: ComparisonMapping;
+  ignored: string[];
   left: string;
   right: string;
   table: string;
@@ -165,7 +167,7 @@ interface ReviewProps {
   apply: (name: string) => void;
 }
 
-export function SyncReview({ plan, match, mapping, left, right, table, selected, progress, stop, message, edit, apply }: ReviewProps) {
+export function SyncReview({ plan, match, mapping, ignored, left, right, table, selected, progress, stop, message, edit, apply }: ReviewProps) {
   const keyLabel = match.kind === 'unique' ? '业务键' : '主键';
   const [index, setIndex] = useState(0);
   const [checked, setChecked] = useState(false);
@@ -189,6 +191,11 @@ export function SyncReview({ plan, match, mapping, left, right, table, selected,
           {match.kind === 'unique' && <p>业务键 {match.fields.map(k => fieldLabel(k, mapping)).join('、')} · 左方唯一索引 {match.leftIndex} · 右方唯一索引 {match.rightIndex}</p>}
           {mapping.kind === 'pairs' && match.kind === 'primary' &&
             <p>主键 {Object.keys(row.key).map(k => fieldLabel(k, mapping)).join('、')}</p>}
+          {mapping.kind === 'partial' && <>
+            <OmittedColumns omitted={mapping.omitted} />
+            {!!ignored.length && <p>已忽略 {ignored.length} 列：{ignored.map(k => fieldLabel(k, mapping)).join('、')}</p>}
+            <p>未映射列与已忽略的映射列均不会写入。</p>
+          </>}
         </div>
         <Alert tone="warning">将提交全部 {plan.rows.length} 条勾选记录，包括其他页和搜索隐藏的记录。
           {match.kind === 'unique' ? '只写入勾选的差异字段，不修改业务键或主键，不新增或删除记录。'
@@ -209,7 +216,7 @@ export function SyncReview({ plan, match, mapping, left, right, table, selected,
         </div>
         <p className="select-text font-mono-code">完整{keyLabel} {JSON.stringify(row.key)}</p>
         <table className="cbui-table table-fixed" aria-label="同步写入值">
-          <thead><tr><th className="w-1/4">{mapping.kind === 'pairs' ? '左方列 → 右方写入列' : '写入字段'}</th><th>右方原值</th><th>左方新值</th></tr></thead>
+          <thead><tr><th className="w-1/4">{mapping.kind !== 'names' ? '左方列 → 右方写入列' : '写入字段'}</th><th>右方原值</th><th>左方新值</th></tr></thead>
           <tbody>{item.fields.map(k => {
             const ignored = item.action === 'insert' && Object.hasOwn(item.ignoredValues, k);
             const source = ignored ? item.ignoredValues : row.left!;

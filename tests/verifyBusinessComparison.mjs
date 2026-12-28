@@ -429,6 +429,161 @@ try {
   assert.equal(requests.at(-1).action, 'release');
   assert.equal(await match.inputValue(), 'primary');
   assert.equal(await sync.count(), 0);
+  // Explicit partial mapping. Real names may look like a sentinel, and the two sides may have different lengths.
+  const audit = 'audit_' + 'old'.repeat(45);
+  const partialCatalog = { ...catalog, left: [...catalog.left, col('legacy', 'BYTEA'), col('old')],
+    right: [...catalog.right, col(audit), col('skip'), col('private')] };
+  const partial = { ...custom, kind: 'partial', omitted: { left: ['legacy', 'old'], right: [audit, 'skip', 'private'] } };
+  const confirmOmitted = field('确认未映射列');
+  const partialMode = field('映射匹配方式');
+  const fullyPaired = [col('id', 'INT', true), col('sku'), col('qty', 'INT')];
+  responses.push({ ...catalog, left: fullyPaired, right: fullyPaired });
+  await editMapping();
+  await partialMode.selectOption('partial');
+  assert.ok(await confirmOmitted.isDisabled());
+  assert.match(await dialog.innerText(), /没有未映射列/);
+  await target('qty').selectOption({ label: '跳过' });
+  assert.ok(await confirmOmitted.isDisabled());
+  assert.match(await dialog.innerText(), /至少要映射完整业务键/);
+  await click('取消映射');
+  responses.push(partialCatalog);
+  await editMapping();
+  assert.equal(await partialMode.locator('option[value=partial]').count(), 1);
+  await partialMode.selectOption('partial');
+  assert.equal(await target('id').count(), 0);
+  assert.equal(await target('qty').locator('option[value=target_id]').count(), 0);
+  await target('legacy').selectOption({ label: '跳过' });
+  await target('old').selectOption('skip');
+  assert.ok(await target('sku').locator('option[value=skip]').isDisabled());
+  await target('sku').selectOption('product');
+  await target('shop').selectOption('region');
+  await target('qty').selectOption('balance');
+  assert.ok(await button('应用映射').isDisabled());
+  await target('note').selectOption('memo');
+  await confirmOmitted.check();
+  assert.ok(await button('应用映射').isEnabled());
+  await target('old').selectOption({ label: '跳过' });
+  assert.ok(!await confirmOmitted.isChecked());
+  assert.ok(await button('应用映射').isDisabled());
+  const omittedVisible = async () => {
+    const text = await dialog.innerText();
+    assert.ok(text.includes('左方未映射 legacy、old'));
+    assert.ok(text.includes('右方未映射 ' + audit + '、skip、private'));
+    assert.ok(await fits());
+  };
+  await omittedVisible();
+  await confirmOmitted.focus();
+  await page.keyboard.press('Space');
+  await click('应用映射');
+  assert.ok(await button('开始全表对比').isDisabled());
+  assert.equal(await match.locator('option[value=primary]').count(), 0);
+  await omittedVisible();
+  for (const fields of [['shop', 'legacy'], ['shop', 'sku', 'qty', 'note']]) {
+    responses.push({ ...choices, options: [{ ...option, fields }] });
+    await click('加载业务键');
+    await dialog.getByRole('alert').filter({ hasText: '业务键列表无效' }).waitFor();
+    assert.ok(await button('开始全表对比').isDisabled());
+  }
+  responses.push(choices);
+  await click('加载业务键');
+  assert.deepEqual(requests.at(-1).mapping, partial);
+  await match.selectOption('unique:0');
+  responses.push(partialCatalog);
+  await editMapping();
+  assert.equal(await partialMode.inputValue(), 'partial');
+  assert.equal(await target('old').locator('option:checked').innerText(), '跳过');
+  assert.ok(!await confirmOmitted.isChecked());
+  await click('取消映射');
+  await page.evaluate(() => { document.documentElement.dataset.cbTheme = 'light'; });
+  responses.push({ kind: 'fields', fields: ['qty', 'note', 'legacy'] });
+  await pick();
+  await dialog.getByRole('alert').filter({ hasText: '忽略列列表无效' }).waitFor();
+  responses.push({ kind: 'fields', fields: ['qty', 'note'] });
+  await pick();
+  assert.deepEqual(requests.at(-1).mapping, partial);
+  assert.equal(await ignored('legacy').count(), 0);
+  assert.equal(await button('忽略全部列').count(), 0);
+  await ignored('note').check();
+  assert.ok(await ignored('qty').isDisabled());
+  await ignored('note').uncheck();
+  assert.ok(await ignored('qty').isEnabled());
+  await ignored('note').check();
+  const partialReport = { ...ignoreNote, mapping: partial, token: 'partial-report' };
+  for (const mapping of [custom, { ...partial, omitted: undefined },
+    { ...partial, omitted: { ...partial.omitted, right: ['private', 'skip', audit] } },
+    { ...partial, omitted: { ...partial.omitted, left: ['legacy'] } }]) {
+    responses.push({ ...partialReport, mapping });
+    await compareNow();
+    await dialog.getByRole('alert').filter({ hasText: '对比报告与字段映射' }).waitFor();
+    assert.equal(requests.at(-1).action, 'release');
+    assert.equal(requests.at(-1).token, 'partial-report');
+  }
+  const projected = { ...difference, rows: [
+    { status: 'left', key: leftKey, left: { ...leftKey, qty: 4 }, different: [] },
+    { status: 'right', key: rightKey, right: { ...rightKey, qty: 7 }, different: [] },
+    { status: 'changed', key, left: { ...key, qty: 8 }, right: { ...key, qty: 3 }, different: ['qty'] },
+  ] };
+  const leaked = structuredClone(projected);
+  leaked.rows[0].left.legacy = 'never-show';
+  responses.push(partialReport, leaked);
+  await compareNow();
+  await dialog.getByRole('alert').filter({ hasText: '差异页' }).waitFor();
+  assert.doesNotMatch(await dialog.innerText(), /never-show/);
+  responses.push(partialReport, projected);
+  await compareNow();
+  await sync.waitFor();
+  const partialRequest = requests.findLast(req => req.action === 'compare');
+  assert.deepEqual(partialRequest.mapping, partial);
+  assert.deepEqual(partialRequest.ignored, ['note']);
+  assert.deepEqual(partialRequest.match, unique);
+  assert.equal(await dialog.getByRole('table').getByRole('checkbox').count(), 1);
+  assert.match(await dialog.getByRole('table').innerText(), /qty → balance = 4/);
+  await sync.check();
+  assert.ok(await field('更新字段 qty').isChecked());
+  for (const f of ['legacy', 'old', 'note', 'shop', 'sku', 'id', 'private'])
+    assert.equal(await field('更新字段 ' + f).count(), 0);
+  await omittedVisible();
+  responses.push({ ...plan, rows: [{ ...plan.rows[0], fields: ['legacy'] }] });
+  await click('预览同步');
+  await dialog.getByRole('alert').filter({ hasText: '同步预览' }).waitFor();
+  responses.push(plan);
+  await click('预览同步');
+  await confirmation.waitFor();
+  assert.deepEqual(requests.at(-1).fields, ['qty']);
+  await omittedVisible();
+  assert.match(await dialog.innerText(), /已忽略 1 列：note → memo/);
+  assert.equal(await dialog.getByRole('columnheader', { name: '左方列 → 右方写入列' }).count(), 1);
+  assert.deepEqual(await dialog.getByRole('table', { name: '同步写入值' }).locator('td').allTextContents(),
+    ['qty → balance', '3', '8']);
+  await confirmation.check();
+  responses.push({ kind: 'synced', insert: 0, update: 1 });
+  await click('确认同步 1 行');
+  await dialog.getByText(/已同步 1 行 · 新增 0 · 更新 1/).waitFor();
+  assert.equal(requests.at(-1).action, 'release');
+  assert.ok(await button('开始全表对比').isDisabled());
+  assert.match(await dialog.innerText(), /重新核对.*映射/);
+  responses.push({ ...partialCatalog, stamp: 'c'.repeat(64) });
+  await editMapping();
+  await dialog.getByText(/表结构已变化/).waitFor();
+  assert.equal(await target('sku').inputValue(), '');
+  assert.ok(await button('应用映射').isDisabled());
+  await click('取消映射');
+  assert.ok(await button('开始全表对比').isDisabled());
+  // A right-only extra column still requires review. The next request must use the freshly fetched stamp.
+  const refreshed = { ...catalog, stamp: 'f'.repeat(64), left: fullyPaired, right: [...fullyPaired, col('audit')] };
+  responses.push(refreshed);
+  await editMapping();
+  assert.equal(await partialMode.inputValue(), 'partial');
+  assert.match(await dialog.innerText(), /右方未映射 audit/);
+  await confirmOmitted.check();
+  await click('应用映射');
+  responses.push({ ...choices, options: [{ ...option, fields: ['sku'] }] });
+  await click('加载业务键');
+  assert.deepEqual(requests.at(-1).mapping, { kind: 'partial', key: 'unique', stamp: refreshed.stamp,
+    pairs: [{ left: 'sku', right: 'sku' }, { left: 'qty', right: 'qty' }], omitted: { left: [], right: ['audit'] } });
+  await match.selectOption('unique:0');
+  assert.ok(await button('开始全表对比').isEnabled());
+  await click('恢复同名匹配');
   responses.push(choices);
   await click('加载业务键');
   assert.deepEqual(requests.at(-1).mapping, names);
@@ -447,5 +602,5 @@ try {
   assert.equal(await sync.count(), 0);
   assert.equal(responses.length, 0);
   assert.deepEqual(errors, []);
-  console.log('PASS — verified business key selection, updates only, review, release order, cancellation and stale responses');
+  console.log('PASS — full and partial business-key mapping, omissions, update-only review, release and stale responses');
 } finally { await browser.close(); }

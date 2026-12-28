@@ -2,13 +2,13 @@ import React from 'react';
 import { comparisonLabels, comparisonRightName, type ComparedRow, type ComparisonMapping } from '../../../shared/types/rowComparison';
 
 export function fieldLabel(name: string, mapping?: ComparisonMapping) {
-  return mapping?.kind === 'pairs' ? name + ' → ' + comparisonRightName(mapping, name) : name;
+  return mapping && mapping.kind !== 'names' ? name + ' → ' + comparisonRightName(mapping, name) : name;
 }
 
 function values(row: ComparedRow, side: 'left' | 'right', keyLabel: string, mapping?: ComparisonMapping) {
   const record = row[side];
   if (!record) return row.status === 'uncertain' ? '尚未读到' : '无此' + keyLabel;
-  if (!row.different.length && mapping?.kind !== 'pairs') return JSON.stringify(record);
+  if (!row.different.length && (!mapping || mapping.kind === 'names')) return JSON.stringify(record);
   const names = row.different.length ? row.different : Object.keys(record);
   return names.map(field => fieldLabel(field, mapping) + ' = ' + JSON.stringify(record[field])).join('\n');
 }

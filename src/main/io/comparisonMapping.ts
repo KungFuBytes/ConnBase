@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { SqlAdapter } from '../../../sdk/adapter';
 import type { ComparisonColumn, ComparisonMapping, ComparisonMappingChoices } from '../../shared/types/rowComparison';
+import { canPairColumns } from '../../shared/types/rowComparison';
 import type { TransferTable } from '../../shared/types/transfer';
 import { ComparisonError } from '../../shared/utils/comparisonRows';
 
@@ -36,9 +37,18 @@ async function generation({type,table,adapter}:Endpoint,signal:AbortSignal) {
       'SELECT t.oid::text AS object_stamp FROM pg_catalog.pg_class t '+
       'JOIN pg_catalog.pg_namespace n ON t.relnamespace=n.oid WHERE n.nspname=$1 AND t.relname=$2',[schema,name]);
     // Do not guess the InnoDB filename encoding or combine partition identities.
-    if (type==='mysql' && [database,name].every(n=>/^[A-Za-z0-9_$]+$/.test(n))) return await inspect(
-      'SELECT CAST(TABLE_ID AS CHAR) AS object_stamp FROM information_schema.INNODB_TABLES WHERE BINARY NAME=BINARY ?',
-      [database+'/'+name]);
+    if (type==='mysql' && [database,name].every(n=>/^[A-Za-z0-9_$]+$/.test(n))) {
+      // System variables are not bind markers. Keep this constant query
+      // separate from the parameterized identifier lookup. The signed driver
+      // independently verifies visibility inside the destination transaction.
+      const status=await adapter.executeQuery('SELECT @@GLOBAL.partial_revokes AS revokes_enabled',database,signal);
+      const [set]=status.results;
+      if (status.hasError || status.results.length!==1 || set.error || set.cancelled ||
+          set.rowCount!==1 || set.rows.length!==1 || String(set.rows[0].revokes_enabled)!=='0') return null;
+      return await inspect(
+        'SELECT CAST(TABLE_ID AS CHAR) AS object_stamp FROM information_schema.INNODB_TABLES WHERE BINARY NAME=BINARY ?',
+        [database+'/'+name]);
+    }
   } catch { signal.throwIfAborted(); }
   return null;
 }
@@ -72,14 +82,36 @@ export function resolveMapping(mapping:ComparisonMapping,key:'primary'|'unique',
   const invalid='字段映射无效。请按左表顺序逐列选择同类型、相同主键角色的右侧列，每列只能使用一次。';
   if (!mapping || typeof mapping!=='object' || Array.isArray(mapping)) throw new ComparisonError(invalid);
   if (mapping.kind==='names' && Object.keys(mapping).length===1) return undefined;
-  if (mapping.kind!=='pairs' || mapping.key!==key || Object.keys(mapping).length!==4 ||
-      !Array.isArray(mapping.pairs) || !current) throw new ComparisonError(invalid);
+  const partial=mapping.kind==='partial';
+  if ((!partial && mapping.kind!=='pairs') || mapping.key!==key || (partial && key!=='unique') ||
+      Object.keys(mapping).length!==(partial?5:4) || !Array.isArray(mapping.pairs) || !current) {
+    throw new ComparisonError(invalid);
+  }
   const {left,right,stamp}=current;
   if (mapping.stamp!==stamp) throw new ComparisonError('连接、库表或列定义已变化，请刷新字段映射。');
   if (![left,right].every(side=>side.some(c=>c.primaryKey))) throw new ComparisonError('字段映射要求两张表都有主键。');
   const include=(c:ComparisonColumn)=>key==='primary' || !c.primaryKey;
-  const sources=left.filter(include);
-  const targets=new Map(right.filter(include).map(c=>[c.name,c]));
+  // Verify a complete partition of each side against the live catalog. A
+  // missing selection, primary key, duplicate or reordered omission is invalid.
+  const included=(columns:ComparisonColumn[],skip:string[])=>{
+    if (!Array.isArray(skip) || Object.keys(skip).length!==skip.length) throw new ComparisonError(invalid);
+    let i=0;
+    const selected=columns.filter(include).filter(c=>{
+      if (c.name!==skip[i]) return true;
+      i++;
+      return false;
+    });
+    if (i!==skip.length) throw new ComparisonError(invalid);
+    return selected;
+  };
+  const omitted=partial ? mapping.omitted : {left:[],right:[]};
+  if (!omitted || typeof omitted!=='object' || Array.isArray(omitted) || Object.keys(omitted).length!==2 ||
+      !Object.hasOwn(omitted,'left') || !Object.hasOwn(omitted,'right')) throw new ComparisonError(invalid);
+  const sources=included(left,omitted.left);
+  const targets=new Map(included(right,omitted.right).map(c=>[c.name,c]));
+  if (partial && (sources.length<2 || !(omitted.left.length+omitted.right.length))) {
+    throw new ComparisonError('局部映射必须列明未映射列，并配对完整业务键和至少一个普通列。');
+  }
   if (!sources.length || sources.length!==targets.size || sources.length!==mapping.pairs.length ||
       Object.keys(mapping.pairs).length!==sources.length) throw new ComparisonError(invalid);
   const result=new Map<string,string>();
@@ -90,8 +122,7 @@ export function resolveMapping(mapping:ComparisonMapping,key:'primary'|'unique',
       throw new ComparisonError(invalid);
     }
     const target=targets.get(pair.right);
-    if (!target || source.primaryKey!==target.primaryKey ||
-        source.type.trim().toLowerCase()!==target.type.trim().toLowerCase()) throw new ComparisonError(invalid);
+    if (!target || !canPairColumns(source,target)) throw new ComparisonError(invalid);
     targets.delete(target.name);
     result.set(source.name,target.name);
   }

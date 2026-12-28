@@ -9,7 +9,7 @@ import type { ComparisonMapping, LargeComparisonRequest } from '../../src/shared
 import { ComparisonError } from '../../src/shared/utils/comparisonRows';
 
 export async function checkMappedComparison(registry: ConnectionRegistry, connectionId: string, database: string,
-    restricted?: string) {
+    restricted?: string, section: 'all' | 'complete' | 'partial' = 'all') {
   const { config, tunnel } = registry.getSession(connectionId);
   if (config.env !== 'local' || config.readOnly || !config.connectorId || tunnel ||
       (config.type !== 'sqlite' && (!['mysql','postgresql'].includes(config.type) ||
@@ -58,7 +58,8 @@ export async function checkMappedComparison(registry: ConnectionRegistry, connec
     expect(await target()).toEqual(before);
   };
 
-  try {
+  const text = config.type === 'sqlite' ? 'TEXT' : 'VARCHAR(40)';
+  async function completeMappings() {
     // Both familiar names exist in the target, with opposite meanings. The PK order also changes.
     await query('CREATE TABLE ' + a + '(tenant INT NOT NULL,item_id INT NOT NULL,amount INT,label VARCHAR(40),' +
       'note VARCHAR(40),PRIMARY KEY(tenant,item_id))');
@@ -133,7 +134,6 @@ export async function checkMappedComparison(registry: ConnectionRegistry, connec
     await drop();
 
     // The two private primary keys collide by name with ordinary columns on opposite sides.
-    const text = config.type === 'sqlite' ? 'TEXT' : 'VARCHAR(40)';
     await query('CREATE TABLE ' + a + '(local_id INT PRIMARY KEY,tenant INT NOT NULL,sku ' + text +
       ' NOT NULL,cost INT,target_id INT,note VARCHAR(40))');
     await query('CREATE TABLE ' + b + '(target_id INT PRIMARY KEY,item ' + text +
@@ -183,6 +183,123 @@ export async function checkMappedComparison(registry: ConnectionRegistry, connec
       { target_id: 922, item: '002', local_id: 44, remark: 'leave', unit_price: 500, owner_id: 5 },
       { target_id: 923, item: '001', local_id: 77, remark: 'retain', unit_price: 700, owner_id: 5 },
     ]);
+  }
+
+  try {
+    if (section !== 'partial') await completeMappings();
+    if (section === 'complete') return;
+    if (section === 'all') await drop();
+    // A required target-only column shares a name with a mapped source column.
+    // Both tables also have private values between the mapped fields.
+    await query('CREATE TABLE ' + a + '(local_id INT PRIMARY KEY,tenant INT NOT NULL,internal_note VARCHAR(40),' +
+      'sku ' + text + ' NOT NULL, cost INT, label VARCHAR(40), source_ref VARCHAR(40))');
+    await query('CREATE TABLE ' + b + '(target_id INT PRIMARY KEY,cost VARCHAR(40) NOT NULL,item ' + text +
+      ' NOT NULL, caption VARCHAR(40), approval_code VARCHAR(40) NOT NULL, unit_price INT, owner_id INT NOT NULL)');
+    await query('CREATE UNIQUE INDEX ' + a + '_ux ON ' + a + '(tenant,sku)');
+    await query('CREATE UNIQUE INDEX ' + b + '_ux ON ' + b + '(item,owner_id)');
+    await query("INSERT INTO " + a + " VALUES(811,7,'private-c','001',200,'missing','private-ref-c')," +
+      "(812,6,'private-b','001',300,'same','private-ref-b'),(813,5,'private-a','001',700,'sale','private-ref-a')");
+    await query("INSERT INTO " + b + " VALUES(921,'private-x','001','old','private-code-x',400,5)," +
+      "(922,'private-y','001','same','private-code-y',300,6),(923,'private-z','002','only','private-code-z',500,5)");
+    const info = await run({ action: 'mapping', requestId: randomUUID(), left, right });
+    if (info.kind !== 'mapping') throw Error('Missing partial mapping columns');
+    const partial = {
+      kind: 'partial' as const, key: 'unique' as const, stamp: info.stamp,
+      pairs: [{ left: 'tenant', right: 'owner_id' }, { left: 'sku', right: 'item' },
+        { left: 'cost', right: 'unit_price' }, { left: 'label', right: 'caption' }],
+      omitted: { left: ['internal_note', 'source_ref'], right: ['cost', 'approval_code'] },
+    };
+    const indexes = await run({ action: 'keys', requestId: randomUUID(), left, right, mapping: partial });
+    if (indexes.kind !== 'keys') throw Error('Missing partial unique index');
+    expect(indexes.options).toEqual([{ leftIndex: a + '_ux', rightIndex: b + '_ux', fields: ['tenant', 'sku'] }]);
+    const key = { kind: 'unique' as const, ...indexes.options[0], stamp: indexes.stamp };
+    const comparePartial = (mapping: ComparisonMapping) => run({ action: 'compare', requestId: randomUUID(),
+      left, right, mapping, match: key, ignored: [] });
+    await expect(comparePartial({ ...partial, omitted: { ...partial.omitted, right: ['cost'] } }))
+      .rejects.toThrow(ComparisonError);
+    await expect(comparePartial({ ...partial, pairs: partial.pairs.slice(1),
+      omitted: { left: ['tenant', ...partial.omitted.left], right: [...partial.omitted.right, 'owner_id'] } }))
+      .rejects.toThrow(ComparisonError);
+    await expect(comparePartial({ ...partial, pairs: partial.pairs.slice(0, 2),
+      omitted: { left: ['internal_note', 'cost', 'label', 'source_ref'],
+        right: ['cost', 'caption', 'approval_code', 'unit_price'] } }))
+      .rejects.toThrow(ComparisonError);
+    expect(await run({ action: 'fields', requestId: randomUUID(), left, right, mapping: partial, match: key }))
+      .toEqual({ kind: 'fields', fields: ['cost', 'label'] });
+    await expect(run({ action: 'compare', requestId: randomUUID(), left, right, mapping: partial, match: key,
+      ignored: ['cost','label'] })).rejects.toThrow(ComparisonError);
+    const partialPlan = async () => {
+      const report = await comparePartial(partial);
+      if (report.kind !== 'report') throw Error('Missing partial report');
+      expect(report).toMatchObject({ mapping: partial, keys: ['tenant', 'sku'], fields: ['cost', 'label'], ignored: [],
+        leftRows: 3, rightRows: 3, counts: { left: 1, right: 1, changed: 1, same: 1 } });
+      const { token } = report;
+      const view = await page(token);
+      expect(view.rowIds).toEqual([null, null, expect.any(String)]);
+      expect(view.rows.map(r => [r.status, r.key])).toEqual([
+        ['left', { tenant: 7, sku: '001' }], ['right', { tenant: 5, sku: '002' }], ['changed', { tenant: 5, sku: '001' }],
+      ]);
+      expect(view.rows[2].left).toEqual({ tenant: 5, sku: '001', cost: 700, label: 'sale' });
+      expect(view.rows[2].right).toEqual({ tenant: 5, sku: '001', cost: 400, label: 'old' });
+      const hidden = await run({ action: 'page', requestId: randomUUID(), token, page: 1,
+        filter: 'differences', query: 'private-' });
+      expect(hidden).toEqual({ kind: 'page', page: 1, rows: [], rowIds: [], matched: 0 });
+      const id = view.rowIds[2]!;
+      await expect(preview(token, [id], ['internal_note'])).rejects.toThrow(ComparisonError);
+      await expect(preview(token, [id], ['approval_code'])).rejects.toThrow(ComparisonError);
+      const plan = await preview(token, [id], ['cost']);
+      if (plan.kind !== 'syncPreview') throw Error('Missing partial preview');
+      expect(plan).toMatchObject({ insert: 0, update: 1, fields: ['cost'] });
+      expect(plan.rows).toStrictEqual([{ id, action: 'update', fields: ['cost'] }]);
+      expect(JSON.stringify([report, view, plan])).not.toContain('private-');
+      return apply(token, plan.approval);
+    };
+    // The selected non-key field is unchanged in these races. Recheck the
+    // other mapped values on both sides before allowing any write.
+    const changedSource = await partialPlan();
+    await query("UPDATE " + a + " SET label='moved' WHERE local_id=813");
+    await rejected(changedSource);
+    await query("UPDATE " + a + " SET label='sale' WHERE local_id=813");
+    const movedSource = await partialPlan();
+    await query('UPDATE ' + a + ' SET tenant=8 WHERE local_id=813');
+    await rejected(movedSource);
+    await query('UPDATE ' + a + ' SET tenant=5 WHERE local_id=813');
+    const changedTarget = await partialPlan();
+    await query("UPDATE " + b + " SET caption='edited' WHERE target_id=921");
+    await rejected(changedTarget);
+    await query("UPDATE " + b + " SET caption='old' WHERE target_id=921");
+    const changedPrice = await partialPlan();
+    await query('UPDATE ' + b + ' SET unit_price=450 WHERE target_id=921');
+    await rejected(changedPrice);
+    expect((await target())[0].unit_price).toBe(450);
+    await query('UPDATE ' + b + ' SET unit_price=400 WHERE target_id=921');
+    // Unmapped changes remain independently editable without overwriting
+    // the required target value or treating a source-only note as a conflict.
+    const updateOnlyPrice = await partialPlan();
+    await query("UPDATE " + a + " SET internal_note='private-new' WHERE local_id=813");
+    await query("UPDATE " + b + " SET approval_code='private-reapproved' WHERE target_id=921");
+    const source = () => query('SELECT * FROM ' + a + ' ORDER BY local_id');
+    const original = await source();
+    const before = await target();
+    expect(await updateOnlyPrice()).toEqual({ kind: 'synced', insert: 0, update: 1 });
+    expect(before[0].approval_code).toBe('private-reapproved');
+    expect(await source()).toEqual(original);
+    expect(await target()).toEqual([{ ...before[0], unit_price: 700 }, before[1], before[2]]);
+    await query('UPDATE ' + b + ' SET unit_price=400 WHERE target_id=921');
+    // A committed SQLite merge may publish a new schema generation. Reinspect
+    // both catalogs before starting an independent structural-drift test.
+    const fresh = await run({ action: 'mapping', requestId: randomUUID(), left, right });
+    if (fresh.kind !== 'mapping') throw Error('Missing mapping after update');
+    expect([fresh.left,fresh.right]).toEqual([info.left,info.right]);
+    partial.stamp=fresh.stamp;
+    const renewed = await run({ action: 'keys', requestId: randomUUID(), left, right, mapping: partial });
+    if (renewed.kind !== 'keys') throw Error('Missing indexes after update');
+    expect(renewed.options).toEqual(indexes.options);
+    key.stamp=renewed.stamp;
+    const changedSchema = await partialPlan();
+    await query('ALTER TABLE ' + b + ' ADD COLUMN another_private INT');
+    await rejected(changedSchema);
+    await expect(comparePartial(partial)).rejects.toThrow(ComparisonError);
   } finally {
     owner.emit('destroyed');
     await drop();

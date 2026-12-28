@@ -1,9 +1,20 @@
 import {describe,it,expect,vi} from 'vitest';
 import {isProduction,validProductionList} from '../src/shared/utils/production';
+import {sessionConfig} from '../src/main/drivers/driverCredentials';
 import {approveSqlWrite, needsProductionReview} from '../src/main/ipc/production';
 import type {ConnectionConfig} from '../src/shared/types/connection';
 
 const config = {type:'mysql',name:'testing',env:'dev',productionDatabases:['billing','orders']} as ConnectionConfig;
+
+it('protects the single SQLite target even after the live session drops the local file path',()=>{
+  const saved={...config,type:'sqlite' as const,filePath:'C:/local/prices.sqlite',productionDatabases:['prices.sqlite'],
+    ssl:{enabled:false,rejectUnauthorized:true}};
+  const live=sessionConfig(saved);
+  expect(live.filePath).toBeUndefined();
+  expect(isProduction(live,'main')).toBe(true);
+  expect(isProduction(live,'prices.sqlite')).toBe(true);
+  expect(isProduction({...live,productionDatabases:[]},'main')).toBe(false);
+});
 describe('指定库生产写入保护',()=>{
   it('新增预览能力不扩大未经确认的写入范围，SQLite 的显示名不能证明实际目标',()=>{
     for (const type of ['mysql','postgresql','sqlite'] as const) {

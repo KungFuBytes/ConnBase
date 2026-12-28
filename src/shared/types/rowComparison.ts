@@ -33,15 +33,25 @@ export interface SelectedSyncPreview {
 }
 export const comparisonIdleMs = 15 * 60 * 1000;
 export type ComparisonColumn = { name:string; type:string; primaryKey:boolean };
+/** Display labels for PostgreSQL arrays and custom types do not identify
+ * their underlying types. Literal labels in enum/set definitions are case-sensitive. */
+export function canPairColumns(a:ComparisonColumn,b:ComparisonColumn):boolean {
+  const left=a.type.trim(),right=b.type.trim();
+  if (!left || a.primaryKey!==b.primaryKey || /^(?:USER-DEFINED|ARRAY)$/i.test(left)) return false;
+  return /['"`]/.test(left) ? left===right : left.toLowerCase()===right.toLowerCase();
+}
 export type ComparisonPair = { left:string; right:string };
 export type ComparisonMapping = { kind:'names' } | {
   kind:'pairs'; key:'primary'|'unique'; stamp:string; pairs:ComparisonPair[];
+} | {
+  kind:'partial'; key:'unique'; stamp:string; pairs:ComparisonPair[];
+  omitted:{left:string[];right:string[]};
 };
 export interface ComparisonMappingChoices {
   kind:'mapping'; stamp:string; left:ComparisonColumn[]; right:ComparisonColumn[];
 }
 
-/** Call after validating a complete mapping. A missing pair must never imply an identity mapping. */
+/** Only mapped fields can be projected. Missing pairs never imply identity mappings. */
 export function comparisonRightName(mapping:ComparisonMapping,left:string):string {
   if (mapping.kind==='names') return left;
   const pair=mapping.pairs.find(p=>p.left===left);

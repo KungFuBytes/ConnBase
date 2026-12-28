@@ -161,8 +161,10 @@ class Report {
     this.check(job);
     const { left, right, summary } = this.data;
     const { fields, keys, excluded, counts, leftRows, rightRows } = summary;
-    const mapping=summary.mapping.kind==='pairs' ?
-      {kind:'pairs',key:summary.mapping.key,pairs:summary.mapping.pairs} : {kind:'names'};
+    const m=summary.mapping;
+    const mapping=m.kind==='names' ? {kind:'names'} : {
+      kind:m.kind,key:m.key,pairs:m.pairs,...(m.kind==='partial'?{omitted:m.omitted}:{}),
+    };
     const match = summary.match.kind==='unique' ? {kind:'unique',fields:summary.match.fields,
       leftIndex:summary.match.leftIndex,rightIndex:summary.match.rightIndex} : {kind:'primary'};
     const scope = { left, right, fields, keys, match, mapping, ignored:summary.ignored, excluded, leftRows, rightRows, counts,

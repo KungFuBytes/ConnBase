@@ -28,7 +28,9 @@ export function isProduction(config?:Scope,database?:string):boolean {
   if (config.env==='prod') return true;
   const protectedNames=config.productionDatabases;
   if (!protectedNames?.length) return false;
-  if (typeof database!=='string' || !database.trim()) return true;
-  const target=normalize(reviewDatabase(config,database).trim());
+  // SQLite owns one main database. Live sessions intentionally omit file
+  // paths, so aliases cannot safely narrow a protected connection.
+  if (config.type==='sqlite' || typeof database!=='string' || !database.trim()) return true;
+  const target=normalize(database.trim());
   return protectedNames.some(name=>normalize(name)===target);
 }

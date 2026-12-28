@@ -582,6 +582,8 @@ try {
         if(choices.kind!=='mapping') throw Error('Missing mapping catalog');
         mapping={kind:'pairs',key:'unique',stamp:choices.stamp,pairs:[
           {left:'title',right:'product_code'},{left:'note',right:'description'}]};
+        if(mapped==='partial') mapping={...mapping,kind:'partial',
+          omitted:{left:['internal_cost'],right:['approver','region']}};
       }
       const keys=await io.compareRows({...base,action:'keys',mapping,requestId:crypto.randomUUID()});
       if(keys.kind!=='keys' || keys.options.length!==1) throw Error('Missing key option');
@@ -652,6 +654,31 @@ try {
       Object.keys(side).every(field=>['title','note'].includes(field)))));
     assert.deepEqual(await readMapped(),[...retained,[33,'pick-revised','pick-ignore']]);
     console.log('PASS mapped cross-connection MySQL keys, denied exchange, explicit export and scoped update.');
+    await pickDb.query("ALTER TABLE ipc_pick_source ADD internal_cost VARCHAR(32) DEFAULT 'omitted-cost'");
+    await pickDb.query("ALTER TABLE ipc_pick_target ADD approver VARCHAR(32) NOT NULL DEFAULT 'omitted-reviewer', ADD region INT NOT NULL DEFAULT 17");
+    await pickDb.query('ALTER TABLE ipc_pick_target ALTER COLUMN approver DROP DEFAULT');
+    await pickDb.query("UPDATE ipc_pick_target SET description='original', region=24 WHERE id=33");
+    const privateColumns=async()=> (await pickDb.query('SELECT id,approver,region FROM ipc_pick_target ORDER BY id'))[0];
+    const original=await privateColumns();
+    const prior=await readMapped();
+    await desktop.evaluate(()=>{globalThis.allowExchange=false;globalThis.allowWrite=false;});
+    assert.match((await compareBusiness('partial')).message,/未允许跨连接/);
+    assert.equal(await desktop.evaluate(()=>globalThis.writePrompts.length),promptStart+3);
+    await desktop.evaluate(()=>{globalThis.allowExchange=true;});
+    assert.equal((await compareBusiness('partial')).kind,'error');
+    assert.deepEqual(await readMapped(),prior);
+    await desktop.evaluate(()=>{globalThis.allowWrite=true;});
+    assert.deepEqual(await compareBusiness('partial'),{kind:'synced',insert:0,update:1});
+    assert.equal(await desktop.evaluate(()=>globalThis.writePrompts.length),promptStart+5);
+    assert.deepEqual(await readMapped(),[...retained,[33,'pick-revised','pick-ignore']]);
+    assert.deepEqual(await privateColumns(),original);
+    const partial=await readFile(exchangeFile,'utf8');
+    assert.deepEqual(JSON.parse(partial).scope.mapping,{...mapped.scope.mapping,kind:'partial',
+      omitted:{left:['internal_cost'],right:['approver','region']}});
+    const promptsAfter=await desktop.evaluate(()=>[globalThis.writePrompts.slice(-2),globalThis.exchangePrompts.slice(-3)]);
+    const workbook=Object.values(unzipSync(await readFile(exchangeFile+'.xlsx'))).map(v=>strFromU8(v)).join('');
+    assert.doesNotMatch(partial+workbook+JSON.stringify(promptsAfter),/omitted-cost|omitted-reviewer/);
+    console.log('PASS partial mapping, separate MySQL exchange and production gates, private fields preserved and omitted from exports.');
   } finally {
     try {
       if(pickSource) await page.evaluate(async ids=>{
