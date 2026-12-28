@@ -88,10 +88,12 @@ export type SqlSchemaSession = (
   work:(session:SchemaSession)=>Promise<void>,signal:AbortSignal
 ) => Promise<void>;
 
+export type CreateDefault = {kind:'number'|'text'|'boolean';value:string};
 export type CreateDefinition = {
-  columns: {name:string;type:string;nullable:boolean}[];
+  columns: {name:string;type:string;nullable:boolean;defaultValue:CreateDefault|null}[];
   primaryKey:string[];
-  indexes:{name:string;columns:string[]}[];
+  indexes:{name:string;columns:string[];unique:boolean}[];
+  uniqueConstraints:{name:string|null;columns:string[]}[];
   mysql?:{charset:string;collation:string};
 };
 export type CreateRequest = {database:string;schema?:string;table:string} & (

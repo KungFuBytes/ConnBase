@@ -38,6 +38,11 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
   const [src1, src2] = pairs.map(p => name(p.source.table));
   const [dst1, dst2] = pairs.map(p => targetName(p.target.table));
   const guardTable = targetName(prefix + '_guard');
+  const priced:SchemaPair={mode:'create', source:{...scope,table:prefix+'_priced'},
+    target:{...pairs[0].target,table:prefix+'_copy'}};
+  const src3=name(priced.source.table), dst3=targetName(priced.target.table);
+  // Deliberately put the later unique key first alphabetically.
+  const unique=prefix+'_a_ux_sku',constraint=prefix+'_z_uq_batch';
   async function query(sql: string, adapter = db) {
     const result = await adapter.executeQuery(sql, database);
     expect(result.hasError, result.results[0]?.error).toBe(false);
@@ -99,7 +104,7 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
     return plan;
   };
   const apply = (plan: DeploymentPlan) => run({ action: 'apply', requestId: randomUUID(), token: plan.token,
-    selected: plan.tables.map(t => t.steps[0].id), confirmTables: pairs.map(p => p.target.table) });
+    selected: plan.tables.map(t => t.steps[0].id), confirmTables: plan.tables.map(t => t.targetTable) });
   const createIndex = (index: string, table: string, fields: string) =>
     'CREATE INDEX ' + (sqlite ? 'main.' : '') + index + ' ON ' + (sqlite ? table.slice('main.'.length) : table) + ' (' + fields + ')';
   if (pg) await query('CREATE SCHEMA ' + schema);
@@ -113,7 +118,7 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
     await query(createIndex(single, src2, 'tenant'));
     await query(createIndex(composite, src2, 'amount,tenant'));
     expect(await indexParts(pairs[1].source.table, pairs[1].source.schema, db)).toEqual(expectedIndexes);
-    await query('CREATE TABLE ' + name(bad.table) + ' (id INTEGER PRIMARY KEY, flag INTEGER DEFAULT 9)');
+    await query('CREATE TABLE ' + name(bad.table) + ' (id INTEGER PRIMARY KEY, flag INTEGER DEFAULT (1+2))');
     const invalid = await run({ action: 'preview', requestId: randomUUID(),
       pairs: [pairs[0], { ...pairs[1], source: bad }] });
     expect(invalid.kind).toBe('error');
@@ -176,13 +181,88 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
     await targetQuery('DROP TABLE ' + dst2);
     expect((await apply(approved)).kind).toBe('error');
     expect(await targets()).toEqual([]);
+
+    // Test behavior, not only catalog labels. A table constraint owns a different
+    // object than a separately declared unique index on SQLite and PostgreSQL.
+    const text=pg||sqlite?'TEXT':'VARCHAR(64)';
+    const decimal=sqlite?'NUMERIC':pg?'NUMERIC(8,2)':'DECIMAL(8,2)';
+    await query('CREATE TABLE '+src3+' (id INTEGER PRIMARY KEY, sku '+text+' NOT NULL, batch INTEGER NOT NULL, '+
+      'region '+text+" NOT NULL DEFAULT '华东''s', remarks "+text+" DEFAULT '', credits INTEGER DEFAULT -7, "+
+      'amount '+decimal+' NOT NULL DEFAULT -12.30'+(pg?', enabled BOOLEAN NOT NULL DEFAULT FALSE':'')+
+      ', CONSTRAINT '+constraint+' UNIQUE (batch,region))');
+    await query(createIndex(unique,src3,'sku,region').replace('CREATE INDEX','CREATE UNIQUE INDEX'));
+    await query("INSERT INTO "+src3+" (id,sku,batch) VALUES (71,'source-only',17)");
+    const checkPrice=()=>run({action:'preview',requestId:randomUUID(),pairs:[priced]});
+    if(pg){
+      const stalePrice=await checkPrice();
+      if(stalePrice.kind!=='preview')throw Error('Failed to inspect PG unique constraints');
+      await targetQuery(createIndex(constraint,guardTable,'flag'));
+      expect((await apply(stalePrice.plan)).kind).toBe('error');
+      expect((await checkPrice()).kind).toBe('error');
+      await targetQuery('DROP INDEX '+targetName(constraint));
+    }
+    const copied=await checkPrice();
+    if(copied.kind!=='preview')throw Error(JSON.stringify(copied));
+    const ddl=copied.plan.tables[0].steps[0].sql;
+    expect(ddl).toContain("DEFAULT '华东''s'");
+    expect(ddl).toContain("DEFAULT ''");
+    expect(ddl).toContain("DEFAULT -7");
+    expect(ddl).toContain("DEFAULT -12.30");
+    if(pg)expect(ddl).toContain('DEFAULT FALSE');
+    if(pg||sqlite){
+      expect(ddl).toContain('CONSTRAINT "' + constraint + '" UNIQUE ("batch", "region")');
+      expect(ddl).toContain('CREATE UNIQUE INDEX '+(pg?'':'main.')+'"'+unique+'"');
+    }else {
+      for(const key of [constraint,unique])expect(ddl).toContain('UNIQUE KEY `'+key+'`');
+      expect(ddl.indexOf(constraint)).toBeLessThan(ddl.indexOf(unique));
+    }
+    const outcome=await apply(copied.plan);
+    expect(outcome).toMatchObject({kind:'report',report:{steps:[{status:'applied'}]}});
+    expect(JSON.stringify(outcome)).not.toMatch(/华东|source-only|DEFAULT|_uq_batch|_ux_sku/);
+    expect(await targetQuery('SELECT * FROM '+dst3)).toEqual([]);
+    const observed=await to.getTableStructure(database,priced.target.table,priced.target.schema);
+    const preserved=observed.indexes.filter(i=>i.unique&&!i.primary);
+    expect(preserved).toHaveLength(2);
+    expect(preserved.find(i=>i.name===unique)?.columns).toEqual(['sku','region']);
+    expect(preserved.find(i=>i.name!==unique)?.columns).toEqual(['batch','region']);
+    if(pg) {
+      expect(await targetQuery("SELECT conname AS label FROM pg_constraint WHERE contype='u' AND conrelid='"+dst3+"'::regclass"))
+        .toEqual([{label:constraint}]);
+    } else if(sqlite) {
+      expect(await targetQuery("SELECT origin FROM main.pragma_index_list('"+priced.target.table+"','main') "+
+        "WHERE [unique]=1 AND origin<>'pk' ORDER BY origin")).toEqual([{origin:'c'},{origin:'u'}]);
+    }
+    const insert=(values:string)=>'INSERT INTO '+dst3+' (id,sku,batch) VALUES ('+values+')';
+    await targetQuery(insert("1,'X',1"));
+    const [row]=await targetQuery('SELECT * FROM '+dst3);
+    expect(row.region).toBe("华东's");
+    expect(row.remarks).toBe('');
+    expect(Number(row.credits)).toBe(-7);
+    expect(Number(row.amount)).toBe(-12.3);
+    if(pg)expect(row.enabled).toBe(false);
+    for(const duplicate of ["2,'X',2","3,'Y',1"]){
+      expect((await to.executeQuery(insert(duplicate),database)).hasError).toBe(true);
+    }
+    await targetQuery(insert("4,'Y',2"));
+    expect(await targetQuery('SELECT id FROM '+dst3+' ORDER BY id')).toEqual([{id:1},{id:4}]);
+    expect(await query('SELECT id,sku FROM '+src3)).toEqual([{id:71,sku:'source-only'}]);
+    if(!pg){
+      // Two different rows match. An alphabetical rebuild could update the wrong row.
+      const update=sqlite?' ON CONFLICT DO UPDATE SET credits=91':' ON DUPLICATE KEY UPDATE credits=91';
+      await query("INSERT INTO "+src3+" (id,sku,batch) VALUES (1,'X',1),(4,'Y',2)");
+      await query("INSERT INTO "+src3+" (id,sku,batch) VALUES (5,'X',2)"+update);
+      await targetQuery(insert("5,'X',2")+update);
+      const affected=await query("SELECT id FROM "+src3+" WHERE credits=91");
+      expect(affected).toHaveLength(1);
+      expect(await targetQuery("SELECT id FROM "+dst3+" WHERE credits=91")).toEqual(affected);
+    }
   } finally {
     owner.emit('destroyed');
-    for (const table of [dst1, dst2, ...(pg || sqlite ? [guardTable] : [])]) {
+    for (const table of [dst1, dst2, dst3, ...(pg || sqlite ? [guardTable] : [])]) {
       await targetQuery('DROP TABLE IF EXISTS ' + table);
     }
     if (pg) await targetQuery('DROP SCHEMA ' + schema);
-    for (const table of [src1, src2, name(bad.table)]) {
+    for (const table of [src1, src2, src3, name(bad.table)]) {
       await query('DROP TABLE IF EXISTS ' + table);
     }
   }

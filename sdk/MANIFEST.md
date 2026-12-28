@@ -112,10 +112,12 @@
 
 建表契约见 [adapter.ts](adapter.ts) 中的 `CreateRequest`、`CreateDefinition` 和 `CreateResult`。
 
-1. `source` 读取可完整重现的基表，返回对象身份、结构修订摘要和定义。定义按原序列出 1 至 512 个列的名称、类型、可空性，`primaryKey` 按键顺序列出列名。仅 MySQL 携带 `mysql.charset` 与 `mysql.collation`。遇额外约束或无法复现的属性必须拒绝。
-2. `indexes` 必填，按名称的 UTF-16 码元升序列出最多 32 个普通非唯一索引。每项仅含 `name` 与 `columns`，例如 `{"name":"ix_region_sku","columns":["region","sku"]}`。各键列保留原序、不重复，限 MySQL 1 至 16 列，PostgreSQL 和 SQLite 1 至 32 列。无主键或无普通索引时相应字段传空数组。禁止忽略特殊属性或把唯一索引改为普通索引。
-3. `probe` 接收定义，核实可写范围、权限、表与索引名称可用性，返回目标身份、限定表名的单条建表语句 `sql` 及有序数组 `indexSql`。MySQL 将各 `KEY` 内联到 `sql`，`indexSql` 固定为空数组。其他两种引擎每个索引一条独立语句。不得将目录读取失败解释为目标缺失。身份和修订均为 64 位小写十六进制摘要。宿主独立重建并逐字核对全部语句。
-4. `create` 只接受同一范围、定义、预期身份 `expected` 与已审核的 `sql`、`indexSql`。驱动须重新探测并独立生成相同语句，逐条执行，提交前检查取消信号。拼接文本只供展示。禁止覆盖、使用 `IF NOT EXISTS` 或自动重试。创建后回读对象身份、完整定义和行数，只有验证一致且 `rows: 0` 才能确认成功。结果无法核实时禁止自行删除目标。
+1. `source` 读取可完整重现的基表，返回对象身份、结构修订摘要和定义。定义按原序列出 1 至 512 个列的名称、类型、可空性和必填的 `defaultValue`，`primaryKey` 按键顺序列出列名。仅 MySQL 携带 `mysql.charset` 与 `mysql.collation`。遇额外约束或无法复现的属性必须拒绝。
+2. 无默认值时 `defaultValue` 为 `null`。常量仅接受 `{kind, value}`，如 `{"kind":"number","value":"-12.30"}`。保留十进制文本，不经过 JS 浮点转换。`text` 传解码后的原字符串，布尔值仅限 PostgreSQL 的 `"true"` 或 `"false"`。值最多 4096 个 UTF-16 码元，拒绝控制字符、双向文本控制符和无法按列类型精确表示的值。禁止拼接目录返回的默认表达式或求值。文本生成 SQL 时单引号双写。
+3. `indexes` 每项为 `{"name":"ux_region_sku","columns":["region","sku"],"unique":true}` 这样的对象，普通索引传 `false`。按名称的 UTF-16 码元升序排列，以下两种引擎需保留唯一键冲突的检查顺序。MySQL 先按 `SHOW CREATE TABLE` 顺序列出所有唯一键，再按名列出普通索引。SQLite 保留按名排序后的普通索引位置，剩余位置按来源 `PRAGMA index_list` 的 `seq` 降序依次填入独立唯一索引。若无法复现主键和唯一约束的相对顺序，拒绝生成。每个索引按键序保留列名，不能重复。MySQL 限 1 至 16 列，PostgreSQL 和 SQLite 限 1 至 32 列。
+4. `uniqueConstraints` 每项仅含 `name`、`columns`，不重复列出其内部索引。PostgreSQL 传约束名称并按名升序。SQLite 按声明顺序，无名称传 `null`。MySQL 的唯一键归入 `indexes`，此处恒为空数组。两类合计每表最多 32 项。`primaryKey`、`indexes`、`uniqueConstraints` 均必填，没有时传空数组。不支持的索引及约束须拒绝。
+5. `probe` 接收定义，核实可写范围、权限、表与索引名称可用性，返回目标身份、限定表名的单条建表语句 `sql` 及有序数组 `indexSql`。MySQL 将各 `KEY` 或 `UNIQUE KEY` 内联到 `sql`，`indexSql` 固定为空数组。其他两种引擎唯一约束放进建表语句，独立索引每项一条语句。不得将目录读取失败解释为目标缺失。身份和修订均为 64 位小写十六进制摘要。宿主独立重建并逐字核对全部语句。
+6. `create` 只接受同一范围、定义、预期身份 `expected` 与已审核的 `sql`、`indexSql`。驱动须重新探测并独立生成相同语句，逐条执行，提交前检查取消信号。拼接文本只供展示。禁止覆盖、使用 `IF NOT EXISTS` 或自动重试。创建后回读对象身份、完整定义和行数，只有验证一致且 `rows: 0` 才能确认成功。结果无法核实时禁止自行删除目标。
 
 例如更新一行可传入 `{ "type":"update", "primaryKeys":{"id":7}, "originalValues":{"city":null}, "changes":{"city":"苏州"} }`。不要把真实数据、密码或会话标识写入清单和日志。
 

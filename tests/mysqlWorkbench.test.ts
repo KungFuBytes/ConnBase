@@ -46,8 +46,8 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台'
       expect(Number(index.prefix_size)).toBeLessThan(1000);
       const create=adapter.capabilities?.['sql.schema-create'];
       if(typeof create!=='function')throw Error('Signed driver lacks sql.schema-create');
-      const definition={columns:[{name:'sku',type:'varchar(1000)',nullable:false}],primaryKey:[],
-        indexes:[{name:'ix_sku',columns:['sku']}],mysql:{charset:'utf8mb4',collation:'utf8mb4_bin'}};
+      const definition={columns:[{name:'sku',type:'varchar(1000)',nullable:false,defaultValue:null}],primaryKey:[],
+        indexes:[{name:'ix_sku',columns:['sku'],unique:false}],uniqueConstraints:[],mysql:{charset:'utf8mb4',collation:'utf8mb4_bin'}};
       const signal=new AbortController().signal;
       await expect(create({action:'source',database:'shop',table:'cb_control'},signal)).rejects.toThrow();
       await expect(create({action:'probe',database:'shop',table:'cb_protected',definition},signal)).rejects.toThrow();

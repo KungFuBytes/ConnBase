@@ -79,11 +79,14 @@ try {
   const seed=new DatabaseSync(pathsDb.source);
   try {
     seed.exec(`CREATE TABLE catalog_source(id INTEGER PRIMARY KEY, label TEXT);
-      CREATE TABLE detail_source(tenant INTEGER NOT NULL, seq INTEGER NOT NULL, note TEXT, PRIMARY KEY(seq,tenant));
+      CREATE TABLE detail_source(tenant INTEGER NOT NULL, seq INTEGER NOT NULL, note TEXT DEFAULT '待''签',
+        sku TEXT NOT NULL, qty INTEGER NOT NULL DEFAULT -37, PRIMARY KEY(seq,tenant),
+        CONSTRAINT uq_tenant_sku UNIQUE(tenant,sku));
       CREATE INDEX ix_z_note ON detail_source(note);
+      CREATE UNIQUE INDEX ix_m_sku_seq ON detail_source(sku,seq);
       CREATE INDEX ix_a_tenant ON detail_source(tenant,seq);
       INSERT INTO catalog_source VALUES(17,'private-label');
-      INSERT INTO detail_source VALUES(9,7,'private-note'),(9,8,NULL);`);
+      INSERT INTO detail_source(tenant,seq,note,sku) VALUES(9,7,'private-note','A-7'),(9,8,NULL,'A-8');`);
   } finally { seed.close(); }
   const blank=new DatabaseSync(pathsDb.target);
   try { blank.exec('PRAGMA user_version=1'); }
@@ -103,7 +106,7 @@ try {
   const verifySource=()=>inspect(pathsDb.source,rows=>{
     assert.deepEqual(rows(tables),[['catalog_source'],['detail_source']]);
     assert.deepEqual(rows('SELECT * FROM catalog_source'),[[17,'private-label']]);
-    assert.deepEqual(rows('SELECT * FROM detail_source ORDER BY seq'),[[9,7,'private-note'],[9,8,null]]);
+    assert.deepEqual(rows('SELECT * FROM detail_source ORDER BY seq'),[[9,7,'private-note','A-7',-37],[9,8,null,'A-8',-37]]);
   });
   verifySource();
   inspect(pathsDb.target,rows=>assert.deepEqual(rows(tables),[]));
@@ -178,8 +181,11 @@ try {
   }));
   const statements=[
     'CREATE TABLE main."catalog_target" ("id" INTEGER, "label" TEXT, PRIMARY KEY ("id"))',
-    'CREATE TABLE main."detail_target" ("tenant" INTEGER NOT NULL, "seq" INTEGER NOT NULL, "note" TEXT, PRIMARY KEY ("seq", "tenant"));\n'+
+    'CREATE TABLE main."detail_target" ("tenant" INTEGER NOT NULL, "seq" INTEGER NOT NULL, '+
+      `"note" TEXT DEFAULT '待''签', "sku" TEXT NOT NULL, "qty" INTEGER NOT NULL DEFAULT -37, `+
+      'PRIMARY KEY ("seq", "tenant"), CONSTRAINT "uq_tenant_sku" UNIQUE ("tenant", "sku"));\n'+
       'CREATE INDEX main."ix_a_tenant" ON "detail_target" ("tenant", "seq");\n'+
+      'CREATE UNIQUE INDEX main."ix_m_sku_seq" ON "detail_target" ("sku", "seq");\n'+
       'CREATE INDEX main."ix_z_note" ON "detail_target" ("note")',
   ];
   for (const [i,step] of expected.entries()) {
@@ -214,7 +220,9 @@ try {
   assert.ok(Number.isFinite(Date.parse(exported.completedAt)));
   assert.equal(typeof exported.message,'string');
   assert.deepEqual(exported.steps,expected);
-  assert.doesNotMatch(raw,/private-(label|note)|\.sqlite|CREATE|ix_a_tenant|ix_z_note|catalog_source|detail_source|reportToken|ConnBase-create-schema-|[a-f0-9]{64}/iu);
+  const sensitive=/待'{1,2}签|-37|DEFAULT|CREATE|ix_a_tenant|ix_m_sku_seq|ix_z_note|uq_tenant_sku|sqlite_autoindex/iu;
+  assert.doesNotMatch(raw,sensitive);
+  assert.doesNotMatch(raw,/private-(label|note)|A-[78]|\.sqlite|catalog_source|detail_source|reportToken|ConnBase-create-schema-|[a-f0-9]{64}/iu);
   assert.ok(!raw.includes(source.id) && !raw.includes(target.id));
   console.log('PASS ordered deployment receipt without source rows, paths, SQL, identities or tokens');
   await button('返回对比').click();
@@ -235,9 +243,20 @@ try {
       [0,'id','INTEGER',0,null,1],[1,'label','TEXT',0,null,0],
     ]);
     assert.deepEqual(columns('detail_target'),[
-      [0,'tenant','INTEGER',1,null,2],[1,'seq','INTEGER',1,null,1],[2,'note','TEXT',0,null,0],
+      [0,'tenant','INTEGER',1,null,2],[1,'seq','INTEGER',1,null,1],[2,'note','TEXT',0,"'待''签'",0],
+      [3,'sku','TEXT',1,null,0],[4,'qty','INTEGER',1,'-37',0],
     ]);
+    assert.match(rows("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name='detail_target'")[0][0],
+      /CONSTRAINT "uq_tenant_sku" UNIQUE \("tenant", "sku"\)/);
+    assert.deepEqual(rows(`SELECT CASE WHEN origin='c' THEN name END AS idx,origin,[unique],partial
+      FROM pragma_index_list('detail_target','main') ORDER BY origin,name`),[
+      ['ix_a_tenant','c',0,0],['ix_m_sku_seq','c',1,0],['ix_z_note','c',0,0],[null,'pk',1,0],[null,'u',1,0],
+    ]);
+    assert.deepEqual(rows(`SELECT seqno,cid,name FROM pragma_index_info(
+      (SELECT name FROM pragma_index_list('detail_target','main') WHERE origin='u'),'main') ORDER BY seqno`),
+      [[0,0,'tenant'],[1,3,'sku']]);
     assert.deepEqual(rows('PRAGMA main.index_info(ix_a_tenant)'),[[0,0,'tenant'],[1,1,'seq']]);
+    assert.deepEqual(rows('PRAGMA main.index_info(ix_m_sku_seq)'),[[0,3,'sku'],[1,1,'seq']]);
     assert.deepEqual(rows('PRAGMA main.index_info(ix_z_note)'),[[0,2,'note']]);
     for (const {targetTable} of expected) assert.deepEqual(rows('SELECT count(*) FROM main.'+targetTable),[[0]]);
   });
@@ -247,7 +266,7 @@ try {
   // The live session does not retain filePath. Verify that requesting "main"
   // cannot bypass a filename-only production mark, even on the direct IPC route.
   const beforeDenial=await readFile(pathsDb.target);
-  // Use an empty namespace so both source index names are available.
+  // Use an empty namespace so all three source index names are available.
   const guardedFile=join(profile,'protected.sqlite');
   await writeFile(guardedFile,initialTarget,{flag:'wx'});
   await desktop.evaluate(({dialog})=>{
@@ -290,14 +309,34 @@ try {
   assert.equal(prompts.length,1);
   assert.equal(prompts[0].title,'生产环境保护');
   assert.deepEqual([prompts[0].cancel,prompts[0].initial],[0,0]);
-  assert.match(prompts[0].detail,/alias_guard_target/);
-  assert.match(prompts[0].detail,/2 个普通索引/);
-  assert.doesNotMatch(prompts[0].detail,/ix_a_tenant|ix_z_note|CREATE INDEX/);
+  assert.equal(prompts[0].detail.split('\n')[0],
+    '部署表结构（新建空表，2 个普通索引，1 个唯一索引，1 个唯一约束，2 个默认值） · 逐库保护 / main / alias_guard_target');
+  assert.doesNotMatch(prompts[0].detail,sensitive);
   assert.deepEqual(await readFile(guardedFile),initialTarget);
   assert.deepEqual(await readFile(pathsDb.target),beforeDenial);
   assert.deepEqual(await readFile(pathsDb.source),initialSource);
   assert.deepEqual(errors,[]);
-  console.log('PASS filename-protected SQLite main alias, two indexes in prompt, confirmation denied, no file changes');
+  console.log('PASS filename-protected SQLite main alias, exact counts in prompt, confirmation denied, no file changes');
+
+  // After both connections are closed, exercise the deployed defaults and each
+  // distinct unique tuple independently. No test row survives the transaction.
+  const probe=new DatabaseSync(pathsDb.target);
+  try {
+    probe.exec('BEGIN IMMEDIATE');
+    try {
+      const insert=probe.prepare('INSERT INTO main.detail_target(tenant,seq,sku) VALUES(?,?,?)');
+      insert.run(9,7,'probe');
+      assert.deepEqual(Object.values(probe.prepare('SELECT note,qty FROM main.detail_target').get()),["待'签",-37]);
+      assert.throws(()=>insert.run(9,8,'probe'),/UNIQUE constraint failed: detail_target\.tenant, detail_target\.sku/);
+      assert.throws(()=>insert.run(10,7,'probe'),/UNIQUE constraint failed: detail_target\.sku, detail_target\.seq/);
+      insert.run(10,8,'probe');
+      assert.equal(probe.prepare('SELECT count(*) AS n FROM main.detail_target').get().n,2);
+    } finally { probe.exec('ROLLBACK'); }
+  } finally { probe.close(); }
+  inspect(pathsDb.target,rows=>{
+    for(const {targetTable} of expected) assert.deepEqual(rows('SELECT count(*) FROM main.'+targetTable),[[0]]);
+  });
+  console.log('PASS omitted defaults, separate uniqueness checks and rollback leave the deployed tables empty');
 
 } finally {
   await desktop?.close();

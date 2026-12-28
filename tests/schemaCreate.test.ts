@@ -9,8 +9,8 @@ function startup() {
   const owner=Object.assign(new EventEmitter(),{isDestroyed:()=>false}) as unknown as WebContents;
   const scope={database:'shop',connectionId:'secret-session'};
   const pairs=['a','b'].map(n=>({mode:'create' as const,source:{...scope,table:'from_'+n},target:{...scope,table:'to_'+n}}));
-  const definition:CreateDefinition={columns:[{name:'sku',type:'TEXT',nullable:false},
-    {name:'amount',type:'INTEGER',nullable:true}],primaryKey:['sku'],indexes:[]};
+  const definition:CreateDefinition={columns:[{name:'sku',type:'TEXT',nullable:false,defaultValue:null},
+    {name:'amount',type:'INTEGER',nullable:true,defaultValue:null}],primaryKey:['sku'],indexes:[],uniqueConstraints:[]};
   const options={tamper:false,lost:false,revision:'9',namespace:'1',mismatch:false,deny:'',failSource:false};
   const occupied=new Set<string>(),writes:string[]=[];
   const driver:SqlSchemaCreate=async req=>{
@@ -19,10 +19,13 @@ function startup() {
       if(options.failSource)throw Error('private table comment and credentials');
       return {kind:'source',identity:suffix.repeat(64),revision:options.revision.repeat(64),definition};
     }
-    const sql='CREATE TABLE main."'+req.table+'" ("sku" TEXT NOT NULL, "amount" INTEGER, PRIMARY KEY ("sku"))';
+    const text=definition.columns[0].defaultValue;
+    const sql='CREATE TABLE main."'+req.table+'" ("sku" TEXT NOT NULL'+
+      (text?" DEFAULT '"+text.value.replaceAll("'","''")+"'":'')+', "amount" INTEGER, PRIMARY KEY ("sku")'+
+      (definition.uniqueConstraints.length?', CONSTRAINT "uq_amount" UNIQUE ("amount")':'')+')';
     const identity=options.namespace+suffix.repeat(63);
     if(occupied.has(req.table))throw Error('private name');
-    const indexSql=definition.indexes.map(i=>'CREATE INDEX main."'+i.name+'" ON "'+req.table+'" ("'+i.columns.join('", "')+'")');
+    const indexSql=definition.indexes.map(i=>'CREATE '+(i.unique?'UNIQUE ':'')+'INDEX main."'+i.name+'" ON "'+req.table+'" ("'+i.columns.join('", "')+'")');
     if(req.action==='probe')return {kind:'missing',identity,sql:options.tamper?sql+'; SELECT 1':sql,indexSql};
     expect(req.expected).toBe(identity);
     expect(req.sql).toBe(sql);
@@ -71,7 +74,7 @@ it('previews only empty tables, verifies host-owned DDL and exports a redacted o
 
 it('binds the complete ordered index SQL to one table choice and redacts the receipt',async()=>{
   const h=startup();
-  h.definition.indexes.push({name:'ix_amount',columns:['amount','sku']},{name:'ix_product',columns:['sku']});
+  h.definition.indexes.push({name:'ix_amount',columns:['amount','sku'],unique:false},{name:'ix_product',columns:['sku'],unique:false});
   const {plan,apply}=await h.prepare();
   const [first]=plan.tables;
   expect(first.steps).toHaveLength(1);
@@ -88,10 +91,84 @@ it('binds the complete ordered index SQL to one table choice and redacts the rec
   expect(h.saved()).not.toMatch(/ix_|sku|amount|INDEX|forged/);
 });
 
+it('keeps SQLite unique key precedence and refuses a reordered plan after approval',async()=>{
+  const h=startup();
+  h.definition.indexes.push({name:'z_first',columns:['amount','sku'],unique:true},
+    {name:'i_normal',columns:['sku'],unique:false},{name:'a_last',columns:['amount'],unique:true});
+  const {plan,apply}=await h.prepare();
+  const sql=plan.tables[0].steps[0].sql;
+  expect(sql.indexOf('z_first')).toBeLessThan(sql.indexOf('a_last'));
+  h.definition.indexes.reverse();
+  expect((await h.run(apply)).kind).toBe('error');
+  expect(h.writes).toEqual([]);
+});
+
+it('binds defaults and uniqueness to the reviewed table while keeping literal values out of approval and export',async()=>{
+  for(const mode of ['success','remove-unique','default-change','drop-constraint','tamper','readback']){
+    const h=startup();
+    h.definition.columns[0].defaultValue={kind:'text',value:"示例's; SELECT 2 --"};
+    h.definition.indexes.push({name:'ux_pair',columns:['sku','amount'],unique:true});
+    h.definition.uniqueConstraints.push({name:'uq_amount',columns:['amount']});
+    const driver=h.adapter.capabilities['sql.schema-create']!;
+    h.adapter.capabilities['sql.schema-create']=async(req,signal)=>{
+      const result=structuredClone(await driver(req,signal));
+      if(mode==='tamper' && result.kind==='missing')result.indexSql[0]=result.indexSql[0].replace('UNIQUE ','');
+      if(mode==='readback' && result.kind==='created')result.definition.indexes[0].unique=false;
+      return result;
+    };
+    if(mode==='tamper'){
+      expect((await h.run(h.preview)).kind).toBe('error');
+      expect(h.writes).toEqual([]);
+      continue;
+    }
+    const {plan,apply}=await h.prepare();
+    const [step]=plan.tables[0].steps;
+    expect(step.sql).toContain("DEFAULT '示例''s; SELECT 2 --'");
+    expect(step.sql).toContain('CONSTRAINT "uq_amount" UNIQUE ("amount")');
+    expect(step.sql).toContain('CREATE UNIQUE INDEX main."ux_pair" ON "to_a" ("sku", "amount")');
+    h.approve.mockImplementation(async()=>{
+      if(mode==='remove-unique')h.definition.indexes[0].unique=false;
+      if(mode==='default-change')h.definition.columns[0].defaultValue!.value='other';
+      if(mode==='drop-constraint')h.definition.uniqueConstraints=[];
+      return true;
+    });
+    const response=await h.run({...apply,selected:[step.id],confirmTables:['to_a']});
+    expect(h.approve).toHaveBeenCalledWith('secret-session',expect.objectContaining({
+      action:expect.stringMatching(/1 个唯一索引.*1 个唯一约束.*1 个默认值/)}));
+    expect(JSON.stringify(h.approve.mock.calls)).not.toMatch(/示例|SELECT|ux_pair|uq_amount/);
+    if(mode==='success'||mode==='readback'){
+      if(response.kind!=='report')throw Error('missing report');
+      expect(response.report.steps[0].status).toBe(mode==='success'?'applied':'unknown');
+      await h.run({action:'export',reportToken:response.report.reportToken});
+      expect(h.saved()).not.toMatch(/示例|SELECT|ux_pair|uq_amount|DEFAULT|UNIQUE/);
+    }else {
+      expect(response.kind).toBe('error');
+      expect(h.writes).toEqual([]);
+    }
+  }
+});
+
+it('rejects former definitions, invalid literal kinds, raw expressions and implicit uniqueness',async()=>{
+  for(const mode of ['old-index','old-column','old-constraints','raw','bad-kind','bad-unique']){
+    const h=startup();
+    const c=h.definition.columns[0];
+    h.definition.indexes.push({name:'ux_pair',columns:['sku','amount'],unique:true});
+    if(mode==='old-index')Reflect.deleteProperty(h.definition.indexes[0],'unique');
+    if(mode==='old-column')Reflect.deleteProperty(c,'defaultValue');
+    if(mode==='old-constraints')Reflect.deleteProperty(h.definition,'uniqueConstraints');
+    if(mode==='raw')h.definition.columns[1].defaultValue={kind:'number',value:'0); SELECT 1'};
+    if(mode==='bad-kind')c.defaultValue={kind:'expression',value:'random()'} as never;
+    if(mode==='bad-unique')Object.assign(h.definition.indexes[0],{unique:1});
+    expect((await h.run(h.preview)).kind).toBe('error');
+    expect(h.approve).not.toHaveBeenCalled();
+    expect(h.writes).toEqual([]);
+  }
+});
+
 it('rejects index collisions between selected tables before any prompt or write',async()=>{
   for(const name of ['ix_amount','TO_B']){
     const h=startup();
-    h.definition.indexes.push({name,columns:['amount']});
+    h.definition.indexes.push({name,columns:['amount'],unique:true});
     if(name==='TO_B'){
       const driver=h.adapter.capabilities['sql.schema-create']!;
       h.adapter.capabilities['sql.schema-create']=async(req,signal)=>{
@@ -112,10 +189,10 @@ it('rejects index collisions between selected tables before any prompt or write'
 it('requires a current definition and rejects forged or incomplete index statements',async()=>{
   for(const mode of ['old','no-index-sql','swapped','inject','duplicate','bad-key','extra','descending','changed','readback']){
     const h=startup();
-    h.definition.indexes.push({name:'ix_a',columns:['amount','sku']},{name:'ix_b',columns:['sku']});
+    h.definition.indexes.push({name:'ix_a',columns:['amount','sku'],unique:false},{name:'ix_b',columns:['sku'],unique:false});
     if(mode==='bad-key')h.definition.indexes[0].columns=['absent'];
     if(mode==='duplicate')h.definition.indexes[0].columns=['sku','sku'];
-    if(mode==='extra')Object.assign(h.definition.indexes[0],{unique:true});
+    if(mode==='extra')Object.assign(h.definition.indexes[0],{where:'true'});
     if(mode==='descending')h.definition.indexes.reverse();
     const driver=h.adapter.capabilities['sql.schema-create']!;
     h.adapter.capabilities['sql.schema-create']=async(req,signal)=>{

@@ -250,7 +250,7 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
           </fieldset>}
           {plan && <>
             <Alert tone="warning">
-              {shown.some(t => t.mode === 'create') && '空表与预览中的普通索引一起创建，不复制行数据，不覆盖已有对象。'}
+              {shown.some(t => t.mode === 'create') && '请核对默认值、索引和唯一约束。只创建空表，不复制行数据，不覆盖已有对象。'}
               {shown.some(t => t.mode === 'alter') && '新增可空列和创建普通索引可能锁表。'}
               {plan.engine === 'mysql' ? 'MySQL 每步独立生效，失败或中止无法回滚已执行的步骤。'
                 : '每表独立提交，中止时放弃尚未提交的当前表，其他已提交的表保持生效。'}

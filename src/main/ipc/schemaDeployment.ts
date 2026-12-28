@@ -19,6 +19,17 @@ type Job={owner:WebContents;epoch:number;controller:AbortController;check:Guard;
 type Plan=TablePlan|CreatePlan;
 type Batch={engine:Engine;production:boolean;tables:Plan[];current:Guard};
 type Selection={table:Plan;steps:DeploymentStep[]};
+function createReview(table:CreatePlan) {
+  const {indexes,uniqueConstraints,columns}=table.source.definition;
+  const unique=indexes.filter(i=>i.unique).length;
+  const defaults=columns.filter(c=>c.defaultValue!==null).length;
+  const parts=['新建空表'];
+  if(indexes.length>unique)parts.push((indexes.length-unique)+' 个普通索引');
+  if(unique)parts.push(unique+' 个唯一索引');
+  if(uniqueConstraints.length)parts.push(uniqueConstraints.length+' 个唯一约束');
+  if(defaults)parts.push(defaults+' 个默认值');
+  return '部署表结构（'+parts.join('，')+'）';
+}
 class Refused extends Error {}
 function insist(condition:unknown,message='结构部署参数无效，请重新预览。'):asserts condition {
   if (!condition) throw new Refused(message);
@@ -70,7 +81,10 @@ function select(batch:Batch,req:Apply) {
       for(const step of steps) if(step.kind==='table'||step.kind==='index')reserve(step.name);
       if (table.mode==='create') {
         for(const index of table.source.definition.indexes)reserve(index.name);
-        if(batch.engine==='postgresql' && table.source.definition.primaryKey.length)reserve(table.pair.target.table+'_pkey');
+        if(batch.engine==='postgresql'){
+          if(table.source.definition.primaryKey.length)reserve(table.pair.target.table+'_pkey');
+          for(const constraint of table.source.definition.uniqueConstraints)reserve(constraint.name!);
+        }
       }
     }
   }
@@ -223,7 +237,8 @@ export class SchemaDeployments {
       current();
       tables.push(plan);
     }
-    insist(tables.reduce((n,t)=>n+t.steps.length+(t.mode==='create'?t.source.definition.indexes.length:0),0)<=256 &&
+    insist(tables.reduce((n,t)=>n+t.steps.length+(t.mode==='create'?
+      t.source.definition.indexes.length+t.source.definition.uniqueConstraints.length:0),0)<=256 &&
       JSON.stringify(tables).length<=4_000_000,
       '结构计划过大，请缩小表范围。');
     const identities=new Set(tables.flatMap(t=>[t.source.identity,t.target.identity]));
@@ -245,7 +260,7 @@ export class SchemaDeployments {
       const approved=await this.review(target.connectionId,{
         database:reviewDatabase(this.registry.getSession(target.connectionId).config,target.database),
         table:[target.schema,target.table].filter(Boolean).join('.'),action:table.mode==='create'
-          ? '部署表结构（新建空表，'+table.source.definition.indexes.length+' 个普通索引）'
+          ? createReview(table)
           : '部署表结构（'+steps.length+' 步）'});
       insist(!batch.production || approved===true,'生产环境操作未获确认。');
     }
