@@ -30,8 +30,10 @@ const bundle = await build({
     const log = window.transferTest = { calls: [], stopped: [], listeners: () => handlers.size,
       reconnect: () => useAppStore.setState({statuses:{...statuses,b:{status:'connected'}}}),
     };
-    function preview({mode}) {
-      const sample=[{id:'001',nickname:'陈',note:null},{id:'002',nickname:'文'.repeat(400),note:''}];
+    function preview({mode},selfReference=false) {
+      // In a tree, note points to the parent id. The child is read before its parent.
+      const sample=[{id:'001',nickname:'陈',note:selfReference?'002':null},
+        {id:'002',nickname:'文'.repeat(400),note:selfReference?null:''}];
       const actions=log.same?['unchanged','unchanged']:{
         append:['insert','insert'],skip:['skip','skip'],update:['update','skip'],upsert:['insert','update']
       }[mode];
@@ -42,7 +44,8 @@ const bundle = await build({
           action==='unchanged'?sample[i]:{...sample[i],nickname:'原值-'+(i+1)};
         return {action,before};
       });
-      return {mode,counts,decisions,total:2,sample};
+      const verifiedReferences=selfReference && ['insert','update'].includes(actions[0]) ? 1 : 0;
+      return {mode,counts,decisions,total:2,sample,selfReference,verifiedReferences};
     }
     window.nexusApi = {
       sql: {
@@ -62,6 +65,8 @@ const bundle = await build({
           if (req.action==='preview') log.batch=[...req.items.slice(1),req.items[0]];
           if (req.action==='retry') log.batch=log.batch.slice(2);
           const tables=log.batch.map((item,i)=>{
+            if (req.action==='retry') return {sourceTable:item.source.table,targetTable:item.target.table,
+              ...preview(item,true),dependsOn:[],externalParents:[]};
             const plan=preview(item);
             return {sourceTable:item.source.table,targetTable:item.target.table,...plan,
               verifiedReferences:plan.counts.insert+plan.counts.update,
@@ -69,6 +74,12 @@ const bundle = await build({
           });
           if (log.bad==='driver') throw Error('private-parent-key');
           if (log.bad==='noEvidence') delete tables[1].verifiedReferences;
+          if (log.bad==='noSelfFlag') delete tables[1].selfReference;
+          if (log.bad==='fakeSelf') tables[1].selfReference='false';
+          if (log.bad==='selfAsParent') {
+            tables[1].selfReference=true;
+            tables[1].dependsOn=[tables[1].targetTable];
+          }
           if (log.bad==='negative') tables[1].verifiedReferences=-1;
           if (log.bad==='fraction') tables[1].verifiedReferences=0.5;
           if (log.bad==='rawKey') tables[1].verifiedReferences='private-parent-key';
@@ -114,9 +125,9 @@ const bundle = await build({
           if (req.action==='preview') {
             if (log.unsupported) return {success:false,error:'请升级目标连接器以支持按主键跳过或更新。'};
             if (log.rawError) throw Error('private-driver-payload');
-            const plan={token:'preview-'+log.calls.length,...preview(req)};
+            const plan={token:'preview-'+log.calls.length,...preview(req,log.selfReference)};
             if (log.omit) delete plan[log.omit];
-            if (log.wrongMode) plan.mode='append';
+            Object.assign(plan,log.forged);
             log.plan=plan;
             return {success:true,preview:plan};
           }
@@ -181,8 +192,22 @@ try {
   assert.ok(await button('预览传输').isEnabled());
   await field('note 的目标字段').selectOption('note');
   await click('记住映射');
+  await page.evaluate(()=>{transferTest.selfReference=true;});
   await click('预览传输');
+  const treeOrder=dialog.getByText('自引用 · 先写父行，再写子行',{exact:true});
+  const evidence=dialog.getByText(/^已核对父键 \d+ 次$/);
+  const intactReferences=async()=>{
+    for (const line of [treeOrder,evidence]) {
+      assert.ok(await line.evaluate(node=>node.scrollHeight<=parseFloat(getComputedStyle(node).lineHeight)+1),
+        'Tree ordering and the number of checked parent keys must each fit on one line');
+    }
+  };
+  await treeOrder.waitFor();
+  await intactReferences();
+  await dialog.getByText(/样本按源表读取顺序显示/).waitFor();
+  assert.deepEqual(await evidence.allTextContents(),['已核对父键 1 次']);
   await dialog.getByText('"001"', {exact:true}).waitFor();
+  await dialog.getByRole('row').filter({hasText:'note → note'}).getByText('"002"',{exact:true}).waitFor();
   assert.deepEqual(await page.evaluate(() => transferTest.calls[0].filter),
     { whereClause:'name IS NOT NULL',sortColumn:undefined,sortDirection:'ASC',totalRows:2 });
   assert.deepEqual(await page.evaluate(() => transferTest.calls[0].mapping), [
@@ -195,10 +220,15 @@ try {
   assert.ok(await button('确认追加 2 行').isEnabled());
   await page.evaluate(() => { document.documentElement.dataset.cbTheme='dark'; });
   await page.setViewportSize({width:390,height:470});
+  await intactReferences();
   await field('预览记录').selectOption('1');
+  await dialog.getByRole('row').filter({hasText:'id → id'}).getByText('"002"',{exact:true}).waitFor();
   await dialog.getByText('文'.repeat(40),{exact:false}).waitFor();
   await assertFits();
   await click('调整映射');
+  assert.equal(await treeOrder.count(),0);
+  assert.equal(await evidence.count(),0);
+  await page.evaluate(()=>{transferTest.selfReference=false;});
   assert.equal(await button('确认追加 2 行').count(),0);
   await page.evaluate(() => { transferTest.hold=true; });
   await click('预览传输');
@@ -257,7 +287,7 @@ try {
   await click('预检批次');
   await dialog.getByText(/第 2 张表存在主键冲突/).waitFor();
   for (const bad of ['legacy','missing','duplicate','forward','unknown','repeat','external','source','mode',
-    'driver','noEvidence','negative','fraction','rawKey','noParent','noWrite']) {
+    'driver','noEvidence','noSelfFlag','fakeSelf','selfAsParent','negative','fraction','rawKey','noParent','noWrite']) {
     await page.evaluate(bad=>{transferTest.bad=bad;},bad);
     await click('预检批次');
     await dialog.getByText(/预检表清单/).waitFor();
@@ -272,7 +302,7 @@ try {
   await dialog.getByText(/批外父表.*"public"\."vendor/).waitFor();
   await dialog.getByText('写入前会再次核对父键，最终由数据库执行外键约束。').waitFor();
   await dialog.getByText('批外父表仅供核对，本次不会写入。').waitFor();
-  const evidence=dialog.getByText(/^已核对父键 \d+ 次$/);
+  assert.equal(await treeOrder.count(),0);
   assert.deepEqual(await evidence.allTextContents(),['已核对父键 0 次','已核对父键 1 次','已核对父键 2 次']);
   await field('确认第 1 张目标表名').fill('items');
   await dialog.getByText(/跳过 2 · 相同 0 · 预计写入 0 行/).waitFor();
@@ -310,7 +340,11 @@ try {
   await click('导出校验记录');
   assert.equal(await page.evaluate(()=>transferTest.saved),'report-3');
   await click('重新预检 1 张未执行表');
-  await dialog.getByText('已核对父键 2 次',{exact:true}).waitFor();
+  await treeOrder.waitFor();
+  await dialog.getByText('已核对父键 1 次',{exact:true}).waitFor();
+  await dialog.getByText(/样本按源表读取顺序显示/).waitFor();
+  await dialog.getByText(/写入前会再次核对父键/).waitFor();
+  assert.equal(await dialog.getByText(/批内父表|批外父表/).count(),0);
   assert.equal(await field('第 1 张表写入策略').inputValue(),'append');
   await dialog.getByText('WHERE name IS NOT NULL',{exact:true}).waitFor();
   assert.ok(await field('第 1 张表写入策略').isDisabled());
@@ -373,9 +407,12 @@ try {
     assert.equal(await field('写入策略').inputValue(),'append');
   };
   await setup('b');
+  await page.evaluate(()=>{transferTest.selfReference=true;});
   await field('写入策略').selectOption('update');
   await click('预览传输');
   await dialog.getByText(/新增 0 · 更新 1 · 跳过 1 · 相同 0/).waitFor();
+  await treeOrder.waitFor();
+  assert.deepEqual(await evidence.allTextContents(),['已核对父键 1 次']);
   await dialog.getByText('"原值-1"',{exact:true}).waitFor();
   await dialog.getByText('"陈"',{exact:true}).waitFor();
   await field('确认目标表名').fill('orders_copy');
@@ -384,6 +421,8 @@ try {
   assert.equal(await button('确认写入 1 行').count(),0);
   await click('预览传输');
   await dialog.getByText(/新增 1 · 更新 1 · 跳过 0 · 相同 0/).waitFor();
+  await treeOrder.waitFor();
+  assert.deepEqual(await evidence.allTextContents(),['已核对父键 1 次']);
   assert.equal(await field('确认目标表名').inputValue(),'');
   assert.ok(await button('确认写入 2 行').isDisabled());
   await field('预览记录').selectOption('1');
@@ -402,16 +441,28 @@ try {
   await dialog.getByText(/无法完成预览/).waitFor();
   assert.doesNotMatch(await dialog.innerText(),/private-driver-payload/);
   await page.evaluate(()=>{transferTest.rawError=false;});
-  for (const key of ['mode','counts','decisions','wrongMode']) {
-    await page.evaluate(k=>{transferTest.omit=k;transferTest.wrongMode=k==='wrongMode';},key);
+  for (const bad of [
+    ...['mode','counts','decisions','selfReference','verifiedReferences'].map(omit=>({omit})),
+    ...[{mode:'append'},{selfReference:'false'},{selfReference:1},{verifiedReferences:-1},{verifiedReferences:0.5},
+      {verifiedReferences:Number.MAX_SAFE_INTEGER+1},{verifiedReferences:'private-parent-key'},
+      {dependsOn:['orders_copy']},{externalParents:[]}].map(forged=>({forged})),
+  ]) {
+    await page.evaluate(({omit,forged})=>{transferTest.omit=omit;transferTest.forged=forged;},bad);
     await click('预览传输');
-    await dialog.getByText(/预览策略、行数或样本不完整/).waitFor();
+    await dialog.getByText(/预览策略、行数、外键核对结果或样本不完整/).waitFor();
+    assert.doesNotMatch(await dialog.innerText(),/private-parent-key|已核对父键|先写父行/);
     assert.equal(await field('确认目标表名').count(),0);
   }
-  await page.evaluate(()=>{transferTest.omit='';transferTest.wrongMode=false;});
+  await page.evaluate(()=>{transferTest.forged={verifiedReferences:1};});
   await field('写入策略').selectOption('skip');
   await click('预览传输');
+  await dialog.getByText(/外键核对结果或样本不完整/).waitFor();
+  assert.equal(await field('确认目标表名').count(),0);
+  await page.evaluate(()=>{transferTest.forged=undefined;});
+  await click('预览传输');
   await dialog.getByText(/跳过 2 · 相同 0/).waitFor();
+  await treeOrder.waitFor();
+  assert.deepEqual(await evidence.allTextContents(),['已核对父键 0 次']);
   await dialog.getByText('目标已有主键 · 跳过，不写入').waitFor();
   assert.ok(await button('复核并生成报告').isDisabled());
   await field('确认目标表名').fill('orders_copy');
@@ -419,10 +470,11 @@ try {
   await dialog.getByText(/复核完成，未写入/).waitFor();
   await click('返回表格');
   await setup('c');
-  await page.evaluate(()=>{transferTest.same=true;});
+  await page.evaluate(()=>{transferTest.selfReference=false;transferTest.same=true;});
   await field('写入策略').selectOption('update');
   await click('预览传输');
   await dialog.getByText(/相同 2/).waitFor();
+  assert.equal(await treeOrder.count(),0);
   await field('确认复核目标表').check();
   await click('复核并生成报告');
   await dialog.getByText(/复核完成，未写入/).waitFor();
@@ -430,11 +482,15 @@ try {
   await page.evaluate(()=>{transferTest.same=false;document.documentElement.dataset.cbTheme='light';});
   await setup('c');
   await page.clock.install();
+  await page.evaluate(()=>{transferTest.forged={verifiedReferences:1};});
   await field('写入策略').selectOption('update');
   await click('预览传输');
   await field('确认向目标表写入').check();
+  assert.deepEqual(await evidence.allTextContents(),['已核对父键 1 次']);
+  assert.equal(await treeOrder.count(),0);
   await page.clock.fastForward(301000);
   await dialog.getByText(/预览已失效/).waitFor();
+  assert.equal(await evidence.count(),0);
   assert.equal(await button('确认写入 1 行').count(),0);
   await click('预览传输');
   assert.equal(await field('确认向目标表写入').isChecked(),false);

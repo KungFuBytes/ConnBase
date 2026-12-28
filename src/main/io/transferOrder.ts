@@ -37,7 +37,8 @@ export function targetRelations(type:string,structure:TableStructure) {
   // Preserve both orders so swapping two columns invalidates a pending preview.
   const signature=JSON.stringify([type,database,schema,table,columns,type==='sqlite'?rows:rows.sort(),
     type==='sqlite'?structure.indexes?.filter(i=>i.primary).map(i=>i.columns):undefined]);
-  return {signature,type:type as 'sqlite'|'mysql'|'postgresql',scope,table,parents:[...parents.values()]};
+  const selfReference=parents.has(JSON.stringify([scope,type==='sqlite'?ascii(table):table]));
+  return {signature,type:type as 'sqlite'|'mysql'|'postgresql',scope,table,selfReference,parents:[...parents.values()]};
 }
 
 export type TargetRelations=ReturnType<typeof targetRelations>;
@@ -49,9 +50,8 @@ export function transferOrder(targets:TargetRelations[]) {
       const match=targets.find(t=>t.scope===ref.scope &&
         (type==='sqlite'?ascii(t.table)===ascii(ref.table):t.table===ref.table));
       if (match) {
-        if (match.table===table)
-          throw new TransferConflict('目标表「'+table+'」存在自引用，无法确定行顺序。请单独核对。');
-        dependsOn.add(match.table);
+        // Self references are ordered within this table, never as a table dependency.
+        if (match.table!==table) dependsOn.add(match.table);
       } else {
         // The server may or may not fold MySQL identifiers. Never guess that a
         // case-only mismatch denotes a different table outside this batch.

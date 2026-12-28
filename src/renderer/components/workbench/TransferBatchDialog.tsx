@@ -8,7 +8,10 @@ import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { TransferBatchAdd } from './TransferBatchAdd';
 import { inspectMapping, type TransferDraft } from './TransferMappingPanel';
-import { countsText, modes, TransferModeField, TransferSamples, usePreviewExpiry, validCheck, validPreview, writeRows } from './TransferReview';
+import {
+  countsText, modes, referenceCheckNotice, TransferModeField, TransferReferences, TransferSamples,
+  usePreviewExpiry, validCheck, validPreview, writeRows,
+} from './TransferReview';
 
 const statuses={committed:'已提交',failed:'失败',unknown:'提交结果未知',stopped:'已停止', 'not-run':'未执行'};
 const stages={preview:'预检',write:'写入',commit:'提交',export:'导出'};
@@ -19,7 +22,7 @@ function validNames(names:string[]) {
 }
 
 function hasParents(table:TransferBatchPreview['tables'][number]) {
-  return table.dependsOn.length>0 || table.externalParents.length>0;
+  return table.selfReference || table.dependsOn.length>0 || table.externalParents.length>0;
 }
 
 // Keep the user's draft intact. The host orders approvals by target FK, so match whole
@@ -35,8 +38,7 @@ function orderedReview(plan:TransferBatchPreview, drafts:TransferDraft[]) {
     if (!entry || seen.has(table.targetTable) || entry.item.source.table!==table.sourceTable ||
         !table.total || !validPreview(table,entry.item) || !validNames(table.externalParents) ||
         !validNames(table.dependsOn) || !table.dependsOn.every(parent=>seen.has(parent)) ||
-        !Number.isSafeInteger(table.verifiedReferences) || table.verifiedReferences<0 ||
-        (table.verifiedReferences>0 && (!hasParents(table) || !writeRows(table.counts)))) throw Error();
+        (table.verifiedReferences>0 && !hasParents(table))) throw Error();
     seen.add(table.targetTable);
     entries.push(entry);
   }
@@ -247,14 +249,14 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
           <Alert tone={review && production?'danger':'warning'}>
             <div className="space-y-1">
               <p>{production && '生产环境 · '}每表最多 10 万条源记录。预检会核对主键和所需的父键。类型转换、排序规则和唯一约束仍可能引发冲突。</p>
-              {review && <p>{writes?'预计写入 '+writes+' 行。':'无需写入，仅复核并生成报告。'}样本含实际行值，请逐表核对。</p>}
+              {review && <p>{writes?'预计写入 '+writes+' 行。':'无需写入，仅复核并生成报告。'}样本按源表读取顺序显示，含实际行值，请逐表核对。</p>}
             </div>
           </Alert>
           {deployment && editable && <p>已选 {selected.length} / {items.length} 张表。取消勾选空表前，请先核对外键依赖。</p>}
           {review && <div className="space-y-1">
             <strong>执行顺序{orderedByParents && ' · 按目标外键先处理父表'}</strong>
             {review.tables.some(hasParents) &&
-              <p className="text-xs text-[var(--cb-secondary)]">写入前会再次核对父键，最终由数据库执行外键约束。</p>}
+              <p className="text-xs text-[var(--cb-secondary)]">{referenceCheckNotice}</p>}
           </div>}
           {items.map((item,i)=>{
             const table=review?.tables[i];
@@ -280,8 +282,7 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
                   <p>批外父表仅供核对，本次不会写入。</p>
                 </div>
               </Alert>}
-              {table && hasParents(table) &&
-                <p className="text-xs tabular-nums">已核对父键 {table.verifiedReferences} 次</p>}
+              {table && hasParents(table) && <TransferReferences plan={table}/>}
               <TransferModeField label={'第 '+(i+1)+' 张表写入策略'} value={item.mode}
                 disabled={!!deployment || !!progress || stale || uncertain || !!history.length}
                 onChange={mode=>{

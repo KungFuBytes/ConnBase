@@ -9,6 +9,9 @@ export interface TransferSummary {
   counts: TransferCounts;
 }
 export interface TransferPreview extends TransferSummary {
+  selfReference:boolean;
+  /** Non-null FK tuples on planned inserts and updates, including repeated references. */
+  verifiedReferences:number;
   total: number;
   sample: Record<string, unknown>[];
   decisions: TransferDecision[];
@@ -73,8 +76,6 @@ export interface TransferBatchPreview {
   /** Execution order. Parent identifiers are resolved from the target catalog by the main process. */
   tables:Array<TransferPreview & {
     sourceTable:string; targetTable:string; dependsOn:string[]; externalParents:string[];
-    /** Non-null FK tuples on planned inserts and updates, including repeated references. */
-    verifiedReferences:number;
   }>;
 }
 export type TransferBatchResult =

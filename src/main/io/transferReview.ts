@@ -4,6 +4,14 @@ import type { TransferCounts, TransferDecision, TransferMode } from '../../share
 
 export class TransferConflict extends Error {}
 export type ObserveTransfer = (row:SqlBatch[number],decision:TransferDecision)=>void;
+/** Created afresh after approval. Never accepted over IPC or kept in a preview. */
+export type TransferRowPlan = {order:number[];before:string[]};
+
+export function decisionDigest(row:SqlBatch[number],{action,before}:TransferDecision) {
+  return createHash('sha256').update(JSON.stringify([
+    action,before===null?null:Object.keys(row).map(field=>before[field]),
+  ])).digest('base64');
+}
 
 const invalid = '目标连接器未按约定核对主键和原值。';
 const same = (a:unknown,b:unknown) => a===null || b===null ? a===b : String(a)===String(b);
@@ -28,9 +36,10 @@ export class TransferReview {
   readonly digests:string[] = [];
   private pending?: SqlBatch;
   private sampleSize = 0;
+  private position = 0;
 
   constructor(private mode:TransferMode, private keys:string[], private fields:string[],
-    private expected?:readonly string[], private observeRow?:ObserveTransfer) {}
+    private expected?:readonly string[], private observeRow?:ObserveTransfer, private ordered?:TransferRowPlan) {}
 
   private note(row:SqlBatch[number], entry:TransferDecision) {
     this.counts[entry.action]++;
@@ -71,18 +80,23 @@ export class TransferReview {
       const expected=before===null ? (this.mode==='update'?'skip':'insert') : this.mode==='skip'?'skip':
         this.fields.every(f=>same(row[f],before[f]))?'unchanged':'update';
       if (action!==expected) throw new TransferConflict(invalid);
+      // Self-referencing writes can cross source batch boundaries. Prove each
+      // locked before-image against its original position before any mutation.
+      if (this.ordered && this.ordered.before[this.ordered.order[this.position++]]!==decisionDigest(row,entry))
+        throw new TransferConflict('目标数据已变化，请重新预览。');
       this.note(row,{before,action});
       hash.update(JSON.stringify([action,before===null?null:this.fields.map(f=>before[f])])+'\n');
     }
     const digest=hash.digest('hex');
-    if (this.expected && this.expected[this.digests.length]!==digest)
+    if (!this.ordered && this.expected && this.expected[this.digests.length]!==digest)
       throw new TransferConflict('目标数据已变化，请重新预览。');
     this.digests.push(digest);
     this.pending=undefined;
   };
 
   finish(total:number) {
-    if (this.pending || (this.expected && this.digests.length!==this.expected.length) ||
+    if (this.pending || (!this.ordered && this.expected && this.digests.length!==this.expected.length) ||
+        (this.ordered && this.mode!=='append' && (this.position!==total || this.ordered.before.length!==total)) ||
         Object.values(this.counts).reduce((a,b)=>a+b,0)!==total) throw new TransferConflict(invalid);
   }
 }

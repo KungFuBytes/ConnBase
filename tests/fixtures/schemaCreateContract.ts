@@ -4,8 +4,9 @@ import type { WebContents } from 'electron';
 import { expect } from 'vitest';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
 import { IoJobs } from '../../src/main/io/jobs';
+import { TableTransfers } from '../../src/main/io/transfer';
 import { TransferBatches } from '../../src/main/io/transferBatch';
-import type { IoProgress, TransferBatchRequest, TransferItem } from '../../src/shared/types/transfer';
+import type { IoProgress, TransferBatchRequest, TransferItem, TransferRequest } from '../../src/shared/types/transfer';
 import { SchemaDeployments } from '../../src/main/ipc/schemaDeployment';
 import type { DeploymentPlan, SchemaDeploymentRequest, SchemaPair } from '../../src/shared/types/schemaDeployment';
 
@@ -418,13 +419,140 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
         const parentCheck={sourceTable:items[1].source.table,targetTable:toParent,scope:'table',status:'committed',verifiedRows:1};
         const childCheck={sourceTable:items[0].source.table,targetTable:toChild,scope:'matching',status:'committed',verifiedRows:1};
         try {
-          // No table order alone proves the row order of a self-reference.
+          // Read leaves first across a 128-row stream boundary. Two roots
+          // arrive in the source and the third exists only at the destination.
           await execute('DELETE FROM '+newTree+' WHERE id=2');
-          const self={source:family[2].source,target:family[2].target,mode:'append' as const,
-            mapping:['id','root_id'].map(field=>({source:field,target:field}))};
-          expect(await transfer({action:'preview',requestId:randomUUID(),items:[self,items[1]]}))
-            .toMatchObject({kind:'error',message:expect.stringMatching(/自引用/)});
-          expect(await execute('SELECT * FROM '+newTree)).toEqual([]);
+          const self=mapped(family[2],['id','root_id']);
+          const chain={...self,source:{...self.source,table:prefix+'_from_chain'}};
+          const skip={...chain,mode:'skip' as const,target:{...chain.target,table:prefix+'_to_chain'}};
+          const fromChain=name(chain.source.table),toChain=targetName(skip.target.table);
+          const rows=Array.from({length:134},(_,i)=>{
+            const id=i+1;
+            return {id,root_id:id===131||id===133?null:id===134?500:id+1};
+          });
+          const root={id:500,root_id:null},existing={id:2,root_id:null};
+          const sample=rows.slice(0,5);
+          const singles=new TableTransfers(registry);
+          const direct=(req:TransferRequest)=>jobs.run(sender,req.requestId,job=>singles.run(sender,req,job));
+          const previewSkip=()=>direct({...skip,action:'preview',requestId:randomUUID()});
+          const applySkip=(token:string)=>direct({action:'apply',requestId:randomUUID(),token,confirmTable:skip.target.table});
+          const previewChain=()=>transfer({action:'preview',requestId:randomUUID(),items:[items[1],chain]});
+          const approveChain=(token:string)=>approve(token,[toParent,chain.target.table]);
+          const read=(table:string)=>execute('SELECT * FROM '+table+' ORDER BY id');
+          try {
+            await query('CREATE TABLE '+fromChain+' (id INTEGER PRIMARY KEY, root_id INTEGER)');
+            await query('INSERT INTO '+fromChain+' VALUES '+rows.map(r=>'('+r.id+','+(r.root_id??'NULL')+')').join(','));
+            // Use a non-cascading destination for merge-capable connectors.
+            await execute('CREATE TABLE '+toChain+' (id INTEGER PRIMARY KEY, root_id INTEGER, '+
+              'FOREIGN KEY (root_id) REFERENCES '+local(toChain)+' (id))');
+            await execute('INSERT INTO '+toChain+' VALUES (2,NULL)');
+            await expect(previewSkip()).rejects.toThrow(/父键/);
+            expect(await previewChain()).toMatchObject({kind:'error',message:expect.stringMatching(/父键/)});
+            for(const table of [newTree,toChain])await execute('INSERT INTO '+table+' VALUES (500,NULL)');
+            await query('UPDATE '+fromChain+' SET root_id=130 WHERE id=131');
+            await expect(previewSkip()).rejects.toThrow(/循环/);
+            expect(await previewChain()).toMatchObject({kind:'error',message:expect.stringMatching(/循环/)});
+            expect(await read(newTree)).toEqual([root]);
+            expect(await read(toChain)).toEqual([existing,root]);
+            await query('UPDATE '+fromChain+' SET root_id=NULL WHERE id=131');
+
+            // A vanished external root must stop even the unrelated first table.
+            const stale=await previewChain();
+            if(stale.kind!=='preview')throw Error(JSON.stringify(stale));
+            await execute('DELETE FROM '+newTree+' WHERE id=500');
+            expect(await approveChain(stale.preview.token)).toMatchObject({kind:'error',beforeWrite:true});
+            for(const table of [newParent,newTree])expect(await execute('SELECT * FROM '+table)).toEqual([]);
+            await execute('INSERT INTO '+newTree+' VALUES (500,NULL)');
+            const batch=await previewChain();
+            if(batch.kind!=='preview')throw Error(JSON.stringify(batch));
+            expect(batch.preview.tables).toMatchObject([
+              {targetTable:toParent,selfReference:false,verifiedReferences:0},
+              {targetTable:chain.target.table,selfReference:true,verifiedReferences:132,dependsOn:[],externalParents:[],
+                total:134,counts:{insert:134},sample},
+            ]);
+            expect(await approveChain(batch.preview.token)).toMatchObject({kind:'report',report:{checks:[
+              parentCheck,{targetTable:chain.target.table,status:'committed',verifiedRows:134},
+            ]}});
+            expect(await read(newTree)).toEqual([...rows,root]);
+            expect(await execute('SELECT * FROM '+newParent)).toEqual(parentRows);
+            await execute('DELETE FROM '+newParent+' WHERE tenant=5');
+
+            // Change a row beyond the sample to another valid parent. Applying
+            // the old single-table review must leave both seed rows untouched.
+            const old=(await previewSkip()).preview!;
+            await query('UPDATE '+fromChain+' SET root_id=133 WHERE id=134');
+            await expect(applySkip(old.token)).rejects.toThrow();
+            expect(await read(toChain)).toEqual([existing,root]);
+            await query('UPDATE '+fromChain+' SET root_id=500 WHERE id=134');
+            const plan=(await previewSkip()).preview!;
+            expect(plan).toMatchObject({selfReference:true,verifiedReferences:131,total:134,
+              counts:{insert:133,skip:1},sample});
+            expect(plan.decisions.map(d=>d.action)).toEqual(['insert','skip','insert','insert','insert']);
+            expect(plan.decisions[1].before).toEqual(existing);
+            expect(await applySkip(plan.token)).toMatchObject({success:true,rowCount:133});
+            expect(await read(toChain)).toEqual([...rows.map(r=>r.id===2?existing:r),root]);
+            expect(await query('SELECT * FROM '+fromChain+' ORDER BY id')).toEqual(rows);
+          }finally{
+            await execute('DROP TABLE IF EXISTS '+toChain);
+            await query('DROP TABLE IF EXISTS '+fromChain);
+          }
+          await execute('DELETE FROM '+newTree+' WHERE id>0');
+          expect(await read(newTree)).toEqual([]);
+
+          // The target's unselected descendants participate in cycle checks.
+          // Keep an unmapped field and an unrelated row through both merges.
+          const staged={...self,source:{...self.source,table:prefix+'_from_nodes'},
+            target:{...self.target,table:prefix+'_to_nodes'}};
+          const fromNodes=name(staged.source.table),toNodes=targetName(staged.target.table);
+          const previewNodes=(mode:'update'|'upsert')=>direct({...staged,mode,action:'preview',requestId:randomUUID()});
+          const applyNodes=(token:string)=>direct({action:'apply',requestId:randomUUID(),token,confirmTable:staged.target.table});
+          const firstNode={id:1,root_id:null,keep_note:'one'},secondNode={id:2,root_id:1,keep_note:'two'};
+          const untouched={id:9,root_id:null,keep_note:'other'};
+          try {
+            await execute('CREATE TABLE '+toNodes+' (id INTEGER PRIMARY KEY, root_id INTEGER, keep_note VARCHAR(24), '+
+              'FOREIGN KEY (root_id) REFERENCES '+local(toNodes)+' (id))');
+            await execute("INSERT INTO "+toNodes+" VALUES (1,NULL,'one'),(2,1,'two'),(9,NULL,'other')");
+            if(sqlite){
+              // SQLite can match a text parameter to an integer primary key.
+              // Treating those as separate graph nodes would hide the cycle.
+              await query('CREATE TABLE '+fromNodes+' (id TEXT PRIMARY KEY NOT NULL, root_id INTEGER)');
+              await query("INSERT INTO "+fromNodes+" VALUES ('1',2)");
+              expect(await query('SELECT * FROM '+fromNodes)).toEqual([{id:'1',root_id:2}]);
+              await expect(previewNodes('update')).rejects.toThrow(/类型|循环/);
+              await query('DROP TABLE '+fromNodes);
+            }
+            await query('CREATE TABLE '+fromNodes+' (id INTEGER PRIMARY KEY, root_id INTEGER)');
+            await query('INSERT INTO '+fromNodes+' VALUES (1,2)');
+            await expect(previewNodes('update')).rejects.toThrow(/循环/);
+            expect(await read(toNodes)).toEqual([firstNode,secondNode,untouched]);
+
+            // Re-root at 2. The absent row 4 must not be inserted by update.
+            await query('INSERT INTO '+fromNodes+' VALUES (2,NULL),(4,2)');
+            const update=(await previewNodes('update')).preview!;
+            expect(update).toMatchObject({selfReference:true,verifiedReferences:1,total:3,
+              counts:{update:2,skip:1},sample:[{id:1,root_id:2},{id:2,root_id:null},{id:4,root_id:2}]});
+            expect(await applyNodes(update.token)).toMatchObject({success:true,rowCount:2});
+            const newRoot={...secondNode,root_id:null};
+            expect(await read(toNodes)).toEqual([{...firstNode,root_id:2},newRoot,untouched]);
+
+            // The immediate FK requires inserting 4, then 3, before updating
+            // 1. The preview and before-images still follow source PK order.
+            await query('INSERT INTO '+fromNodes+' VALUES (3,4)');
+            await query('UPDATE '+fromNodes+' SET root_id=3 WHERE id=1');
+            const upsert=(await previewNodes('upsert')).preview!;
+            expect(upsert).toMatchObject({selfReference:true,verifiedReferences:3,total:4,
+              counts:{update:1,insert:2,unchanged:1},sample:[
+                {id:1,root_id:3},{id:2,root_id:null},{id:3,root_id:4},{id:4,root_id:2},
+              ]});
+            expect(upsert.decisions.map(d=>d.action)).toEqual(['update','unchanged','insert','insert']);
+            expect(upsert.decisions[0].before).toEqual({id:1,root_id:2});
+            expect(await applyNodes(upsert.token)).toMatchObject({success:true,rowCount:3});
+            expect(await read(toNodes)).toEqual([{...firstNode,root_id:3},newRoot,
+              {id:3,root_id:4,keep_note:null},{id:4,root_id:2,keep_note:null},untouched]);
+          }finally{
+            await execute('DROP TABLE IF EXISTS '+toNodes);
+            await query('DROP TABLE IF EXISTS '+fromNodes);
+          }
           // Both components appear in the selected parents, but in different
           // rows. Neither source FK validity nor column-wise membership suffices.
           await query('INSERT INTO '+parent+' VALUES (28,5),(27,6)');

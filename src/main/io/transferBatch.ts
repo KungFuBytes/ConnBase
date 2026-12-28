@@ -6,7 +6,7 @@ import {
 } from '../../shared/types/transfer';
 import type { ConnectionRegistry } from '../drivers/registry';
 import type { IoJob } from './jobs';
-import { processTransfer, type ApproveTransfer, type TransferProof } from './transfer';
+import { processTransfer, recheckTransfers, type ApproveTransfer, type TransferProof } from './transfer';
 import { TransferConflict, transferMode, written } from './transferReview';
 import { inspectParents } from './transferParents';
 import { ProductionDeclined } from '../ipc/production';
@@ -146,9 +146,10 @@ export class TransferBatches {
         check();
         // Before the first write include every related table. Later approvals
         // can outlive an earlier commit, so check that child's parents on disk.
+        let ordered;
         if (!i || proof.relations.parents.length) {
           try {
-            await this.recheck(owner,i?[proof]:proofs,job,check);
+            ordered=await recheckTransfers(this.registry,owner,i?[proof]:proofs,job,check);
           } catch (error) {
             if (i || job.signal.aborted) throw error;
             const detail=error instanceof TransferConflict?error.message:'无法核实目标结构或父键，请重新预检。';
@@ -168,7 +169,7 @@ export class TransferBatches {
           check();
           job.progress(phase,rows,total,i);
           if (phase==='commit') committing=true;
-        }},proof);
+        }},{plan:proof,ordered});
         checks[i].status='committed';
         checks[i].verifiedRows=written(proof.counts);
       } catch (error) {
@@ -179,21 +180,6 @@ export class TransferBatches {
       }
     }
     return {kind:'report',report:this.report(owner,checks,proofs.filter((_,i)=>checks[i].status==='not-run'),entry.created)};
-  }
-
-  private async recheck(owner:WebContents,proofs:TransferProof[],job:IoJob,check:()=>void) {
-    const refs=await inspectParents(this.registry,proofs.map(p=>p.req.target),job.signal,check,proofs);
-    for (const [i,old] of proofs.entries()) {
-      const observe=refs.observer(i);
-      if (!observe) continue;
-      const {proof}=await processTransfer(this.registry,owner,old.req,{signal:job.signal,progress:check},
-        undefined,true,observe);
-      refs.verify(i,proof);
-      if (old.source!==proof.source || old.signature!==proof.signature || old.digest!==proof.digest ||
-          old.total!==proof.total || JSON.stringify(old.targetDigests)!==JSON.stringify(proof.targetDigests))
-        throw new TransferConflict('父键核对涉及的连接、映射或数据已变化，请重新预检。');
-    }
-    await refs.finish();
   }
 
   private async preview(owner:WebContents,requestId:string,items:TransferItem[],job:IoJob,check:()=>void,
@@ -220,7 +206,8 @@ export class TransferBatches {
         if (old && (this.registry.getSqlAdapter(item.source.connectionId)!==old.source ||
           this.registry.getSqlAdapter(item.target.connectionId)!==old.target)) throw Error(expired);
         const {proof,sample,decisions}=await processTransfer(this.registry,owner,{...item,action:'preview',requestId},
-          {signal:job.signal,progress(phase,rows,total){ check(); job.progress(phase,rows,total,i); }},undefined,true,refs.observer(i));
+          {signal:job.signal,progress(phase,rows,total){ check(); job.progress(phase,rows,total,i); }},
+          {preflightKeys:true,observeRow:refs.observer(i)});
         refs.verify(i,proof);
         if ((old && (proof.signature!==old.signature || proof.source!==old.source || proof.target!==old.target)) ||
             (i && (proof.source!==proofs[0].source || proof.target!==proofs[0].target))) throw Error(expired);
@@ -228,7 +215,7 @@ export class TransferBatches {
         if (sampleBytes>4*1024*1024) throw new TransferConflict('预览样本超过 4 MiB，请缩小范围或使用单表传输。');
         proofs.push(proof);
         drafts.push({sourceTable:item.source.table,targetTable:item.target.table,total:proof.total,sample,
-          decisions,mode:proof.req.mode,counts:{...proof.counts}});
+          decisions,mode:proof.req.mode,counts:{...proof.counts},selfReference:proof.relations.selfReference});
       } catch (error) {
         job.signal.throwIfAborted();
         const detail=error instanceof TransferConflict ? error.message : '请核对连接、主键、映射、非空数据范围和读取权限。';
@@ -239,7 +226,7 @@ export class TransferBatches {
     job.signal.throwIfAborted();
     try {
       const {order}=refs;
-      const counts=await refs.finish();
+      const {counts}=await refs.finish();
       const tables=order.map(({index,dependsOn,externalParents})=>({
         ...drafts[index],dependsOn,externalParents,verifiedReferences:counts[index],
       }));

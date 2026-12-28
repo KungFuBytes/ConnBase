@@ -35,6 +35,15 @@ export function countsText(counts:TransferCounts) {
   return keys.map(k=>actions[k]+' '+counts[k]).join(' · ');
 }
 
+export const referenceCheckNotice='写入前会再次核对父键，最终由数据库执行外键约束。';
+
+export function TransferReferences({plan}:{plan:TransferPreview}) {
+  return <>
+    {plan.selfReference && <p>自引用 · 先写父行，再写子行</p>}
+    <p className="text-xs tabular-nums">已核对父键 {plan.verifiedReferences} 次</p>
+  </>;
+}
+
 function validCounts(counts:TransferCounts, mode:TransferMode) {
   return counts && Object.keys(counts).length===keys.length &&
     keys.every(k=>Object.hasOwn(counts,k) && Number.isSafeInteger(counts[k]) && counts[k]>=0) &&
@@ -47,6 +56,9 @@ function validCounts(counts:TransferCounts, mode:TransferMode) {
 // Reject incomplete evidence rather than showing a guessed before-value or write count.
 export function validPreview(plan:TransferPreview,item:Pick<TransferItem,'mode'|'mapping'|'filter'>) {
   if (!plan || plan.mode!==item.mode || !Object.hasOwn(modes,plan.mode) || !validCounts(plan.counts,plan.mode) ||
+      !Object.hasOwn(plan,'selfReference') || typeof plan.selfReference!=='boolean' ||
+      !Object.hasOwn(plan,'verifiedReferences') || !Number.isSafeInteger(plan.verifiedReferences) ||
+      plan.verifiedReferences<0 || (plan.verifiedReferences>0 && !writeRows(plan.counts)) ||
       !Number.isSafeInteger(plan.total) || plan.total<0 || (item.filter && item.filter.totalRows!==plan.total) ||
       plan.total!==keys.reduce((n,k)=>n+plan.counts[k],0) ||
       !Array.isArray(plan.sample) || !Array.isArray(plan.decisions) ||

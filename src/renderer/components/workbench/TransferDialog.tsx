@@ -12,7 +12,10 @@ import { useAppStore } from '../../store/useAppStore';
 import { erCatalog } from './erDiagram';
 import { inspectMapping, matchingFields, TransferMappingPanel, type Choices } from './TransferMappingPanel';
 import { TransferBatchDialog, TransferReportExport } from './TransferBatchDialog';
-import { countsText, modes, TransferModeField, TransferSamples, usePreviewExpiry, validPreview, writeRows } from './TransferReview';
+import {
+  countsText, modes, referenceCheckNotice, TransferModeField, TransferReferences, TransferSamples,
+  usePreviewExpiry, validPreview, writeRows,
+} from './TransferReview';
 
 interface Props {
   source: TransferTable;
@@ -167,8 +170,9 @@ export function TransferDialog({ source, revision, columns, matching, remembered
         const plan = result.preview;
         if (plan && filter && plan.total !== filter.totalRows)
           return setError('匹配行数已变化，请刷新源表后重新预览。');
-        if (!plan?.token || !validPreview(plan,{mode,mapping,filter}))
-          return setError('预览策略、行数或样本不完整，请重新核对。');
+        if (typeof plan?.token!=='string' || !plan.token || Object.hasOwn(plan,'dependsOn') ||
+            Object.hasOwn(plan,'externalParents') || !validPreview(plan,{mode,mapping,filter}))
+          return setError('预览策略、行数、外键核对结果或样本不完整，请重新核对。');
         if (!plan.total) return setNotice('此范围没有可传输的记录。');
         setPreview(plan);
       }
@@ -210,16 +214,28 @@ export function TransferDialog({ source, revision, columns, matching, remembered
           <p className="break-all">源表　{path(sourceConnection, source)}</p>
           {completed !== undefined ? (
             <Alert tone="success">
-              <p className="break-all">{writeRows(completed)?'已'+verb+' '+writeRows(completed)+' 行至 ':'复核完成，未写入 '}{targetPath}</p>
-              <p>{modes[mode]} · {countsText(completed)}</p>
+              <div className="min-w-0 space-y-1">
+                <p className="break-all">{writeRows(completed)?'已'+verb+' '+writeRows(completed)+' 行至 ':'复核完成，未写入 '}{targetPath}</p>
+                <p className="tabular-nums">{modes[mode]} · {countsText(completed)}</p>
+              </div>
             </Alert>
           ) : <>
             {preview ? (
               <Alert ref={review} tabIndex={-1} tone={production ? 'danger' : 'warning'}>
-                <p className="break-all">{production && '生产环境 · '}{targetPath} · {modes[mode]}</p>
-                <p>源数据 {preview.total} 行 · {countsText(preview.counts)}</p>
-                <strong>{writes?'预计写入 '+writes+' 行':'无需写入，仅复核并生成报告'}</strong>
-                <p>样本含实际行值，请核对后再确认。</p>
+                <div className="min-w-0 w-full space-y-1">
+                  <p className="break-all">{production && '生产环境 · '}{targetPath} · {modes[mode]}</p>
+                  <div className="flex flex-wrap items-baseline gap-x-3 tabular-nums">
+                    <strong>{writes?'预计写入 '+writes+' 行':'无需写入，仅复核并生成报告'}</strong>
+                    <p>源数据 {preview.total} 行 · {countsText(preview.counts)}</p>
+                  </div>
+                  {(preview.selfReference || preview.verifiedReferences>0) && <>
+                    <div className="flex flex-wrap items-baseline gap-x-3">
+                      <TransferReferences plan={preview}/>
+                    </div>
+                    <p>{referenceCheckNotice}</p>
+                  </>}
+                  <p>样本按源表读取顺序显示，含实际行值，请核对后再确认。</p>
+                </div>
               </Alert>
             ) : <>
               <fieldset disabled={!!progress} className="grid grid-cols-2 md:grid-cols-4 gap-3 min-w-0">

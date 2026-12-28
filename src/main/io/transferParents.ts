@@ -7,6 +7,7 @@ import { checkSqliteSource } from './sqliteComparison';
 import { tableReader } from './tableReader';
 import { ascii, targetRelations, transferOrder, type TargetRelations } from './transferOrder';
 import { TransferConflict, type ObserveTransfer } from './transferReview';
+import { TransferTree } from './transferTree';
 
 const invalid='无法核实目标外键与父键，请检查表结构、字段映射和读取权限。';
 const drift='无法确认目标表结构和外键与预检一致，请刷新后重新预检。';
@@ -110,6 +111,9 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
     return names.map(n=>byName.get(name(n))??reject());
   };
   const handlers=tables.map(():ObserveTransfer[]=>[]);
+  const checked=tables.map(()=>new Set<ColumnMeta>());
+  const trees=structures.map((s,i)=>relations[i].selfReference?
+    new TransferTree(s.table,s.columns.filter(c=>c.primaryKey),tuple):undefined);
   const counts=tables.map(()=>0);
   const needs:{child:number;constraint:string;parent:Parent;columns:ColumnMeta[];partial:boolean;
     required:Set<string>;offered:Set<string>;removed:Set<string>}[]=[];
@@ -120,6 +124,8 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
     set.add(digest);
   };
   for (const [i,s] of structures.entries()) {
+    const tree=trees[i];
+    if (tree) handlers[i].push(tree.observe);
     const constraints=new Map<string,ForeignKeyMeta[]>();
     for (const fk of s.foreignKeys) {
       const group=constraints.get(fk.name)??[];
@@ -133,6 +139,9 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
       const parent=await locate(i,fk);
       const local=resolve(s,keys.map(k=>k.column));
       const columns=resolve(parent.structure,parentColumns(keys,parent.structure));
+      for (const c of local) checked[i].add(c);
+      if (parent.index>=0) for (const c of columns) checked[parent.index].add(c);
+      if (parent.index===i) tree!.link(local,columns);
       const required=new Set<string>(),offered=new Set<string>(),removed=new Set<string>();
       const need={child:i,constraint,parent,columns,partial:false,required,offered,removed};
       needs.push(need);
@@ -160,7 +169,17 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
     order,
     observer(index:number):ObserveTransfer|undefined {
       const list=handlers[index];
-      return list.length?(row,entry)=>{for (const handle of list) handle(row,entry);}:undefined;
+      if (!list.length) return;
+      return (row,entry)=>{
+        // Merge keeps the target's original scalar whenever both text forms
+        // agree. Never offer a key with a different type from the stored one.
+        if (entry.action==='update' && entry.before) for (const {name} of checked[index]) {
+          const next=row[name],old=entry.before[name];
+          if (next!==old && next!=null && old!=null && String(next)===String(old))
+            throw new TransferConflict('外键或父键在两端的类型不一致，请统一类型再传输。');
+        }
+        for (const handle of list) handle(row,entry);
+      };
     },
     verify(index:number,proof:{target:object;relations:TargetRelations}) {
       check();
@@ -184,6 +203,8 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
         const missing=needs.filter(n=>n.parent===parent && n.required.size);
         if (!missing.length) continue;
         const fields=new Set(missing.flatMap(n=>n.columns));
+        const tree=missing.some(n=>n.child===parent.index)?trees[parent.index]:undefined;
+        if (tree) for (const column of tree.projection) fields.add(column);
         check();
         // SELECT on an ordinary PostgreSQL parent includes inherited rows.
         // Those rows cannot satisfy an FK to the parent. Declarative partitions
@@ -200,6 +221,7 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
         if (type==='sqlite' && dst.capabilities?.['sql.committed-stream']!==true) return reject();
         await tableReader(registry,parent.address,[...fields],undefined,'transfer')(async rows=>{
           check();
+          if (tree) for (const row of rows) tree.include(row);
           for (const row of rows) for (const need of missing) {
             if (!need.required.size) continue;
             const digest=tuple(row,need.columns);
@@ -211,7 +233,7 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
           ' 组父键无法匹配。请核对父表「'+parent.address.table+'」的筛选范围、字段映射和已有数据。');
       }
       check();
-      return counts;
+      return {counts,orders:trees.map(tree=>tree?.order())};
     },
   };
 }
