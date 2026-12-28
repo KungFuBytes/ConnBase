@@ -34,6 +34,7 @@ import { ConnectionTags } from '../common/ConnectionTags';
 import { filterConnections, searchable } from '../common/connectionSearch';
 import { ConnectionTools } from '../tools/ToolCenter';
 import { ObjectTree } from './ObjectTree';
+import { CopiedTableBar } from './ObjectTransfer';
 
 interface SidebarProps {
   width: number;
@@ -441,6 +442,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
                   className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-md bg-[var(--cb-input)] border border-[var(--cb-border)] focus:border-brand-500/70 outline-none text-[var(--cb-text)] placeholder:text-[var(--cb-muted)]"
                 />
               </div>
+              <CopiedTableBar/>
             </div>
 
             <div className="flex-1 overflow-y-auto px-1.5 py-2 space-y-2">

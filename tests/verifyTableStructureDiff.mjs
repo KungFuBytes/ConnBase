@@ -241,7 +241,11 @@ try {
   }
   const dialog = page.getByRole('dialog', { name: '对比表结构' });
   const click = name => dialog.getByRole('button', { name, exact: true }).click();
-  await page.getByText('items', { exact: true }).first().click({ button: 'right' });
+  const openStructure = async () => {
+    await page.getByText('items', { exact: true }).first().click({ button: 'right' });
+    await page.getByRole('menu').getByRole('menuitem', { name: '对比表结构', exact: true }).click();
+  };
+  await openStructure();
   const connection = dialog.getByLabel('目标连接 *');
   assert.doesNotMatch(await connection.innerText(), /MySQL/);
   await connection.selectOption('two');
@@ -278,7 +282,7 @@ try {
   const requests = action => page.evaluate(a => window.requests.filter(r => r.action === a), action);
   const fits = () => deploy.evaluate(el => [el, el.querySelector('.cbui-dialog-body')].every(n => n.scrollWidth <= n.clientWidth));
   const chooseTarget = async (db, schema) => {
-    await page.getByText('items', { exact: true }).first().click({ button: 'right' });
+    await openStructure();
     await connection.selectOption('two');
     await dialog.getByLabel('目标数据库 *').selectOption(db);
     if (schema) await dialog.getByLabel('目标 Schema *').selectOption({ label: schema });

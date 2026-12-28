@@ -9,6 +9,7 @@ const bundle = await build({
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { TableDataTab } from './src/renderer/components/workbench/TableDataTab';
+    import { TransferDialog } from './src/renderer/components/workbench/TransferDialog';
     import { useAppStore } from './src/renderer/store/useAppStore';
     const table = { name: 'orders_copy', type: 'table' };
     const extra=['items','messages'].map(name=>({name,type:'table'}));
@@ -52,6 +53,7 @@ const bundle = await build({
         getTableData: async req => ({columns: cols(['id','name','note']),rows:req.whereClause==='0'?[]:[{id:'001',name:'陈',note:null}],
           page:1,pageSize:100,totalRows:req.whereClause==='0'?0:req.whereClause?2:3,durationMs:1}),
         getTableStructure: async (id,database,table,schema) => {
+          log.reads?.push({id,database,table,schema});
           if (log.failRead) { log.failRead=false; throw Error('读取失败，请重试'); }
           return { database,table,schema,columns:cols(['id','nickname','note']) };
         },
@@ -137,7 +139,32 @@ const bundle = await build({
         },
       }
     };
-    createRoot(document.getElementById('root')).render(<React.StrictMode><TableDataTab tab={tab}/></React.StrictMode>);
+    const root=createRoot(document.getElementById('root'));
+    root.render(<React.StrictMode><TableDataTab tab={tab}/></React.StrictMode>);
+    log.openPaste=({schema,table:chosen='',create=true,stale=false,partial=false})=>{
+      const orders={name:'orders',type:'table'};
+      const view={name:'orders',type:'view'};
+      const schemas=[
+        {name:'public',tables:[orders,table],views:[]},
+        {name:'empty',tables:[],views:[]},
+        {name:'views',tables:[table],views:[view]},
+        {name:'duplicate',tables:[orders,orders,table],views:[]},
+        {name:'ambiguous',tables:[orders,table],views:[view]},
+        {name:'partial',tables:[orders]},
+      ];
+      const db={name:'archive',schemas:partial?[]:schemas};
+      useAppStore.setState({sqlTrees:{a:sourceTree,b:{databases:[db]}}});
+      const target={connectionId:'b',database:'archive',schema,table:chosen};
+      const source={connectionId:'a',database:'sales',table:'orders'};
+      const columns=cols(['id','nickname','note']);
+      const onCreate=create ? entry=>log.created.push(entry) : undefined;
+      log.created=[];
+      log.reads=[];
+      const show=expired=>root.render(<TransferDialog source={source} columns={columns} revision="1"
+        paste={{target,stale:expired,onCreate}} onClose={()=>root.render(null)}/>);
+      log.expirePaste=()=>show(true);
+      show(stale);
+    };
   ` },
   bundle: true, write: false, outdir: 'test-output', define: { 'process.env.NODE_ENV': '"development"' },
 });
@@ -541,8 +568,114 @@ try {
   assert.equal(await button('确认追加 2 张表').count(),0);
   await click('关闭批次');
   assert.equal(await page.evaluate(()=>transferTest.listeners()),0);
+  const openPaste=async options=>{
+    await page.evaluate(o=>transferTest.openPaste(o),options);
+    await field('目标连接').waitFor();
+    for (const name of ['目标连接','目标库']) assert.ok(await field(name).isDisabled());
+    assert.equal(await field('目标连接').inputValue(),'b');
+    assert.equal(await field('目标库').inputValue(),'archive');
+    assert.equal(await button('记住映射').count(),0);
+  };
+  const closePaste=async()=>{
+    await click('取消');
+    await dialog.waitFor({state:'detached'});
+  };
+  const create=button('按来源创建缺表');
+  const totalCalls=()=>page.evaluate(()=>transferTest.calls.length+transferTest.batchCalls.length);
+  const callsBefore=await totalCalls();
+  await openPaste({});
+  assert.ok(await field('目标 Schema').evaluate(n=>document.activeElement===n));
+  assert.equal(await field('目标 Schema').inputValue(),'');
+  assert.ok(await field('目标表').isDisabled());
+  assert.ok(await create.isDisabled());
+  for (const schema of ['views','duplicate','ambiguous']) {
+    await field('目标 Schema').selectOption(schema);
+    assert.equal(await field('目标表').inputValue(),'');
+    assert.equal(await field('目标表').locator('option[value="orders"]').count(),0);
+    assert.equal(await field('目标表').locator('option[value="orders_copy"]').count(),1);
+    await dialog.getByText(/同名对象.*换名/).waitFor();
+    assert.ok(await create.isEnabled());
+  }
+  await field('目标 Schema').selectOption('empty');
+  assert.ok(await field('目标表').isDisabled());
+  await dialog.getByText(/没有可用表/).waitFor();
+  assert.deepEqual(await page.evaluate(()=>transferTest.reads),[]);
+  await assertFits();
+  await create.click();
+  assert.deepEqual(await page.evaluate(()=>transferTest.created),
+    [{connectionId:'b',database:'archive',schema:'empty',table:'orders'}]);
+  await field('目标 Schema').selectOption('public');
+  assert.equal(await field('目标表').inputValue(),'orders');
+  await field('nickname 的目标字段').waitFor();
+  assert.equal(await create.count(),0);
+  assert.equal(await button('记住映射').count(),0);
+  assert.ok(await button('预览传输').isEnabled());
+  await field('目标表').selectOption('orders_copy');
+  await field('nickname 的目标字段').waitFor();
+  assert.equal((await page.evaluate(()=>transferTest.reads.at(-1))).table,'orders_copy');
+  await page.evaluate(()=>transferTest.expirePaste());
+  await dialog.getByText(/请重新复制/).waitFor();
+  assert.ok(await button('预览传输').isDisabled());
+  assert.ok(await button('添加更多表').isDisabled());
+  await closePaste();
+  await openPaste({schema:'public',table:'orders',stale:true});
+  assert.ok(await field('目标 Schema').isDisabled());
+  assert.ok(await button('预览传输').isDisabled());
+  assert.deepEqual(await page.evaluate(()=>transferTest.reads),[]);
+  await closePaste();
+  await openPaste({schema:'empty',stale:true});
+  assert.ok(await create.isDisabled());
+  await closePaste();
+  await openPaste({partial:true});
+  await dialog.getByText(/未完整载入/).waitFor();
+  assert.ok(await create.isDisabled());
+  assert.ok(await field('目标 Schema').isDisabled());
+  await closePaste();
+  await openPaste({schema:'partial',table:'orders'});
+  await dialog.getByText(/目录不完整/).waitFor();
+  assert.ok(await create.isDisabled());
+  assert.equal(await field('目标表').inputValue(),'');
+  assert.deepEqual(await page.evaluate(()=>transferTest.reads),[]);
+  await closePaste();
+  await page.evaluate(()=>{document.documentElement.dataset.cbTheme='dark';});
+  await openPaste({schema:'views',table:'orders',create:false});
+  assert.ok(await field('目标 Schema').isDisabled());
+  assert.equal(await field('目标表').inputValue(),'');
+  assert.equal(await create.count(),0);
+  assert.deepEqual(await page.evaluate(()=>transferTest.reads),[]);
+  await field('目标表').selectOption('orders_copy');
+  await field('nickname 的目标字段').waitFor();
+  await assertFits();
+  assert.equal(await totalCalls(),callsBefore);
+  await click('预览传输');
+  await field('确认目标表名').fill('orders_copy');
+  assert.deepEqual(await page.evaluate(()=>transferTest.calls.at(-1).target),
+    {connectionId:'b',database:'archive',schema:'views',table:'orders_copy'});
+  assert.ok(await button('确认追加 2 行').isEnabled());
+  await page.evaluate(()=>transferTest.expirePaste());
+  await dialog.getByText(/请重新复制/).waitFor();
+  assert.ok(await button('确认追加 2 行').isDisabled());
+  await closePaste();
+  await openPaste({schema:'public',table:'orders_copy'});
+  await field('nickname 的目标字段').waitFor();
+  assert.equal(await field('目标表').inputValue(),'orders_copy');
+  await click('添加更多表');
+  await page.evaluate(()=>transferTest.expirePaste());
+  await dialog.getByText(/连接或表已变化/).waitFor();
+  assert.ok(await button('预检批次').isDisabled());
+  await click('关闭批次');
+  assert.equal(await totalCalls(),callsBefore+1);
+  await openPaste({schema:'public',table:'orders',create:false});
+  await field('nickname 的目标字段').waitFor();
+  await click('预览传输');
+  await field('确认目标表名').fill('orders');
+  await click('确认追加 2 行');
+  await dialog.getByText(/已追加 2 行至/).waitFor();
+  await click('返回对象树');
+  await dialog.waitFor({state:'detached'});
+  assert.equal(await totalCalls(),callsBefore+3);
   assert.deepEqual(errors,[]);
-  console.log('PASS transfer strategies, dependency order, filtered retry, row decisions, counts, expiration, confirmation, cancellation and narrow layout');
+  console.log('PASS transfer strategies, dependency order, filtered retry, row decisions, counts, expiration, confirmation, cancellation, paste targets and narrow layout');
 } finally {
   await browser.close();
 }

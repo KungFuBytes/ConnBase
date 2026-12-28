@@ -163,6 +163,7 @@ try {
   const button=name=>deploy.getByRole('button',{name,exact:true});
   await page.getByLabel('搜索数据源',{exact:true}).fill('catalog_source');
   await page.getByRole('button',{name:/^打开 .*catalog_source/}).click({button:'right'});
+  await page.getByRole('menu').getByRole('menuitem',{name:'对比表结构',exact:true}).click();
   await compare.getByLabel('目标操作',{exact:true}).selectOption('create');
   await compare.getByLabel('目标连接 *').selectOption(target.id);
   await compare.getByLabel('目标数据库 *').selectOption(target.database);
@@ -418,6 +419,7 @@ try {
   // Start from just the missing child. Never infer a parent solely by name.
   await page.getByLabel('搜索数据源',{exact:true}).fill('detail_source');
   await page.getByRole('button',{name:/^打开 .*detail_source/}).click({button:'right'});
+  await page.getByRole('menu').getByRole('menuitem',{name:'对比表结构',exact:true}).click();
   await compare.getByLabel('目标操作',{exact:true}).selectOption('create');
   await compare.getByLabel('目标连接 *').selectOption(recovery.id);
   await compare.getByLabel('目标数据库 *').selectOption(recovery.database);

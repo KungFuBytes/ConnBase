@@ -10,6 +10,7 @@ import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input, Select }
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { erCatalog } from './erDiagram';
+import { pasteCatalog } from './pasteCatalog';
 import { inspectMapping, matchingFields, TransferMappingPanel, type Choices } from './TransferMappingPanel';
 import { TransferBatchDialog, TransferReportExport } from './TransferBatchDialog';
 import {
@@ -23,7 +24,8 @@ interface Props {
   columns: ColumnMeta[];
   matching?: ExportFilter;
   remembered?: TransferMapping[];
-  onRemember: (mapping: TransferMapping[]) => void;
+  onRemember?: (mapping: TransferMapping[]) => void;
+  paste?: { target: TransferTable; stale: boolean; onCreate?: (target: TransferTable) => void };
   onClose: () => void;
 }
 
@@ -34,7 +36,7 @@ const path = (c: ConnectionConfig | undefined, t: TransferTable) =>
   [c && environment[c.env], c?.name, c?.type, t.database, t.schema, t.table].filter(Boolean).join(' / ');
 const phaseLabel = { preview: '核对中', write: '写入中', commit: '提交中', export: '导出中' };
 
-export function TransferDialog({ source, revision, columns, matching, remembered, onRemember, onClose }: Props) {
+export function TransferDialog({ source, revision, columns, matching, remembered, onRemember, paste, onClose }: Props) {
   const connections = useAppStore(s => s.connections);
   const sessions = useAppStore(s => s.statuses);
   const trees = useAppStore(s => s.sqlTrees);
@@ -43,18 +45,23 @@ export function TransferDialog({ source, revision, columns, matching, remembered
   const sourceSession = useRef(sessions[source.connectionId]);
   const options = connections.filter(c => c.id !== source.connectionId && transferEngine(c.type) &&
     sessions[c.id]?.status === 'connected' && !c.readOnly);
-  const [target, setTarget] = useState(emptyTarget);
+  const [target, setTarget] = useState(paste?.target ?? emptyTarget);
   const { connectionId, database, schema, table } = target;
   const connection = options.find(c => c.id === connectionId);
   const tree = trees[connectionId];
   const refreshing = useAppStore(s => s.loadingSchemas[connectionId]);
+  const pasting = !!paste;
   const catalog = useMemo(() => {
-    if (!tree || !database) return { tables: [] };
-    try { return { tables: erCatalog(tree, database) }; }
-    catch (err) { return { tables: [], error: formatError(err) }; }
-  }, [tree, database]);
-  const schemas = [...new Set(catalog.tables.map(t => t.schema).filter((s): s is string => !!s))];
-  const tables = catalog.tables.filter(t => t.schema === schema);
+    if (pasting) return pasteCatalog(tree, target, connection?.type, source.table);
+    try {
+      const entries = tree && database ? erCatalog(tree, database) : [];
+      const schemas = [...new Set(entries.map(t => t.schema).filter((s): s is string => !!s))];
+      return { schemas, tables: entries.filter(t => t.schema === schema).map(t => t.table), error: '', occupied: false };
+    } catch (err) { return { schemas: [], tables: [], error: formatError(err), occupied: false }; }
+  }, [pasting, tree, target, database, schema, connection?.type, source.table]);
+  const { schemas, tables } = catalog;
+  const selected = tables.includes(table);
+  const chooseSchema = paste && connection?.type === 'postgresql' && !paste.target.schema;
   const production = isProduction(connection,database);
   const [scope, setScope] = useState(matching ? 'matching' : 'table');
   const filter = scope === 'matching' ? matching : undefined;
@@ -77,10 +84,11 @@ export function TransferDialog({ source, revision, columns, matching, remembered
   const review = useRef<HTMLDivElement>(null);
   const alert = useRef<HTMLDivElement>(null);
   const job = useRef('');
-  const stale = !sourceConnection || sourceConnection.updatedAt !== revision ||
+  const stale = (paste && (paste.stale || !connection)) || !sourceConnection || sourceConnection.updatedAt !== revision ||
     sourceSession.current?.status !== 'connected' || sourceSession.current !== sessions[source.connectionId] ||
     (definition && (definition.session !== sessions[connectionId] || definition.config.updatedAt !== connection?.updatedAt ||
-      definition.config.env !== connection?.env || !connection || !tables.some(t => t.table === table)));
+      definition.config.env !== connection?.env || !connection || !selected));
+  const canRead = !!table && (!paste || (selected && !stale && !refreshing));
   const { issue, mapping } = definition ? inspectMapping(mode,columns, definition.columns, choices) : {};
   const writes = preview ? writeRows(preview.counts) : 0;
   const verb = mode==='append'?'追加':'写入';
@@ -107,7 +115,7 @@ export function TransferDialog({ source, revision, columns, matching, remembered
   }, []);
 
   useEffect(() => {
-    if (!table) return;
+    if (!canRead) return;
     const current = useAppStore.getState();
     const session = current.statuses[connectionId];
     const config = current.connections.find(c => c.id === connectionId);
@@ -124,7 +132,7 @@ export function TransferDialog({ source, revision, columns, matching, remembered
     }).catch(() => { if (!ignored) setError('目标表结构读取失败，请重试。'); })
       .finally(() => { if (!ignored) setLoading(false); });
     return () => { ignored = true; };
-  }, [target, columns]);
+  }, [target, columns, canRead]);
 
   function reset() {
     setError('');
@@ -144,6 +152,13 @@ export function TransferDialog({ source, revision, columns, matching, remembered
     setDefinition(undefined);
     setLoading(false);
     setTarget(next);
+  }
+
+  function selectSchema(name: string) {
+    const next = { connectionId, database, schema: name || undefined, table: '' };
+    if (paste && name && pasteCatalog(tree, next, connection?.type, source.table).tables.includes(source.table))
+      next.table = source.table;
+    select(next);
   }
 
   async function submit() {
@@ -203,6 +218,14 @@ export function TransferDialog({ source, revision, columns, matching, remembered
 
   const close = () => { if (!job.current) onClose(); };
   const targetPath = path(definition?.config ?? connection, target);
+  const create = !selected && paste?.onCreate;
+  let hint = database && !schemas.length && !tables.length ? '该库未找到已有表。' : '请选择带完整主键的已有表。';
+  if (paste && selected) hint = production ? '生产环境 · '+targetPath : '目标 · '+targetPath;
+  if (paste && !selected) {
+    if (!create) hint = tables.length ? '请选择目标已有表，表名可以不同。' : '请先在目标库建表，再刷新对象树。';
+    else if (catalog.occupied) hint = '目标已有同名对象，请选择已有表或在创建时换名。';
+    else hint = tables.length ? '请选择已有表，或按来源创建缺表。' : '目标下没有可用表，可按来源创建缺表。';
+  }
   if (batch) return <TransferBatchDialog initial={[{item:{source,target,mapping:mapping ?? [],mode,filter},columns,targets:definition?.columns ?? []}]}
     sourcePath={path(sourceConnection,{...source,table:''})}
     targetPath={path(definition?.config ?? connection,{...target,table:''})} production={production}
@@ -238,9 +261,9 @@ export function TransferDialog({ source, revision, columns, matching, remembered
                 </div>
               </Alert>
             ) : <>
-              <fieldset disabled={!!progress} className="grid grid-cols-2 md:grid-cols-4 gap-3 min-w-0">
+              <fieldset disabled={!!progress || !!paste?.stale} className="grid grid-cols-2 md:grid-cols-4 gap-3 min-w-0">
                 <Field label="目标连接">
-                  <Select ref={initialFocus} value={connectionId} title={connection?.name} onChange={e => {
+                  <Select ref={paste ? undefined : initialFocus} disabled={pasting} value={connectionId} title={connection?.name} onChange={e => {
                     const id = e.target.value;
                     select({ ...emptyTarget, connectionId: id });
                     if (id && !trees[id]) void refresh(id);
@@ -250,36 +273,38 @@ export function TransferDialog({ source, revision, columns, matching, remembered
                   </Select>
                 </Field>
                 <Field label="目标库">
-                  <Select disabled={!tree || refreshing} value={database} title={database}
+                  <Select disabled={pasting || !tree || refreshing} value={database} title={database}
                     onChange={e => select({ connectionId, database: e.target.value, table: '' })}>
                     <option value="">请选择</option>
                     {tree?.databases.map(d => <option key={d.name} value={d.name}>{d.name}</option>)}
                   </Select>
                 </Field>
                 <Field label="目标 Schema">
-                  <Select disabled={!schemas.length} value={schema ?? ''} title={schema}
-                    onChange={e => select({ connectionId, database, schema: e.target.value || undefined, table: '' })}>
-                    <option value="">{schemas.length ? '请选择' : '默认'}</option>
+                  <Select ref={chooseSchema ? initialFocus : undefined}
+                    disabled={!schemas.length || (pasting && !chooseSchema)} value={schema ?? ''} title={schema}
+                    onChange={e => selectSchema(e.target.value)}>
+                    <option value="">{schemas.length ? '请选择' : chooseSchema ? '未载入' : '默认'}</option>
                     {schemas.map(name => <option key={name} value={name}>{name}</option>)}
                   </Select>
                 </Field>
                 <Field label="目标表">
-                  <Select value={table} title={table} disabled={!tables.length}
+                  <Select ref={paste && !chooseSchema ? initialFocus : undefined}
+                    value={selected ? table : ''} title={selected ? table : ''} disabled={!tables.length}
                     onChange={e => select({ ...target, table: e.target.value })}>
                     <option value="">请选择</option>
-                    {tables.map(t => <option key={t.id} value={t.table}>{t.table}</option>)}
+                    {tables.map(name => <option key={name} value={name}>{name}</option>)}
                   </Select>
                 </Field>
               </fieldset>
               {!options.length && <Alert>请先连接另一个可写的 MySQL、PostgreSQL 或 SQLite 数据库。</Alert>}
               {connection && <div className="cbui-row">
-                <span className="text-xs text-[var(--cb-secondary)]">
-                  {catalog.error || (database && !catalog.tables.length ? '该库未找到已有表。' : '请选择带完整主键的已有表。')}
-                </span>
-                <Button className="ml-auto" variant="ghost" size="sm" disabled={!!progress} busy={refreshing}
+                <span className="text-xs break-all text-[var(--cb-secondary)]">{catalog.error || hint}</span>
+                {create && <Button size="sm" disabled={!!stale || !!catalog.error || !!progress || refreshing}
+                  onClick={() => create({ ...target, table: source.table })}>按来源创建缺表</Button>}
+                {!paste && <Button className="ml-auto" variant="ghost" size="sm" disabled={!!progress} busy={refreshing}
                   onClick={() => { select({ ...target, table: '' }); void refresh(connectionId); }}>
                   <RefreshCw size={14} />刷新对象树
-                </Button>
+                </Button>}
               </div>}
             </>}
             <TransferModeField value={mode} disabled={!!progress || !!stale} onChange={next=>{
@@ -296,7 +321,7 @@ export function TransferDialog({ source, revision, columns, matching, remembered
             ) : <p className="text-xs text-[var(--cb-secondary)]">范围 · {filter ? '全部匹配行' : '整表'}</p>}
             {filter && <pre className="cbui-code max-h-24 overflow-auto">WHERE {filter.whereClause}</pre>}
             {emptyScope && <Alert>没有匹配行，请先调整筛选。</Alert>}
-            {loading && <div role="status">读取目标表结构中…</div>}
+            {loading && canRead && <div role="status">读取目标表结构中…</div>}
             {definition && <>
               <div className="cbui-row">
                 <strong className="mr-auto">字段映射</strong>
@@ -305,11 +330,11 @@ export function TransferDialog({ source, revision, columns, matching, remembered
                     reset();
                     setChoices(matchingFields(columns, definition.columns, remembered));
                   }}>套用映射</Button>}
-                  <Button size="sm" disabled={!mapping || !!progress} title="只在当前标签页记住一套字段名"
+                  {onRemember && <Button size="sm" disabled={!mapping || !!progress} title="只在当前标签页记住一套字段名"
                     onClick={() => {
                       if (mapping) onRemember(mapping);
                       setNotice('当前标签页已记住字段映射。关闭标签页后清除。');
-                    }}>记住映射</Button>
+                    }}>记住映射</Button>}
                 </>}
               </div>
               <fieldset disabled={!!progress} className="cbui-stack">
@@ -331,7 +356,8 @@ export function TransferDialog({ source, revision, columns, matching, remembered
                 </label>
               ))}
             </>}
-            {stale && <Alert tone="danger">连接已变化或目标表不可用，请刷新源表并重新选择目标。</Alert>}
+            {stale && <Alert tone="danger">{paste ? '复制来源或目标已变化，请重新复制。' :
+              '连接已变化或目标表不可用，请刷新源表并重新选择目标。'}</Alert>}
             {notice && <Alert>{notice}</Alert>}
             {error && <Alert ref={alert} role="alert" tabIndex={-1} tone="danger">{error}</Alert>}
             {error && table && !definition && !loading && (
@@ -345,7 +371,7 @@ export function TransferDialog({ source, revision, columns, matching, remembered
       <DialogFooter>
         {completed !== undefined ? <>
           {reportToken && <TransferReportExport token={reportToken}/>}
-          <Button variant="primary" autoFocus onClick={close}>返回表格</Button>
+          <Button variant="primary" autoFocus onClick={close}>{paste ? '返回对象树' : '返回表格'}</Button>
         </>
           : progress ? <>
             <span role="status" className="mr-auto text-xs tabular-nums">

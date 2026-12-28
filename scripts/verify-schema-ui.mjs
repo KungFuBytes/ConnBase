@@ -144,6 +144,7 @@ try {
   const button=name=>deploy.getByRole('button',{name,exact:true});
   await page.getByLabel('搜索数据源',{exact:true}).fill('catalog_source');
   await page.getByRole('button',{name:/^打开 .*catalog_source/}).click({button:'right'});
+  await page.getByRole('menu').getByRole('menuitem',{name:'对比表结构',exact:true}).click();
   await compare.getByLabel('目标连接 *').selectOption(target.id);
   await compare.getByLabel('目标数据库 *').selectOption(target.database);
   await compare.getByLabel('目标表 *').selectOption('catalog_target');

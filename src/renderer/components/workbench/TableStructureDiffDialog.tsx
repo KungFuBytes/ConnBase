@@ -65,15 +65,15 @@ function TablePicker({ label, connections, value, tables, update, creation }: Pi
   </div>;
 }
 
-interface Props { initial: DiffTable; dialect: SqlDialect; close: () => void }
-export function TableStructureDiffDialog({ initial, dialect, close }: Props) {
+interface Props { initial: DiffTable; initialCreateTarget?: DiffTable; dialect: SqlDialect; close: () => void }
+export function TableStructureDiffDialog({ initial, initialCreateTarget, dialect, close }: Props) {
   const connections = useAppStore(s => s.connections);
   const statuses = useAppStore(s => s.statuses);
   const trees = useAppStore(s => s.sqlTrees);
   const active = connections.filter(c => c.type === dialect && statuses[c.id]?.status === 'connected');
   const [source, setSource] = useState(initial);
-  const [target, setTarget] = useState<DiffTable>({ ...initial, table: '' });
-  const [mode, setMode] = useState<SchemaPair['mode']>('alter');
+  const [target, setTarget] = useState<DiffTable>(initialCreateTarget ?? { ...initial, table: '' });
+  const [mode, setMode] = useState<SchemaPair['mode']>(initialCreateTarget ? 'create' : 'alter');
   const creating = mode === 'create';
   const supported = ['mysql', 'postgresql', 'sqlite'].includes(dialect);
   const [result, setResult] = useState<StructureChange[]>();

@@ -32,6 +32,7 @@ import { structureCacheKey, useAppStore } from '../../store/useAppStore';
 import { TableStructureDiffDialog } from '../workbench/TableStructureDiffDialog';
 import type { DiffTable } from '../workbench/tableStructureDiff';
 import { ObjectBrowser, useObjectCatalog } from './ObjectBrowser';
+import { useObjectTransfer } from './ObjectTransfer';
 import { supportsOnlineSearch } from './OnlineObjectSearch';
 import { filterObjects, objectId, type CatalogEntry } from './sqlObjects';
 import { Button } from '../../design-system';
@@ -60,6 +61,7 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
   const [browser, setBrowser] = useState<{item?: CatalogEntry; query?: string; pinned?: boolean; saved?:boolean; online?:boolean}>();
   const [limits, setLimits] = useState<Record<string,number>>({});
   const catalog = useObjectCatalog(connection,sqlTree);
+  const transfer = useObjectTransfer(connection,catalog.session,sqlTree);
   const {directory,pins,toggle} = catalog;
   React.useEffect(()=>{ setBrowser(undefined); },[catalog.session,sqlTree,connection.id,connection.type,connection.updatedAt]);
 
@@ -83,7 +85,7 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
   };
 
   // A deployment can refresh its own connection while the audit receipt is still open.
-  if (loading && !compareTable) {
+  if (loading && !compareTable && !transfer.flow) {
     return (
       <div className="flex items-center gap-2 pl-7 py-2 text-xs text-[var(--cb-muted)]">
         <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--cb-accent)]" />
@@ -95,7 +97,7 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
   // ─── SQL Object Tree ─────────────────────────────────────────
   if (isSqlDb(connection.type)) {
     const online = supportsOnlineSearch(connection.type);
-    if (!online && !sqlTree?.databases.length && !catalog.local.pins.length && !catalog.local.error) {
+    if (!online && !sqlTree?.databases.length && !catalog.local.pins.length && !catalog.local.error && !transfer.flow && !compareTable) {
       return (
         <div className="pl-7 py-1.5 text-xs text-[var(--cb-muted)]">暂无可见数据库</div>
       );
@@ -119,14 +121,15 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
       const struct = !failed[nodeKey] && data?.database===dbName && data.schema===schemaName &&
         data.table===tbl.name ? data : undefined;
       const isView = tbl.type === 'view';
-      const compare = () => setCompareTable({
+      const address = {
         connectionId: connection.id, database: dbName, schema: schemaName ?? tbl.schema, table: tbl.name,
-      });
+      };
+      const compare = () => setCompareTable(address);
 
       return (
         <div key={nodeKey}>
           <div className="group flex items-center gap-1 pl-9 pr-2 py-1 text-xs rounded hover:bg-[var(--cb-hover)] cursor-pointer"
-            onContextMenu={isView ? undefined : e => { e.preventDefault(); e.stopPropagation(); compare(); }}>
+            {...(!isView && transfer.events(address,compare))}>
             <button
               disabled={loadingTable[nodeKey]} aria-expanded={isOpen} aria-label={'切换字段 '+item.label}
               onClick={(e) => {
@@ -146,7 +149,8 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
               )}
             </button>
             <button className="flex items-center gap-1.5 flex-1 min-w-0" aria-label={'打开 '+item.label}
-              title={item.label} onClick={()=>openTable(item)}>
+              aria-haspopup={isView ? undefined : 'menu'}
+              title={item.label+(!isView && transfer.supported ? ' · 右击复制或粘贴表' : '')} onClick={()=>openTable(item)}>
               <span className="truncate text-[var(--cb-text)]">{q ? item.label : tbl.name}</span>
               {tbl.rowCount !== undefined && (
                 <span className="text-[10px] text-[var(--cb-muted)] ml-auto shrink-0 group-hover:hidden">
@@ -309,6 +313,8 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
     };
     return (
       <div className="py-0.5 space-y-0.5">
+        {transfer.popup}
+        {transfer.flow}
         {compareTable && <TableStructureDiffDialog dialect={connection.type} initial={compareTable}
           close={() => setCompareTable(undefined)} />}
         {browser && (!browser.item || directory.byId.get(browser.item.id)===browser.item) &&
@@ -347,6 +353,7 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
           return (
             <div key={dbKey}>
               <div
+                {...transfer.events({connectionId:connection.id,database:db.name,table:''})}
                 onClick={() => toggleNode(dbKey, sqlTree.databases.length===1)}
                 className="group flex items-center gap-1.5 pl-5 pr-2 py-1 text-xs rounded hover:bg-[var(--cb-hover)] cursor-pointer"
               >
@@ -356,9 +363,11 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
                   <ChevronRight className="w-3.5 h-3.5 text-[var(--cb-muted)] shrink-0" />
                 )}
                 <Database className="w-3.5 h-3.5 text-[var(--cb-accent)] shrink-0" />
-                <span className="font-medium truncate text-[var(--cb-text)] flex-1">
+                <button aria-label={'数据库 '+db.name} aria-expanded={dbOpen} aria-haspopup={transfer.supported ? 'menu' : undefined}
+                  title={db.name+(transfer.supported ? ' · 右击粘贴表' : '')}
+                  className="font-medium text-left truncate text-[var(--cb-text)] flex-1">
                   {db.name}
-                </span>
+                </button>
                 <button
                   title="查看 ER 关系图"
                   onClick={(e) => {
@@ -431,6 +440,7 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
                       return (
                         <div key={scKey}>
                           <div
+                            {...transfer.events({connectionId:connection.id,database:db.name,schema:sc.name,table:''})}
                             onClick={() => toggleNode(scKey,sc.name==='public')}
                             className="flex items-center gap-1.5 pl-7 pr-2 py-1 text-xs rounded hover:bg-[var(--cb-hover)] cursor-pointer text-[var(--cb-secondary)]"
                           >
@@ -440,7 +450,10 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
                               <ChevronRight className="w-3 h-3 shrink-0" />
                             )}
                             <FolderTree className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-                            <span className="truncate">{sc.name}</span>
+                            <button aria-label={'Schema '+db.name+'.'+sc.name} aria-expanded={scOpen}
+                              aria-haspopup={transfer.supported ? 'menu' : undefined}
+                              title={sc.name+(transfer.supported ? ' · 右击粘贴表' : '')}
+                              className="truncate text-left flex-1">{sc.name}</button>
                             <span className="ml-auto text-[10px] text-[var(--cb-muted)]">
                               {sc.tables.length + sc.views.length}
                             </span>
