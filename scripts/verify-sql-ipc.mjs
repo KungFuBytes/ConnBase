@@ -23,7 +23,7 @@ for (const key of Object.keys(env)) {
 const profile=await mkdtemp(join(tmpdir(),'connbase-sql-ipc-'));
 let desktop, db;
 try {
-  db=await startIsolatedMysql({secondDatabase:true});
+  db=await startIsolatedMysql({secondDatabase:true,activity:true});
   await offlineProfile.createOfflineProfile(profile);
   desktop=await _electron.launch({
     executablePath:createRequire(import.meta.url)('electron'),env,cwd:root,timeout:35000,
@@ -445,7 +445,7 @@ try {
     },protectedId);
     const selectRows=()=>page.evaluate(async ({source,id})=>{
       const {io}=window.nexusApi;
-      const base={match:{kind:'primary'},
+      const base={match:{kind:'primary'},mapping:{kind:'names'},
         left:{connectionId:source,database:'shop',table:'ipc_pick_source'},
         right:{connectionId:id,database:'shop',table:'ipc_pick_target'}};
       const choices=await io.compareRows({...base,action:'fields',requestId:crypto.randomUUID()});
@@ -537,14 +537,21 @@ try {
       };
       return globalThis.writePrompts.length;
     },exchangeFile);
-    const compareBusiness=()=>page.evaluate(async({from,to})=>{
+    const compareBusiness=(mapped=false)=>page.evaluate(async({from,to,mapped})=>{
       const {io}=window.nexusApi;
       const base={left:{connectionId:from,database:'shop',table:'ipc_pick_source'},
         right:{connectionId:to,database:'shop',table:'ipc_pick_target'}};
-      const keys=await io.compareRows({...base,action:'keys',requestId:crypto.randomUUID()});
+      let mapping={kind:'names'};
+      if(mapped) {
+        const choices=await io.compareRows({...base,action:'mapping',requestId:crypto.randomUUID()});
+        if(choices.kind!=='mapping') throw Error('Missing mapping catalog');
+        mapping={kind:'pairs',key:'unique',stamp:choices.stamp,pairs:[
+          {left:'title',right:'product_code'},{left:'note',right:'description'}]};
+      }
+      const keys=await io.compareRows({...base,action:'keys',mapping,requestId:crypto.randomUUID()});
       if(keys.kind!=='keys' || keys.options.length!==1) throw Error('Missing key option');
       const match={kind:'unique',stamp:keys.stamp,...keys.options[0]};
-      const report=await io.compareRows({...base,action:'compare',match,ignored:[],requestId:crypto.randomUUID()});
+      const report=await io.compareRows({...base,action:'compare',mapping,match,ignored:[],requestId:crypto.randomUUID()});
       if(report.kind==='error') return report;
       if(report.kind!=='report' || !report.sync.production || report.sync.disabled || report.counts.changed!==1 ||
           report.counts.left!==2 || report.counts.right!==2) throw Error('Wrong business comparison');
@@ -560,7 +567,7 @@ try {
       const plan=await run({action:'syncPreview',selected:view.rowIds.filter(Boolean),fields:['note']});
       if(plan.kind!=='syncPreview' || plan.insert || plan.update!==1) throw Error('Unexpected business action');
       return run({action:'syncApply',approval:plan.approval,confirmTable:'ipc_pick_target'});
-    },{from:pickSource,to:protectedId});
+    },{from:pickSource,to:protectedId,mapped});
     const denied=await compareBusiness();
     assert.equal(denied.kind,'error');
     assert.match(denied.message,/未允许跨连接/);
@@ -589,6 +596,27 @@ try {
     assert.deepEqual(await readPicked(),[[1,'pick-new','pick-whole'],[4,'pick-stay',null],[5,'pick-right',null],
       [33,'pick-revised','pick-ignore']]);
     console.log('PASS cross-connection key exchange and production write have separate approvals, hidden IDs and independent MySQL readback.');
+    await pickDb.query('ALTER TABLE ipc_pick_target RENAME COLUMN title TO product_code, RENAME COLUMN note TO description');
+    await pickDb.query("UPDATE ipc_pick_target SET description='mapped-keep' WHERE id=33");
+    await desktop.evaluate(()=>{globalThis.allowExchange=false;});
+    assert.match((await compareBusiness(true)).message,/未允许跨连接/);
+    assert.equal(await desktop.evaluate(()=>globalThis.writePrompts.length),promptStart+2);
+    const readMapped=async()=> (await pickDb.query('SELECT id,product_code,description FROM ipc_pick_target ORDER BY id'))[0]
+      .map(r=>[r.id,r.product_code,r.description]);
+    const retained=[[1,'pick-new','pick-whole'],[4,'pick-stay',null],[5,'pick-right',null]];
+    assert.deepEqual(await readMapped(),[...retained,[33,'pick-revised','mapped-keep']]);
+    await desktop.evaluate(()=>{globalThis.allowExchange=true;});
+    assert.deepEqual(await compareBusiness(true),{kind:'synced',insert:0,update:1});
+    const detail=await desktop.evaluate(()=>globalThis.exchangePrompts.at(-1));
+    assert.ok(detail.includes('title → product_code') && !detail.includes('pick-'));
+    const mapped=JSON.parse(await readFile(exchangeFile,'utf8'));
+    assert.deepEqual(mapped.scope.mapping,{kind:'pairs',key:'unique',pairs:[
+      {left:'title',right:'product_code'},{left:'note',right:'description'}]});
+    assert.ok(!Object.hasOwn(mapped.scope.match,'stamp'));
+    assert.ok(mapped.differences.every(r=>[r.left,r.right].every(side=>!side ||
+      Object.keys(side).every(field=>['title','note'].includes(field)))));
+    assert.deepEqual(await readMapped(),[...retained,[33,'pick-revised','pick-ignore']]);
+    console.log('PASS mapped cross-connection MySQL keys, denied exchange, explicit export and scoped update.');
   } finally {
     try {
       if(pickSource) await page.evaluate(async ids=>{

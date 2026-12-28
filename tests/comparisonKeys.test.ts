@@ -45,7 +45,7 @@ describe('certified business keys for full comparisons', () => {
     const registry = registryFor('sqlite');
     const columns: [ColumnMeta[], ColumnMeta[]] = [fields('original_id', 'TEXT'), fields('id', 'text')];
     const signal = fresh();
-    const result = await comparisonKeys(registry, left, right, columns, signal, check);
+    const result = await comparisonKeys(registry, left, right, columns, signal, check, undefined);
     expect(result.options).toEqual([
       { leftIndex: 'pair_old_items', rightIndex: 'pair_items', fields: ['shop', 'sku'] },
       { leftIndex: 'sku_old_items', rightIndex: 'sku_items', fields: ['sku'] },
@@ -53,15 +53,30 @@ describe('certified business keys for full comparisons', () => {
     expect(result.stamp).toMatch(/^[a-f0-9]{64}$/);
     expect(catalogs).toHaveBeenCalledWith(left, registry, columns[0], signal);
     expect(catalogs).toHaveBeenCalledWith(right, registry, columns[1], signal);
-    expect(await comparisonKeys(registry, left, right, columns, signal, check)).toEqual(result);
+    expect(await comparisonKeys(registry, left, right, columns, signal, check, undefined)).toEqual(result);
     catalogs.mockResolvedValueOnce({ stamp: 'c'.repeat(64),
       options: [{ index: 'pair_old_items', fields: ['shop', 'sku'] }, { index: 'sku_old_items', fields: ['sku'] }] });
-    expect((await comparisonKeys(registry, left, right, columns, signal, check)).stamp).not.toBe(result.stamp);
+    expect((await comparisonKeys(registry, left, right, columns, signal, check, undefined)).stamp).not.toBe(result.stamp);
+  });
+
+  it('pairs a reversed composite index only by a complete explicit mapping', async () => {
+    const registry = registryFor('sqlite');
+    const columns: [ColumnMeta[], ColumnMeta[]] = [fields('original_id', 'TEXT'),
+      fields('id', 'TEXT').map((column,i) => ({...column, name:['id','product_code','store'][i]}))];
+    const read = (mapping: Map<string,string> | undefined) => {
+      catalogs.mockResolvedValueOnce({stamp:'a'.repeat(64), options:[{index:'pair', fields:['shop','sku']}]})
+        .mockResolvedValueOnce({stamp:'b'.repeat(64), options:[{index:'reversed', fields:['product_code','store']}]});
+      return comparisonKeys(registry, left, right, columns, fresh(), check, mapping);
+    };
+    expect((await read(undefined)).options).toEqual([]);
+    expect((await read(new Map([['shop','store'],['sku','product_code']]))).options).toEqual([
+      {leftIndex:'pair', rightIndex:'reversed', fields:['shop','sku']},
+    ]);
   });
 
   it('requires the same engine, field order and exact supported type, without overlapping either PK', async () => {
     const read = (engine: Engine, a: string, b = a) => comparisonKeys(registryFor(engine), left, right,
-      [fields('id', a), fields('new_id', b)], fresh(), check);
+      [fields('id', a), fields('new_id', b)], fresh(), check, undefined);
     for (const [engine, type] of [
       ['mysql', 'int unsigned'], ['mysql', 'VARCHAR(80)'], ['mysql', 'text'], ['postgresql', 'character varying(60)'],
       ['postgresql', 'bigint'], ['postgresql', 'text'], ['sqlite', 'INTEGER'], ['sqlite', 'TEXT'],
@@ -73,19 +88,19 @@ describe('certified business keys for full comparisons', () => {
     expect((await read('mysql', 'varchar(32)', 'varchar(64)')).options).toEqual([]);
     const both: [ColumnMeta[], ColumnMeta[]] = [fields('id', 'TEXT'), fields('id', 'TEXT')];
     catalogs.mockResolvedValueOnce({ stamp: 'c'.repeat(64), options: [{ index: 'swapped', fields: ['sku', 'shop'] }] });
-    expect((await comparisonKeys(registryFor('sqlite'), left, right, both, fresh(), check)).options).toEqual([]);
-    await expect(comparisonKeys(registryFor('sqlite', undefined, 'mysql'), left, right, both, fresh(), check))
+    expect((await comparisonKeys(registryFor('sqlite'), left, right, both, fresh(), check, undefined)).options).toEqual([]);
+    await expect(comparisonKeys(registryFor('sqlite', undefined, 'mysql'), left, right, both, fresh(), check, undefined))
       .rejects.toBeInstanceOf(ComparisonError);
     both[1][1].primaryKey = true;
-    expect((await comparisonKeys(registryFor('sqlite'), left, right, both, fresh(), check)).options).toEqual([]);
+    expect((await comparisonKeys(registryFor('sqlite'), left, right, both, fresh(), check, undefined)).options).toEqual([]);
     both[0][0].primaryKey = false;
-    expect((await comparisonKeys(registryFor('sqlite'), left, right, both, fresh(), check)).options).toEqual([]);
+    expect((await comparisonKeys(registryFor('sqlite'), left, right, both, fresh(), check, undefined)).options).toEqual([]);
   });
 
   it('checks cancellation and ownership after each catalog and sanitizes driver failures', async () => {
     const signal = new AbortController();
     const read = (guard = check) => comparisonKeys(registryFor('sqlite'), left, right,
-      [fields('id', 'TEXT'), fields('id', 'TEXT')], signal.signal, guard);
+      [fields('id', 'TEXT'), fields('id', 'TEXT')], signal.signal, guard, undefined);
     catalogs.mockRejectedValueOnce(Error('secret database password'));
     await expect(read()).rejects.toThrow(/^[^a-z]+$/);
     catalogs.mockClear();

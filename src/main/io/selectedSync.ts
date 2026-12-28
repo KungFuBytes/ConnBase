@@ -1,7 +1,7 @@
 import {createHmac,randomBytes,randomUUID} from 'node:crypto';
 import type {SqlBatch,SqlMergeObservation} from '../../../sdk/adapter';
 import {ComparisonError,rowId} from '../../shared/utils/comparisonRows';
-import {syncSelectionLimit,differenceTypes,type ComparedRow,type LargeComparisonRequest,
+import {comparisonRightName,syncSelectionLimit,differenceTypes,type ComparedRow,type LargeComparisonRequest,
   type LargeComparisonResult,type SelectedSyncPreview} from '../../shared/types/rowComparison';
 import type {TransferTable} from '../../shared/types/transfer';
 import type {ConnectionRegistry} from '../drivers/registry';
@@ -36,6 +36,24 @@ const scalar=(v:unknown)=>v===null || typeof v==='boolean' ||
   (typeof v==='number' && Number.isFinite(v) && (!Number.isInteger(v) || Number.isSafeInteger(v)));
 const sqlKey=(row:Row,keys:string[])=>JSON.stringify(keys.map(k=>String(row[k])));
 
+// Plans use left-side names. The spool and both drivers use physical names.
+// Keep private IDs separate: a right PK may also name an ordinary left column.
+function syncFields({summary:{mapping,keys,fields,ignored},identities}:ComparisonData) {
+  const visible=[...keys,...fields,...ignored];
+  requireValid(mapping.kind==='names' || (mapping.kind==='pairs' && mapping.pairs.length===visible.length &&
+    mapping.key===(identities?'unique':'primary')));
+  const toRight=new Map(visible.map(k=>[k,comparisonRightName(mapping,k)]));
+  const rightName=(k:string)=>toRight.get(k)!;
+  const leftFields=[...(identities?.left??[]),...visible];
+  const rightFields=[...(identities?.right??[]),...visible.map(rightName)];
+  const targetKeys=identities?[...identities.right]:keys.map(rightName);
+  requireValid(keys.length && targetKeys.length && (!identities || identities.left.length) &&
+    [leftFields,rightFields].every(names=>new Set(names).size===names.length &&
+      names.every(k=>typeof k==='string' && k.length)));
+  return {visible,leftFields,rightFields,targetKeys,rightName};
+}
+type SyncFields=ReturnType<typeof syncFields>;
+
 // The only long-lived selection state is a list of per-report handles, field names and counts.
 // Values stay in the encrypted comparison spool until a preview or an apply actually needs them.
 export class SelectedSync {
@@ -50,20 +68,10 @@ export class SelectedSync {
     return createHmac('sha256',this.secret).update(row.status).update(rowId(row.key,this.data.summary.keys)).digest('hex');
   }
 
-  // The visible projection omits ignored columns. Source rechecks and locked
-  // target reads always include them, even when the user only edits one field.
-  private fullFields(side:'left'|'right') {
-    const {summary:{keys,fields,ignored},identities}=this.data;
-    const names=[...(identities?.[side] ?? []),...keys,...fields,...ignored];
-    requireValid(new Set(names).size===names.length);
-    return names;
-  }
-
-  private async resolve({selected,fields}:Selection,check:Check) {
+  private async resolve({selected,fields}:Selection,layout:SyncFields,check:Check) {
     const {keys,fields:columns,ignored}=this.data.summary;
     const {identities}=this.data;
-    const leftFields=this.fullFields('left');
-    const all=this.fullFields('right');
+    const {visible,leftFields,rightFields,rightName}=layout;
     requireValid(Array.isArray(selected) && selected.length>0 && selected.length<=syncSelectionLimit &&
       selected.every(id=>typeof id==='string' && /^[a-f0-9]{64}$/.test(id)) && new Set(selected).size===selected.length);
     requireValid(Array.isArray(fields) && fields.length<=columns.length && new Set(fields).size===fields.length &&
@@ -84,20 +92,21 @@ export class SelectedSync {
           bytes+=Buffer.byteLength(JSON.stringify(item));
           requireValid(bytes<=8*1024*1024,'所选差异超过 8 MiB，请分批同步。');
           for (const row of right?[left,right]:[left]) {
-            const expected = row===left ? leftFields : all;
+            const expected = row===left ? leftFields : rightFields;
             requireValid(Object.keys(row).length===expected.length &&
               expected.every(k=>Object.hasOwn(row,k) && scalar(row[k])),unusable);
           }
-          requireValid(!right || keys.every(k=>left[k]===right[k]),drift);
+          requireValid(keys.every(k=>item.key[k]===left[k] && (!right || left[k]===right[rightName(k)])),drift);
           const key=sqlKey(left,keys);
           requireValid(!normalized.has(key),unusable);
           normalized.add(key);
-          const changed=insert?all:fields.filter(k=>left[k]!==right![k]);
+          const changed=insert?visible:fields.filter(k=>left[k]!==right![rightName(k)]);
           requireValid(changed.length,'部分更新行没有勾选发生变化的列，请调整选择。');
           // Driver compares normalized bind values. Refuse a type-only difference that it would skip.
-          requireValid(insert || changed.every(k=>left[k]===null || right![k]===null ||
-            String(left[k])!==String(right![k])),unusable);
-          const write=Object.fromEntries(all.map(k=>[k,insert || changed.includes(k)?left[k]:right![k]]));
+          requireValid(insert || changed.every(k=>left[k]===null || right![rightName(k)]===null ||
+            String(left[k])!==String(right![rightName(k)])),unusable);
+          // Overlay only mapped changes on the original target, never on a renamed source row.
+          const write={...right,...Object.fromEntries(changed.map(k=>[rightName(k),left[k]]))};
           const request:Change['request']=insert
             ? {id,action:'insert',fields:changed,ignoredValues:Object.fromEntries(ignored.map(k=>[k,left[k]]))}
             : {id,action:'update',fields:changed};
@@ -109,9 +118,8 @@ export class SelectedSync {
     return selected.map(id=>found.get(id)!);
   }
 
-  private async verifySource(changes:Change[],job:IoJob,check:Check) {
+  private async verifySource(changes:Change[],names:string[],job:IoJob,check:Check) {
     const {left,leftColumns,summary:{keys,leftRows}}=this.data;
-    const names=this.fullFields('left');
     const expected=new Map(changes.map(c=>[sqlKey(c.source,keys),c.source]));
     const seen=new Set<string>();
     const read=tableReader(this.registry,left,leftColumns,undefined,'transfer');
@@ -133,13 +141,11 @@ export class SelectedSync {
     requireValid(scanned===leftRows && seen.size===changes.length,drift);
   }
 
-  private async merge(changes:Change[],preview:boolean,job:IoJob,check:Check) {
-    const {right,summary}=this.data;
+  private async merge(changes:Change[],layout:SyncFields,preview:boolean,job:IoJob,check:Check) {
+    const {right,identities}=this.data;
     const {database,table,schema}=right;
-    const primary=this.data.identities?.right;
-    const keys=primary ? [...primary] : [...summary.keys];
-    const fields=this.fullFields('right');
-    const mode=primary ? 'update' : 'upsert';
+    const {targetKeys:keys,rightFields:fields}=layout;
+    const mode=identities ? 'update' : 'upsert';
     const merge=this.registry.getSqlAdapter(right.connectionId).capabilities?.['sql.verified-merge'];
     requireValid(typeof merge==='function');
     const review=new TransferReview(mode,keys,fields);
@@ -203,18 +209,19 @@ export class SelectedSync {
         requireValid(last.expiresAt>Date.now(),'预览已过期，请重新对比。');
         selection=last;
       } else selection=req;
-      const changes=await this.resolve(selection,check);
+      const layout=syncFields(this.data);
+      const changes=await this.resolve(selection,layout,check);
       const insert=changes.filter(c=>c.request.action==='insert').length,update=changes.length-insert;
       if (req.action==='syncApply') requireValid(last && last.insert===insert && last.update===update,drift);
       check();
       await scope.recheck(job.signal);
       check();
       // Finish the source stream before borrowing the target, including when both tables share a session.
-      await this.verifySource(changes,job,check);
+      await this.verifySource(changes,layout.leftFields,job,check);
       await scope.recheck(job.signal);
       check();
       if (req.action==='syncApply') requireValid(last && last.expiresAt>Date.now(),'预览已过期，请重新对比。');
-      await this.merge(changes,req.action==='syncPreview',job,check);
+      await this.merge(changes,layout,req.action==='syncPreview',job,check);
       if (req.action==='syncApply') return {kind:'synced',insert,update};
       check();
       const approval=randomUUID(),expiresAt=Date.now()+300_000;

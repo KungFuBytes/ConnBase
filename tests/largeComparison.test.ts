@@ -18,7 +18,7 @@ const row = (id: number | string, val: unknown = 'v', tenant = 'x') => ({ id, te
 const left = { connectionId: 'test', database: 'memory', table: 'a' };
 const right = { ...left, table: 'b' };
 const owner = () => Object.assign(new EventEmitter(), { isDestroyed: () => false, send() {} }) as unknown as WebContents;
-const compare = { requestId: randomUUID(), action: 'compare', left, right, match:{kind:'primary'}, ignored: [] as string[] } as const;
+const compare = { requestId: randomUUID(), action: 'compare', left, right, mapping:{kind:'names'}, match:{kind:'primary'}, ignored: [] as string[] } as const;
 
 function fixture(a = [row(1)], b = [row(2)]) {
   const sender = owner();
@@ -53,6 +53,75 @@ function fixture(a = [row(1)], b = [row(2)]) {
 }
 
 describe('大表全量对比', () => {
+  it('按完整双向字段映射匹配复合主键，右表物理名在左方恰好是另一列',async()=>{
+    const data = [{shop:'x',target_id:1,id:'after'},{shop:'x',target_id:3,id:'only-right'}];
+    const f = fixture([row(1,'before'),row(2,'only-left')],data as unknown as ReturnType<typeof row>[]);
+    f.getTableStructure.mockImplementation(async (database,table)=>({
+      database,table,schema:'public',columns:(table==='a'?['id','tenant','val']:['shop','id','target_id'])
+        .map(name=>({name,type:'TEXT',primaryKey:table==='a'?name!=='val':name!=='id'})),
+    }));
+    const request = {action:'mapping',requestId:randomUUID(),left,right} as const;
+    const choices=await f.run(request);
+    if (choices.kind!=='mapping') throw Error('no mapping');
+    expect(choices.right.map(c=>c.name)).toEqual(['shop','id','target_id']);
+    expect(f.executeQuery).not.toHaveBeenCalled();
+    const pairs=[{left:'id',right:'target_id'},{left:'tenant',right:'shop'},{left:'val',right:'id'}];
+    const mapping={kind:'pairs' as const,key:'primary' as const,stamp:choices.stamp,pairs};
+    const report=await f.run({...compare,mapping});
+    if (report.kind!=='report') throw Error('no report');
+    const {token}=report;
+    const dir=await mkdtemp(join(tmpdir(),'column-pair-'));
+    try {
+      expect(report).toMatchObject({mapping,keys:['id','tenant'],fields:['val'],counts:{left:1,right:1,changed:1,same:0}});
+      expect(await f.run(request)).toEqual(choices);
+      const view={requestId:randomUUID(),filter:'differences' as const,token,query:''};
+      const page=await f.run({...view,action:'page',page:1});
+      if(page.kind!=='page') throw Error();
+      expect(page.rows[1].key).toEqual({id:3,tenant:'x'});
+      expect(page.rows[1].right).toEqual(row(3,'only-right'));
+      expect(page.rows[2].different).toEqual(['val']);
+      expect(page.rows[2].right).toEqual(row(1,'after'));
+      const json=join(dir,'report.json');
+      f.save.mockResolvedValueOnce(json);
+      await f.run({...view,action:'export',format:'json'});
+      const out=JSON.parse(await readFile(json,'utf8'));
+      expect(out.scope.mapping).toEqual({kind:'pairs',key:'primary',pairs});
+      expect(out.scope.mapping).not.toHaveProperty('stamp');
+      expect(out.differences[2].right).toEqual(row(1,'after'));
+    } finally {
+      await f.run({action:'release',requestId:randomUUID(),token});
+      await rm(dir,{recursive:true,force:true});
+    }
+  });
+
+  it('拒绝遗漏或过期的映射、列复用、类型漂移、跨表套用、主键与普通列混配',async()=>{
+    const f=fixture();
+    const request={action:'mapping',requestId:randomUUID(),left,right} as const;
+    const choices=await f.run(request);
+    if(choices.kind!=='mapping') throw Error();
+    const pairs=choices.left.map(c=>({left:c.name,right:c.name}));
+    const base={kind:'pairs',key:'primary',stamp:choices.stamp,pairs} as const;
+    const {mapping:_,...legacy}=compare;
+    for(const action of ['keys','fields','compare']) {
+      const {match,ignored,...source}=legacy;
+      const req={...source,action,...(action!=='keys'&&{match}),...(action==='compare'&&{ignored})};
+      await expect(f.run(req as never)).rejects.toThrow(/映射/);
+    }
+    for(const mapping of [
+      {},null,{kind:'names',pairs}, {...base,stamp:'stale'},{...base,key:'unique'},{...base,sql:'ignore'},
+      {...base,pairs:pairs.slice(1)}, {...base,pairs:[...pairs].reverse()},
+      {...base,pairs:pairs.map(p=>({...p,right:'id'}))},
+      {...base,pairs:pairs.map((p,i)=>({...p,right:pairs[2-i].right}))},
+      {...base,pairs:pairs.map(p=>({...p,other:'injected'}))},
+    ]) await expect(f.run({...compare,mapping} as never)).rejects.toThrow(/映射/);
+    await expect(f.run({...compare,mapping:base,right:{...right,table:'another'}})).rejects.toThrow(/映射/);
+    f.getTableStructure.mockResolvedValueOnce({...left,schema:'public',columns:choices.left.map(c=>({...c,type:'INT'}))});
+    await expect(f.run({...compare,mapping:base})).rejects.toThrow(/映射/);
+    const other=fixture();
+    await expect(other.run({...compare,mapping:base})).rejects.toThrow(/映射/);
+    expect(f.stream).not.toHaveBeenCalled();
+    expect(f.executeQuery).not.toHaveBeenCalled();
+  });
   it('按当前匹配方式只列出可忽略的普通列，拒绝缺省、键列、未知、重复和无效输入', async () => {
     const f = fixture();
     const { ignored: _, ...old } = compare;
@@ -74,7 +143,7 @@ describe('大表全量对比', () => {
     const {summary, page, release} = await f.report(['val']);
     try {
       expect(summary).toMatchObject({counts:{left:1,right:1,same:1,changed:0}, fields:[], ignored:['val'], excluded:[]});
-      await f.run({ action:'fields', left, right, requestId:randomUUID(), match:{kind:'primary'} });
+      await f.run({ action:'fields', left, right, requestId:randomUUID(), match:{kind:'primary'},mapping:{kind:'names'} });
       await expect(f.run({...page,query:marker})).resolves.toMatchObject({matched:0,rows:[]});
       const result = await f.run(page);
       expect(result).toMatchObject({matched:2, rows:[{left:{id:2,tenant:'x'}},{right:{id:3,tenant:'x'}}]});

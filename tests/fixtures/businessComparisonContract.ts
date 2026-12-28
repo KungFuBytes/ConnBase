@@ -22,10 +22,12 @@ export async function checkBusinessComparison(registry: ConnectionRegistry, conn
   const jobs = new IoJobs();
   const service = new LargeComparisons(registry,async()=>undefined);
   const run = (req:LargeComparisonRequest) => jobs.run(owner,req.requestId,job=>service.run(owner,req,job,()=>{}));
+  const mapping = {kind:'names'} as const;
   const review = async (match:ComparisonMatch, ignored:string[] = []) => {
-    const report = await run({action:'compare',left,right,requestId:randomUUID(),match,ignored});
+    const report = await run({action:'compare',left,right,requestId:randomUUID(),mapping,match,ignored});
     if(report.kind!=='report') throw Error('Missing business comparison');
     expect(report.match).toEqual(match);
+    expect(report.mapping).toEqual(mapping);
     expect(report.keys).toEqual(['tenant','sku']);
     expect(report.ignored).toEqual(ignored);
     expect(report.fields).toEqual(ignored.length ? ['price'] : ['price','note']);
@@ -61,9 +63,9 @@ export async function checkBusinessComparison(registry: ConnectionRegistry, conn
     await query('CREATE UNIQUE INDEX shop_by_sku ON inventory_b(tenant,sku)');
     await query("INSERT INTO inventory_a VALUES (1,1,'001',10,'same'),(2,2,'001',80,'left'),(3,2,'missing',20,'only left')");
     await query("INSERT INTO inventory_b VALUES (11,1,'001',10,'same'),(12,2,'001',60,'right'),(3,2,'extra',20,'only right')");
-    const compare={action:'compare' as const,requestId:randomUUID(),left,right,ignored:[]};
+    const compare={action:'compare' as const,requestId:randomUUID(),left,right,mapping,ignored:[]};
     await expect(run(compare as never)).rejects.toThrow(ComparisonError);
-    const keys=await run({action:'keys',left,right,requestId:randomUUID()});
+    const keys=await run({action:'keys',left,right,mapping,requestId:randomUUID()});
     if(keys.kind!=='keys') throw Error('Missing unique indexes');
     expect(keys.options).toEqual([{leftIndex:'inventory_by_sku',rightIndex:'shop_by_sku',fields:['tenant','sku']}]);
     const match={kind:'unique' as const,...keys.options[0],stamp:keys.stamp};

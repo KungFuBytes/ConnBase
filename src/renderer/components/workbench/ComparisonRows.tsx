@@ -1,15 +1,21 @@
 import React from 'react';
-import { comparisonLabels, type ComparedRow } from '../../../shared/types/rowComparison';
+import { comparisonLabels, comparisonRightName, type ComparedRow, type ComparisonMapping } from '../../../shared/types/rowComparison';
 
-function values(row: ComparedRow, side: 'left' | 'right', keyLabel: string) {
-  const record = row[side];
-  if (!record) return row.status === 'uncertain' ? '尚未读到' : '无此' + keyLabel;
-  if (!row.different.length) return JSON.stringify(record);
-  return row.different.map(field => field + ' = ' + JSON.stringify(record[field])).join('\n');
+export function fieldLabel(name: string, mapping?: ComparisonMapping) {
+  return mapping?.kind === 'pairs' ? name + ' → ' + comparisonRightName(mapping, name) : name;
 }
 
-export function ComparisonRows({ rows, renderStatus, keyLabel = '主键' }: {
+function values(row: ComparedRow, side: 'left' | 'right', keyLabel: string, mapping?: ComparisonMapping) {
+  const record = row[side];
+  if (!record) return row.status === 'uncertain' ? '尚未读到' : '无此' + keyLabel;
+  if (!row.different.length && mapping?.kind !== 'pairs') return JSON.stringify(record);
+  const names = row.different.length ? row.different : Object.keys(record);
+  return names.map(field => fieldLabel(field, mapping) + ' = ' + JSON.stringify(record[field])).join('\n');
+}
+
+export function ComparisonRows({ rows, renderStatus, keyLabel = '主键', mapping }: {
   rows: ComparedRow[];
+  mapping?: ComparisonMapping;
   keyLabel?: '主键' | '业务键';
   renderStatus?: (row: ComparedRow, index: number) => React.ReactNode;
 }) {
@@ -22,7 +28,7 @@ export function ComparisonRows({ rows, renderStatus, keyLabel = '主键' }: {
             <td>{renderStatus ? renderStatus(row, i) : comparisonLabels[row.status]}</td>
             <td className="font-mono-code break-all">{JSON.stringify(row.key)}</td>
             {(['left','right'] as const).map(side => (
-              <td key={side}><pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono-code">{values(row, side, keyLabel)}</pre></td>
+              <td key={side}><pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono-code">{values(row, side, keyLabel, mapping)}</pre></td>
             ))}
           </tr>
         ))}

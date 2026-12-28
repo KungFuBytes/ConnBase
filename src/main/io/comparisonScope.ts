@@ -31,6 +31,31 @@ export async function captureScope(registry:ConnectionRegistry,left:TransferTabl
     return disabled('请更新两端连接器，以核对表身份、已提交数据和目标原值。');
   }
 
+  // One PostgreSQL server may answer on several addresses. Its table identity
+  // includes the address, so different digests alone cannot exclude a self-write.
+  async function postmasters(abort:AbortSignal) {
+    if (dest.config.type!=='postgresql' || left.connectionId===right.connectionId ||
+        left.database!==right.database || (left.schema??'public')!==(right.schema??'public') ||
+        left.table!==right.table) return '';
+    const sql='SELECT EXTRACT(EPOCH FROM pg_catalog.pg_postmaster_start_time())::text AS cb_started';
+    async function started(adapter:typeof src) {
+      abort.throwIfAborted();
+      const {hasError,results}=await adapter.executeQuery(sql,left.database,abort);
+      abort.throwIfAborted();
+      const [set]=results;
+      const value=set?.rows[0]?.cb_started;
+      if (hasError!==false || results.length!==1 || set.sql!==sql || set.error || set.cancelled ||
+          set.columns.length!==1 || set.columns[0].name!=='cb_started' || set.rowCount!==1 ||
+          set.rows.length!==1 || Object.keys(set.rows[0]).length!==1 ||
+          typeof value!=='string' || !/^[1-9]\d{0,9}(?:\.\d{1,6})?$/.test(value)) throw Error(changed);
+      const [seconds,fraction='']=value.split('.');
+      return seconds+'.'+fraction.padEnd(6,'0');
+    }
+    const a=await started(src),b=await started(dst);
+    if (a===b) throw Error(changed);
+    return a+':'+b;
+  }
+
   async function read(index:number,abort:AbortSignal) {
     const table=index===0?left:right;
     const fn=(index===0?src:dst).capabilities!['sql.schema-session']!;
@@ -52,12 +77,14 @@ export async function captureScope(registry:ConnectionRegistry,left:TransferTabl
   try {
     const a=await read(0,signal),b=await read(1,signal);
     if (a.slice(0,64)===b.slice(0,64)) return disabled('两端指向同一张表。');
+    const servers=await postmasters(signal);
     return {sync:{production},async recheck(abort){
       try {
         if (registry.getSession(right.connectionId)!==dest || dest.config.readOnly ||
             isProduction(dest.config,right.database)!==production ||
             registry.getSqlAdapter(left.connectionId)!==src || registry.getSqlAdapter(right.connectionId)!==dst ||
-            a!==await read(0,abort) || b!==await read(1,abort)) throw Error(changed);
+            a!==await read(0,abort) || b!==await read(1,abort) ||
+            servers!==await postmasters(abort)) throw Error(changed);
       } catch {
         abort.throwIfAborted();
         throw new ComparisonError(changed);

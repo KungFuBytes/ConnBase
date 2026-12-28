@@ -9,7 +9,7 @@ import { ComparisonError } from '../src/shared/utils/comparisonRows';
 const left = { connectionId: 'private-left', database: 'shop', schema: 'sales', table: 'source' };
 const right = { connectionId: 'private-right', database: 'stock', table: 'destination' };
 const summary: ComparisonSummary = {
-  kind: 'report', token: 'private-token', sync: { production: true },
+  kind: 'report', token: 'private-token', sync: { production: true }, mapping:{kind:'names'},
   match: { kind: 'unique', fields: ['tenant', 'sku'], leftIndex: 'old_sku', rightIndex: 'new_sku', stamp: 'private-stamp' },
   counts: { left: 1, right: 1, changed: 1, same: 10 }, keys: ['tenant', 'sku'],
   fields: ['note', 'price'], ignored: [], excluded: [], leftRows: 12, rightRows: 12,
@@ -56,6 +56,19 @@ const makeLeft = (note: unknown): ComparedRow => ({
   status: 'left', key, different: [], left: { ...key, note, price: '4.00' },
 });
 const single = () => comparisonWorkbook(summary, left, right, { filter: 'left', query: '' }, 1);
+
+it('lists both physical column names and the key mapping without the host stamp', async()=>{
+  const pairs=['price','sku','note','tenant'].map((left,i)=>({left,right:['amount','code','memo','store'][i]}));
+  const report=comparisonWorkbook({...summary,mapping:{kind:'pairs',key:'unique',stamp:'private-proof',pairs}},
+    left,right,{filter:'left',query:''},1);
+  report.add(makeLeft('new'));
+  const data=Buffer.from(report.finish());
+  const rows=await readSheet(data);
+  expect(rows.map(r=>r[9])).toEqual(['右方字段名','memo','amount']);
+  const scope=await readSheet(data,'对比范围');
+  expect(scope).toEqual(expect.arrayContaining([['字段映射',JSON.stringify(pairs)],['右方匹配字段','["store","code"]']]));
+  expect(xml(data)).not.toContain('private-proof');
+});
 
 it('guards the complete report against malformed, hidden, partial or duplicate differences', () => {
   const changed: ComparedRow = { status: 'changed', key, different: ['note'],

@@ -51,6 +51,12 @@ const bundle = await build({
               const mode = test.mode;
               test.requests.push(structuredClone(req));
               if (req.action === 'release') return { kind: 'released' };
+              if (req.action === 'mapping') {
+                const col = (name, type, primaryKey = false) => ({ name, type, primaryKey });
+                return { kind: 'mapping', stamp: 'd'.repeat(64),
+                  left: [col('tenant','TEXT',true), col('id','int',true), col('title','text'), col('note','text')],
+                  right: [col('target_id','INT',true), col('memo','text'), col('title',' TEXT '), col('owner','text',true)] };
+              }
               if (req.action === 'fields') return { kind: 'fields', fields };
               if (req.action === 'compare') {
                 const ignored = req.ignored, compared = fields.filter(f => !ignored.includes(f));
@@ -58,11 +64,12 @@ const bundle = await build({
                 visibleRows = data.map(r => ({ ...r, left: project(r.left), right: project(r.right),
                   different: r.different.filter(f => compared.includes(f)) }))
                   .filter(r => r.status !== 'changed' || r.different.length);
-                report = { kind: 'report', match: { kind: 'primary' }, token: crypto.randomUUID(), fields: compared, ignored, keys, excluded: [],
+                report = { kind: 'report', match: { kind: 'primary' }, mapping: req.mapping, token: crypto.randomUUID(), fields: compared, ignored, keys, excluded: [],
                   leftRows: 503, rightRows: 3, counts: { left: 501, right: 1, changed: visibleRows.length - 502, same: 504 - visibleRows.length },
                   sync: { production: test.production || false, disabled: mode === 'disabled' ? '目标连接只读。' : undefined } };
                 if (mode === 'legacy') delete report.sync;
                 if (mode === 'missing-match') delete report.match;
+                if (mode === 'missing-mapping') delete report.mapping;
                 if (mode === 'missing-ignored') delete report.ignored;
                 if (mode === 'unexpected-ignored') report.ignored = ['id'];
                 if (mode === 'included-ignored') report.fields = fields;
@@ -154,11 +161,16 @@ try {
   await wait(/对比报告缺少同步权限/);
   assert.deepEqual((await requests('compare'))[0].match, { kind: 'primary' });
   assert.deepEqual((await requests('compare'))[0].ignored, []);
+  assert.deepEqual((await requests('compare'))[0].mapping, { kind: 'names' });
+  assert.deepEqual(await requests('mapping'), []);
   assert.deepEqual(await requests('fields'), []);
   assert.deepEqual(await requests('keys'), []);
   await mode('missing-match');
   await click('开始全表对比');
   await wait(/对比报告.*匹配键/);
+  await mode('missing-mapping');
+  await click('开始全表对比');
+  await wait(/对比报告与字段映射/);
   for (const scenario of ['missing-ignored', 'unexpected-ignored']) {
     await mode(scenario);
     await click('开始全表对比');
@@ -356,8 +368,41 @@ try {
   await click('下一条');
   assert.equal(await inserted.nth(2).locator('td').last().textContent(), '"label-1"');
   await click('调整选择');
+  await click('字段映射');
+  assert.equal(await field('映射匹配方式').inputValue(), 'primary');
+  assert.equal(await field('右方列 title').inputValue(), 'title');
+  assert.equal(await field('右方列 tenant').locator('option[value=title]').count(), 0);
+  assert.equal(await field('右方列 note').locator('option[value=owner]').count(), 0);
+  assert.ok(await button('应用映射').isDisabled());
+  await field('右方列 id').selectOption('target_id');
+  await field('右方列 note').selectOption('memo');
+  await field('右方列 tenant').selectOption('owner');
+  assert.ok(await fits());
+  await click('应用映射');
+  assert.equal(await button('加载业务键').count(), 0);
+  assert.equal(await button('预览同步').count(), 0);
+  assert.doesNotMatch(await dialog.innerText(), /已忽略 2 列/);
+  const pairs = { kind: 'pairs', key: 'primary', stamp: 'd'.repeat(64), pairs: [
+    { left: 'tenant', right: 'owner' }, { left: 'id', right: 'target_id' },
+    { left: 'title', right: 'title' }, { left: 'note', right: 'memo' },
+  ] };
+  await click('选择忽略列');
+  await field('忽略列 note').check();
+  assert.deepEqual((await requests('fields')).at(-1).mapping, pairs);
+  await start();
+  assert.deepEqual((await requests('compare')).at(-1).mapping, pairs);
+  await wait(/已忽略 1 列：note → memo/);
+  await row(1).check();
+  await click('预览同步');
+  await production.waitFor();
+  assert.deepEqual(await inserted.locator('td:first-child').allTextContents(),
+    ['tenant → owner','id → target_id','title → title','note → memo忽略列']);
+  assert.equal(await inserted.nth(3).locator('td').last().innerText(), 'NULL');
+  assert.ok(await fits());
+  await click('调整选择');
   await click('选择忽略列');
   await click('清空忽略');
+  await click('恢复同名匹配');
   assert.equal(await row(1).count(), 0);
   await mode('normal');
   await start();

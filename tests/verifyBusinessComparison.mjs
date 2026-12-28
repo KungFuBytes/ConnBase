@@ -43,6 +43,7 @@ const option = {
 };
 const choices = { kind: 'keys', stamp: 'b'.repeat(64), options: [option] };
 const unique = { kind: 'unique', ...option, stamp: choices.stamp };
+const names = { kind: 'names' };
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ offline: true, viewport: { width: 960, height: 680 } });
@@ -85,7 +86,7 @@ try {
   await match.selectOption('unique:0');
   const { requestId, ...load } = requests.shift();
   assert.match(requestId, /^[a-f0-9-]{36}$/);
-  assert.deepEqual(load, { action: 'keys',
+  assert.deepEqual(load, { action: 'keys', mapping: names,
     left: { connectionId: 'left', table: 'source', schema: 'public', database: 'shop' },
     right: { connectionId: 'right', table: 'target', schema: 'public', database: 'shop' },
   });
@@ -95,7 +96,7 @@ try {
     assert.ok(before.includes(detail), detail);
   }
   assert.ok(await fits());
-  const report = { kind: 'report', token: 'report', match: unique, keys: option.fields,
+  const report = { kind: 'report', token: 'report', match: unique, keys: option.fields, mapping: names,
     fields: ['qty', 'note'], ignored: [], excluded: [], sync: { production: false },
     counts: { left: 1, right: 1, changed: 1, same: 0 }, leftRows: 2, rightRows: 2,
   };
@@ -104,6 +105,7 @@ try {
   await dialog.getByRole('alert').filter({ hasText: '匹配键' }).waitFor();
   const compare = requests.shift();
   assert.deepEqual(compare.match, unique);
+  assert.deepEqual(compare.mapping, names);
   assert.deepEqual(compare.ignored, []);
   assert.deepEqual(compare.left, load.left);
   assert.deepEqual(compare.right, load.right);
@@ -230,7 +232,7 @@ try {
   await pick();
   const { requestId: fieldsId, ...fetchFields } = requests.at(-1);
   assert.ok(fieldsId);
-  assert.deepEqual(fetchFields, { action: 'fields', left: load.left, right: load.right, match: unique });
+  assert.deepEqual(fetchFields, { action: 'fields', left: load.left, right: load.right, match: unique, mapping: names });
   for (const name of ['shop', 'sku', 'id']) assert.equal(await ignored(name).count(), 0);
   assert.ok(await sync.isChecked());
   await ignored('note').focus();
@@ -317,8 +319,119 @@ try {
   await dialog.getByText('操作已取消。').waitFor();
   assert.equal(canceled.at(-1), requests.at(-1).requestId);
   assert.equal(await match.locator('option').count(), 1);
+  const editMapping = () => click('字段映射');
+  const target = name => field('右方列 ' + name);
+  const col = (name, type = 'TEXT', primaryKey = false) => ({ name, type, primaryKey });
+  const catalog = { kind: 'mapping', stamp: 'a'.repeat(64),
+    left: [col('id', 'INT', true), col('sku'), col('shop'), col('qty',' INT '), col('note')],
+    right: [col('region'), col('target_id','INT',true), col('balance','int'), col('memo'), col('product')] };
+  const custom = { kind: 'pairs', key: 'unique', stamp: catalog.stamp, pairs: [
+    { left: 'sku', right: 'product' }, { left: 'shop', right: 'region' },
+    { left: 'qty', right: 'balance' }, { left: 'note', right: 'memo' },
+  ] };
+  const loading = defer();
+  responses.push(loading.promise);
+  await editMapping();
+  await click('停止任务');
+  loading.finish(catalog);
+  await dialog.getByText('操作已取消。').waitFor();
+  assert.equal(canceled.at(-1), requests.at(-1).requestId);
+  assert.equal(await button('应用映射').count(), 0);
+  for (const invalid of [{ ...catalog, stamp: '' }, { ...catalog, left: [col('sku'), col('sku')] }]) {
+    responses.push(invalid);
+    await editMapping();
+    await dialog.getByRole('alert').filter({ hasText: '字段映射信息无效' }).waitFor();
+    assert.equal(await button('应用映射').count(), 0);
+  }
+  responses.push({ ...catalog, right: catalog.right.slice(1) });
+  await editMapping();
+  await field('映射匹配方式').selectOption('unique');
+  assert.ok(await button('应用映射').isDisabled());
+  assert.match(await dialog.innerText(), /列数不同/);
+  await page.keyboard.press('Escape');
+  await button('字段映射').waitFor();
+  responses.push({ ...catalog, left: catalog.left.filter(c => !c.primaryKey) });
+  await editMapping();
+  await field('映射匹配方式').selectOption('unique');
+  assert.ok(await button('应用映射').isDisabled());
+  assert.match(await dialog.innerText(), /两表均需主键/);
+  await click('取消映射');
+  responses.push(catalog);
+  await editMapping();
+  const { requestId: mappingId, ...schemaRequest } = requests.at(-1);
+  assert.ok(mappingId);
+  assert.deepEqual(schemaRequest, { action: 'mapping', left: load.left, right: load.right });
+  await field('映射匹配方式').selectOption('unique');
+  assert.equal(await target('id').count(), 0);
+  assert.equal(await target('qty').locator('option[value=target_id]').count(), 0);
+  assert.equal(await target('qty').locator('option[value=region]').count(), 0);
+  assert.equal(await target('qty').inputValue(), '');
+  assert.ok(await button('应用映射').isDisabled());
+  await target('note').selectOption('memo');
+  assert.ok(await target('sku').locator('option[value=memo]').isDisabled());
+  await target('qty').selectOption('balance');
+  await target('sku').selectOption('product');
+  assert.ok(await button('应用映射').isDisabled());
+  await target('shop').selectOption('region');
+  assert.ok(await fits());
+  await click('应用映射');
+  assert.ok(await button('开始全表对比').isDisabled());
+  assert.equal(await match.locator('option[value=primary]').count(), 0);
   responses.push(choices);
   await click('加载业务键');
+  assert.deepEqual(requests.at(-1).mapping, custom);
+  assert.ok(await button('开始全表对比').isDisabled());
+  await match.selectOption('unique:0');
+  assert.match(await dialog.innerText(), /shop → region、sku → product/);
+  responses.push({ kind: 'fields', fields: report.fields });
+  await pick();
+  assert.deepEqual(requests.at(-1).mapping, custom);
+  assert.equal(await ignored('sku').count(), 0);
+  assert.match(await ignored('note').locator('..').innerText(), /note → memo/);
+  const mappedReport = { ...report, mapping: custom, token: 'mapped' };
+  for (const mapping of [names, { ...custom, stamp: 'stale' }, { ...custom, pairs: custom.pairs.toReversed() }]) {
+    responses.push({ ...mappedReport, mapping });
+    await compareNow();
+    await dialog.getByRole('alert').filter({ hasText: '对比报告与字段映射' }).waitFor();
+    assert.equal(requests.at(-1).action, 'release');
+  }
+  responses.push(mappedReport, difference);
+  await compareNow();
+  await sync.check();
+  const mappedRequest = requests.findLast(req => req.action === 'compare');
+  assert.deepEqual(mappedRequest.mapping, custom);
+  assert.deepEqual(mappedRequest.match, unique);
+  assert.match(await field('更新字段 qty').locator('..').innerText(), /qty → balance/);
+  assert.match(await dialog.getByRole('table').innerText(), /qty → balance/);
+  assert.match(await dialog.innerText(), /导出.*左方列名/);
+  await field('更新字段 note').uncheck();
+  assert.ok(await fits());
+  responses.push(plan);
+  await click('预览同步');
+  await confirmation.waitFor();
+  assert.deepEqual(requests.at(-1).fields, ['qty']);
+  assert.match(await dialog.innerText(), /shop → region、sku → product/);
+  assert.deepEqual(await dialog.getByRole('table', { name: '同步写入值' }).locator('td').allTextContents(),
+    ['qty → balance', '3', '8']);
+  await click('调整选择');
+  responses.push(catalog);
+  await editMapping();
+  assert.equal(await target('sku').inputValue(), 'product');
+  await target('shop').selectOption('');
+  await click('取消映射');
+  assert.ok(await sync.isChecked());
+  responses.push({ ...catalog, stamp: 'e'.repeat(64) });
+  await editMapping();
+  await dialog.getByText(/表结构已变化/).waitFor();
+  assert.equal(await target('sku').inputValue(), '');
+  await click('取消映射');
+  await click('恢复同名匹配');
+  assert.equal(requests.at(-1).action, 'release');
+  assert.equal(await match.inputValue(), 'primary');
+  assert.equal(await sync.count(), 0);
+  responses.push(choices);
+  await click('加载业务键');
+  assert.deepEqual(requests.at(-1).mapping, names);
   await match.selectOption('unique:0');
   const outdated = defer();
   responses.push(outdated.promise);

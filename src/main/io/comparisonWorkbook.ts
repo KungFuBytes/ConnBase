@@ -73,9 +73,21 @@ function build(summary: ComparisonSummary, left: TransferTable, right: TransferT
     names.every(s => typeof s === 'string' && s.length && !/[\0\ufffd\ud800-\udfff]/u.test(s)));
   ensure(summary.match.kind === 'primary' || (summary.match.kind === 'unique' &&
     JSON.stringify(summary.match.fields) === JSON.stringify(keys)));
+  const {mapping}=summary;
+  ensure(mapping.kind==='names' || mapping.kind==='pairs');
+  const targets=new Map<string,string>();
+  if (mapping.kind==='pairs') {
+    ensure(mapping.key===summary.match.kind && mapping.pairs.length===names.length);
+    for (const {left,right} of mapping.pairs) {
+      ensure(names.includes(left) && !targets.has(left) && typeof right==='string' && right.length);
+      targets.set(left,right);
+    }
+    ensure(new Set(targets.values()).size===names.length);
+  }
   const book = textWorkbook();
-  const write = book.worksheet('差异报告', [13, 42, 24, 34, 16, 34, 16, 30, 30]);
-  write(['状态', '匹配键', '字段名', '左值', '左类型', '右值', '右类型', '左库表', '右库表']);
+  const write = book.worksheet('差异报告', [13, 42, 24, 34, 16, 34, 16, 30, 30, ...(targets.size?[24]:[])]);
+  write(['状态', '匹配键', '字段名', '左值', '左类型', '右值', '右类型', '左库表', '右库表',
+    ...(targets.size?['右方字段名']:[])]);
   const a = tableName(left), b = tableName(right);
   const scope = book.worksheet('对比范围', [22, 76]);
   scope(['项目', '范围']);
@@ -86,6 +98,10 @@ function build(summary: ComparisonSummary, left: TransferTable, right: TransferT
   scope(['已搜索', searched ? '是' : '否']);
   scope(['匹配方式', summary.match.kind === 'primary' ? '主键' : '业务键']);
   scope(['匹配字段', JSON.stringify(summary.keys)]);
+  if (mapping.kind==='pairs') {
+    scope(['右方匹配字段',losslessJson(keys.map(k=>targets.get(k)))]);
+    scope(['字段映射',losslessJson(mapping.pairs)]);
+  }
   if (summary.match.kind === 'unique') {
     scope(['左方唯一索引', summary.match.leftIndex]);
     scope(['右方唯一索引', summary.match.rightIndex]);
@@ -127,7 +143,8 @@ function build(summary: ComparisonSummary, left: TransferTable, right: TransferT
     const detail = status === 'changed' ? delta : fields;
     for (const field of detail.length ? detail : [undefined]) {
       write([comparisonLabels[status], key, field ?? '（仅匹配键）',
-        ...cell(row.left, field), ...cell(row.right, field), a, b]);
+        ...cell(row.left, field), ...cell(row.right, field), a, b,
+        ...(targets.size?[field===undefined?'（仅匹配键）':targets.get(field)!]:[])]);
     }
     seen.add(identity);
     remaining[status]--;

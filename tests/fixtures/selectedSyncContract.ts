@@ -42,13 +42,15 @@ export async function checkSelectedSync(registry: ConnectionRegistry, connection
   });
   const preview = async (crossBatch = false, ignoreMemo = false) => {
     const ignored = ignoreMemo ? ['memo'] : [];
-    const report = await run({ action: 'compare', requestId: randomUUID(), left, right, match:{kind:'primary'}, ignored });
+    const report = await run({ action: 'compare', requestId: randomUUID(), left, right,
+      mapping: { kind: 'names' }, match:{kind:'primary'}, ignored });
     if (report.kind !== 'report') throw Error('Comparison report missing');
     const { token } = report;
     expect(report.counts).toEqual({ left: 2, right: 1, changed: 130, same: 1 });
     expect(report.sync.production).toBe(false);
     expect(report.sync.disabled).toBeUndefined();
     expect(report.keys).toEqual(['tenant', 'id']);
+    expect(report.mapping).toEqual({ kind: 'names' });
     expect(report.ignored).toEqual(ignored);
     expect(report.fields).toEqual(ignoreMemo ? ['amount'] : ['amount', 'memo']);
     const options: { id: string; row: ComparedRow; page: number }[] = [];
@@ -124,7 +126,7 @@ export async function checkSelectedSync(registry: ConnectionRegistry, connection
 
     // A key-only comparison can still insert complete rows, including a genuine NULL.
     const byKey = (ignored: string[]) => run({ action: 'compare', requestId: randomUUID(), left, right,
-      match: { kind: 'primary' }, ignored });
+      mapping: { kind: 'names' }, match: { kind: 'primary' }, ignored });
     await expect(byKey(['memo', 'amount'])).rejects.toThrow(ComparisonError);
     const keysOnly = await byKey(['amount', 'memo']);
     if (keysOnly.kind !== 'report') throw Error('Missing key-only report');

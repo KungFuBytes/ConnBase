@@ -32,6 +32,23 @@ export interface SelectedSyncPreview {
   ))[];
 }
 export const comparisonIdleMs = 15 * 60 * 1000;
+export type ComparisonColumn = { name:string; type:string; primaryKey:boolean };
+export type ComparisonPair = { left:string; right:string };
+export type ComparisonMapping = { kind:'names' } | {
+  kind:'pairs'; key:'primary'|'unique'; stamp:string; pairs:ComparisonPair[];
+};
+export interface ComparisonMappingChoices {
+  kind:'mapping'; stamp:string; left:ComparisonColumn[]; right:ComparisonColumn[];
+}
+
+/** Call after validating a complete mapping. A missing pair must never imply an identity mapping. */
+export function comparisonRightName(mapping:ComparisonMapping,left:string):string {
+  if (mapping.kind==='names') return left;
+  const pair=mapping.pairs.find(p=>p.left===left);
+  if (!pair) throw Error('找不到右方对应列，请重新选择字段映射。');
+  return pair.right;
+}
+
 export interface ComparisonKey { leftIndex: string; rightIndex: string; fields: string[] }
 export type ComparisonMatch = { kind: 'primary' } | (ComparisonKey & { kind: 'unique'; stamp: string });
 export interface ComparisonKeyChoices { kind: 'keys'; options: ComparisonKey[]; stamp: string }
@@ -40,9 +57,10 @@ export type SqliteComparisonPage = {
 };
 export type LargeComparisonRequest = { requestId: string } & (
   | SqliteComparisonPage
-  | { action: 'keys'; left: TransferTable; right: TransferTable }
-  | { action: 'fields'; left: TransferTable; right: TransferTable; match: ComparisonMatch }
-  | { action: 'compare'; left: TransferTable; right: TransferTable; match: ComparisonMatch; ignored: string[] }
+  | { action: 'mapping'; left: TransferTable; right: TransferTable }
+  | { action: 'keys'; left: TransferTable; right: TransferTable; mapping: ComparisonMapping }
+  | { action: 'fields'; left: TransferTable; right: TransferTable; mapping: ComparisonMapping; match: ComparisonMatch }
+  | { action: 'compare'; left: TransferTable; right: TransferTable; mapping: ComparisonMapping; match: ComparisonMatch; ignored: string[] }
   | (DifferenceFilter & { action: 'page'; token: string; page: number })
   | (DifferenceFilter & { action: 'export'; token: string; format: 'json' | 'xlsx' })
   | {action:'syncPreview';token:string;selected:string[];fields:string[]}
@@ -52,6 +70,7 @@ export type LargeComparisonRequest = { requestId: string } & (
 
 export interface ComparisonSummary {
   kind: 'report';
+  mapping: ComparisonMapping;
   match: ComparisonMatch;
   sync:{production:boolean;disabled?:string};
   token: string;
@@ -70,7 +89,7 @@ export interface ComparisonPage {
   page: number;
   matched: number;
 }
-export type LargeComparisonResult = ComparisonSummary | ComparisonPage | ComparisonKeyChoices
+export type LargeComparisonResult = ComparisonSummary | ComparisonPage | ComparisonKeyChoices | ComparisonMappingChoices
   | { kind: 'fields'; fields: string[] }
   | SelectedSyncPreview
   | {kind:'synced';insert:number;update:number}

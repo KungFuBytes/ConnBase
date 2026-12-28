@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { checkTransfers } from './fixtures/transferContract';
 import { checkSchemaDeployment } from './fixtures/schemaDeploymentContract';
 import { checkSelectedSync } from './fixtures/selectedSyncContract';
+import { checkMappedComparison } from './fixtures/mappedComparisonContract';
 import { checkCatalog } from './fixtures/catalogContract';
 import { checkDesignerScope } from './fixtures/designerScope';
 import { checkTemporaryPostgres } from './fixtures/temporaryPostgres';
@@ -142,6 +143,14 @@ it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在�
     },{port,username:'postgres',password,database:'postgres'});
   });
 },150000);
+
+it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在独立临时库中核对异名列映射与选择性写入',async()=>{
+  await withPostgres(async(_directory,port,password)=>{
+    await exercise('postgresql',undefined,async(registry,config)=>{
+      await checkMappedComparison(registry,config.id,'postgres');
+    },{port,username:'postgres',password,database:'postgres'});
+  });
+},240000);
 
 it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在独立临时库中验证传输、结构部署与对象目录',async()=>{
   await withPostgres(async(directory,port,password)=>{

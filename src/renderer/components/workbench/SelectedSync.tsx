@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import {
   comparisonLabels, syncSelectionLimit, type ComparedRow, type ComparisonPage, type ComparisonSummary,
-  type ComparisonMatch, type SelectedSyncPreview,
+  type ComparisonMapping, type ComparisonMatch, type SelectedSyncPreview,
 } from '../../../shared/types/rowComparison';
 import { Alert, Button, DialogBody, DialogFooter, Field, Input, Select } from '../../design-system';
-import { ComparisonRows } from './ComparisonRows';
+import { ComparisonRows, fieldLabel } from './ComparisonRows';
 
 export type Selection = Map<string, ComparedRow>;
 export const sameList = (items: string[], expected: string[]) => Array.isArray(items) && items.length === expected.length &&
@@ -77,7 +77,7 @@ export function SyncChoices({ report, page, disabled, selected, setSelected, fie
   const keyLabel = business ? '业务键' : '主键';
   if (report.sync.disabled) return <>
     <Alert tone="warning">{report.sync.disabled}</Alert>
-    <ComparisonRows rows={page.rows} keyLabel={keyLabel} />
+    <ComparisonRows rows={page.rows} keyLabel={keyLabel} mapping={report.mapping} />
   </>;
   const ids = page.rowIds.filter((id): id is string => id !== null);
   const visible = ids.filter(id => selected.has(id)).length;
@@ -116,18 +116,18 @@ export function SyncChoices({ report, page, disabled, selected, setSelected, fie
               const next = new Set(fields);
               if (e.target.checked) next.add(name); else next.delete(name);
               setFields(next);
-            }} />{name}
+            }} />{fieldLabel(name, report.mapping)}
           </label>)}
           <Button size="sm" onClick={() => setFields(new Set(report.fields))} disabled={fields.size === report.fields.length}>全选字段</Button>
           <Button size="sm" onClick={() => setFields(new Set())} disabled={!fields.size}>清空字段</Button>
         </div>
         {!!unmatched.length && <Alert tone="warning">
           有 {unmatched.length} 条更新未选中任何差异字段。请为每条更新至少勾选一个差异字段，或取消相应行。
-          首条{keyLabel} {JSON.stringify(unmatched[0].key)}，差异字段 {unmatched[0].different.join('、')}。
+          首条{keyLabel} {JSON.stringify(unmatched[0].key)}，差异字段 {unmatched[0].different.map(k => fieldLabel(k, report.mapping)).join('、')}。
         </Alert>}
       </fieldset>}
     </div>
-    <ComparisonRows rows={page.rows} keyLabel={keyLabel} renderStatus={(row, i) => {
+    <ComparisonRows rows={page.rows} keyLabel={keyLabel} mapping={report.mapping} renderStatus={(row, i) => {
       const id = page.rowIds[i];
       if (!id) return comparisonLabels[row.status];
       const checked = selected.has(id);
@@ -153,6 +153,7 @@ function value(data: unknown) {
 interface ReviewProps {
   plan: SelectedSyncPreview;
   match: ComparisonMatch;
+  mapping: ComparisonMapping;
   left: string;
   right: string;
   table: string;
@@ -164,7 +165,7 @@ interface ReviewProps {
   apply: (name: string) => void;
 }
 
-export function SyncReview({ plan, match, left, right, table, selected, progress, stop, message, edit, apply }: ReviewProps) {
+export function SyncReview({ plan, match, mapping, left, right, table, selected, progress, stop, message, edit, apply }: ReviewProps) {
   const keyLabel = match.kind === 'unique' ? '业务键' : '主键';
   const [index, setIndex] = useState(0);
   const [checked, setChecked] = useState(false);
@@ -185,7 +186,9 @@ export function SyncReview({ plan, match, left, right, table, selected, progress
         <div className="space-y-1">
           <p>左方来源 · {left}</p>
           <p>右方目标 · <strong>{right}</strong></p>
-          {match.kind === 'unique' && <p>业务键 {match.fields.join('、')} · 左方唯一索引 {match.leftIndex} · 右方唯一索引 {match.rightIndex}</p>}
+          {match.kind === 'unique' && <p>业务键 {match.fields.map(k => fieldLabel(k, mapping)).join('、')} · 左方唯一索引 {match.leftIndex} · 右方唯一索引 {match.rightIndex}</p>}
+          {mapping.kind === 'pairs' && match.kind === 'primary' &&
+            <p>主键 {Object.keys(row.key).map(k => fieldLabel(k, mapping)).join('、')}</p>}
         </div>
         <Alert tone="warning">将提交全部 {plan.rows.length} 条勾选记录，包括其他页和搜索隐藏的记录。
           {match.kind === 'unique' ? '只写入勾选的差异字段，不修改业务键或主键，不新增或删除记录。'
@@ -206,12 +209,12 @@ export function SyncReview({ plan, match, left, right, table, selected, progress
         </div>
         <p className="select-text font-mono-code">完整{keyLabel} {JSON.stringify(row.key)}</p>
         <table className="cbui-table table-fixed" aria-label="同步写入值">
-          <thead><tr><th className="w-1/4">写入字段</th><th>右方原值</th><th>左方新值</th></tr></thead>
+          <thead><tr><th className="w-1/4">{mapping.kind === 'pairs' ? '左方列 → 右方写入列' : '写入字段'}</th><th>右方原值</th><th>左方新值</th></tr></thead>
           <tbody>{item.fields.map(k => {
             const ignored = item.action === 'insert' && Object.hasOwn(item.ignoredValues, k);
             const source = ignored ? item.ignoredValues : row.left!;
             return <tr key={k}>
-              <td>{k}{ignored && <strong className="block text-[var(--cb-danger)]">忽略列</strong>}</td>
+              <td>{fieldLabel(k, mapping)}{ignored && <strong className="block text-[var(--cb-danger)]">忽略列</strong>}</td>
               <td className="select-text font-mono-code whitespace-pre-wrap">{adding ? '无此主键' : value(row.right![k])}</td>
               <td className="select-text font-mono-code whitespace-pre-wrap">{value(source[k])}</td>
             </tr>;

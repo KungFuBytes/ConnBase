@@ -2,6 +2,7 @@ import mysql from 'mysql2/promise';
 import { checkTransfers } from './fixtures/transferContract';
 import { checkSchemaDeployment } from './fixtures/schemaDeploymentContract';
 import { checkSelectedSync } from './fixtures/selectedSyncContract';
+import { checkMappedComparison } from './fixtures/mappedComparisonContract';
 import { checkCatalog } from './fixtures/catalogContract';
 import {checkWorkbench} from './fixtures/workbenchContract';
 import {checkSqlActivity} from './fixtures/sqlActivityContract';
@@ -15,6 +16,23 @@ import {exportDatasetToFile,importDatasetFromFile} from '../src/main/io/importEx
 import type {ConnectionConfig} from '../src/shared/types/connection';
 
 describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台',()=>{
+  it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('核对异名列映射与选择性写入',async()=>{
+    const path='./fixtures/isolatedMysql.mjs';
+    const db=await (await import(path)).startIsolatedMysql({activity:true});
+    const registry=new ConnectionRegistry();
+    try {
+      const binding=attachTestDriver(registry,'mysql');
+      const {host,port,user,password}=db.options;
+      const config:ConnectionConfig={...binding,id:'mapped',name:'mapped',type:'mysql',env:'local',
+        host,port,username:user,password,database:'shop',createdAt:'',updatedAt:'',
+        ssl:{enabled:false,rejectUnauthorized:true},ssh:{enabled:false,host:'',username:'',port:22,authMethod:'privateKey'}};
+      expect((await registry.connect(config)).status).toBe('connected');
+      const limited={...config,id:'without-process',username:db.limited.user,password:db.limited.password};
+      expect((await registry.connect(limited)).status).toBe('connected');
+      await checkMappedComparison(registry,config.id,'shop',limited.id);
+    } finally {await registry.disconnectAll();await db.close();}
+  },90000);
+
   it('测试、只读、分页、结构预览、提交回滚、导入导出、取消和重连',async()=>{
     const path='./fixtures/isolatedMysql.mjs';
     const db=await (await import(path)).startIsolatedMysql({activity:!!process.env.CONNBASE_TEST_DEV_CBP_DIR,secondDatabase:true});

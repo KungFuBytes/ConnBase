@@ -80,7 +80,8 @@ export function assertBusinessKey(row: Record<string, unknown>, keys: string[], 
 }
 
 export async function comparisonKeys(registry: ConnectionRegistry, left: TransferTable, right: TransferTable,
-    columns: [ColumnMeta[], ColumnMeta[]], signal: AbortSignal, check: () => void):
+    columns: [ColumnMeta[], ColumnMeta[]], signal: AbortSignal, check: () => void,
+    mapping:ReadonlyMap<string,string>|undefined):
     Promise<{ options: ComparisonKey[]; stamp: string }> {
   checkActive(signal, check);
   const engine = engineOf(registry, left);
@@ -104,26 +105,30 @@ export async function comparisonKeys(registry: ConnectionRegistry, left: Transfe
   if (!a.stamp || !b.stamp) return none;
   const other = new Map(columns[1].map(c => [c.name, c]));
   const allowed = new Set(columns[0].filter(c => {
-    const r = other.get(c.name);
-    return r && !r.primaryKey && !c.primaryKey && identifier(c.name, engine) &&
+    const r = other.get(mapping ? mapping.get(c.name) ?? '' : c.name);
+    return r && !r.primaryKey && !c.primaryKey && identifier(c.name, engine) && identifier(r.name, engine) &&
       normalized(c) === normalized(r) && supportedType(normalized(c), engine);
   }).map(c => c.name));
   const byFields = new Map<string, string[]>();
+  // Explicit mappings establish the component correspondence, even when the
+  // two certified unique indexes enumerate those components in another order.
+  const signature=(fields:string[])=>JSON.stringify(mapping?[...fields].sort():fields);
   for (const { index, fields } of b.options) {
-    const key = JSON.stringify(fields);
+    const key = signature(fields);
     if (!byFields.has(key)) byFields.set(key, []);
     byFields.get(key)!.push(index);
   }
   const options: ComparisonKey[] = [];
   for (const { index, fields } of a.options) {
     if (!fields.length || fields.length > maxBindings || !fields.every(f => allowed.has(f))) continue;
-    for (const rightIndex of byFields.get(JSON.stringify(fields)) ?? []) {
+    const target=mapping?fields.map(name=>mapping.get(name)!):fields;
+    for (const rightIndex of byFields.get(signature(target)) ?? []) {
       if (options.length >= 4096) throw new ComparisonError('两侧可配对的唯一索引过多。');
       options.push({ leftIndex: index, rightIndex, fields: [...fields] });
     }
   }
   const stamp = createHash('sha256').update(JSON.stringify([
-    engine, a.stamp, b.stamp, definition(columns[0]), definition(columns[1]), options,
+    engine, a.stamp, b.stamp, definition(columns[0]), definition(columns[1]), options, mapping && [...mapping],
   ])).digest('hex');
   return { options, stamp };
 }
