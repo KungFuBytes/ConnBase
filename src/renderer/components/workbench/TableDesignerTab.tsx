@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Check,
   Code2,
   KeyRound,
   ListTree,
@@ -15,6 +14,7 @@ import type { WorkspaceTab } from '../../../shared/types/workspace';
 import { formatError } from '../../../shared/utils/formatters';
 import { isSqlDb, type SqlDialect } from '../../../shared/utils/sqlUtils';
 import { getApi } from '../../services/api';
+import { Button } from '../../design-system';
 import { useAppStore } from '../../store/useAppStore';
 import { CodeEditor } from '../common/CodeEditor';
 import { SqlPreviewModal } from '../modals/SqlPreviewModal';
@@ -128,8 +128,8 @@ export const TableDesignerTab: React.FC<TableDesignerTabProps> = ({ tab }) => {
   const [indexes, setIndexes] = useState<IndexDraft[]>([]);
   const [loading, setLoading] = useState(false);
 
-  const [previewStatements, setPreviewStatements] = useState<string[]>([]);
-  const [previewOpen, setPreviewOpen] = useState(false);
+  const [preview, setPreview] = useState<{token:string; statements:string[]; draft:string}>();
+  const [previewing, setPreviewing] = useState(false);
   const [applying, setApplying] = useState(false);
 
   const initLoad = useCallback(async () => {
@@ -249,46 +249,36 @@ export const TableDesignerTab: React.FC<TableDesignerTabProps> = ({ tab }) => {
     ]);
   };
 
+  const draft = {connectionId:tab.connectionId, database, schema:tab.schema,
+    table:tableName.trim(), isNewTable, columns, indexes};
   const handlePreview = async () => {
+    setPreviewing(true);
     try {
-      const stmts = await getApi().sql.previewDDL({
-        connectionId: tab.connectionId,
-        database,
-        schema: tab.schema,
-        table: tableName.trim(),
-        isNewTable,
-        columns,
-        indexes,
-      });
-      setPreviewStatements(stmts);
-      setPreviewOpen(true);
+      const result = await getApi().sql.previewDDL(draft);
+      setPreview({...result, draft:JSON.stringify(draft)});
     } catch (err) {
       pushToast({ level: 'error', title: '生成 DDL 预览失败', detail: formatError(err) });
+    } finally {
+      setPreviewing(false);
     }
   };
 
   const handleApply = async () => {
-    if (!tableName.trim()) {
-      pushToast({ level: 'warning', title: '请输入表名' });
+    if (applying) return;
+    if (!preview || JSON.stringify(draft)!==preview.draft) {
+      setPreview(undefined);
+      pushToast({ level: 'warning', title: '设计内容已变化，请重新预览' });
       return;
     }
     setApplying(true);
     try {
-      const res = await getApi().sql.applyDDL({
-        connectionId: tab.connectionId,
-        database,
-        schema: tab.schema,
-        table: tableName.trim(),
-        isNewTable,
-        columns,
-        indexes,
-      });
+      const res = await getApi().sql.applyDDL(preview.token);
       if (res.success) {
         pushToast({
           level: 'success',
           title: isNewTable ? `表 ${tableName} 创建成功` : `表结构变更已应用 (${res.statements.length} 条语句)`,
         });
-        setPreviewOpen(false);
+        setPreview(undefined);
         await refreshSchema(tab.connectionId);
         if (isNewTable) {
           updateTab(tab.id, { table: tableName.trim(), title: `设计 · ${tableName.trim()}` });
@@ -301,6 +291,7 @@ export const TableDesignerTab: React.FC<TableDesignerTabProps> = ({ tab }) => {
     } catch (err) {
       pushToast({ level: 'error', title: '表结构未确认更新', detail: formatError(err) });
     } finally {
+      setPreview(undefined);
       setApplying(false);
     }
   };
@@ -360,22 +351,14 @@ export const TableDesignerTab: React.FC<TableDesignerTabProps> = ({ tab }) => {
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
           )}
-          <button
+          <Button
             onClick={handlePreview}
-            disabled={!hasChanges}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md text-xs border border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-sky-300 hover:bg-sky-500/25 disabled:opacity-40"
+            disabled={!hasChanges || applying || previewing || loading}
+            variant="primary" busy={previewing}
           >
             <Code2 className="w-3.5 h-3.5" />
             预览 DDL
-          </button>
-          <button
-            onClick={handleApply}
-            disabled={!hasChanges || applying}
-            className="flex items-center gap-1 px-3 py-1 rounded-md text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-40"
-          >
-            {applying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-            {isNewTable ? '创建数据表' : '应用变更'}
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -643,10 +626,10 @@ export const TableDesignerTab: React.FC<TableDesignerTabProps> = ({ tab }) => {
       </div>
 
       <SqlPreviewModal
-        open={previewOpen}
+        open={!!preview}
         title={`DDL 变更预览 · ${tableName}`}
-        statements={previewStatements}
-        onClose={() => setPreviewOpen(false)}
+        statements={preview?.statements ?? []}
+        onClose={() => { if (!applying) setPreview(undefined); }}
         onConfirm={handleApply}
         confirmLabel={isNewTable ? '执行建表' : '应用 DDL 变更'}
         executing={applying}

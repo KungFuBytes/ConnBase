@@ -45,13 +45,16 @@ it('emits only selected supported target additions, verifies SQLite syntax in me
   const source = table(column('note'), column('amount', { type: 'INTEGER' }));
   const changes = diffStructures('sqlite', source, table());
   expect(reviewScript(changes, new Set())).toBe('');
-  const script = reviewScript(changes, new Set([1]));
-  expect(script).not.toContain('note');
+  expect(reviewScript(changes,new Set([1]))).toBe('');
+  const script = reviewScript(changes, new Set([0,1]));
+  expect(script).toContain('ALTER TABLE main."items" ADD COLUMN "note" TEXT');
   const db = new DatabaseSync(':memory:');
   try {
     db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY); INSERT INTO items VALUES (1);');
+    db.exec('CREATE TEMP TABLE items (id INTEGER PRIMARY KEY); INSERT INTO temp.items VALUES (2)');
     db.exec(script);
-    expect(db.prepare('SELECT * FROM items').get()).toEqual({ id: 1, amount: null });
+    expect(db.prepare('SELECT * FROM main.items').get()).toEqual({ id: 1, note:null, amount: null });
+    expect(db.prepare('SELECT * FROM temp.items').get()).toEqual({ id: 2 });
   } finally { db.close(); }
   expect(diffStructures('mysql', source, table())[0].sql).toBe('ALTER TABLE `sample`.`items` ADD COLUMN `note` TEXT;');
   expect(diffStructures('postgresql', source, { ...table(), schema: 'audit' })[0].sql)

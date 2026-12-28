@@ -34,6 +34,7 @@ export function capabilityLabel({ driver, profile }: DriverDescriptor) {
     if (cap === 'sql.verified-append') return '事务追加与回读校验';
     if (cap === 'sql.verified-merge') return '按主键跳过或更新，提交前核对原值';
     if (cap === 'sql.committed-stream') return '传输前核对文件和未结束的事务';
+    if (cap === 'sql.schema-session') return '表结构部署与逐步回读';
     return cap;
   });
   const labels = capabilities.length ? ['提供 ' + capabilities.join('、')] : [];

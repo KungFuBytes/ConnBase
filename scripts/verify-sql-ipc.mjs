@@ -274,6 +274,54 @@ try {
   assert.ok(approvals.every(d=>d.includes('新增或更新') && d.includes('更新 1 行') && d.includes('ipc_copy') &&
     !d.includes('approved') && !d.includes('updated')));
   console.log('PASS — protected merge preview, cancellation, replay denial, approval counts and readback.');
+  // Use distinct tables so the deployment cannot affect the merge or its binlog evidence.
+  const schemaFixture=await mysql.createConnection({...db.options,database:'shop'});
+  try {
+    await schemaFixture.query('CREATE TABLE ipc_schema_source (id INT PRIMARY KEY, note INT) ENGINE=InnoDB');
+    await schemaFixture.query('CREATE TABLE ipc_schema_target (id INT PRIMARY KEY) ENGINE=InnoDB');
+    await schemaFixture.query('INSERT INTO ipc_schema_target VALUES (1)');
+    const start=await desktop.evaluate(()=>globalThis.writePrompts.length);
+    const deploy=async allow=>{
+      await desktop.evaluate((_electron,approved)=>{globalThis.allowWrite=approved;},allow);
+      return page.evaluate(async connectionId=>{
+        const {connections,sql}=window.nexusApi;
+        if((await connections.connect(connectionId)).status!=='connected') throw Error('Deployment login failed');
+        try {
+          const scope={connectionId,database:'shop'};
+          const source={...scope,table:'ipc_schema_source'},target={...scope,table:'ipc_schema_target'};
+          const preview=await sql.schemaDeployment({action:'preview',requestId:crypto.randomUUID(),pairs:[{source,target}]});
+          if(preview.kind!=='preview' || !preview.plan.production || preview.plan.engine!=='mysql' ||
+              preview.plan.tables.length!==1) throw Error('Missing protected schema plan');
+          const [table]=preview.plan.tables;
+          const [step]=table.steps;
+          if(table.targetTable!==target.table || table.sourceTable!==source.table || table.steps.length!==1 ||
+              step.kind!=='column' || step.name!=='note' || !step.sql.includes('ADD COLUMN')) throw Error('Unexpected schema plan');
+          const columns=async()=> (await sql.getTableStructure(connectionId,'shop',target.table)).columns.map(c=>c.name);
+          if((await columns()).join(',')!=='id') throw Error('Schema preview wrote to the target');
+          const apply=()=>sql.schemaDeployment({action:'apply',requestId:crypto.randomUUID(),token:preview.plan.token,
+            selected:[step.id],confirmTables:[target.table]});
+          const result=await apply();
+          const replay=await apply();
+          if(replay.kind!=='error' || !/已失效|已使用/.test(replay.message)) throw Error('Schema approval was reusable');
+          return {kind:result.kind,message:result.message,steps:result.report?.steps,columns:await columns()};
+        } finally {await connections.disconnect(connectionId);}
+      },protectedId);
+    };
+    const declined=await deploy(false);
+    assert.equal(declined.kind,'error');
+    assert.match(declined.message,/取消生产环境/);
+    assert.deepEqual(declined.columns,['id']);
+    const deployed=await deploy(true);
+    assert.equal(deployed.kind,'report');
+    assert.deepEqual(deployed.steps,[{targetTable:'ipc_schema_target',kind:'column',name:'note',status:'applied'}]);
+    assert.deepEqual(deployed.columns,['id','note']);
+    const [rows]=await schemaFixture.query('SELECT id,note FROM ipc_schema_target');
+    assert.deepEqual(rows.map(row=>[row.id,row.note]),[[1,null]]);
+    const details=await desktop.evaluate((_,offset)=>globalThis.writePrompts.slice(offset),start);
+    assert.equal(details.length,2);
+    assert.ok(details.every(d=>/部署表结构.*1 步.*shop.*ipc_schema_target/.test(d) && !d.includes('ALTER TABLE')));
+    console.log('PASS — protected schema preview, refusal, one-use approval and independent MySQL readback.');
+  } finally {await schemaFixture.end();}
   // The temporary profile has no workspace password. OS lock must still revoke every grant.
   await desktop.evaluate(({dialog})=>{
     globalThis.canUnlock=false;

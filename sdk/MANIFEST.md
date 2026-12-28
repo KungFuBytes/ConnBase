@@ -104,6 +104,7 @@
 | `sql.manual-transaction` | 函数 `(database?: string) => Promise<SqlTransaction>`，只读连接不开放。独占事务会话提供 `active()`、`execute(sql, signal?)` 和 `finish(commit)`。执行失败、取消或失联时禁止继续提交，关闭会话不得带着事务回池。提交未获确认必须报错。 |
 | `sql.stream-rows` | 函数 `SqlRowStream`。以一次只读查询读取宿主指定的字段，按列顺序校验，分批调用并等待 `push`，每批最多 128 行。取消、连接关闭、批处理或读取失败时停止并释放游标。 |
 | `sql.verified-append` | 函数 `SqlVerifiedAppend`。仅可写会话使用，独占目标事务，校验主键和目标基表，等待 `produce(push)`。每批通过绑定参数追加并按主键回读比较。生产数据、写入、核验失败或在提交前取消均放弃整笔写入。提交失联时明确报告结果未知。 |
+| `sql.schema-session` | 函数 `SqlSchemaSession`。对已限定的单张基表调用并等待一次 `work(session)`，只读连接必须拒绝 `write:true`。范围仅含 database、schema、table 和 write。每次 `inspect()` 返回结构、对象身份和结构修订摘要（各 64 位小写十六进制 SHA-256）、可追加列与普通索引名称。身份在同表变更中稳定，修订覆盖列顺序、索引和约束，不随行值变化。`statement(step)` 与 `execute(step)` 仅接收结构化列或有序非唯一索引，必须生成同一条限定范围的语句。拒绝原始 SQL、跨表操作、并发调用和回调结束后的操作。禁止自动重试。PostgreSQL 和 SQLite 在回调完成后才提交单表，MySQL 逐步生效。 |
 | `sql.committed-stream` | SQLite 来源能力，值为 true，需同时提供 `sql.stream-rows`。桌面传输传入 `requireCommitted:true`，读取前后核对文件状态。发现未结束的事务时拒绝传输，不得提交或回滚用户的事务。 |
 | `sql.verified-merge` | 仅可写目标连接器提供函数 `SqlVerifiedMerge`。要求完整主键。策略 `skip` 跳过已有行，`update` 跳过缺失行，`upsert` 新增或更新。除主键外只允许改动明确映射的字段。每次 `push(rows)` 必须按原顺序调用一次并等待 `observe(entries)`，提供每行的决定和全部映射列原值，缺行以 null 表示。预览 `preview:true` 不得写入。执行时在同一事务中锁定并复核原值，观察失败、回读不符、取消或 `produce` 拒绝时回滚整表。提交失联需报告结果未知。 |
 

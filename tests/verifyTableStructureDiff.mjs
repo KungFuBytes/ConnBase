@@ -1,4 +1,4 @@
-// In-memory tree, two SQL sessions and a metadata-only IPC bridge. No database or saved profile.
+// In-memory SQL sessions and a simulated host. No database, file export or saved profile.
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { build } from 'vite';
@@ -19,8 +19,9 @@ const bundle = await build({
         const mysql = { id: 'outside', type: 'mysql', env: 'dev', name: 'MySQL' };
         const source = { id: 'one', type: 'postgresql', env: 'dev', name: 'Source' };
         const target = { id: 'two', type: 'postgresql', env: 'prod', name: 'Target' };
+        const tables = ['items', 'notes', 'log', 'archive'].map(name => ({ name, type: 'table' }));
         const tree = { databases: [{ name: 'db', schemas: ['public', 'other'].map(name => ({
-          name, tables: [{ name: 'items', type: 'table' }], views: [],
+          name, tables, views: [],
         })) }] };
         useAppStore.setState({
           connections: [source, target, mysql], sqlTrees: { one: tree, two: tree },
@@ -28,16 +29,78 @@ const bundle = await build({
         });
         window.tabs = () => useAppStore.getState().tabs;
         window.calls = 0;
+        const root = createRoot(document.getElementById('root'));
+        window.reconnect = () => useAppStore.setState(s => ({ statuses: { ...s.statuses, two: { status: 'connected' } } }));
+        window.readOnly = value => useAppStore.setState(s => ({
+          connections: s.connections.map(c => c.id === 'two' ? { ...c, readOnly: value } : c),
+        }));
+        window.switchEngine = type => {
+          const first = { ...source, type };
+          const second = { ...target, type, env: 'dev' };
+          const db = type === 'sqlite' ? 'QA 文件.sqlite' : 'db';
+          const catalog = { databases: [{ name: db, tables, views: [] }] };
+          useAppStore.setState({ connections: [first, second], sqlTrees: { one: catalog, two: catalog } });
+          root.render(<ObjectTree key={type} connection={first} filter="" />);
+        };
+        window.requests = [];
+        window.refresh = [];
+        window.cache = () => Object.keys(useAppStore.getState().tableStructures);
+        window.seed = () => useAppStore.setState({ tableStructures: { 'one::cache': {}, 'two::cache': {} } });
+        window.mode = 'ok';
+        let plan;
         window.nexusApi = { sql: {
+          getSchemaTree: async id => {
+            window.refresh.push(id);
+            return useAppStore.getState().sqlTrees[id];
+          },
+          schemaDeployment: async request => {
+            window.requests.push(structuredClone(request));
+            const { action } = request;
+            const mode = window.mode;
+            if (action === 'cancel') return { kind: 'cancel', accepted: true };
+            if (action === 'export') return { kind: 'export', saved: mode !== 'discard' };
+            if (action === 'preview') {
+              if (mode === 'denied') return { kind: 'error', message: '目标连接器不支持结构部署。' };
+              const engine = useAppStore.getState().connections[0].type;
+              const build = ({ source, target }, i) => {
+                const id = 'step-' + i;
+                const name = (engine === 'sqlite' ? 'main' : target.schema || target.database) + '.' + target.table;
+                return { sourceTable: source.table, targetTable: target.table, blocked: ['保留目标主键'],
+                  steps: mode === 'empty' ? [] : [
+                    { id, kind: 'column', name: 'memo', dependsOn: [], sql: 'ALTER TABLE ' + name + ' ADD COLUMN memo TEXT;' },
+                    { id: id + '-2', kind: 'column', name: 'tail', dependsOn: [id], sql: 'ALTER TABLE ' + name + ' ADD COLUMN tail TEXT;' },
+                    { id: id + '-3', kind: 'index', name: 'idx_memo', dependsOn: [id + '-2'], sql: 'CREATE INDEX idx_memo ON ' + name + ' (tail);' },
+                  ] };
+              };
+              const current = { token: crypto.randomUUID(), engine, production: engine === 'postgresql',
+                expiresAt: Date.now() + (mode === 'expires' ? 1400 : 300000), tables: request.pairs.map(build) };
+              if (mode === 'mismatch') current.tables[0].targetTable = 'unexpected';
+              if (mode === 'missing') current.tables[0].steps[1].dependsOn = ['absent'];
+              if (mode === 'slow') await new Promise(resolve => { window.finish = resolve; });
+              plan = current;
+              return { kind: 'preview', plan: current };
+            }
+            if (action !== 'apply' || request.token !== plan.token) throw Error('Unexpected request');
+            if (mode === 'changed') return { kind: 'error', message: '目标表结构已变化，请重新预览。' };
+            if (mode === 'stop') await new Promise(resolve => { window.finish = resolve; });
+            const steps = plan.tables.flatMap(t => t.steps.filter(s => request.selected.includes(s.id))
+              .map(s => ({ name: s.name, kind: s.kind, targetTable: t.targetTable, status: 'applied' })));
+            if (mode === 'stop') steps.forEach((s, i) => { s.status = ['rolled-back', 'unknown', 'not-run'][i]; });
+            if (mode === 'bad-report') steps.pop();
+            return { kind: 'report', report: { reportToken: 'host-report', completedAt: new Date().toISOString(),
+              steps, message: mode === 'stop' ? '已中止' : '逐步回查完成' } };
+          },
           getTableStructure: async (id, database, table, schema) => {
             window.calls++;
             const columns = [{ name: 'id', type: 'integer', primaryKey: true, nullable: false, defaultValue: null }];
             if (id === 'one') columns.push({ name: window.drift ? 'changed' : 'description', type: 'text',
               primaryKey: false, nullable: true, defaultValue: null });
+            if (id === 'one' && window.more) columns.push({ name: 'tail', type: 'text',
+              primaryKey: false, nullable: true, defaultValue: null });
             return { database, table, schema, columns, indexes: [], foreignKeys: [], ddl: '' };
           },
         }};
-        createRoot(document.getElementById('root')).render(<ObjectTree connection={source} filter="" />);
+        root.render(<ObjectTree connection={source} filter="" />);
       `;
     },
   }],
@@ -48,12 +111,13 @@ try {
   page.setDefaultTimeout(7000);
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
-  await page.setContent('<div id="root"></div>');
+  await page.route('http://localhost/', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div>' }));
+  await page.goto('http://localhost/');
   for (const item of bundle.output) {
     if (item.fileName.endsWith('.css')) await page.addStyleTag({ content: item.source });
     if (item.type === 'chunk' && item.isEntry) await page.addScriptTag({ content: item.code, type: 'module' });
   }
-  const dialog = page.getByRole('dialog');
+  const dialog = page.getByRole('dialog', { name: '对比表结构' });
   const click = name => dialog.getByRole('button', { name, exact: true }).click();
   await page.getByText('items', { exact: true }).first().click({ button: 'right' });
   const connection = dialog.getByLabel('目标连接 *');
@@ -83,6 +147,205 @@ try {
   assert.equal(opened.kind, 'sql-query');
   assert.match(opened.initialSql, /ALTER TABLE "other"."items" ADD COLUMN "changed" text;/);
   assert.equal(await page.evaluate(() => window.calls), 6);
+  const deploy = page.getByRole('dialog', { name: '部署结构' });
+  const button = name => deploy.getByRole('button', { name, exact: true });
+  const field = name => deploy.getByLabel(name, { exact: true });
+  const check = name => field(name).check();
+  const press = name => button(name).click();
+  const mode = name => page.evaluate(value => { window.mode = value; }, name);
+  const requests = action => page.evaluate(a => window.requests.filter(r => r.action === a), action);
+  const fits = () => deploy.evaluate(el => [el, el.querySelector('.cbui-dialog-body')].every(n => n.scrollWidth <= n.clientWidth));
+  const chooseTarget = async (db, schema) => {
+    await page.getByText('items', { exact: true }).first().click({ button: 'right' });
+    await connection.selectOption('two');
+    await dialog.getByLabel('目标数据库 *').selectOption(db);
+    if (schema) await dialog.getByLabel('目标 Schema *').selectOption({ label: schema });
+    await dialog.getByLabel('目标表 *').selectOption('items');
+  };
+  const first = 'items · 新增列 memo';
+  const second = 'items · 新增列 tail';
+  const index = 'items · 新建索引 idx_memo';
+  const approval = '已核对上述目标表和 SQL，确认变更结构';
+  const open = async (value = 'ok') => {
+    await mode(value);
+    await click('部署结构');
+    await deploy.waitFor();
+  };
+  const back = async () => { await press('返回对比'); await deploy.waitFor({ state: 'hidden' }); };
+
+  await chooseTarget('db', 'other');
+  await page.evaluate(() => { window.more = true; window.seed(); });
+  await click('对比结构');
+  const draft = dialog.getByRole('checkbox');
+  assert.ok(await draft.nth(1).isDisabled());
+  await draft.first().check();
+  await draft.nth(1).check();
+  await draft.first().uncheck();
+  assert.ok(await draft.nth(1).isDisabled() && !await draft.nth(1).isChecked());
+  await draft.first().check();
+  await open();
+  await field(first).waitFor();
+  assert.deepEqual((await requests('preview'))[0].pairs, [{
+    source: { connectionId: 'one', database: 'db', schema: 'public', table: 'items' },
+    target: { connectionId: 'two', database: 'db', schema: 'other', table: 'items' },
+  }]);
+  assert.ok(await fits());
+  assert.ok(await button('核对部署').isDisabled() && !await field(first).isChecked());
+  await deploy.getByText(/无法部署 · 保留目标主键/).waitFor();
+  assert.ok(await field(second).isDisabled() && await field(index).isDisabled());
+  await check(first);
+  await check(second);
+  await check(index);
+  await field(first).uncheck();
+  assert.ok(!await field(second).isChecked() && !await field(index).isChecked() && await field(index).isDisabled());
+  await check(first);
+  await press('添加表对');
+  assert.equal(await field(first).count(), 0);
+  assert.ok(await button('重新预览').isDisabled());
+  assert.doesNotMatch(await field('参考表 2 *').innerText(), /items/);
+  await field('参考表 2 *').selectOption('notes');
+  assert.equal(await field('目标表 2 *').inputValue(), 'notes');
+  await field('目标表 2 *').selectOption('archive');
+  await press('添加表对');
+  await field('参考表 3 *').selectOption('log');
+  await press('重新预览');
+  await field(first).waitFor();
+  assert.ok(!await field(first).isChecked());
+  assert.deepEqual((await requests('preview')).at(-1).pairs.map(p => [p.source.table, p.target.table]),
+    [['items', 'items'], ['notes', 'archive'], ['log', 'log']]);
+  await check('log · 新增列 memo');
+  await check(first);
+  await check(second);
+  await check(index);
+  await press('核对部署');
+  assert.equal(await deploy.getByText(/archive/).count(), 0);
+  await deploy.getByText(/每张目标表还需在系统弹窗确认/).waitFor();
+  const items = field('输入完整目标表名 items *');
+  await items.fill('Items');
+  await deploy.getByText(/区分大小写/).waitFor();
+  await field('输入完整目标表名 log *').fill('log');
+  assert.ok(await button('确认部署 4 步').isDisabled());
+  await items.fill('items');
+  await press('调整选择');
+  await press('核对部署');
+  assert.equal(await items.inputValue(), '');
+  assert.equal((await requests('apply')).length, 0);
+  await items.fill('items');
+  await field('输入完整目标表名 log *').fill('log');
+  assert.ok(await fits());
+  await press('确认部署 4 步');
+  await deploy.getByText(/已生效 4 \/ 4 步/).waitFor();
+  const [applied] = await requests('apply');
+  assert.deepEqual(Object.keys(applied).sort(), ['action', 'confirmTables', 'requestId', 'selected', 'token']);
+  assert.deepEqual(applied.selected, ['step-0', 'step-0-2', 'step-0-3', 'step-2']);
+  assert.deepEqual(applied.confirmTables, ['items', 'log']);
+  assert.deepEqual(await page.evaluate(() => window.refresh), ['two']);
+  assert.deepEqual(await page.evaluate(() => window.cache()), ['one::cache']);
+  await mode('discard');
+  await press('导出审计记录');
+  await deploy.getByText('已取消导出。').waitFor();
+  await mode('ok');
+  await press('导出审计记录');
+  await deploy.getByText('已导出审计记录。').waitFor();
+  assert.deepEqual((await requests('export')).at(-1), { action: 'export', reportToken: 'host-report' });
+  await back();
+  assert.equal(await draft.count(), 0);
+
+  await open('empty');
+  await deploy.getByText('此表没有可部署的变更。').waitFor();
+  assert.ok(await button('核对部署').isDisabled());
+  await back();
+  await open('denied');
+  await deploy.getByText('目标连接器不支持结构部署。').waitFor();
+  for (const invalid of ['mismatch', 'missing']) {
+    await mode(invalid);
+    await press('重新预览');
+    await deploy.getByText(/预览中的表或前置步骤与请求不符/).waitFor();
+    assert.equal(await field(first).count(), 0);
+  }
+  await mode('expires');
+  await press('重新预览');
+  await check(first);
+  await press('核对部署');
+  await deploy.getByText(/预览已过期/).waitFor();
+  assert.equal(await items.count(), 0);
+  await mode('ok');
+  await press('重新预览');
+  await check(first);
+  await press('核对部署');
+  await items.fill('items');
+  await page.evaluate(() => window.reconnect());
+  await deploy.getByText(/原预览已失效/).waitFor();
+  assert.equal(await button('确认部署 1 步').count(), 0);
+  await back();
+  await open('slow');
+  await press('中止预览');
+  await deploy.getByText(/已请求中止/).waitFor();
+  await page.evaluate(() => window.finish());
+  await deploy.getByText(/已放弃本次预览/).waitFor();
+  assert.equal(await field(first).count(), 0);
+  await back();
+  await open('slow');
+  await button('中止预览').waitFor();
+  await page.keyboard.press('Escape');
+  await deploy.waitFor({ state: 'hidden' });
+  await dialog.getByLabel('目标表 *').selectOption('notes');
+  await page.evaluate(() => window.finish());
+  assert.equal((await requests('cancel')).at(-1).requestId, (await requests('preview')).at(-1).requestId);
+  assert.equal((await requests('apply')).length, 1);
+  await page.evaluate(() => window.readOnly(true));
+  await dialog.getByText(/目标连接为只读/).waitFor();
+  assert.ok(await dialog.getByRole('button', { name: '部署结构' }).isDisabled());
+  await page.keyboard.press('Escape');
+
+  await page.setViewportSize({ width: 900, height: 640 });
+  await page.evaluate(() => {
+    document.documentElement.dataset.cbTheme = 'light';
+    window.switchEngine('sqlite');
+  });
+  await chooseTarget('QA 文件.sqlite');
+  await open('stop');
+  await deploy.getByText(/QA 文件.sqlite \/ main/).first().waitFor();
+  await check(first);
+  await check(second);
+  await check(index);
+  await press('核对部署');
+  assert.ok(await button('确认部署 3 步').isDisabled());
+  await check(approval);
+  await press('确认部署 3 步');
+  await press('中止部署');
+  await deploy.getByText(/已请求中止/).waitFor();
+  const last = (await requests('apply')).at(-1);
+  assert.deepEqual(last.confirmTables, ['items']);
+  assert.deepEqual((await requests('cancel')).at(-1), { action: 'cancel', requestId: last.requestId });
+  assert.equal(await button('确认部署 3 步').count(), 0);
+  await page.evaluate(() => window.finish());
+  await deploy.getByText(/请回查目标表/).waitFor();
+  for (const label of ['已回滚', '结果未知', '未执行']) await deploy.getByText(label, { exact: true }).waitFor();
+  await back();
+  for (const [scenario, reason] of [['changed', /目标表结构已变化/], ['bad-report', /无法确认部署结果/]]) {
+    await open(scenario);
+    await check(first);
+    await press('核对部署');
+    await check(approval);
+    await press('确认部署 1 步');
+    await deploy.getByText(reason).waitFor();
+    assert.equal(await button('导出审计记录').count(), 0);
+    await back();
+  }
+  await click('对比结构');
+  await draft.first().check();
+  await dialog.getByText(/ALTER TABLE main\."items" ADD COLUMN "changed" text/).waitFor();
+  await click('在目标库审阅 SQL');
+  await dialog.waitFor({ state: 'hidden' });
+  const sqliteTab = (await page.evaluate(() => window.tabs())).at(-1);
+  assert.equal(sqliteTab.database, 'QA 文件.sqlite');
+  assert.match(sqliteTab.initialSql, /ALTER TABLE main\."items" ADD COLUMN "changed" text/);
+  await page.evaluate(() => window.switchEngine('mysql'));
+  await chooseTarget('db');
+  await open();
+  await deploy.getByText(/MySQL 每步独立生效/).waitFor();
+  await back();
   assert.deepEqual(errors, []);
-  console.log('Table comparison, schema selection, stale review guard and target query tab passed.');
+  console.log('Structure review, staged deployment, production checks, cancellation, stale sessions, cache and audit export passed.');
 } finally { await browser.close(); }

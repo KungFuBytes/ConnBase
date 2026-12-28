@@ -342,7 +342,7 @@ export function buildDDLStatements(params: {
   indexes?: IndexDraft[];
 }): string[] {
   const { dialect, database, schema, table, isNewTable, columns, indexes = [] } = params;
-  const target = qualifyTable(table, dialect, database, schema);
+  const target = dialect==='sqlite' ? 'main.'+quoteIdent(table,dialect) : qualifyTable(table, dialect, database, schema);
   const stmts: string[] = [];
 
   if (isNewTable) {
@@ -401,23 +401,27 @@ export function buildDDLStatements(params: {
     }
   }
 
+  const drops: string[] = [];
   for (const idx of indexes) {
     if (idx.status === 'added' && idx.name.trim() && idx.columns.length > 0) {
       const uniqueSql = idx.unique ? 'UNIQUE ' : '';
       const colsSql = idx.columns.map((c) => quoteIdent(c, dialect)).join(', ');
       stmts.push(
-        `CREATE ${uniqueSql}INDEX ${quoteIdent(idx.name, dialect)} ON ${target} (${colsSql})`
+        `CREATE ${uniqueSql}INDEX ${dialect==='sqlite'?'main.':''}${quoteIdent(idx.name, dialect)} ON ${dialect==='sqlite'?quoteIdent(table,dialect):target} (${colsSql})`
       );
     } else if (idx.status === 'deleted' && idx.name.trim()) {
       if (dialect === 'mysql') {
         stmts.push(`DROP INDEX ${quoteIdent(idx.name, dialect)} ON ${target}`);
       } else {
-        stmts.push(`DROP INDEX IF EXISTS ${quoteIdent(idx.name, dialect)}`);
+        const index = dialect==='sqlite' ? 'main.'+quoteIdent(idx.name,dialect) :
+          dialect==='postgresql' ? qualifyTable(idx.name,dialect,database,schema) : quoteIdent(idx.name,dialect);
+        if (dialect === 'postgresql') drops.push(`DROP INDEX ${index}`);
+        else stmts.push(`DROP INDEX IF EXISTS ${index}`);
       }
     }
   }
 
-  return stmts;
+  return [...drops, ...stmts];
 }
 
 export function buildInsertSqlExport(

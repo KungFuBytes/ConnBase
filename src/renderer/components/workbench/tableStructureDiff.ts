@@ -1,5 +1,6 @@
 import type { ColumnMeta, DatabaseTree, IndexMeta, TableStructure } from '../../../shared/types/database';
 import { qualifyTable, quoteIdent, type SqlDialect } from '../../../shared/utils/sqlUtils';
+import { schemaTypes as typeRules } from '../../../shared/utils/schemaTypes';
 
 export interface DiffTable {
   connectionId: string;
@@ -43,17 +44,12 @@ export function validateStructure(request: DiffTable, result: TableStructure) {
   return result;
 }
 
-const typeRules = {
-  mysql: /^(?:(?:tinyint|smallint|mediumint|int|bigint)(?: unsigned)?|date|datetime|text|blob|json|(?:var)?char\([1-9]\d{0,4}\)|decimal\([1-9]\d?,\d{1,2}\))$/i,
-  postgresql: /^(?:smallint|integer|bigint|text|boolean|date|uuid|jsonb?|bytea|character varying\([1-9]\d{0,6}\)|numeric\([1-9]\d{0,3},\d{1,3}\))$/i,
-  sqlite: /^(?:integer|real|text|blob|numeric)$/i,
-};
-
 function appendColumn(dialect: SqlDialect, source: TableStructure, target: TableStructure, column: ColumnMeta) {
   // Metadata strings are untrusted. Never splice DDL, expressions or arbitrary type names into a script.
   if (dialect !== 'mysql' && dialect !== 'postgresql' && dialect !== 'sqlite') return;
   if ((dialect === 'postgresql' && !target.schema) || (dialect !== 'postgresql' && target.schema)) return;
-  if (![target.database, target.table, target.schema ?? '_', column.name].every(value => /^[\p{L}\p{N}_$]+$/u.test(value))) return;
+  if (![dialect==='sqlite' ? 'main' : target.database, target.table, target.schema ?? '_', column.name]
+    .every(value => /^[\p{L}\p{N}_$]+$/u.test(value))) return;
   if (column.nullable !== true || column.defaultValue !== null || column.primaryKey || column.autoIncrement || column.comment ||
     !typeRules[dialect].test(column.type) || /\b(?:generated|collate|check|as\s*\()\b/i.test(source.ddl) ||
     source.foreignKeys.some(fk => fk.column === column.name) ||
@@ -61,7 +57,8 @@ function appendColumn(dialect: SqlDialect, source: TableStructure, target: Table
   // Only a suffix of new columns is appendable without changing existing column order.
   if (target.columns.some((item, i) => source.columns[i]?.name !== item.name)) return;
   if (dialect !== 'postgresql' && target.columns.some(item => item.name.toLowerCase() === column.name.toLowerCase())) return;
-  const name = qualifyTable(target.table, dialect, target.database, target.schema);
+  const name = dialect==='sqlite' ? 'main.'+quoteIdent(target.table,dialect) :
+    qualifyTable(target.table, dialect, target.database, target.schema);
   return 'ALTER TABLE ' + name + ' ADD COLUMN ' + quoteIdent(column.name, dialect) + ' ' + column.type + ';';
 }
 
@@ -87,12 +84,14 @@ export function diffStructures(dialect: SqlDialect, source: TableStructure, targ
   if (JSON.stringify(a) !== JSON.stringify(b)) {
     changes.push({ object: '共同列顺序', source: JSON.stringify(a), target: JSON.stringify(b), risk: '调整列序可能重建表。' });
   }
+  let blockedSuffix = false;
   for (const name of new Set([...reference.keys(), ...current.keys()])) {
     const left = reference.get(name), right = current.get(name);
     if (left && right && left.type === right.type && left.nullable === right.nullable &&
       left.defaultValue === right.defaultValue && !!left.autoIncrement === !!right.autoIncrement &&
       (left.comment ?? '') === (right.comment ?? '')) continue;
-    const sql = left && !right ? appendColumn(dialect, source, target, left) : undefined;
+    const sql = left && !right && !blockedSuffix ? appendColumn(dialect, source, target, left) : undefined;
+    if (left && !right && !sql) blockedSuffix=true;
     const risk = !left ? '仅目标有，删除会丢失数据。' : right ? '修改可能截断数据或违反约束。'
       : sql ? '末尾新增可空列，可能锁表。' : '目标缺列，需手工核对类型、列序与约束。';
     changes.push({ object: '列 · ' + name, source: columnText(left), target: columnText(right), risk, sql });
@@ -115,6 +114,8 @@ export function diffStructures(dialect: SqlDialect, source: TableStructure, targ
 }
 
 export function reviewScript(changes: StructureChange[], selected: Set<number>) {
+  const available = changes.flatMap((change,i)=>change.sql?[i]:[]);
+  if (selected.size>available.length || available.slice(0,selected.size).some(i=>!selected.has(i))) return '';
   const sql = changes.flatMap((change, index) => selected.has(index) && change.sql ? [change.sql] : []);
   return sql.length ? ['-- 仅供审阅。运行前请核对目标库、列顺序、依赖和锁表影响。', ...sql].join('\n') : '';
 }

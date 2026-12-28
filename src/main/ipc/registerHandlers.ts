@@ -48,7 +48,9 @@ import { TransferBatches } from '../io/transferBatch';
 import type { TransferBatchRequest, TransferBatchResult } from '../../shared/types/transfer';
 import type { TransferRequest, TransferResult } from '../../shared/types/transfer';
 import { getGridData, applyGridMutations } from './tableGrid';
-import { applyVerifiedDdl, prepareDdl } from './tableDdl';
+import { DesignerPreviews } from './tableDdl';
+import { SchemaDeployments } from './schemaDeployment';
+import type { SchemaDeploymentRequest } from '../../shared/types/schemaDeployment';
 import { ManualSqlSessions } from './manualSql';
 import type { PluginSnapshots } from '../plugins/pluginSnapshots';
 import { registerSqlScripts } from './sqlScripts';
@@ -537,14 +539,27 @@ export function registerIpcHandlers(params: {
     return applyGridMutations(registry, req);
   });
 
-  handle('sql:previewDDL', async (_e, req: DDLChangeRequest) => {
-    return (await prepareDdl(registry, req)).statements;
+  const designer=new DesignerPreviews(registry,reviewWrite);
+  const deployments=new SchemaDeployments(registry,reviewWrite,async read=>{
+    const win=getMainWindow();
+    if (!win || win.isDestroyed()) return false;
+    const result=await dialog.showSaveDialog(win,{title:'导出结构部署记录',defaultPath:'schema-deployment.json',
+      filters:[{name:'JSON',extensions:['json']}]});
+    if (result.canceled || !result.filePath) return false;
+    if (!/\.json$/i.test(result.filePath)) throw Error('请选择 JSON 文件。');
+    await publishFile(result.filePath,read());
+    return true;
   });
-
-  handle('sql:applyDDL', async (_e, req: DDLChangeRequest) => {
-    await reviewWrite(req.connectionId,{database:req.database,table:req.table,action:'修改表结构'});
-    return applyVerifiedDdl(registry, req);
-  });
+  function ddlGuard(event:Electron.IpcMainInvokeEvent) {
+    const epoch=params.access.epoch;
+    return ()=>{params.access.requireOpen(epoch);params.access.requireOwner(event);};
+  }
+  handle('sql:schemaDeployment',(event,req:SchemaDeploymentRequest)=>
+    deployments.run(event.sender,req,params.access.epoch,ddlGuard(event)));
+  handle('sql:previewDDL',(event,req:DDLChangeRequest)=>
+    designer.preview(event.sender,params.access.epoch,req,ddlGuard(event)));
+  handle('sql:applyDDL',(event,token:string)=>
+    designer.apply(event.sender,params.access.epoch,token,ddlGuard(event)));
 
   // ─── MongoDB Handlers ────────────────────────────────────────
   handle('mongo:getDatabases', async (_e, connectionId: string) => {

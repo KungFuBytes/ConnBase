@@ -14,7 +14,7 @@ describe('SQLite designer', () => {
   const registry = {getSession: () => ({config:{type:'sqlite'}}), getSqlAdapter: () => adapter} as unknown as Parameters<typeof prepareDdl>[0];
   it('accepts a pure rename and rejects combined rename, type change, and unrelated add', async () => {
     const renamed = {...col, name:'title'};
-    expect((await prepareDdl(registry,req([renamed]))).statements).toEqual(['ALTER TABLE "t" RENAME COLUMN "label" TO "title"']);
+    expect((await prepareDdl(registry,req([renamed]))).statements).toEqual(['ALTER TABLE main."t" RENAME COLUMN "label" TO "title"']);
     await expect(prepareDdl(registry,req([{...renamed, type:'INTEGER'}, {...col,name:'extra',status:'added'}]))).rejects.toThrow(/重建/);
     expect(() => adapter.previewDDL(req([{...col,type:'INTEGER'}]))).toThrow(/重建/);
     await expect(prepareDdl(registry,req([{...col, status:'existing'}]))).rejects.toThrow(/没有可执行/);

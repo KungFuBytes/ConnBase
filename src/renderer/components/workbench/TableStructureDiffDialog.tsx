@@ -5,6 +5,7 @@ import type { SqlDialect } from '../../../shared/utils/sqlUtils';
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Select } from '../../design-system';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
+import { SchemaDeploymentDialog } from './SchemaDeploymentDialog';
 import {
   availableTables, diffStructures, reviewScript, sameTable, validateStructure, type DiffTable, type StructureChange,
 } from './tableStructureDiff';
@@ -60,6 +61,7 @@ export function TableStructureDiffDialog({ initial, dialect, close }: Props) {
   const [source, setSource] = useState(initial);
   const [target, setTarget] = useState<DiffTable>({ ...initial, table: '' });
   const [result, setResult] = useState<StructureChange[]>();
+  const [deploying, setDeploying] = useState(false);
   const [selected, setSelected] = useState(new Set<number>());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -68,10 +70,14 @@ export function TableStructureDiffDialog({ initial, dialect, close }: Props) {
   const targetTables = useMemo(() => availableTables(trees[target.connectionId], target.connectionId), [trees, target.connectionId]);
   const connected = [source, target].every(t => active.some(c => c.id === t.connectionId));
   const issue = !connected ? '请选择两个已连接的同引擎数据表。'
-    : !sourceTables.some(t => sameTable(t, source)) || !targetTables.some(t => sameTable(t, target))
-      ? '请选齐参考表和目标表。缺少对象时请先刷新对象树。'
+    : sourceTables.filter(t => sameTable(t, source)).length !== 1 || targetTables.filter(t => sameTable(t, target)).length !== 1
+      ? '请选齐参考表和目标表。缺少对象或表名重复时请先刷新对象树。'
       : sameTable(source, target) ? '参考表与目标表不能是同一对象。' : '';
+  const unavailable = !['mysql', 'postgresql', 'sqlite'].includes(dialect)
+    ? '仅 MySQL、PostgreSQL 和 SQLite 支持部署结构。'
+    : active.find(c => c.id === target.connectionId)?.readOnly ? '目标连接为只读，无法部署结构。' : '';
   const script = reviewScript(result ?? [], selected);
+  const nextColumn = result?.findIndex((row, i) => row.sql && !selected.has(i)) ?? -1;
   const revision = () => {
     const state = useAppStore.getState();
     return JSON.stringify([source, target].map(t => [
@@ -86,7 +92,7 @@ export function TableStructureDiffDialog({ initial, dialect, close }: Props) {
     setError('');
     setBusy(false);
     return () => { request.current++; };
-  }, [source, target, session]);
+  }, [source, target, session, statuses[source.connectionId], statuses[target.connectionId], issue]);
 
   const compare = async (open = false) => {
     if (issue || busy) return;
@@ -116,7 +122,7 @@ export function TableStructureDiffDialog({ initial, dialect, close }: Props) {
       }
     } finally { if (id === request.current) setBusy(false); }
   };
-  return <Dialog open onClose={close} title="对比表结构" width={890}>
+  return <><Dialog open onClose={close} title="对比表结构" width={890}>
     <DialogBody>
       <div className="cbui-stack">
         <p>以参考表为准，检查目标表。仅显示当前已连接的 {dialect} 数据表。</p>
@@ -125,6 +131,7 @@ export function TableStructureDiffDialog({ initial, dialect, close }: Props) {
           <TablePicker label="目标" connections={active} value={target} tables={targetTables} update={setTarget}/>
         </fieldset>
         {issue && <p className="text-[var(--cb-secondary)]">{issue}</p>}
+        {unavailable && <Alert tone="warning">{unavailable}</Alert>}
         {error && <Alert tone="danger">{error}</Alert>}
         {result && !issue && <>
           <p role="status">{result.length ? result.length + ' 项差异' : '未发现差异'} · 仅比较连接器返回的列、主键和索引元数据。</p>
@@ -135,11 +142,9 @@ export function TableStructureDiffDialog({ initial, dialect, close }: Props) {
                 <tbody>{result.map((row, i) => <tr key={i}>
                   <td>{row.object}</td><td>{row.source}</td><td>{row.target}</td>
                   <td>{row.risk}{row.sql && <label className="cbui-row">
-                    <input type="checkbox" checked={selected.has(i)} disabled={busy}
+                    <input type="checkbox" checked={selected.has(i)} disabled={busy || (nextColumn >= 0 && i > nextColumn)}
                       aria-label={'加入脚本 ' + row.object} onChange={e => {
-                        const next = new Set(selected);
-                        if (e.target.checked) next.add(i); else next.delete(i);
-                        setSelected(next);
+                        setSelected(e.target.checked ? new Set([...selected, i]) : new Set([...selected].filter(n => n < i)));
                       }} />
                     加入脚本
                   </label>}</td>
@@ -147,20 +152,25 @@ export function TableStructureDiffDialog({ initial, dialect, close }: Props) {
               </table>
             </div>
             <p className="text-[var(--cb-secondary)]">
-              仅 MySQL、PostgreSQL 和 SQLite 可勾选末尾新增的普通可空列。默认值、约束、索引和其他改动需手工审阅。
+              SQL 草稿仅支持按顺序勾选末尾新增的普通可空列。取消前列会同时移除后续列。部署结构需另行预览和确认。
             </p>
           </>}
+          {!!selected.size && !script && <Alert tone="warning">无法生成连续的新增列脚本，请重新核对列顺序。</Alert>}
           {script && <pre className="whitespace-pre-wrap select-text font-mono text-xs">{script}</pre>}
         </>}
       </div>
     </DialogBody>
     <DialogFooter>
-      <span className="mr-auto text-xs text-[var(--cb-secondary)]">仅打开目标库的新查询标签，不执行脚本。</span>
+      <span className="mr-auto text-xs text-[var(--cb-secondary)]">{script ? '审阅 SQL 仅打开查询标签。' : '部署前需核对目标和变更步骤。'}</span>
       <Button variant="ghost" onClick={close}>关闭</Button>
+      <Button disabled={!!issue || !!unavailable || busy} onClick={() => setDeploying(true)}>部署结构</Button>
       <Button variant={script ? 'secondary' : 'primary'} busy={busy} disabled={!!issue} onClick={() => compare()}>
         {result ? '重新对比' : '对比结构'}
       </Button>
       {script && <Button variant="primary" disabled={!!issue || busy} onClick={() => compare(true)}>在目标库审阅 SQL</Button>}
     </DialogFooter>
-  </Dialog>;
+  </Dialog>
+  {deploying && <SchemaDeploymentDialog source={source} target={target} sourceTables={sourceTables} targetTables={targetTables}
+    close={() => setDeploying(false)} invalidate={() => { setResult(undefined); setSelected(new Set()); setError(''); }}/>}
+  </>;
 }

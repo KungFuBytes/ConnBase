@@ -180,8 +180,9 @@ const api: NexusApi = {
     finishTransaction: (token,commit) => ipcRenderer.invoke('sql:finishTransaction',token,commit),
     executeTransaction: (token,sql,requestId,params) => ipcRenderer.invoke('sql:executeTransaction',token,sql,requestId,params),
     applyMutations: (req) => ipcRenderer.invoke('sql:applyMutations', req),
+    schemaDeployment: (req) => ipcRenderer.invoke('sql:schemaDeployment', req),
     previewDDL: (req) => ipcRenderer.invoke('sql:previewDDL', req),
-    applyDDL: (req) => ipcRenderer.invoke('sql:applyDDL', req),
+    applyDDL: (token) => ipcRenderer.invoke('sql:applyDDL', token),
   },
   mongo: {
     getDatabases: (connectionId) => ipcRenderer.invoke('mongo:getDatabases', connectionId),

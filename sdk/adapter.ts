@@ -70,6 +70,24 @@ export type SqlVerifiedMerge = (
   observe: (entries: SqlMergeObservation[]) => Promise<void>, signal: AbortSignal
 ) => Promise<void>;
 
+export type SchemaStep = {kind:'column';name:string;type:string} | {kind:'index';name:string;columns:string[]};
+export interface SchemaInspection {
+  structure:TableStructure;
+  identity:string;
+  revision:string;
+  addableColumns:string[];
+  addableIndexes:string[];
+}
+export interface SchemaSession {
+  inspect:()=>Promise<SchemaInspection>;
+  statement:(step:SchemaStep)=>string;
+  execute:(step:SchemaStep)=>Promise<void>;
+}
+export type SqlSchemaSession = (
+  req:{database:string;schema?:string;table:string;write:boolean},
+  work:(session:SchemaSession)=>Promise<void>,signal:AbortSignal
+) => Promise<void>;
+
 export interface SqlAdapter extends BaseAdapter {
   readonly capabilities?: Readonly<Record<string, unknown> & {
     'sql.safe-mutations'?: boolean;
@@ -80,6 +98,7 @@ export interface SqlAdapter extends BaseAdapter {
     'sql.committed-stream'?: boolean;
     'sql.verified-append'?: SqlVerifiedAppend;
     'sql.verified-merge'?: SqlVerifiedMerge;
+    'sql.schema-session'?: SqlSchemaSession;
   }>;
   readonly kind: 'sql';
   getSchemaTree(): Promise<DatabaseTree>;

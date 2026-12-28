@@ -1,0 +1,279 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { DeploymentPlan, DeploymentReport, DeploymentTable, SchemaPair } from '../../../shared/types/schemaDeployment';
+import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input } from '../../design-system';
+import { getApi } from '../../services/api';
+import { useAppStore } from '../../store/useAppStore';
+import { DeploymentChoices, DeploymentPairs, DeploymentResults, statusText } from './SchemaDeploymentReview';
+import { sameTable, type DiffTable } from './tableStructureDiff';
+
+interface Props extends SchemaPair {
+  sourceTables: DiffTable[];
+  targetTables: DiffTable[];
+  close: () => void;
+  invalidate: () => void;
+}
+
+function validPlan(plan: DeploymentPlan, pairs: SchemaPair[], engine: string) {
+  if (!plan?.token || plan.engine !== engine || !Number.isSafeInteger(plan.expiresAt) ||
+      typeof plan.production !== 'boolean' || !Array.isArray(plan.tables) || plan.tables.length !== pairs.length) return false;
+  const ids = new Set<string>();
+  return plan.tables.every((t, i) => {
+    if (t.sourceTable !== pairs[i].source.table || t.targetTable !== pairs[i].target.table ||
+        !Array.isArray(t.steps) || !Array.isArray(t.blocked) || !t.blocked.every(s => typeof s === 'string')) return false;
+    const preceding = new Set<string>();
+    for (const step of t.steps) {
+      if (!step.id || ids.has(step.id) || !['column', 'index'].includes(step.kind) || !step.name || !step.sql ||
+          !Array.isArray(step.dependsOn) || !step.dependsOn.every(id => preceding.has(id))) return false;
+      preceding.add(step.id);
+      ids.add(step.id);
+    }
+    return true;
+  });
+}
+
+function validReport(report: DeploymentReport, chosen: DeploymentTable[]) {
+  const expected = chosen.flatMap(t => t.steps.map(s => ({ ...s, targetTable: t.targetTable })));
+  return !!report?.reportToken && Number.isFinite(Date.parse(report.completedAt)) && Array.isArray(report.steps) &&
+    report.steps.length === expected.length && report.steps.every((s, i) =>
+      s.targetTable === expected[i].targetTable && s.kind === expected[i].kind && s.name === expected[i].name &&
+      Object.hasOwn(statusText, s.status));
+}
+
+function endpoint(table: DiffTable) {
+  const { connections, statuses } = useAppStore.getState();
+  const config = connections.find(c => c.id === table.connectionId)!;
+  const session = statuses[table.connectionId];
+  const label = [config.name, table.database, config.type === 'sqlite' ? 'main' : table.schema].filter(Boolean).join(' / ');
+  const current = () => {
+    const state = useAppStore.getState();
+    const next = state.connections.find(c => c.id === table.connectionId);
+    return session?.status === 'connected' && session === state.statuses[table.connectionId] &&
+      next?.updatedAt === config.updatedAt && next?.type === config.type && next.readOnly === config.readOnly &&
+      next.env === config.env && JSON.stringify(next.productionDatabases) === JSON.stringify(config.productionDatabases);
+  };
+  return { table, label, current, engine: config.type };
+}
+
+type Job = { requestId: string; action: 'preview' | 'apply'; stopping: boolean };
+const unknown = '无法确认部署结果，请先回查目标表，勿重复提交。';
+const expired = '预览已过期，请重新预览。';
+
+export function SchemaDeploymentDialog({ source, target, sourceTables, targetTables, close, invalidate }: Props) {
+  const [origin] = useState(() => ({ left: endpoint(source), right: endpoint(target) }));
+  const { left, right } = origin;
+  const [pairs, setPairs] = useState<SchemaPair[]>([{ source, target }]);
+  const [plan, setPlan] = useState<DeploymentPlan>();
+  const [selected, setSelected] = useState(new Set<string>());
+  const [review, setReview] = useState(false);
+  const [names, setNames] = useState<string[]>([]);
+  const [checked, setChecked] = useState(false);
+  const [busy, setBusy] = useState<Job['action'] | 'export'>();
+  const [stopping, setStopping] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [report, setReport] = useState<DeploymentReport>();
+  const [invalidated, setInvalidated] = useState(false);
+  const job = useRef<Job | undefined>(undefined);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const warning = useRef<HTMLDivElement>(null);
+  const present = useMemo(() => pairs.every(p =>
+    (!p.source.table || sourceTables.filter(t => sameTable(t, p.source)).length === 1) &&
+    (!p.target.table || targetTables.filter(t => sameTable(t, p.target)).length === 1)
+  ), [pairs, sourceTables, targetTables]);
+  const current = () => !invalidated && present && sameTable(source, left.table) && sameTable(target, right.table) &&
+    left.current() && right.current();
+  const stale = !current();
+  const incomplete = pairs.some(p => !p.source.table || !p.target.table);
+  const chosen = plan?.tables.map(t => ({ ...t, steps: t.steps.filter(s => selected.has(s.id)) }))
+    .filter(t => t.steps.length) ?? [];
+  const confirmed = plan?.production ? chosen.every((t, i) => t.targetTable === names[i]) : checked;
+
+  function edit() {
+    setReview(false);
+    setNames([]);
+    setChecked(false);
+  }
+
+  function reset(message = '') {
+    edit();
+    setPlan(undefined);
+    setSelected(new Set());
+    setError(message);
+  }
+
+  function toggle(id: string) {
+    if (!plan || review || busy) return;
+    const next = new Set(selected);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    for (const t of plan.tables) for (const s of t.steps) {
+      if (s.dependsOn.some(prerequisite => !next.has(prerequisite))) next.delete(s.id);
+    }
+    setSelected(next);
+  }
+
+  async function run() {
+    if (job.current || busy || !current() || incomplete) return;
+    if (plan && Date.now() >= plan.expiresAt) return reset(expired);
+    if (plan && (!review || !chosen.length || !confirmed)) return;
+    const requestId = crypto.randomUUID();
+    const task: Job = { requestId, action: plan ? 'apply' : 'preview', stopping: false };
+    job.current = task;
+    setBusy(task.action);
+    setError('');
+    try {
+      const response = await getApi().sql.schemaDeployment(plan ? {
+        action: 'apply', requestId, token: plan.token,
+        selected: chosen.flatMap(t => t.steps.map(s => s.id)),
+        confirmTables: chosen.map((t, i) => plan.production ? names[i] : t.targetTable),
+      } : { action: 'preview', requestId, pairs });
+      if (job.current !== task) return;
+      if (!plan && (!current() || task.stopping)) return reset('已放弃本次预览，请重新预览。');
+      if (response.kind === 'error') return reset(response.message);
+      if (plan) {
+        if (response.kind !== 'report' || !validReport(response.report, chosen)) return reset(unknown);
+        setReport(response.report);
+        return;
+      }
+      if (response.kind !== 'preview' || !validPlan(response.plan, pairs, right.engine))
+        return reset('预览中的表或前置步骤与请求不符，请刷新对象树后重新核对。');
+      if (response.plan.expiresAt <= Date.now()) return reset(expired);
+      setPlan(response.plan);
+    } catch {
+      if (job.current === task) reset(plan ? unknown : '无法预览，请核对两端连接和结构读取权限。');
+    } finally {
+      if (plan && right.current()) void useAppStore.getState().refreshSchema(target.connectionId, true);
+      if (job.current === task) {
+        job.current = undefined;
+        setBusy(undefined);
+        setStopping('');
+        if (plan) invalidate();
+      }
+    }
+  }
+
+  async function stop() {
+    const active = job.current;
+    if (!active || active.stopping) return;
+    active.stopping = true;
+    setStopping('正在请求中止…');
+    try {
+      const result = await getApi().sql.schemaDeployment({ action: 'cancel', requestId: active.requestId });
+      if (job.current === active) setStopping(result.kind === 'cancel' && result.accepted
+        ? '已请求中止，等待当前步骤结束。' : '未能中止，请等待最终结果。');
+    } catch {
+      if (job.current === active) setStopping('未能确认中止，请等待最终结果。');
+    }
+  }
+
+  async function save() {
+    if (!report || busy) return;
+    setBusy('export');
+    setError('');
+    setNotice('');
+    try {
+      const response = await getApi().sql.schemaDeployment({ action: 'export', reportToken: report.reportToken });
+      if (response.kind === 'error') setError(response.message);
+      else if (response.kind === 'export') setNotice(response.saved ? '已导出审计记录。' : '已取消导出。');
+      else setError('无法确认导出结果，请核对保存位置。');
+    } catch { setError('无法导出审计记录，请核对保存位置和记录有效期。'); }
+    finally { setBusy(undefined); }
+  }
+
+  useLayoutEffect(() => {
+    let disposed = false;
+    queueMicrotask(() => { if (!disposed) void run(); });
+    return () => {
+      disposed = true;
+      const active = job.current;
+      job.current = undefined;
+      if (active && !active.stopping)
+        void getApi().sql.schemaDeployment({ action: 'cancel', requestId: active.requestId }).catch(() => {});
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (!stale) return;
+    setInvalidated(true);
+    void stop();
+  }, [stale]);
+  useEffect(() => {
+    if (!plan || report || busy || stale) return;
+    const timer = setTimeout(() => reset(expired), Math.max(0, plan.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [busy, plan, report, stale]);
+  useLayoutEffect(() => {
+    if (error) warning.current?.focus();
+    else heading.current?.focus();
+  }, [error, plan, report, review, stale]);
+
+  return <Dialog open onClose={() => {
+    if (busy === 'apply') void stop();
+    else if (busy !== 'export') close();
+  }} title="部署结构" width={860}>
+    <DialogBody>
+      <div className="cbui-stack">
+        <h3 ref={heading} tabIndex={-1} className="font-semibold">
+          {report ? '部署结果' : review ? '核对部署' : '选择变更'} · {right.engine}
+          {plan?.production && <strong className="ml-2 text-[var(--cb-danger)]">生产环境</strong>}
+        </h3>
+        <div className="space-y-1 select-text">
+          <p>参考 · {left.label}</p>
+          <p>目标 · <strong>{right.label}</strong></p>
+        </div>
+        {stale && <Alert tone="warning">连接或表已变化，原预览已失效。{busy === 'apply' ? '请等待部署结果。' : '请返回对比并重新选择。'}</Alert>}
+        {error && <Alert ref={warning} tabIndex={-1} tone="danger">{error}</Alert>}
+        {report ? <DeploymentResults report={report}/> : (!stale || busy === 'apply') && <>
+          {!review && <fieldset className="min-w-0" disabled={!!busy}>
+            {!plan && <p className="mb-2">首对表 · {source.table} → {target.table}</p>}
+            <DeploymentPairs pairs={pairs} sourceTables={sourceTables} targetTables={targetTables}
+              update={next => { reset(); setPairs(next); }}/>
+          </fieldset>}
+          {plan && <>
+            <Alert tone="warning">
+              新增可空列和创建普通索引可能锁表。
+              {plan.engine === 'mysql' ? 'MySQL 每步独立生效，失败或中止无法回滚已执行的步骤。'
+                : '每表独立提交，中止时放弃尚未提交的当前表，其他已提交的表保持生效。'}
+              {plan.production && ' 生产环境每张目标表还需在系统弹窗确认。'}
+            </Alert>
+            {!review && <p>仅部署勾选的步骤。请先勾选前置步骤，取消时依赖项会一并移除。</p>}
+            {(review ? chosen : plan.tables).map(t => <DeploymentChoices key={t.targetTable} table={t}
+              selected={selected} toggle={review ? undefined : toggle}/>)}
+            {review && busy !== 'apply' && (plan.production ? chosen.map((t, i) => {
+              const value = names[i] ?? '';
+              return <Field key={t.targetTable} label={'输入完整目标表名 ' + t.targetTable + ' *'}
+                error={value && value !== t.targetTable ? '请按原样输入完整表名，区分大小写。' : undefined}>
+                <Input mono required value={value} autoComplete="off" spellCheck={false}
+                  onChange={e => { const next = names.slice(); next[i] = e.target.value; setNames(next); }}/>
+              </Field>;
+            }) : <label className="cbui-row">
+              <input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)}/>
+              已核对上述目标表和 SQL，确认变更结构
+            </label>)}
+          </>}
+        </>}
+        {notice && <p role="status">{notice}</p>}
+      </div>
+    </DialogBody>
+    <DialogFooter>
+      {report ? <>
+        <Button busy={busy === 'export'} onClick={save}>导出审计记录</Button>
+        <Button variant="primary" disabled={!!busy} onClick={close}>返回对比</Button>
+      </> : busy ? <>
+        <span className="mr-auto text-xs" role="status">{stopping || (busy === 'preview'
+          ? '正在读取两端结构…' : '正在部署，关闭会请求中止。已发出的步骤需等待回查。')}</span>
+        <Button busy={!!stopping} onClick={stop}>中止{busy === 'preview' ? '预览' : '部署'}</Button>
+      </> : <>
+        {plan && !stale && <span className="mr-auto text-xs" role="status">已选 {chosen.length} 表 · {selected.size} 步</span>}
+        <Button variant="ghost" onClick={close}>返回对比</Button>
+        {!stale && (review ? <>
+          <Button onClick={edit}>调整选择</Button>
+          <Button variant={plan?.production ? 'danger' : 'primary'} disabled={!confirmed} onClick={run}>
+            确认部署 {selected.size} 步
+          </Button>
+        </> : plan ? <Button variant="primary" disabled={!selected.size} onClick={() => {
+          if (Date.now() >= plan.expiresAt) reset(expired); else setReview(true);
+        }}>核对部署</Button>
+          : <Button variant="primary" disabled={incomplete} onClick={run}>重新预览</Button>)}
+      </>}
+    </DialogFooter>
+  </Dialog>;
+}

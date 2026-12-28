@@ -1,5 +1,12 @@
 import type { DDLChangeRequest } from '../../shared/types/database';
 import type { ConnectionRegistry } from '../drivers/registry';
+import type { WebContents } from 'electron';
+import { isDeepStrictEqual as equal } from 'node:util';
+import { createHash } from 'node:crypto';
+import { buildDDLStatements } from '../../shared/utils/sqlUtils';
+import { isProduction } from '../../shared/utils/production';
+import type { WriteTarget } from './production';
+import { WindowTickets } from './windowTickets';
 
 type Registry = Pick<ConnectionRegistry, 'getSession' | 'getSqlAdapter'>;
 
@@ -32,18 +39,25 @@ export async function prepareDdl(registry: Registry, req: DDLChangeRequest) {
   }
   const statements = adapter.previewDDL(req);
   if (!statements.length || statements.some(s => !s.trim())) throw Error('没有可执行的结构变更，请检查设计内容。');
+  if ((type==='sqlite' || type==='postgresql') && !equal(statements,buildDDLStatements({...req,dialect:type}))) {
+    throw Error('连接器返回的语句与目标范围不符，请更新连接器后重新预览。');
+  }
   return {adapter, statements};
 }
 
-export async function applyVerifiedDdl(registry: Registry, req: DDLChangeRequest) {
+export async function applyVerifiedDdl(registry: Registry, req: DDLChangeRequest,
+    approval?:{statements:string[];check:()=>void}) {
   if (registry.getSession(req.connectionId).config.readOnly) throw Error('只读连接不允许修改表结构。');
-  const { adapter } = await prepareDdl(registry, req);
+  const { adapter, statements } = await prepareDdl(registry, req);
+  if (approval && !equal(approval.statements,statements)) throw Error('预览语句已变化，请重新预览。');
+  approval?.check();
   if (adapter !== registry.getSqlAdapter(req.connectionId)) throw Error('连接已更换，请重新预览。');
   const result = await adapter.applyDDL(req);
   if (!result.success) return result;
   if (!result.statements.length) throw Error('连接器未返回实际执行的语句，请核实表结构。');
   // Never retry a DDL automatically. Several servers implicitly commit before ALTER.
   try {
+    if (!equal(statements,result.statements)) throw Error('语句与预览不符');
     const structure = await adapter.getTableStructure(req.database,req.table,req.schema);
     const columns = new Map(structure.columns.map(c=>[c.name,c]));
     const expected = new Set(req.columns.filter(c=>c.status!=='deleted').map(c=>c.name));
@@ -63,7 +77,7 @@ export async function applyVerifiedDdl(registry: Registry, req: DDLChangeRequest
     }
     for (const idx of req.indexes ?? []) {
       const found = structure.indexes.find(i=>i.name===idx.name);
-      if ((idx.status==='added' && (!found || found.unique!==idx.unique)) ||
+      if ((idx.status==='added' && (!found || found.unique!==idx.unique || !equal(idx.columns,found.columns))) ||
           (idx.status==='deleted' && found && !req.indexes?.some(i=>i.name===idx.name && i.status==='added'))) {
         throw Error('索引定义不一致');
       }
@@ -72,5 +86,54 @@ export async function applyVerifiedDdl(registry: Registry, req: DDLChangeRequest
     return result;
   } catch {
     return {success:false,statements:result.statements,error:'已发送 DDL，回读未能确认预期结构。请刷新并核对实际结果，勿重复提交。'};
+  }
+}
+
+type Draft={
+  req:DDLChangeRequest;session:ReturnType<Registry['getSession']>;production:boolean;
+  statements:string[];baseline:string;
+};
+
+async function fingerprint(registry:Registry,req:DDLChangeRequest) {
+  // CREATE TABLE has no IF NOT EXISTS. A concurrent creator must cause a failure.
+  if (req.isNewTable) return 'new';
+  const current=await registry.getSqlAdapter(req.connectionId).getTableStructure(req.database,req.table,req.schema);
+  if (current.database!==req.database || current.table!==req.table || !current.columns.length ||
+      (req.schema!==undefined && req.schema!==current.schema)) throw Error('无法确认目标表，请重新加载。');
+  return createHash('sha256').update(JSON.stringify(current)).digest('hex');
+}
+
+export class DesignerPreviews {
+  private readonly tickets=new WindowTickets<Draft>();
+  constructor(private readonly registry:Registry,private readonly review:(id:string,target:WriteTarget)=>Promise<boolean>) {}
+
+  async preview(owner:WebContents,epoch:number,input:DDLChangeRequest,check:()=>void) {
+    check();
+    const req=structuredClone(input);
+    const session=this.registry.getSession(req.connectionId);
+    const production=isProduction(session.config,req.database);
+    const baseline=await fingerprint(this.registry,req);
+    const {statements}=await prepareDdl(this.registry,req);
+    check();
+    if (session!==this.registry.getSession(req.connectionId)) throw Error('连接已更换，请重新预览。');
+    const {token}=this.tickets.issue(owner,epoch,{req,session,production,baseline,statements:[...statements]});
+    return {token,statements};
+  }
+
+  async apply(owner:WebContents,epoch:number,token:string,guard:()=>void) {
+    const {req,session,production,baseline,statements}=this.tickets.read(owner,epoch,token,true);
+    const check=()=>{
+      guard();
+      if (session!==this.registry.getSession(req.connectionId) || session.config.readOnly ||
+          production!==isProduction(session.config,req.database)) throw Error('连接或权限已变更，请重新预览。');
+    };
+    check();
+    const approved=await this.review(req.connectionId,{database:req.database,
+      table:[req.schema,req.table].filter(Boolean).join('.'),action:'修改表结构'});
+    check();
+    if (production && !approved) throw Error('生产环境操作未确认。');
+    if (baseline!==await fingerprint(this.registry,req)) throw Error('目标结构已变化，请重新加载并预览。');
+    check();
+    return applyVerifiedDdl(this.registry,req,{statements,check});
   }
 }

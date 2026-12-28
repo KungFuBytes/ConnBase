@@ -176,8 +176,9 @@ export interface NexusApi {
     executeTransaction: (token: string, sql: string, requestId: string,
       params?:import('../utils/sqlParameters').SqlParameter[]) => Promise<QueryExecutionResponse>;
     applyMutations: (req: ApplyMutationsRequest) => Promise<ApplyMutationsResult>;
-    previewDDL: (req: DDLChangeRequest) => Promise<string[]>;
-    applyDDL: (req: DDLChangeRequest) => Promise<{ success: boolean; statements: string[]; error?: string }>;
+    schemaDeployment: (req: import('./schemaDeployment').SchemaDeploymentRequest) => Promise<import('./schemaDeployment').SchemaDeploymentResponse>;
+    previewDDL: (req: DDLChangeRequest) => Promise<{token:string;statements:string[]}>;
+    applyDDL: (token:string) => Promise<{ success: boolean; statements: string[]; error?: string }>;
   };
 
   // MongoDB Operations
