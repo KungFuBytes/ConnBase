@@ -4,18 +4,23 @@
 
 ## 安装与启动
 
-1. 从 [GitHub 发行页](https://github.com/KungFuBytes/ConnBase/releases/tag/v2.0.0-beta.3) 或 [Gitee 发行页](https://gitee.com/chaolemen/connbase/releases/tag/v2.0.0-beta.3) 下载 Windows x64 的安装包。选择文件名中带有 `Setup` 的附件，源码包供开发者使用。
+1. 从 [GitHub 发行页](https://github.com/KungFuBytes/ConnBase/releases/tag/v2.0.0-beta.4) 或 [Gitee 发行页](https://gitee.com/chaolemen/connbase/releases/tag/v2.0.0-beta.4) 下载 Windows x64 的 `Setup` 安装包。需要免安装运行时选 `Portable` 便携版。已有旧版请先看[覆盖安装](#覆盖安装)。
 2. 本版没有 Windows 发布者签名。运行前可用 PowerShell 在下载目录执行以下命令，把结果与发行页公布的 SHA-256 逐位比对。如果不一致，请勿运行。
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\ConnBase-Setup-2.0.0-beta.3-x64.exe
+   Get-FileHash -Algorithm SHA256 .\ConnBase-Setup-2.0.0-beta.4-x64.exe
    ```
 
-3. 双击安装程序，安装完成后也可以从开始菜单打开 **ConnBase Desktop**。无需安装 Node.js、pnpm 或数据库服务。新配置会自动装好 12 个连接器和 4 个工具。已有配置保留原有插件和权限，缺少插件时可从安装目录的 `resources/bundled-plugins` 手动导入。
+3. 双击安装程序，安装完成后也可以从开始菜单打开 **ConnBase Desktop**。便携版请将校验命令中的 `Setup` 换成 `Portable`，校验通过后直接运行。无需安装 Node.js、pnpm 或数据库服务。新配置会自动装好 12 个连接器和 4 个工具。
 
-### 从 beta.2 升级
+### 覆盖安装
 
-退出客户端并备份配置，再运行新安装包。若提示 `plugins.json` 缺少有效的 `minAppVersion`，旧索引与插件包会原样保留。退出客户端后，在 Windows 按 Win + R，输入 `%APPDATA%\connbase`。如曾用 `--user-data-dir` 指定配置目录，请打开该目录。将整个 `plugins` 子目录改名为未占用的备份名，例如 `plugins-before-1.3`。保留其他文件，避免影响连接配置和数据。重启后在「扩展中心 → 导入本地插件」中重新安装原标识对应的可信 1.3 插件包，并按需授权。安装目录的 `resources/bundled-plugins/` 内含配套连接器和工具。
+1. **保存工作并备份。** 处理未提交的事务，退出 ConnBase。按 `Win+R` 打开 `%APPDATA%\connbase`，将整个目录备份到安全位置。如通过 `--user-data-dir` 指定过目录，请备份实际使用的目录。
+2. **手动升级。** beta.3 及更早的测试版没有客户端更新入口。使用原 Windows 账户运行校验过的新版 `Setup` 安装包，无需先卸载旧版。便携版用户请在退出后用新版 `Portable` 文件替换旧文件。
+3. **处理旧插件。** 启动新版，如果设置了应用锁，请先解锁。若提示 `plugins.json` 缺少有效的 `minAppVersion`，可选择「备份并安装随附插件」。客户端将原 `plugins` 目录完整保留在同级的 `plugins-backup-<UUID>`，再安装本版全部 12 个连接器和 4 个工具，包括此前停用或卸载的随附插件。选择取消会保留原目录，旧索引仍无法加载。
+4. **核对连接与权限。** 在「扩展中心」停用不需要的插件。第三方插件请从可信来源取得符合 1.3 规范的新版 `.cbp`，点击「导入本地插件」，核对插件标识、版本、权限和依赖，按需重新授权或绑定本机程序。回到工作台打开原有连接，确认可以正常使用。
+
+客户端不会转换旧插件或索引。若遇到其他文件读取错误，请保留原文件，先核对配置目录和读写权限。安装版随附的插件包也可从安装目录的 `resources/bundled-plugins` 手动导入。
 
 ### 五分钟试用
 

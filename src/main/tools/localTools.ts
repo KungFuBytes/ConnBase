@@ -10,7 +10,7 @@ import { isRecord, MAX_PACKAGE, parseCbpBytes, readLocalPackage, requireValid } 
 import { checkExtensionFiles, isPluginId, requireUtf8File, validateExtension } from './localToolExtension';
 export { isPluginId } from './localToolExtension';
 
-class UnsupportedPluginIndex extends Error {}
+export class UnsupportedPluginIndex extends Error {}
 
 const MAX_TOOLS = 200;
 const MAX_STORE_BYTES = 1024 * 1024;

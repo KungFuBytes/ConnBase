@@ -6,11 +6,11 @@
 
 在 ConnBase 的同一个窗口里，你可以管理数据库和 SSH 连接、编写 SQL、查看表关系、分析 MySQL 日志。
 
-**Windows x64 安装包 · v2.0.0-beta.3**　[GitHub 下载](https://github.com/KungFuBytes/ConnBase/releases/download/v2.0.0-beta.3/ConnBase-Setup-2.0.0-beta.3-x64.exe) · [Gitee 下载](https://gitee.com/chaolemen/connbase/releases/download/v2.0.0-beta.3/ConnBase-Setup-2.0.0-beta.3-x64.exe) · [安装与校验](docs/ConnBase-使用指南.md)
+**Windows x64 安装包 · v2.0.0-beta.4**　[GitHub 下载](https://github.com/KungFuBytes/ConnBase/releases/download/v2.0.0-beta.4/ConnBase-Setup-2.0.0-beta.4-x64.exe) · [Gitee 下载](https://gitee.com/chaolemen/connbase/releases/download/v2.0.0-beta.4/ConnBase-Setup-2.0.0-beta.4-x64.exe) · [安装与校验](docs/ConnBase-使用指南.md)
 
 直接运行安装包，首次使用无需 Node.js、插件构建环境或数据库服务器。新配置已配好 12 个连接器和 4 个工具，可以直接打开 JSON 格式化面板或连接 SQLite。本测试版未做 Windows 代码签名，安装前请核对发行页上的 SHA-256。
 
-**开发版更新**　从 `2.0.0-beta.4` 开始，点击左上角 ConnBase 即可检查客户端更新。上方已发布的 `beta.3` 需要手动升级。开发版只接受 1.3 插件清单，升级前请备份插件。详见[版本与更新](docs/版本与更新.md)和[插件重装说明](docs/ConnBase-使用指南.md)。
+**从 beta.3 升级**　请先退出客户端，备份配置，再手动运行上方安装包。若提示插件索引不受支持，可选择「备份并安装随附插件」。第三方插件需重新安装符合 1.3 规范的版本。详见[覆盖安装步骤](docs/ConnBase-使用指南.md#覆盖安装)。此后点击左上角 **ConnBase** 即可[检查客户端更新](docs/版本与更新.md)。
 
 [界面预览](#界面预览) · [从源码安装](#从源码安装) · [第一次使用](#第一次使用) · [打包安装](#打包安装) · [开发路线图](#开发路线图) · [开发插件](sdk/README.md) · [参与共建](#参与共建)
 

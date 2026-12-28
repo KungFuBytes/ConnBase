@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { installBundledPlugins } from '../src/main/tools/bundledPlugins';
+import { installBundledPlugins, recoverBundledPlugins } from '../src/main/tools/bundledPlugins';
 import { LocalToolStore } from '../src/main/tools/localTools';
 
 const resources = join('examples', 'optional');
@@ -68,4 +68,58 @@ it.each(['nexusdb-store.json', 'nexusdb-agent.json'])('leaves an existing profil
   writeFileSync(join(profile, name), '{}');
   await install();
   expect(readdirSync(profile)).not.toContain('plugins');
+});
+
+const refused = '[{"id":"tools.json","version":"1.0.0"}]';
+function seedRejected() {
+  mkdirSync(plugins);
+  writeFileSync(join(plugins, 'plugins.json'), refused);
+  writeFileSync(join(plugins, 'custom.bin'), 'unmodified');
+}
+
+it('only replaces a rejected index after consent and preserves the entire directory', async () => {
+  seedRejected();
+  let backup = '';
+  const recover = (approve: boolean) => recoverBundledPlugins(profile, index, resources,
+    async path => { backup = path; return approve; }, () => true);
+  await recover(false);
+  expect(readFileSync(join(plugins, 'plugins.json'), 'utf8')).toBe(refused);
+  expect(readdirSync(profile)).toEqual(['bundled-plugins.json', 'plugins']);
+  await recover(true);
+  expect(backup.startsWith(join(profile, 'plugins-backup-'))).toBe(true);
+  expect(readFileSync(join(backup, 'plugins.json'), 'utf8')).toBe(refused);
+  expect(readFileSync(join(backup, 'custom.bin'), 'utf8')).toBe('unmodified');
+  const store = new LocalToolStore(plugins);
+  expect(store.list().filter(tool => tool.enabled)).toHaveLength(2);
+  store.uninstall('tools.json');
+  await recoverBundledPlugins(profile, index, resources, async () => { throw new Error('unexpected prompt'); }, () => true);
+  expect(store.list()).toMatchObject([{ id: 'drivers.sqlite' }]);
+});
+
+it('leaves the rejected index in place on lock, failed verification or changed configuration', async () => {
+  seedRejected();
+  const file = join(plugins, 'plugins.json');
+  let open = true;
+  await recoverBundledPlugins(profile, index, resources, async () => { open = false; return true; }, () => open);
+  expect(readFileSync(file, 'utf8')).toBe(refused);
+  writeFileSync(index, JSON.stringify({ ...bundles, 'json.cbp': digest('base64.cbp') }));
+  await expect(recoverBundledPlugins(profile, index, resources, async () => true, () => true)).rejects.toThrow(/预装插件/);
+  expect(readFileSync(file, 'utf8')).toBe(refused);
+  writeFileSync(index, JSON.stringify(bundles));
+  await expect(recoverBundledPlugins(profile, index, resources, async () => {
+    writeFileSync(file, '[]');
+    return true;
+  }, () => true)).rejects.toThrow(/预装插件/);
+  expect(readFileSync(file, 'utf8')).toBe('[]');
+  expect(readdirSync(profile)).toEqual(['bundled-plugins.json', 'plugins']);
+});
+
+it('does not offer to replace corrupt JSON or an absent index', async () => {
+  const recover = () => recoverBundledPlugins(profile, index, resources,
+    async () => { throw new Error('unexpected prompt'); }, () => true);
+  await recover();
+  mkdirSync(plugins);
+  writeFileSync(join(plugins, 'plugins.json'), '{');
+  await recover();
+  expect(readFileSync(join(plugins, 'plugins.json'), 'utf8')).toBe('{');
 });

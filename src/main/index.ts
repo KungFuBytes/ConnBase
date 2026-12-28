@@ -13,7 +13,7 @@ import { CryptoStore } from './security/cryptoStore';
 import { WorkspaceAccess } from './security/access';
 import { registerLock } from './security/lock';
 import { AppStore } from './storage/appStore';
-import { installBundledPlugins } from './tools/bundledPlugins';
+import { installBundledPlugins, recoverBundledPlugins } from './tools/bundledPlugins';
 
 // Xinchuang Linux (Kylin / UOS / openEuler) optional GPU fallback
 if (process.env.NEXUS_DISABLE_GPU === '1') {
@@ -88,6 +88,10 @@ app.whenReady().then(async () => {
   const access = new WorkspaceAccess(vault, () => mainWindow);
   registerUpdates(access, userDataDir);
   let runtime: ReturnType<typeof openRuntime> | undefined;
+  const bundles = app.isPackaged && process.platform === 'win32'
+    ? [userDataDir, path.join(app.getAppPath(), 'dist-electron', 'bundled-plugins.json'),
+       path.join(process.resourcesPath, 'bundled-plugins')] as const : undefined;
+  let checkedPlugins = false;
 
   function openRuntime() {
     const store = new AppStore(userDataDir, vault);
@@ -112,6 +116,28 @@ app.whenReady().then(async () => {
     async start() {
       runtime ??= openRuntime();
       runtime.store.resume();
+      if (bundles && !checkedPlugins) {
+        const epoch = access.epoch;
+        const unlocked = () => epoch === access.epoch && !vault.status().locked;
+        try {
+          await recoverBundledPlugins(...bundles, async backup => {
+            const options: Electron.MessageBoxOptions = {
+              type: 'warning', title: 'ConnBase · 更新插件',
+              message: '当前版本无法加载原插件，是否备份并安装本版随附插件？',
+              detail: '原插件目录将完整保留在：\n' + backup +
+                '\n\n将启用全部随附插件，包括此前禁用或卸载的插件。第三方插件需另行安装，请重新检查授权。保存的连接和数据库不受影响。取消后本次不加载旧插件，重启可再次选择。',
+              buttons: ['取消', '备份并安装随附插件'], defaultId: 0, cancelId: 0, noLink: true,
+            };
+            const result = await (mainWindow ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options));
+            return result.response === 1;
+          }, unlocked);
+        } catch (error) {
+          if (unlocked()) dialog.showErrorBox('ConnBase 无法安装随附插件',
+            error instanceof Error ? error.message : '请检查插件目录并重启。');
+        }
+        if (!unlocked()) throw new Error('工作空间已锁定。');
+        checkedPlugins = true;
+      }
       if (runtime.agentStore.getConfig().mcpBridge.enabled) await runtime.bridge.start();
     },
     async stop() {
@@ -131,10 +157,7 @@ app.whenReady().then(async () => {
 
   try {
     vault.prepare(userDataDir);
-    if (app.isPackaged && process.platform === 'win32') {
-      await installBundledPlugins(userDataDir, path.join(app.getAppPath(), 'dist-electron', 'bundled-plugins.json'),
-        path.join(process.resourcesPath, 'bundled-plugins'));
-    }
+    if (bundles) await installBundledPlugins(...bundles);
     LocalBridgeServer.removeDiscoveryFile(userDataDir);
     const { lock, activity } = registerLock(access, lifecycle);
     ipcMain.on('security:activity', (event) => {
