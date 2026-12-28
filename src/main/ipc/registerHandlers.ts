@@ -532,12 +532,14 @@ export function registerIpcHandlers(params: {
     signal?.throwIfAborted();
     if (registry.getSession(connectionId)!==session) throw Error('连接已更换。');
     const adapter = registry.getSqlAdapter(connectionId);
-    const proof=await edits.capture(connectionId,sql,database,signal);
+    const proof=plan?undefined:await edits.capture(connectionId,sql,database,signal,bound?.values.length);
     signal?.throwIfAborted();
     if(registry.getSession(connectionId)!==session) throw Error('连接已更换。');
     const result = bound ? await adapter.capabilities!['sql.bound-query']!(sql,bound.values,database,signal)
       .catch(()=>{throw Error('参数化语句未完成，请核对执行结果。');}) : await adapter.executeQuery(sql, database, signal);
-    return params.snapshots.sources.query(session, database, bound?hideParameterDetails(result,template):result,undefined,proof);
+    // Check the driver's bound statement before replacing it with the user's template.
+    const page=params.snapshots.sources.query(session,database,result,undefined,signal?.aborted?undefined:proof);
+    return bound?hideParameterDetails(page,template):page;
   }
   handle('sql:executeQuery', (event,connectionId:string,sql:string,database?:string,requestId?:string,parameters?:SqlParameter[]) =>
     cancellable(event,requestId,signal=>runQuery(connectionId,sql,database,signal,parameters)));

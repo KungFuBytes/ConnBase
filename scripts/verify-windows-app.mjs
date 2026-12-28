@@ -166,11 +166,20 @@ async function transferInPackage() {
     const added=await sql.executeQuery(first.id,'INSERT INTO source_data VALUES (:id,:text)','main',crypto.randomUUID(),args);
     if(added.hasError) throw Error('Prepared insert failed');
     await run(source,"INSERT INTO source_data VALUES (2,NULL)");
-    const original=await sql.executeQuery(first.id,'SELECT * FROM source_data WHERE id=1','main');
+    const template='SELECT id, label FROM source_data WHERE id=:id AND label=:text';
+    const original=await sql.executeQuery(first.id,template,'main',crypto.randomUUID(),args);
+    if(original.hasError || original.results.length!==1 || original.results[0].sql!==template ||
+       original.results[0].message!==undefined || original.results[0].rows.length!==1)
+      throw Error('Bound SELECT failed or exposed connector diagnostics');
     if(original.results[0].rows[0]?.label!==args[0].value) throw Error('Prepared text changed');
     const id=original.results[0].snapshotSource;
     const proof=await sql.prepareQueryEdit(id,0);
+    if(proof.keys.length!==1 || proof.keys[0].name!=='id' || proof.keys[0].value!==1)
+      throw Error('Bound SELECT returned unexpected edit target');
     await sql.applyQueryEdit({source:id,row:0,token:proof.token,changes:[{name:'label',value:'001'}]});
+    const edited=await run(source,'SELECT id,label FROM source_data ORDER BY id');
+    if(edited.length!==2 || edited[0].id!==1 || edited[0].label!=='001' || edited[1].id!==2 || edited[1].label!==null)
+      throw Error('Bound SELECT edit readback did not match the selected row');
     await run(target,'CREATE TABLE archived (k INTEGER PRIMARY KEY, name TEXT)');
     const plan=await io.transferData({action:'preview',mode:'append',requestId:crypto.randomUUID(),source,target,
       mapping:[{source:'id',target:'k'},{source:'label',target:'name'}]});
@@ -194,7 +203,7 @@ async function transferInPackage() {
     return run(target,'SELECT * FROM archived ORDER BY k');
   },join(profile,'归档.sqlite'));
   assert.deepEqual(data,[{k:1,name:'revised'},{k:2,name:null},{k:3,name:'third'},{k:4,name:'keep'}]);
-  console.log('PASS packaged SQLite bound INSERT, edit, append, merge, no-op replay, reconnect and readback');
+  console.log('PASS packaged SQLite bound INSERT and SELECT edit, append, merge, no-op replay, reconnect and readback');
 }
 
 async function temporaryWriteInPackage() {

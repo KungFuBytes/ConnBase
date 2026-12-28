@@ -1,4 +1,5 @@
 import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {ManualSqlSessions} from '../../src/main/ipc/manualSql';
 import {QueryEdits} from '../../src/main/ipc/queryEdits';
@@ -7,7 +8,7 @@ import {expect} from 'vitest';
 import {applyGridMutations, getGridData} from '../../src/main/ipc/tableGrid';
 import type {ConnectionRegistry} from '../../src/main/drivers/registry';
 import {buildExplainStatement} from '../../src/shared/utils/sqlFormatter';
-import {bindParameters} from '../../src/shared/utils/sqlParameters';
+import {bindParameters,hideParameterDetails} from '../../src/shared/utils/sqlParameters';
 import {previewDml} from '../../src/main/ipc/dmlPreview';
 import type {RowMutation} from '../../src/shared/types/database';
 
@@ -49,6 +50,71 @@ export async function checkWorkbench(registry:ConnectionRegistry, connectionId:s
     await expect(edits.apply(invalidated,()=>{})).rejects.toThrow(/冲突/);
     await edits.apply(await prepare(0),()=>{});
     expect(await query(text)).toEqual([{a:1,b:2,note:"O'Neil 中文"},{a:1,b:1,note:'ABC'}]);
+
+    const omitted="private-filter-' OR 1=1 --";
+    const selectBound=async(id=connectionId)=>{
+      const full=id===connectionId;
+      const template='SELECT '+(full?'a,b,note':'a,note')+' FROM '+(dialect==='postgresql'?'public.':'')+
+        'edit_rows WHERE a=:id AND a>=:id AND note<>:skip ORDER BY '+(full?'b DESC':'note LIMIT 1');
+      const bound=bindParameters(template,dialect,[
+        {name:'skip',type:'text',value:omitted},{name:'id',type:'number',value:'1'},
+      ]);
+      expect(bound.values).toEqual([1,1,omitted]);
+      const proof=await edits.capture(id,bound.sql,database,undefined,bound.values.length);
+      const raw=await registry.getSqlAdapter(id).capabilities!['sql.bound-query']!(bound.sql,bound.values,database);
+      expect(raw.hasError).toBe(false);
+      expect(raw.results[0].sql).toBe(bound.sql);
+      const captured=sources.query(registry.getSession(id),database,raw,undefined,proof);
+      const result=hideParameterDetails(captured,template).results[0];
+      expect(result.sql).toBe(template);
+      expect(result.message).toBeUndefined();
+      expect(result.snapshotSource).toBeTruthy();
+      expect(JSON.stringify({proof,result})).not.toContain(omitted);
+      return result;
+    };
+    const boundChange=async()=>{
+      const result=await selectBound();
+      expect(result.rows).toHaveLength(2);
+      const row=0;
+      const source=result.snapshotSource!;
+      const {token,keys,fields}=await edits.prepare(source,row);
+      expect(keys).toEqual([{name:'a',value:1},{name:'b',value:2}]);
+      expect(fields).toMatchObject([{name:'note',value:result.rows[row].note}]);
+      return {source,token,row,changes:[{name:'note',value:'bound edit'}]};
+    };
+    const outdated=await boundChange();
+    await query("UPDATE edit_rows SET note='concurrent' WHERE a=1 AND b=2");
+    await expect(edits.apply(outdated,()=>{})).rejects.toThrow(/冲突/);
+    expect(await query(text)).toEqual([{a:1,b:2,note:'concurrent'},{a:1,b:1,note:'ABC'}]);
+    const accepted=await boundChange();
+    await edits.apply(accepted,()=>{});
+    await expect(edits.apply(accepted,()=>{})).rejects.toThrow();
+    expect(await query(text)).toEqual([{a:1,b:2,note:'bound edit'},{a:1,b:1,note:'ABC'}]);
+
+    if(dialect==='postgresql'){
+      if(config.env!=='local' || config.host!=='127.0.0.1' || config.database!==database ||
+          registry.getSession(connectionId).tunnel) throw Error('Expected an isolated PostgreSQL database');
+      const role='cb_edit_'+randomUUID().replaceAll('-','');
+      const password=randomUUID();
+      const grants='SELECT (a,note), UPDATE (note) ON TABLE public.edit_rows';
+      await query("CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"'");
+      try {
+        await query('GRANT '+grants+' TO '+role);
+        expect((await registry.connect({...config,id:role,username:role,password,readOnly:false})).status).toBe('connected');
+        const rights=await registry.getSqlAdapter(role).executeQuery(
+          "SELECT has_column_privilege('public.edit_rows','b','SELECT') AS has_b,"+
+          " has_column_privilege('public.edit_rows','note','UPDATE') AS can_edit",database);
+        expect(rights.results[0].rows).toEqual([{has_b:false,can_edit:true}]);
+        // One visible row makes a partial primary key look unique. It still cannot prove row identity.
+        const result=await selectBound(role);
+        expect(result.rows).toMatchObject([{a:1,note:expect.any(String)}]);
+        await expect(edits.prepare(result.snapshotSource!,0)).rejects.toThrow();
+      } finally {
+        await registry.disconnect(role);
+        await query('REVOKE '+grants+' FROM '+role);
+        await query('DROP ROLE '+role);
+      }
+    }
   } finally {
     sources.clear();
     await query('DROP TABLE edit_rows');

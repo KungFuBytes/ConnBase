@@ -72,7 +72,7 @@ function snapshot(source:Source, index:number, table:TableStructure) {
 
 // Only the strict ASCII identifiers from querySelection.ts are interpolated. No user predicates or values.
 // One catalog query before execution binds the result to the original table and primary-key definition.
-async function tableStamp(adapter:Adapter,dialect:string,t:QueryTable,signal?:AbortSignal) {
+async function tableStamp(adapter:Adapter,dialect:string,t:QueryTable,signal?:AbortSignal,structure?:TableStructure) {
   const sql=dialect==='sqlite'
     ? "SELECT sql AS ddl, rootpage, (SELECT schema_version FROM main.pragma_schema_version) AS revision "+
       "FROM main.sqlite_master WHERE type='table' AND name='"+t.table+"' AND sql LIKE 'CREATE TABLE%' "+
@@ -84,7 +84,7 @@ async function tableStamp(adapter:Adapter,dialect:string,t:QueryTable,signal?:Ab
       "ON t.TABLE_SCHEMA=col.TABLE_SCHEMA AND t.TABLE_NAME=col.TABLE_NAME "+
       "WHERE col.TABLE_SCHEMA=DATABASE() AND col.TABLE_NAME='"+t.table+"' AND t.TABLE_TYPE='BASE TABLE' "+
       "AND t.ENGINE='InnoDB' ORDER BY col.ORDINAL_POSITION"
-    : "SELECT c.oid,a.attname,a.atttypid,a.atttypmod,a.attnotnull,a.attnum,idx.indkey::text AS keys "+
+    : "SELECT c.oid,a.attname,a.atttypid,a.atttypmod,a.attnotnull,a.attnum,idx.indkey::text AS keys,idx.indnkeyatts AS key_count "+
       "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON c.relnamespace=n.oid "+
       "JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped "+
       "JOIN pg_catalog.pg_index idx ON idx.indrelid=c.oid AND idx.indisprimary "+
@@ -93,6 +93,23 @@ async function tableStamp(adapter:Adapter,dialect:string,t:QueryTable,signal?:Ab
   const result=await adapter.executeQuery(sql,t.database,signal);
   const page=result.results[0];
   if(result.hasError || result.results.length!==1 || !page?.rows.length || page.error || page.cancelled) throw Error(baseOnly);
+  if(structure && dialect!=='sqlite') {
+    // information_schema may hide one component under column-level grants.
+    // Check the index definition independently. INCLUDE attributes are not keys.
+    const expected=structure.columns.filter(c=>c.primaryKey).map(c=>c.name);
+    const complete=(names:unknown[])=>expected.length>0 && expected.length===names.length &&
+      new Set(names).size===names.length && expected.every(name=>names.includes(name));
+    if(dialect==='postgresql') {
+      const {keys,key_count}=page.rows[0];
+      const positions=String(keys).split(' ').slice(0,Number(key_count));
+      const names=positions.map(n=>page.rows.find(r=>String(r.attnum)===n)?.attname);
+      if(Number(key_count)!==positions.length || !complete(names)) throw Error(baseOnly);
+    } else {
+      const primary=structure.indexes.filter(i=>i.primary && i.unique);
+      if(primary.length!==1 || !complete(primary[0].columns) ||
+          !complete(page.rows.filter(r=>r.COLUMN_KEY==='PRI').map(r=>r.COLUMN_NAME))) throw Error(baseOnly);
+    }
+  }
   return createHash('sha256').update(JSON.stringify(page.rows)).digest('hex');
 }
 
@@ -118,14 +135,14 @@ export class QueryEdits {
   constructor(private registry:Registry,private sources:SnapshotSources,
     private approve:(id:string,target:WriteTarget)=>Promise<boolean>) {}
 
-  async capture(id:string,sql:string,database?:string,signal?:AbortSignal) {
+  async capture(id:string,sql:string,database?:string,signal?:AbortSignal,boundCount?:number) {
     const {config,adapter}=this.registry.getSession(id);
     if(config.readOnly || adapter.capabilities?.['sql.safe-mutations']!==true) return;
-    const t=simpleSelection(sql,config.type,database);
+    const t=simpleSelection(sql,config.type,database,undefined,boundCount);
     if(!t) return;
     try {
       const stamp=await tableStamp(this.registry.getSqlAdapter(id),config.type,t,signal);
-      return {sql,stamp};
+      return {sql,stamp,boundCount};
     } catch {
       signal?.throwIfAborted();
       // Denied catalog access must not suppress the user's read. The result remains read-only.
@@ -145,7 +162,7 @@ export class QueryEdits {
     if(!Number.isSafeInteger(row) || row<0 || row>=source.rows.length) throw Error(invalid);
     const adapter=this.registry.getSqlAdapter(config.id);
     const structure=await adapter.getTableStructure(t.database,t.table,t.schema);
-    if(await tableStamp(adapter,config.type,t)!==source.stamp) throw Error(stale);
+    if(await tableStamp(adapter,config.type,t,undefined,structure)!==source.stamp) throw Error(stale);
     const values=snapshot(source,row,structure);
     const existing=this.grants.get(t);
     if(this.current(id).table!==t || existing?.pending || existing?.used) throw Error(stale);
@@ -179,7 +196,7 @@ export class QueryEdits {
       await this.approve(config.id,{database:t.database,table:[t.schema,t.table].filter(Boolean).join('.'),
         action:'修改查询结果 · 1 行 '+changes.length+' 列',unscoped:config.type==='sqlite'});
       verify();
-      if(await tableStamp(adapter,config.type,t)!==source.stamp) throw Error(stale);
+      if(await tableStamp(adapter,config.type,t,undefined,structure)!==source.stamp) throw Error(stale);
       verify();
       const result=await applyGridMutations(this.registry,{...t,connectionId:config.id,mutations:[mutation]},latest=>{
         verify();

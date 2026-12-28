@@ -84,7 +84,7 @@ const fixture = await build({
 });
 const style = await buildStyles({logLevel:'error',build:{write:false,rollupOptions:{input:'src/renderer/index.css'}}});
 const browser = await chromium.launch();
-async function verifyEditor() {
+async function verifyEditor(boundEdit=false) {
   const page = await browser.newPage({viewport:{width:1050,height:650}});
   const errors = [];
   page.setDefaultTimeout(8000);
@@ -100,6 +100,13 @@ async function verifyEditor() {
     await page.keyboard.press('Control+a');
     await page.keyboard.insertText(sql);
   };
+  if (boundEdit) {
+    await verifyBoundEdit(page,replace);
+    assert.deepEqual(errors,[]);
+    await page.close();
+    console.log('Bound SELECT editing, masked history, pin and read-only guards, snapshot-only edit requests OK');
+    return;
+  }
   if (process.argv.includes('--temporary-write')) {
     await verifyTemporaryWrite(page,editor,replace);
     assert.deepEqual(errors,[]);
@@ -239,6 +246,96 @@ async function verifyEditor() {
   assert.ok(await page.evaluate(()=>window.released.includes('local')));
   assert.deepEqual(errors,[]);
   console.log('CodeMirror execution, local alias hints, diagnostics, plans, production guard, 200k rows, named parameters and script conflict recovery OK');
+}
+
+async function verifyBoundEdit(page,replace) {
+  const template='SELECT id, label FROM items WHERE tenant = :tenant AND id >= :start ORDER BY id';
+  const filter="binding_probe_9F15' ; --";
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const dialog=name=>page.getByRole('dialog',{name,exact:true});
+  await page.evaluate(()=>{
+    const test=window.boundEdit={queries:[],prepared:[],submitted:[],history:[]};
+    const {sql,workspace}=window.nexusApi;
+    workspace.addHistory=async entry=>{test.history.push(structuredClone(entry));return entry;};
+    sql.executeQuery=async(id,text,database,requestId,params)=>{
+      test.queries.push({id,text,database,params});
+      // Even if a connector echoes a predicate value in its diagnostics, only the template may survive.
+      const echo='driver echoed '+params[0].value;
+      const failed=test.queries.length===1;
+      const rows=failed?[]:[{id:7,label:'other-row'},{id:8,label:'before-edit'}];
+      return {hasError:failed,totalDurationMs:4,results:[{
+        sql:echo,error:failed?echo:undefined,message:echo,durationMs:4,
+        rows,columns:[{name:'id'},{name:'label'}],rowCount:rows.length,
+        snapshotSource:failed?undefined:'host-snapshot',
+      }]};
+    };
+    sql.prepareQueryEdit=async(...args)=>{
+      test.prepared.push(args);
+      return {token:'host-approval',target:'isolated / first / items',production:true,keys:[{name:'id',value:8}],
+        fields:[{name:'label',value:'before-edit',kind:'text',type:'TEXT',nullable:true}]};
+    };
+    sql.applyQueryEdit=async(...args)=>{test.submitted.push(args);};
+  });
+  const run=async()=>{
+    await button('运行').click();
+    const prompt=dialog('填写 SQL 参数');
+    await prompt.getByLabel('tenant 值').fill(filter);
+    await prompt.getByLabel('start 类型').selectOption('number');
+    await prompt.getByLabel('start 值').fill('7');
+    await prompt.getByRole('button',{name:'确认运行'}).click();
+  };
+  await replace(template);
+  await run();
+  await page.getByText(/数据库错误可能包含参数值/).waitFor();
+  assert.doesNotMatch(await page.locator('body').innerText(),/binding_probe_9F15|driver echoed/);
+  await run();
+  await page.getByText('before-edit',{exact:true}).waitFor();
+  const current=button('结果 1 (2)');
+  assert.equal(await current.getAttribute('title'),template);
+  await button('固定结果').click();
+  const pinned=button('固定 1 (2)');
+  assert.equal(await pinned.getAttribute('title'),template);
+  await pinned.click();
+  const second=page.getByLabel('选择第 2 行',{exact:true});
+  await second.check();
+  await page.getByText('固定结果只读',{exact:true}).waitFor();
+  assert.equal(await button('编辑此行').count(),0);
+  await current.click();
+  await page.getByLabel('筛选当前结果').fill('before-edit');
+  await page.getByText('1 / 2 行',{exact:true}).waitFor();
+  await second.check();
+  const readOnly=value=>page.evaluate(value=>window.setState(s=>({
+    connections:s.connections.map(c=>({...c,readOnly:value})),
+  })),value);
+  await readOnly(true);
+  await page.getByText('连接只读',{exact:true}).waitFor();
+  assert.equal(await button('编辑此行').count(),0);
+  assert.deepEqual(await page.evaluate(()=>window.boundEdit.prepared),[]);
+  await readOnly(false);
+  await button('编辑此行').click();
+  const edit=dialog('编辑查询结果');
+  await edit.getByText(/主键 · id = 8/).waitFor();
+  await edit.getByLabel('label',{exact:true}).fill('after-edit');
+  await button('核对变更').click();
+  const review=dialog('核对单行修改');
+  assert.match(await review.innerText(),/生产环境[\s\S]*before-edit[\s\S]*after-edit/);
+  assert.doesNotMatch(await review.innerText(),/binding_probe_9F15|driver echoed/);
+  assert.deepEqual(await page.evaluate(()=>window.boundEdit.submitted),[]);
+  await button('提交 1 行').click();
+  await page.getByText(/已提交 1 行 · 此处仍是原结果/).waitFor();
+  await second.check();
+  assert.equal(await button('编辑此行').count(),0);
+  const {queries,prepared,submitted,history}=await page.evaluate(()=>window.boundEdit);
+  const request={id:'c',text:template,database:'first',params:[
+    {name:'tenant',type:'text',value:filter},{name:'start',type:'number',value:'7'},
+  ]};
+  assert.deepEqual(queries,[request,request]);
+  assert.deepEqual(prepared,[['host-snapshot',1]]);
+  assert.deepEqual(submitted,[[{source:'host-snapshot',row:1,token:'host-approval',
+    changes:[{name:'label',value:'after-edit'}]}]]);
+  assert.deepEqual(history.map(x=>[x.statement,x.status]),[[template,'error'],[template,'success']]);
+  assert.doesNotMatch(JSON.stringify(history),/binding_probe_9F15|driver echoed|host-snapshot|host-approval/);
+  assert.doesNotMatch(await page.locator('body').innerText(),/binding_probe_9F15|driver echoed/);
 }
 
 async function verifyLocalChecks(page,editor,replace) {
@@ -479,4 +576,7 @@ async function verifyTemporaryWrite(page,editor,replace) {
   await apply.waitFor({state:'hidden'});
   assert.equal(await page.evaluate(()=>window.control.listeners.size),0);
 }
-try { await verifyEditor(); } finally { await browser.close(); }
+try {
+  if (process.argv.length===2) await verifyEditor(true);
+  await verifyEditor(process.argv.includes('--bound-edit'));
+} finally { await browser.close(); }

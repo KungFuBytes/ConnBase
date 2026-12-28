@@ -254,9 +254,15 @@ try {
     await check(()=>sql.executeQuery(connectionId,'DELETE FROM shop.ipc_data WHERE id=1','information_schema'));
     await check(()=>sql.applyMutations({connectionId,database:'shop',table:'ipc_data',
       mutations:[{type:'delete',primaryKeys:{id:1},originalValues:{label:'updated'}}]}));
-    const page=await sql.executeQuery(connectionId,'SELECT * FROM ipc_data WHERE id=1','shop');
+    const filter='private-bound-filter';
+    const template='SELECT * FROM ipc_data WHERE id=:id AND label<>:omit AND id>=:id';
+    const page=await sql.executeQuery(connectionId,template,'shop',crypto.randomUUID(),[
+      {name:'id',type:'number',value:'1'},{name:'omit',type:'text',value:filter},
+    ]);
     const source=page.results[0].snapshotSource;
     const meta=await sql.prepareQueryEdit(source,0);
+    if(page.results[0].sql!==template || JSON.stringify([page,meta]).includes(filter))
+      throw Error('Bound predicate exposed in result or edit preview');
     if(!meta.production || meta.keys[0]?.value!==1) throw Error('Missing protected row identity');
     await check(()=>sql.applyQueryEdit({source,row:0,token:meta.token,changes:[{name:'label',value:'must-not-be-shown'}]}));
     const tx=await sql.beginTransaction('protected',connectionId,'shop');
@@ -269,13 +275,14 @@ try {
   },db.options);
   const prompts=await desktop.evaluate(()=>{globalThis.allowWrite=true;return globalThis.writePrompts;});
   assert.equal(prompts.length,5);
-  assert.ok(prompts.every(text=>!text.includes('must-not-be-shown')));
+  assert.ok(prompts.every(text=>!text.includes('must-not-be-shown') && !text.includes('private-bound-filter')));
   await page.evaluate(async id=>{
     const {connections,sql}=window.nexusApi;
     try {
       const reply=await sql.executeQuery(id,'UPDATE ipc_data SET label=label WHERE id=1','shop');
       if(reply.hasError) throw Error('Approved SQL stopped');
-      const page=await sql.executeQuery(id,'SELECT id,label FROM shop.ipc_data LIMIT 1','shop');
+      const page=await sql.executeQuery(id,'SELECT id,label FROM shop.ipc_data WHERE id=:id AND id>=:id LIMIT 1',
+        'shop',crypto.randomUUID(),[{name:'id',type:'number',value:'1'}]);
       const source=page.results[0].snapshotSource;
       const meta=await sql.prepareQueryEdit(source,0);
       const req={source,row:0,token:meta.token,changes:[{name:'label',value:'approved'}]};
@@ -289,6 +296,8 @@ try {
     } finally {await connections.disconnect(id);}
   },protectedId);
   assert.equal(await desktop.evaluate(()=>globalThis.writePrompts.length),9);
+  assert.ok(!JSON.stringify(await page.evaluate(()=>window.nexusApi.workspace.getHistory())).includes('private-bound-filter'));
+  console.log('PASS — bound SELECT edit, redacted preview, production denial, approved row and replay protection.');
   console.log('PASS — production guard, single-row result edits, bound SQL, EXPLAIN, transaction rollback and one-use approval.');
   // The production dialog must distinguish a primary-key update from a plain append.
   const prepareSync=async id=>page.evaluate(async id=>{

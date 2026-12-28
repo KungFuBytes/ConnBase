@@ -3,12 +3,13 @@ const unsafe=/^(?:__proto__|constructor|prototype|true|false|null|current_\w+|lo
 export interface QueryTable {database:string;table:string;schema?:string}
 
 /** Recognize only direct projections. No SQL or predicate literals are retained or executed by the editor. */
-export function simpleSelection(sql:string, dialect:string, database:string|undefined, names?:string[]):QueryTable|undefined {
+export function simpleSelection(sql:string, dialect:string, database:string|undefined, names?:string[],boundCount?:number):QueryTable|undefined {
+  if (boundCount!==undefined && (!Number.isSafeInteger(boundCount) || boundCount<1 || boundCount>1024)) return;
   if (!database || database.length>256 || /[\x00-\x1f\x7f]/.test(database) ||
       !['mysql','postgresql','sqlite'].includes(dialect) || typeof sql!=='string' || sql.length>16384) return;
   if (names && (!names.length || names.length>128 || new Set(names).size!==names.length ||
       names.some(n=>!identifier.test(n) || unsafe.test(n)))) return;
-  const scan=/[ \t\r\n]+|'(?:''|[^'\\\x00-\x1f])*'|"[a-z_][a-z0-9_]*"|\x60[a-z_][a-z0-9_]*\x60|[a-z_][a-z0-9_]*|-?\d+(?:\.\d+)?|!=|<>|<=|>=|[=<>.,;*]/iy;
+  const scan=/[ \t\r\n]+|'(?:''|[^'\\\x00-\x1f])*'|"[a-z_][a-z0-9_]*"|\x60[a-z_][a-z0-9_]*\x60|[a-z_][a-z0-9_]*|-?\d+(?:\.\d+)?|\$[1-9]\d*|\?|!=|<>|<=|>=|[=<>.,;*]/iy;
   const tokens:string[]=[];
   for(let i=0;i<sql.length;){
     const word=scan.exec(sql)?.[0];
@@ -50,6 +51,7 @@ export function simpleSelection(sql:string, dialect:string, database:string|unde
     if(!table) return;
   }
   if(dialect==='postgresql' && !schema) return;
+  let slots=0;
   if(take('WHERE')){
     do{
       if(!name()) return;
@@ -59,7 +61,9 @@ export function simpleSelection(sql:string, dialect:string, database:string|unde
       } else {
         if(!['=','<>','!=','<','>','>=','<='].includes(pop())) return;
         const literal=pop();
-        if(!literal.startsWith("'") && !/^(?:-?\d+(?:\.\d+)?|true|false)$/i.test(literal)) return;
+        // Only the host binder knows the occurrence count, including repeated named parameters.
+        if(boundCount!==undefined && literal===(dialect==='postgresql'?'$'+(slots+1):'?')) slots++;
+        else if(!literal.startsWith("'") && !/^(?:-?\d+(?:\.\d+)?|true|false)$/i.test(literal)) return;
       }
     }while(take('AND'));
   }
@@ -74,6 +78,6 @@ export function simpleSelection(sql:string, dialect:string, database:string|unde
     if(!/^\d+$/.test(pop()) || (take('OFFSET') && !/^\d+$/.test(pop()))) return;
   }
   take(';');
-  if(at!==tokens.length) return;
+  if(at!==tokens.length || slots!==(boundCount??0)) return;
   return schema?{database,table,schema}:{database,table};
 }

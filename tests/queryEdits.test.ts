@@ -1,11 +1,35 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {SqliteAdapter} from '../plugins/connectors/sqlite/adapter';
+import type {SqlBoundQuery} from '../sdk/adapter';
 import type {ConnectionRegistry} from '../src/main/drivers/registry';
 import {SnapshotSources} from '../src/main/plugins/snapshotSources';
 import {QueryEdits} from '../src/main/ipc/queryEdits';
 import {simpleSelection} from '../src/main/ipc/querySelection';
+import {bindParameters,hideParameterDetails} from '../src/shared/utils/sqlParameters';
 
 describe('exact selection provenance',()=>{
+  it('accepts only compiler-issued comparison slots in the right dialect and sequence',()=>{
+    for(const engine of ['mysql','sqlite','postgresql'] as const){
+      const from=engine==='postgresql'?'public.t':'t';
+      const text="SELECT a,b FROM "+from+" WHERE note <> ':n $9 ?' AND a>=:n AND b=:n ORDER BY a LIMIT 2";
+      const {sql,values}=bindParameters(text,engine,[{name:'n',type:'number',value:'2'}]);
+      const target={database:'shop',table:'t',...(engine==='postgresql'?{schema:'public'}:{})};
+      expect(simpleSelection(sql,engine,'shop',['a','b'],values.length)).toEqual(target);
+      for (const count of [undefined,0,1,3,-1,NaN]) expect(simpleSelection(sql,engine,'shop',['a','b'],count)).toBeUndefined();
+      expect(simpleSelection(sql,engine,'shop',['b','a'],values.length)).toBeUndefined();
+      const slot=engine==='postgresql'?'$1':'?';
+      for(const text of [
+        'SELECT '+slot+' FROM '+from,'SELECT * FROM '+slot,'SELECT * FROM '+from+' WHERE '+slot+'=1',
+        'SELECT * FROM '+from+' WHERE a='+(engine==='postgresql'?'?':'$1'),
+        'SELECT * FROM '+from+' ORDER BY '+slot,'SELECT * FROM '+from+' LIMIT '+slot,
+        'SELECT * FROM '+from+' WHERE a='+slot+' OR b=1','SELECT * FROM '+from+' WHERE a='+slot+'; SELECT 1',
+        'SELECT * FROM '+from+" WHERE a='? $1'",'SELECT * FROM '+from+' WHERE a=?1',
+      ]) expect(simpleSelection(text,engine,'shop',undefined,1),text).toBeUndefined();
+    }
+    for(const slots of ['$1 AND b=$1','$2 AND b=$1','$1 AND b=$3','$01 AND b=$2','? AND b=$2']){
+      expect(simpleSelection('SELECT * FROM public.t WHERE a='+slots,'postgresql','shop',undefined,2)).toBeUndefined();
+    }
+  });
   it('accepts direct names, explicit schemas and basic filters only',()=>{
     expect(simpleSelection('select a, b from shop.items where a>=1 and b is not null order by a desc limit 5 offset 1;', 'mysql','shop',['a','b'])).toEqual({database:'shop',table:'items'});
     expect(simpleSelection('SELECT * FROM "Sales".Orders WHERE note = \'union all\'','postgresql','shop',['id','note'])).toEqual({database:'shop',table:'orders',schema:'Sales'});
@@ -51,6 +75,31 @@ describe('host-bound result editing',()=>{
     return sources.query(current as unknown as ReturnType<ConnectionRegistry['getSession']>,'memory',result,transaction?()=>true:undefined,proof).results[0].snapshotSource!;
   }
   const inspect=async()=> (await db.executeQuery('SELECT note,n FROM t ORDER BY b')).results[0].rows;
+  it('edits a bound row by original composite key without retaining the predicate or its values',async()=>{
+    const template='SELECT a,b,n FROM t WHERE note=:filter AND a>=:lo AND b>=:lo';
+    const params=[{name:'filter',type:'text' as const,value:'second'},{name:'lo',type:'number' as const,value:'1'}];
+    const {sql,values}=bindParameters(template,'sqlite',params);
+    const proof=await edits.capture('local',sql,'memory',undefined,values.length);
+    expect(proof).toBeDefined();
+    expect(JSON.stringify(proof)).not.toContain('second');
+    const execute=db.capabilities['sql.bound-query'] as SqlBoundQuery;
+    const data=await execute(sql,values,'memory');
+    const record=(response:typeof data)=>sources.query(current as unknown as ReturnType<ConnectionRegistry['getSession']>,
+      'memory',response,undefined,proof);
+    const unrelated=record({...data,results:[{...data.results[0],sql:'SELECT a,b,n FROM other'}]});
+    await expect(edits.prepare(unrelated.results[0].snapshotSource!,0)).rejects.toThrow();
+    const page=hideParameterDetails(record(data),template);
+    const source=page.results[0].snapshotSource!;
+    const preview=await edits.prepare(source,0);
+    expect(page.results[0].sql).toBe(template);
+    expect(JSON.stringify([preview,page])).not.toContain('second');
+    expect(preview.keys).toEqual([{name:'a',value:1},{name:'b',value:2}]);
+    expect(sources.editSource(source).table).toEqual({database:'memory',table:'t'});
+    const request={source,row:0,token:preview.token,changes:[{name:'n',value:30}]};
+    await edits.apply(request,()=>{});
+    expect(await inspect()).toEqual([{note:'first',n:10},{note:'second',n:30}]);
+    await expect(edits.apply(request,()=>{})).rejects.toThrow();
+  });
   it('updates exactly one composite identity, handles NULL, consumes the original and rejects replay',async()=>{
     const source=await read();
     const preview=await edits.prepare(source,0);

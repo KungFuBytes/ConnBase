@@ -151,15 +151,16 @@ export class SnapshotSources {
   }
 
   query(session: Session, database: string | undefined, response: QueryExecutionResponse, active?: () => boolean,
-    proof?: {sql:string;stamp:string}) {
+    proof?: {sql:string;stamp:string;boundCount?:number}) {
     requireValid(this.registry.getSession(session.config.id) === session, expired);
     return { ...response, results: response.results.map((result, i) => {
       const target = [session.config.name, session.config.env, database || '默认库', '查询结果 ' + (i + 1)].join(' / ');
       const id = result.cancelled || result.error || !result.rows.length
         ? undefined : this.remember(session, target, result, undefined, active);
-      if (id && proof && !active && !response.hasError && response.results.length===1 && !session.config.readOnly) {
+      if (id && proof && !active && !response.hasError && response.results.length===1 && !session.config.readOnly &&
+          (proof.boundCount===undefined || result.sql===proof.sql)) {
         const source=this.entries.get(id)!;
-        source.editable=simpleSelection(proof.sql,session.config.type,database,source.names);
+        source.editable=simpleSelection(proof.sql,session.config.type,database,source.names,proof.boundCount);
         source.stamp=proof.stamp;
       }
       return { ...result, snapshotSource:id };
