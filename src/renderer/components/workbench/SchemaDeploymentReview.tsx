@@ -27,9 +27,13 @@ export function TargetOperation({ mode, index, change }: {
   mode: SchemaPair['mode']; index?: number; change: (mode: SchemaPair['mode']) => void;
 }) {
   return <Field label={index ? '目标操作 ' + index : '目标操作'}>
-    <Select size="sm" value={mode} onChange={e => change(e.target.value === 'create' ? 'create' : 'alter')}>
+    <Select size="sm" value={mode} onChange={e => {
+      const next = e.target.value;
+      if (next === 'create' || next === 'alter' || (index && next === 'reference')) change(next);
+    }}>
       <option value="alter">变更已有表</option>
       <option value="create">创建缺表</option>
+      {index && <option value="reference">引用已有父表</option>}
     </Select>
   </Field>;
 }
@@ -73,8 +77,10 @@ export function DeploymentPairs({ pairs, sourceTables, targetTables, update }: P
         mode: operation,
         source: { ...source, table: left }, target: { ...target, table: right },
       }));
-      const suggest = (name: string, operation: SchemaPair['mode']) =>
-        operation === 'create' || (options.includes(name) && !sameTable({ ...source, table: name }, { ...target, table: name })) ? name : '';
+      const suggest = (name: string, operation: SchemaPair['mode']) => {
+        if (operation === 'reference') return '';
+        return operation === 'create' || (options.includes(name) && !sameTable({ ...source, table: name }, { ...target, table: name })) ? name : '';
+      };
       return <div key={position} className="grid grid-cols-2 sm:grid-cols-[1fr_1fr_1fr_auto] gap-2 items-end">
         <Field label={'参考表 ' + (position + 1) + ' *'}>
           <Select size="sm" value={from.table} onChange={e => {
@@ -99,17 +105,20 @@ export function DeploymentPairs({ pairs, sourceTables, targetTables, update }: P
         <Button size="sm" aria-label={'移除表对 ' + (position + 1)} onClick={() => update(pairs.filter((_, i) => i !== position))}>移除</Button>
       </div>;
     })}
+    {pairs.some(p => p.mode === 'reference') && <p>请手选新表外键引用的已有父表。引用关系会在预览时核对。</p>}
     {pending && <p>请选齐参考表和目标表后重新预览。</p>}
   </div>;
 }
 
 const stepKind = { table: '新建表', column: '新增列', index: '新建索引' };
 
-export function DeploymentChoices({ table, names, selected, toggle }: {
+export function DeploymentChoices({ table, names, references, selected, toggle }: {
   table: DeploymentTable; names: ReadonlyMap<string,string>; selected: Set<string>; toggle?: (id: string) => void;
+  references: ReadonlyMap<string,string>;
 }) {
   return <section className="space-y-1 break-all">
     <strong>{table.mode === 'create' ? '创建缺表' : '变更已有表'} · {table.sourceTable} → {table.targetTable}</strong>
+    {table.existingParents?.map(parent => <p key={parent}>引用已有父表 {references.get(parent)} → {parent}</p>)}
     {toggle && table.blocked.map((reason, i) => <p key={i} className="text-xs text-[var(--cb-warning)]">无法部署 · {reason}</p>)}
     {!table.steps.length && <p className="text-[var(--cb-secondary)]">此表没有可部署的变更。</p>}
     {!!table.steps.length && <table className="cbui-table table-fixed" aria-label={'变更步骤 ' + table.targetTable}>
@@ -139,18 +148,29 @@ export const statusText: Record<DeploymentStatus, string> = {
   applied: '已生效', failed: '失败', 'rolled-back': '已回滚', unknown: '结果未知', 'not-run': '未执行',
 };
 
-export function DeploymentResults({ report }: { report: DeploymentReport }) {
+export function DeploymentResults({ report, hasParents, canResume }: {
+  report: DeploymentReport; hasParents: boolean; canResume: boolean;
+}) {
   const applied = report.steps.filter(s => s.status === 'applied').length;
   const unknown = report.steps.some(s => s.status === 'unknown');
+  const incomplete = report.steps.some(s => s.kind === 'table' && s.status !== 'applied');
   return <>
     <Alert tone={unknown ? 'danger' : applied === report.steps.length ? 'success' : 'warning'}>
-      已生效 {applied} / {report.steps.length} 步 · {report.message}
-      {unknown && ' 请回查目标表，勿重复提交。'}
+      <div>
+        <p>已生效 {applied} / {report.steps.length} 步 · {canResume
+          ? '已建表会保留。请重新预览未执行的表，再勾选和确认。'
+          : unknown ? '有步骤结果未知，请回查目标表，确认实际生效的步骤，勿重复提交。' : report.message}</p>
+        {!canResume && !unknown && incomplete && applied > 0 && <p>{hasParents
+          ? '返回对比后，从缺失的子表重新预览，添加表对并选择「引用已有父表」。'
+          : '请核对已建表，只为确认缺失的表重新预览。'}</p>}
+      </div>
     </Alert>
     <table className="cbui-table table-fixed" aria-label="逐步部署结果">
       <thead><tr><th>目标表</th><th>变更</th><th>结果</th></tr></thead>
       <tbody>{report.steps.map((s, i) => <tr key={i}>
-        <td>{s.targetTable}</td><td>{stepKind[s.kind]} {s.name}</td><td>{statusText[s.status]}</td>
+        <td>{s.targetTable}{s.existingParents?.map(parent =>
+          <p key={parent} className="text-xs text-[var(--cb-secondary)]">引用已有父表 {parent}</p>)}</td>
+        <td>{stepKind[s.kind]} {s.name}</td><td>{statusText[s.status]}</td>
       </tr>)}</tbody>
     </table>
     <p className="text-xs text-[var(--cb-secondary)]">{new Date(report.completedAt).toLocaleString('zh-CN')} · 审计记录包含对象名称，导出后请妥善保管。</p>

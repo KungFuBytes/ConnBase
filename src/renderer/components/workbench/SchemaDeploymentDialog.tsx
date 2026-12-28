@@ -13,41 +13,86 @@ interface Props extends SchemaPair {
   invalidate: () => void;
 }
 
+const fields = (item: object, keys: string[]) => !!item && typeof item === 'object' && !Array.isArray(item) &&
+  Object.keys(item).every(key => keys.includes(key));
+const text = (value: unknown) => typeof value === 'string' && value.trim().length > 0;
+function list(value: unknown) {
+  if (!Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length === value.length && keys.every((key, i) => key === String(i));
+}
+
 function validPlan(plan: DeploymentPlan, pairs: SchemaPair[], engine: string) {
-  if (!plan?.token || plan.engine !== engine || !Number.isSafeInteger(plan.expiresAt) ||
-      typeof plan.production !== 'boolean' || !Array.isArray(plan.tables) || plan.tables.length !== pairs.length) return false;
+  if (!fields(plan, ['token', 'expiresAt', 'engine', 'production', 'tables']) ||
+      !text(plan.token) || plan.engine !== engine || !Number.isSafeInteger(plan.expiresAt) ||
+      typeof plan.production !== 'boolean' || !list(plan.tables) || plan.tables.length !== pairs.length) return false;
   const ids = new Set<string>();
   const parents = new Set<string>();
+  const references = new Set(pairs.filter(p => p.mode === 'reference').map(p => p.target.table));
+  const used = new Set<string>();
   const pending = new Map(pairs.map(p => [p.target.table, p]));
   const valid = plan.tables.every(t => {
+    if (!fields(t, ['mode', 'sourceTable', 'targetTable', 'steps', 'blocked', 'existingParents'])) return false;
     const pair = pending.get(t.targetTable);
     if (!pair || t.mode !== pair.mode || t.sourceTable !== pair.source.table ||
-        !Array.isArray(t.steps) || !Array.isArray(t.blocked) || !t.blocked.every(s => typeof s === 'string')) return false;
+        !list(t.steps) || !list(t.blocked) || !t.blocked.every(s => typeof s === 'string')) return false;
     pending.delete(t.targetTable);
-    if (t.mode === 'create' && (t.steps.length !== 1 || t.steps[0].kind !== 'table' ||
+    if (Object.hasOwn(t, 'existingParents')) {
+      const names = t.existingParents;
+      if (t.mode !== 'create' || !names || !list(names) || !names.length || new Set(names).size !== names.length ||
+          !names.every(name => references.has(name))) return false;
+      names.forEach(name => used.add(name));
+    }
+    if (t.mode === 'reference') return !t.steps.length && !t.blocked.length;
+    if (t.mode === 'create' && (t.steps.length !== 1 || t.steps[0]?.kind !== 'table' ||
         t.steps[0].name !== t.targetTable)) return false;
     const preceding = t.mode === 'create' ? parents : new Set<string>();
     for (const step of t.steps) {
-      if (!step.id || ids.has(step.id) || (t.mode === 'alter' && !['column', 'index'].includes(step.kind)) ||
-          !step.name || typeof step.sql !== 'string' || !step.sql.trim() ||
-          !Array.isArray(step.dependsOn) || new Set(step.dependsOn).size !== step.dependsOn.length ||
+      if (!fields(step, ['id', 'kind', 'name', 'sql', 'dependsOn']) ||
+          !text(step.id) || ids.has(step.id) || (t.mode === 'alter' && !['column', 'index'].includes(step.kind)) ||
+          !text(step.name) || !text(step.sql) ||
+          !list(step.dependsOn) || new Set(step.dependsOn).size !== step.dependsOn.length ||
           !step.dependsOn.every(id => preceding.has(id))) return false;
       preceding.add(step.id);
       ids.add(step.id);
     }
     return true;
   });
-  if (!valid || pending.size) return false;
+  if (!valid || pending.size || used.size !== references.size) return false;
   const original = pairs.map(p => plan.tables.find(t => t.targetTable === p.target.table)!);
   return deploymentOrder(original)?.every((t, i) => t === plan.tables[i]) === true;
 }
 
 function validReport(report: DeploymentReport, chosen: DeploymentTable[]) {
-  const expected = chosen.flatMap(t => t.steps.map(s => ({ ...s, targetTable: t.targetTable })));
-  return !!report?.reportToken && Number.isFinite(Date.parse(report.completedAt)) && Array.isArray(report.steps) &&
-    report.steps.length === expected.length && report.steps.every((s, i) =>
-      s.targetTable === expected[i].targetTable && s.kind === expected[i].kind && s.name === expected[i].name &&
-      Object.hasOwn(statusText, s.status));
+  const expected = chosen.flatMap(t => t.steps.map(s => ({ ...s, targetTable: t.targetTable, parents: t.existingParents })));
+  return fields(report, ['reportToken', 'message', 'completedAt', 'steps']) &&
+    text(report.reportToken) && typeof report.message === 'string' && typeof report.completedAt === 'string' &&
+    Number.isFinite(Date.parse(report.completedAt)) && list(report.steps) && report.steps.length === expected.length &&
+    report.steps.every((s, i) => {
+      const { targetTable, kind, name, parents } = expected[i];
+      if (!fields(s, ['targetTable', 'kind', 'name', 'status', 'existingParents']) || s.targetTable !== targetTable ||
+          s.kind !== kind || s.name !== name || typeof s.status !== 'string' || !Object.hasOwn(statusText, s.status)) return false;
+      const names = s.existingParents;
+      return !parents ? !Object.hasOwn(s, 'existingParents') : !!names && list(names) &&
+        names.length === parents.length && names.every((parent, index) => parent === parents[index]);
+    });
+}
+
+// Only a confirmed committed prefix followed by untouched tables is recoverable.
+// Keep the selected suffix and its direct parents, never the old approval or step ids.
+function remainingPairs(report: DeploymentReport, chosen: DeploymentTable[], pairs: SchemaPair[]): SchemaPair[] {
+  const split = report.steps.findIndex(s => s.status === 'not-run');
+  if (split <= 0 || pairs.some(p => p.mode === 'alter') ||
+      !report.steps.every((s, i) => s.kind === 'table' && s.status === (i < split ? 'applied' : 'not-run'))) return [];
+  const missing = chosen.slice(split);
+  const dependencies = new Set(missing.flatMap(t => t.steps[0].dependsOn));
+  const parents = new Set(missing.flatMap(t => t.existingParents ?? []));
+  for (const t of chosen.slice(0, split)) if (dependencies.has(t.steps[0].id)) parents.add(t.targetTable);
+  const byTarget = new Map(pairs.map(p => [p.target.table, p]));
+  return [
+    ...missing.map(t => byTarget.get(t.targetTable)!),
+    ...Array.from(parents, name => ({ ...byTarget.get(name)!, mode: 'reference' as const })),
+  ];
 }
 
 function endpoint(table: DiffTable) {
@@ -85,6 +130,7 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
   const [report, setReport] = useState<DeploymentReport>();
   const [invalidated, setInvalidated] = useState(false);
   const job = useRef<Job | undefined>(undefined);
+  const recovering = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const warning = useRef<HTMLDivElement>(null);
   const pairInputs = useRef<HTMLFieldSetElement>(null);
@@ -114,9 +160,17 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
   const chosen = plan?.tables.map(t => ({ ...t, steps: t.steps.filter(s => selected.has(s.id)) }))
     .filter(t => t.steps.length) ?? [];
   const confirmed = plan?.production ? chosen.every((t, i) => t.targetTable === names[i]) : checked;
-  const shown = review ? chosen : plan?.tables ?? [];
+  const shown = review ? chosen : plan?.tables.filter(t => t.mode !== 'reference') ?? [];
   const stepNames = new Map(shown.flatMap(t => t.steps.map(s => [s.id, s.name] as const)));
   const hasParents = shown.some(t => t.mode === 'create' && t.steps[0]?.dependsOn.length);
+  const references = new Map(pairs.filter(p => p.mode === 'reference').map(p => [p.target.table, p.source.table]));
+  const usesExisting = shown.some(t => t.existingParents?.length);
+  const remaining = report ? remainingPairs(report, chosen, pairs) : [];
+  const ready = () => remaining.length > 0 && current() &&
+    targetTree === useAppStore.getState().sqlTrees[target.connectionId] &&
+    remaining.every(p => p.mode === 'reference'
+      ? targetTables.filter(t => sameTable(t, p.target)).length === 1
+      : !newTableIssue(p.target, targetTree, right.engine));
 
   function edit() {
     setReview(false);
@@ -129,6 +183,15 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
     setPlan(undefined);
     setSelected(new Set());
     setError(message);
+  }
+
+  function recover() {
+    if (busy || job.current || !ready()) return;
+    recovering.current = true;
+    reset();
+    setNotice('');
+    setReport(undefined);
+    setPairs(remaining);
   }
 
   function toggle(id: string) {
@@ -221,6 +284,11 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
     };
   }, []);
   useLayoutEffect(() => {
+    if (!recovering.current) return;
+    recovering.current = false;
+    if (!plan && !report) void run();
+  }, [pairs]);
+  useLayoutEffect(() => {
     if (!stale) return;
     setInvalidated(true);
     void stop();
@@ -251,9 +319,9 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
         </div>
         {stale && <Alert tone="warning">连接或表已变化，原预览已失效。{busy === 'apply' ? '请等待部署结果。' : '请返回对比并重新选择。'}</Alert>}
         {error && <Alert ref={warning} tabIndex={-1} tone="danger">{error}</Alert>}
-        {report ? <DeploymentResults report={report}/> : (!stale || busy === 'apply') && <>
+        {report ? <DeploymentResults report={report} hasParents={hasParents || usesExisting} canResume={ready()}/> : (!stale || busy === 'apply') && <>
           {!review && <fieldset ref={pairInputs} className="min-w-0" disabled={!!busy}>
-            {!plan && <p className="mb-2">首对表 · {source.table} → {target.table}</p>}
+            {!plan && <p className="mb-2">首对表 · {pairs[0].source.table} → {pairs[0].target.table}</p>}
             <DeploymentPairs pairs={pairs} sourceTables={sourceTables} targetTables={targetTables}
               update={next => { reset(); setPairs(next); }}/>
             {issue && <Alert tone="warning">{issue}</Alert>}
@@ -262,14 +330,15 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
             <Alert tone="warning">
               {shown.some(t => t.mode === 'create') && '请核对默认值、索引和约束。只创建空表，不复制行数据，不覆盖已有对象。'}
               {hasParents && '已按外键依赖排列，先创建父表。请核对引用的目标表名及删除、更新规则。'}
+              {usesExisting && '本次不写入已有父表。新外键可能限制日后更新或删除父表记录，也可能连带修改或删除子表记录。'}
               {shown.some(t => t.mode === 'alter') && '新增可空列和创建普通索引可能锁表。'}
               {plan.engine === 'mysql' ? 'MySQL 每步独立生效，失败或中止无法回滚已执行的步骤。'
                 : '每表独立提交，中止时放弃尚未提交的当前表，其他已提交的表保持生效。'}
-              {plan.production && ' 生产环境每张目标表还需在系统弹窗确认。'}
+              {plan.production && (usesExisting ? ' 生产环境仅对写入的目标表逐表确认。' : ' 生产环境每张目标表还需在系统弹窗确认。')}
             </Alert>
             {!review && <p>仅部署勾选的步骤。{shown.some(t => t.steps.some(s => s.dependsOn.length)) &&
               '请先勾选前置步骤，取消时依赖项会一并移除。'}</p>}
-            {shown.map(t => <DeploymentChoices key={t.targetTable} table={t} names={stepNames}
+            {shown.map(t => <DeploymentChoices key={t.targetTable} table={t} names={stepNames} references={references}
               selected={selected} toggle={review ? undefined : toggle}/>)}
             {review && busy !== 'apply' && (plan.production ? chosen.map((t, i) => {
               const value = names[i] ?? '';
@@ -290,6 +359,7 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
     <DialogFooter>
       {report ? <>
         <Button busy={busy === 'export'} onClick={save}>导出审计记录</Button>
+        {ready() && <Button disabled={!!busy} onClick={recover}>重新预览未执行的表</Button>}
         <Button variant="primary" disabled={!!busy} onClick={close}>返回对比</Button>
       </> : busy ? <>
         <span className="mr-auto text-xs" role="status">{stopping || (busy === 'preview'

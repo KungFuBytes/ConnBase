@@ -1,4 +1,5 @@
 import type {WebContents} from 'electron';
+import {isDeepStrictEqual} from 'node:util';
 import type {CreateParent,SchemaSession} from '../../../sdk/adapter';
 import type {ConnectionRegistry} from '../drivers/registry';
 import {isProduction,reviewDatabase} from '../../shared/utils/production';
@@ -6,7 +7,8 @@ import type {TransferTable} from '../../shared/types/transfer';
 import {deploymentOrder,schemaTableLimit, type DeploymentPlan, type DeploymentResult, type DeploymentStep, type SchemaDeploymentRequest,
   type SchemaDeploymentResponse, type SchemaPair} from '../../shared/types/schemaDeployment';
 import {inspectTable,planPair,unchanged,verified,type TablePlan} from './schemaPlan';
-import {CreateRefused,executeCreate,externalParents,planCreate,sameCreatePlan,validateParent,type CreatePlan} from './schemaCreate';
+import {CreateRefused,executeCreate,externalParents,planCreate,planReference,sameCreatePlan,validateParent,
+  type CreatePlan,type ReferencePlan} from './schemaCreate';
 import {ProductionDeclined,type WriteTarget} from './production';
 import {WindowTickets} from './windowTickets';
 
@@ -16,9 +18,10 @@ type Apply=Extract<SchemaDeploymentRequest,{action:'apply'}>;
 type Engine=DeploymentPlan['engine'];
 type Guard=()=>void;
 type Job={owner:WebContents;epoch:number;controller:AbortController;check:Guard;cancelled:boolean};
-type Plan=TablePlan|CreatePlan;
+type WritePlan=TablePlan|CreatePlan;
+type Plan=WritePlan|ReferencePlan;
 type Batch={engine:Engine;production:boolean;tables:Plan[];mapping:ReadonlyMap<string,string>;current:Guard};
-type Selection={table:Plan;steps:DeploymentStep[]};
+type Selection={table:WritePlan;steps:DeploymentStep[]};
 function createReview(table:CreatePlan) {
   const {indexes,uniqueConstraints,columns,foreignKeys}=table.definition;
   const unique=indexes.filter(i=>i.unique).length;
@@ -29,7 +32,11 @@ function createReview(table:CreatePlan) {
   if(uniqueConstraints.length)parts.push(uniqueConstraints.length+' 个唯一约束');
   if(foreignKeys.length)parts.push(foreignKeys.length+' 个外键');
   if(defaults)parts.push(defaults+' 个默认值');
+  if(table.existingParents.length)parts.push('引用已有父表 '+table.existingParents.join('、'));
   return '部署表结构（'+parts.join('，')+'）';
+}
+function references(table:Plan) {
+  return table.mode==='create'&&table.existingParents.length ? {existingParents:[...table.existingParents]} : {};
 }
 class Refused extends Error {}
 function insist(condition:unknown,message='结构部署参数无效，请重新预览。'):asserts condition {
@@ -47,7 +54,7 @@ function validate(pairs:SchemaPair[]) {
   const sources=new Set<string>(),targets=new Set<string>();
   for (const pair of pairs) {
     exact(pair,['source','target','mode']);
-    insist(pair.mode==='alter' || pair.mode==='create','请明确选择修改已有表或创建空表。');
+    insist(pair.mode==='alter' || pair.mode==='create' || pair.mode==='reference','请明确选择目标表操作。');
     for (const side of ['source','target'] as const) {
       const t=pair[side], scope=pairs[0][side];
       exact(t,['connectionId','database','schema','table']);
@@ -62,15 +69,25 @@ function validate(pairs:SchemaPair[]) {
 
 function orderTables(engine:Engine,plans:Plan[]) {
   const creates=new Map(plans.filter((p):p is CreatePlan=>p.mode==='create').map(t=>[t.pair.target.table,t]));
+  const existing=new Map(plans.filter((p):p is ReferencePlan=>p.mode==='reference').map(t=>[t.pair.target.table,t]));
+  const used=new Set<string>();
   for(const child of creates.values()){
-    for(const fk of child.definition.foreignKeys){
-      const parent=creates.get(fk.table);
+    for(const [i,fk] of child.definition.foreignKeys.entries()){
+      const parent=creates.get(fk.table)??existing.get(fk.table);
       insist(parent,'请添加被引用的父表。');
-      try {validateParent(engine,child.definition,fk,parent.definition);}
+      try {
+        validateParent(engine,child.source.definition,child.source.definition.foreignKeys[i],parent.source.definition);
+        validateParent(engine,child.definition,fk,parent.mode==='create'?parent.definition:parent.target.definition);
+      }
       catch {throw new Refused('请核对「'+child.pair.target.table+'」与父表「'+fk.table+'」的列类型、唯一键和键序。');}
     }
-    child.steps[0].dependsOn=externalParents(child).map(t=>creates.get(t)!.steps[0].id);
+    for(const name of externalParents(child)){
+      const parent=creates.get(name);
+      if(parent)child.steps[0].dependsOn.push(parent.steps[0].id);
+      else {child.existingParents.push(name);used.add(name);}
+    }
   }
+  insist(used.size===existing.size,'选择的已有父表未被任何新建表引用，请移除多余的表对。');
   const ordered=deploymentOrder(plans);
   insist(ordered,'表之间有循环外键，无法逐表创建。请手工审核建表和补加外键的顺序。');
   return ordered;
@@ -80,7 +97,8 @@ function select(batch:Batch,req:Apply) {
   const {selected,confirmTables}=req;
   insist(Array.isArray(selected) && selected.length>0 && selected.length<=256 && Array.isArray(confirmTables));
   const ids=new Set(selected);
-  const items=batch.tables.map(table=>({table,steps:table.steps.filter(s=>ids.has(s.id))})).filter(x=>x.steps.length);
+  const items=batch.tables.filter((t):t is WritePlan=>t.mode!=='reference')
+    .map(table=>({table,steps:table.steps.filter(s=>ids.has(s.id))})).filter(x=>x.steps.length);
   const all=items.flatMap(x=>x.steps);
   insist(all.length===selected.length && all.every((s,i)=>s.id===selected[i] && s.dependsOn.every(d=>ids.has(d))),
     '所选步骤缺少依赖或顺序不正确，请重新预览。');
@@ -230,6 +248,11 @@ export class SchemaDeployments {
     return planCreate(engine,pair,mapping,this.creator(pair.source),this.creator(pair.target),job.controller.signal,check);
   }
 
+  private reference(job:Job,engine:Engine,pair:SchemaPair,check:Guard) {
+    check();
+    return planReference(engine,pair,this.creator(pair.source),this.creator(pair.target),job.controller.signal,check);
+  }
+
   private async preview(job:Job,pairs:SchemaPair[]):Promise<SchemaDeploymentResponse> {
     validate(pairs);
     const {source,target}=pairs[0];
@@ -258,9 +281,13 @@ export class SchemaDeployments {
       insist(!to.config.readOnly,'只读连接不能作为部署目标。');
     };
     const plans:Plan[]=[];
-    const mapping=new Map(pairs.filter(p=>p.mode==='create').map(p=>[p.source.table,p.target.table]));
+    const mapping=new Map(pairs.filter(p=>p.mode!=='alter').map(p=>[p.source.table,p.target.table]));
     current();
     for (const pair of pairs) {
+      if (pair.mode==='reference') {
+        plans.push(await this.reference(job,engine,pair,()=>{job.check();current();}));
+        continue;
+      }
       if (pair.mode==='create') {
         plans.push(await this.missing(job,engine,pair,mapping,()=>{job.check();current();}));
         continue;
@@ -284,15 +311,24 @@ export class SchemaDeployments {
     insist(identities.size===2*tables.length,'多个连接指向同一个表，请移除重复项。');
     const token=this.plans.issue(job.owner,job.epoch,{tables,engine,production,current,mapping});
     expiresAt=token.expiresAt;
-    return {kind:'preview',plan:{...token,engine,production,tables:tables.map(({pair,steps,blocked})=>({
-      mode:pair.mode,sourceTable:pair.source.table,targetTable:pair.target.table,blocked,
-      steps:steps.map(({id,kind,name,sql,dependsOn})=>({id,kind,name,sql,dependsOn:[...dependsOn]})),
+    return {kind:'preview',plan:{...token,engine,production,tables:tables.map(t=>({
+      mode:t.mode,sourceTable:t.pair.source.table,targetTable:t.pair.target.table,blocked:t.blocked,...references(t),
+      steps:t.steps.map(({id,kind,name,sql,dependsOn})=>({id,kind,name,sql,dependsOn:[...dependsOn]})),
     }))}};
   }
 
   private async apply(job:Job,batch:Batch,selected:Selection[]):Promise<SchemaDeploymentResponse> {
     const check=()=>{job.check();batch.current();};
     const stale='源表或目标表已变化，请刷新并重新预览。';
+    const existing=new Map(batch.tables.filter((t):t is ReferencePlan=>t.mode==='reference').map(t=>[t.pair.target.table,t]));
+    const recheck=async (name:string):Promise<CreateParent>=>{
+      const plan=existing.get(name);
+      insist(plan,stale);
+      const fresh=await this.reference(job,batch.engine,plan.pair,check);
+      insist(isDeepStrictEqual(plan,fresh),'引用的父表已变化，请刷新并重新预览。');
+      const {identity,definition,revision}=plan.target;
+      return {kind:'existing',table:name,identity,definition,revision};
+    };
     for (const {table,steps} of selected) {
       const {target}=table.pair;
       check();
@@ -304,6 +340,8 @@ export class SchemaDeployments {
       insist(!batch.production || approved===true,'生产环境操作未获确认。');
     }
     // Preflight every selected pair after all prompts. A stale last pair must not leave the first half deployed.
+    const required=new Set(selected.flatMap(({table})=>table.mode==='create'?table.existingParents:[]));
+    for(const name of required)await recheck(name);
     for (const {table} of selected) {
       check();
       if (table.mode==='create') {
@@ -316,7 +354,7 @@ export class SchemaDeployments {
     check();
     const results=new Map<DeploymentStep,DeploymentResult>();
     for (const {table,steps} of selected) for (const step of steps) results.set(step,{
-      targetTable:table.pair.target.table,kind:step.kind,name:step.name,status:'not-run',
+      targetTable:table.pair.target.table,kind:step.kind,name:step.name,status:'not-run',...references(table),
     });
     const atomic=batch.engine!=='mysql';
     const created=new Map<string,CreateParent>();
@@ -329,11 +367,13 @@ export class SchemaDeployments {
         if (table.mode==='create') {
           insist(sameCreatePlan(table,await this.missing(job,batch.engine,table.pair,batch.mapping,check)),stale);
           check();
-          const parents=externalParents(table).map(name=>{
-            const proof=created.get(name);
+          const parents:CreateParent[]=[];
+          for(const name of externalParents(table)){
+            const proof=existing.has(name)?await recheck(name):created.get(name);
             insist(proof,stale);
-            return proof;
-          });
+            parents.push(proof);
+          }
+          check();
           const row=results.get(steps[0])!;
           row.status='unknown';
           const proof=await executeCreate(table,this.creator(target),job.controller.signal,parents);

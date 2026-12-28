@@ -35,6 +35,11 @@ const bundle = await build({
         window.tabs = () => useAppStore.getState().tabs;
         window.calls = 0;
         const root = createRoot(document.getElementById('root'));
+        window.catalogConflict = name => {
+          const trees = structuredClone(catalogs);
+          if (name) trees.two.databases[0].schemas[1].tables.push({ name, type: 'table' });
+          useAppStore.setState({ sqlTrees: trees });
+        };
         window.reconnect = () => useAppStore.setState(s => ({ statuses: { ...s.statuses, two: { status: 'connected' } } }));
         window.readOnly = value => useAppStore.setState(s => ({
           connections: s.connections.map(c => c.id === 'two' ? { ...c, readOnly: value } : c),
@@ -75,6 +80,8 @@ const bundle = await build({
               const build = ({ source, target, mode: operation }, i) => {
                 const id = 'step-' + i;
                 const name = (engine === 'sqlite' ? 'main' : target.schema || target.database) + '.' + target.table;
+                if (operation === 'reference') return { mode: operation, sourceTable: source.table,
+                  targetTable: target.table, blocked: [], steps: [] };
                 if (operation === 'create') return { mode: operation, sourceTable: source.table,
                   targetTable: target.table, blocked: [], steps: [
                     { id, kind: 'table', name: target.table, dependsOn: [], sql: 'CREATE TABLE ' + name + ' (id INTEGER PRIMARY KEY, description TEXT)' },
@@ -93,10 +100,35 @@ const bundle = await build({
               if (mode === 'fk' || mode === 'fk-order' || mode === 'fk-cycle' || mode === 'fk-extra') {
                 const [child, parent] = current.tables;
                 child.steps[0].dependsOn = ['step-1'];
-                child.steps[0].sql += ' REFERENCES new_space.notes_copy (id)';
+                child.steps[0].sql += ' REFERENCES ' + request.pairs[1].target.schema + '.' + parent.targetTable + ' (id)';
                 if (mode === 'fk-cycle') parent.steps[0].dependsOn = ['step-0'];
                 if (mode === 'fk-extra') parent.targetTable = child.targetTable;
                 if (mode !== 'fk-order') current.tables.reverse();
+              }
+              if (mode === 'fk-partial' || mode === 'fk-uncertain') {
+                const [parent, child] = current.tables;
+                child.steps[0].dependsOn = [parent.steps[0].id];
+                const archive = mode === 'fk-partial' ? ', owner_id INTEGER REFERENCES other.archive (id)' : '';
+                child.steps[0].sql = 'CREATE TABLE other.' + child.targetTable +
+                  ' (id INTEGER REFERENCES other.' + parent.targetTable + ' (id)' + archive + ')';
+                if (archive) child.existingParents = ['archive'];
+              }
+              if (mode === 'missing-reference') return { kind: 'error', message: '请添加被引用的父表。' };
+              if (mode.startsWith('ref-')) {
+                const [child, parent] = current.tables;
+                child.existingParents = ['retry_notes', 'archive'];
+                child.steps[0].sql = 'CREATE TABLE other.retry_items (id INTEGER REFERENCES other.retry_notes (id), owner_id INTEGER REFERENCES other.archive (id))';
+                if (mode === 'ref-unused') delete child.existingParents;
+                if (mode === 'ref-empty') child.existingParents = [];
+                if (mode === 'ref-one-unused') child.existingParents.pop();
+                if (mode === 'ref-source') child.existingParents = [parent.sourceTable];
+                if (mode === 'ref-duplicate') child.existingParents.push(parent.targetTable);
+                if (mode === 'ref-self') child.existingParents = [child.targetTable];
+                if (mode === 'ref-step') parent.steps.push({ ...child.steps[0], id: 'extra', name: parent.targetTable });
+                if (mode === 'ref-blocked') parent.blocked.push('不应出现');
+                if (mode === 'ref-nested') parent.existingParents = [parent.targetTable];
+                if (mode === 'ref-sql') child.steps[0].existingParents = [parent.sourceTable];
+                if (mode === 'ref-order') current.tables.reverse();
               }
               if (mode === 'legacy') delete current.tables[0].mode;
               if (mode === 'wrong-mode') current.tables[0].mode = 'alter';
@@ -112,7 +144,14 @@ const bundle = await build({
             if (mode === 'changed') return { kind: 'error', message: '目标表结构已变化，请重新预览。' };
             if (mode === 'stop') await new Promise(resolve => { window.finish = resolve; });
             const steps = plan.tables.flatMap(t => t.steps.filter(s => request.selected.includes(s.id))
-              .map(s => ({ name: s.name, kind: s.kind, targetTable: t.targetTable, status: 'applied' })));
+              .map(s => ({ name: s.name, kind: s.kind, targetTable: t.targetTable, status: 'applied',
+                ...(t.existingParents ? { existingParents: t.existingParents } : {}) })));
+            if (mode === 'fk-partial') steps[1].status = 'not-run';
+            if (mode === 'fk-uncertain') steps[1].status = 'unknown';
+            if (mode === 'ref-bad-report') {
+              steps[0].status = 'not-run';
+              steps[0].existingParents = ['wrong_parent'];
+            }
             if (mode === 'stop') steps.forEach((s, i) => { s.status = ['rolled-back', 'unknown', 'not-run'][i]; });
             if (mode === 'bad-report') steps.pop();
             for (const { target, mode: operation } of proposed) {
@@ -338,6 +377,7 @@ try {
   const createButton = dialog.getByRole('button', { name: '部署结构', exact: true });
   const database = dialog.getByLabel('目标数据库 *');
   const schema = dialog.getByLabel('目标 Schema *');
+  assert.equal(await operation.locator('option[value="reference"]').count(), 0);
   await operation.selectOption('create');
   assert.equal(await createName.inputValue(), 'items');
   assert.equal(await dialog.getByRole('button', { name: '对比结构' }).count(), 0);
@@ -430,6 +470,145 @@ try {
   await deploy.getByText('已导出审计记录。').waitFor();
   await back();
   assert.ok(await createButton.isDisabled());
+  await page.keyboard.press('Escape');
+
+  // Recover from a committed parent and a missing child, without replaying the parent.
+  await dialog.waitFor({ state: 'hidden' });
+  await chooseTarget('db', 'other');
+  await operation.selectOption('create');
+  const referenceTable = dialog.getByLabel('参考表 *', { exact: true });
+  await referenceTable.selectOption('notes');
+  await createName.fill('retry_notes');
+  await open();
+  await press('添加表对');
+  await field('参考表 2 *').selectOption('items');
+  await moreName.fill('retry_items');
+  const addArchive = async () => {
+    await press('添加表对');
+    await field('目标操作 3').selectOption('reference');
+    await field('参考表 3 *').selectOption('log');
+    await field('目标表 3 *').selectOption('archive');
+  };
+  await addArchive();
+  await press('添加表对');
+  await field('参考表 4 *').selectOption('archive');
+  await field('新建目标表名 4 *').fill('unselected');
+  await mode('fk-partial');
+  await press('重新预览');
+  await check(tableName('retry_notes'));
+  await check(tableName('retry_items'));
+  await press('核对部署');
+  await field('输入完整目标表名 retry_notes *').fill('retry_notes');
+  await field('输入完整目标表名 retry_items *').fill('retry_items');
+  await press('确认部署 2 步');
+  await deploy.getByText(/已生效 1 \/ 2 步/).waitFor();
+  await deploy.getByText(/已建表会保留.*再勾选和确认/).waitFor();
+  assert.equal(await deploy.getByText(/缺失的子表.*引用已有父表/).count(), 0);
+  assert.equal(await button('确认部署 2 步').count(), 0);
+  await button('重新预览未执行的表').waitFor();
+  assert.ok(await fits());
+  const partial = (await requests('apply')).at(-1);
+  await page.evaluate(() => window.catalogConflict('retry_items'));
+  await button('重新预览未执行的表').waitFor({ state: 'hidden' });
+  await deploy.getByText(/缺失的子表.*引用已有父表/).waitFor();
+  await page.evaluate(() => window.catalogConflict());
+  await mode('ref-ok');
+  await press('重新预览未执行的表');
+  await field(tableName('retry_items')).waitFor();
+  assert.ok(!await field(tableName('retry_items')).isChecked());
+  assert.ok(await button('核对部署').isDisabled());
+  assert.deepEqual((await requests('preview')).at(-1).pairs.map(p => [p.mode,p.source.table,p.target.table]),
+    [['create','items','retry_items'],['reference','log','archive'],['reference','notes','retry_notes']]);
+  assert.deepEqual((await requests('apply')).at(-1), partial);
+  await check(tableName('retry_items'));
+  await press('核对部署');
+  assert.equal(await field('输入完整目标表名 retry_items *').inputValue(), '');
+  assert.ok(await button('确认部署 1 步').isDisabled());
+  await field('输入完整目标表名 retry_items *').fill('retry_items');
+  await mode('ref-bad-report');
+  await press('确认部署 1 步');
+  await deploy.getByText(/无法确认部署结果/).waitFor();
+  assert.equal(await button('导出审计记录').count(), 0);
+  assert.equal(await button('重新预览未执行的表').count(), 0);
+  const recovered = (await requests('apply')).at(-1);
+  assert.notEqual(recovered.token, partial.token);
+  assert.deepEqual(recovered.selected, ['step-0']);
+  assert.deepEqual(recovered.confirmTables, ['retry_items']);
+  await back();
+  await referenceTable.selectOption('items');
+  await createName.fill('retry_items');
+
+  const addExistingParent = async () => {
+    await open('missing-reference');
+    await deploy.getByText('请添加被引用的父表。').waitFor();
+    await press('添加表对');
+    await field('参考表 2 *').selectOption('notes');
+    await field('目标操作 2').selectOption({ label: '引用已有父表' });
+    const parent = field('目标表 2 *');
+    assert.equal(await parent.inputValue(), '');
+    assert.ok(await button('重新预览').isDisabled());
+    await parent.selectOption('retry_notes');
+    await field('参考表 2 *').selectOption('log');
+    assert.equal(await parent.inputValue(), '');
+    await field('参考表 2 *').selectOption('notes');
+    assert.equal(await parent.inputValue(), '');
+    await parent.selectOption('retry_notes');
+    assert.ok(await fits());
+  };
+  await addExistingParent();
+  await addArchive();
+  for (const scenario of ['unused','empty','one-unused','source','duplicate','self','step','blocked','nested','sql','order']) {
+    await mode('ref-' + scenario);
+    await press('重新预览');
+    await deploy.getByText(/预览中的表或前置步骤与请求不符/).waitFor();
+    assert.equal(await button('核对部署').count(), 0);
+  }
+  {
+    await mode('ref-ok');
+    await press('重新预览');
+    const child = field(tableName('retry_items'));
+    await child.waitFor();
+    assert.deepEqual((await requests('preview')).at(-1).pairs.map(p => [p.mode,p.source.table,p.target.table]),
+      [['create','items','retry_items'],['reference','notes','retry_notes'],['reference','log','archive']]);
+    assert.ok(await child.isEnabled());
+    assert.equal(await deploy.getByRole('checkbox').count(), 1);
+    await child.focus();
+    await page.keyboard.press('Space');
+    await press('核对部署');
+    await deploy.getByText('引用已有父表 notes → retry_notes', { exact: true }).waitFor();
+    await deploy.getByText('引用已有父表 log → archive', { exact: true }).waitFor();
+    assert.match(await deploy.innerText(), /不写入已有父表.*更新或删除/);
+    assert.equal(await field('输入完整目标表名 retry_notes *').count(), 0);
+    await field('输入完整目标表名 retry_items *').fill('retry_items');
+    assert.ok(await fits());
+    await press('确认部署 1 步');
+    const lastApply = (await requests('apply')).at(-1);
+    assert.deepEqual(lastApply.selected, ['step-0']);
+    assert.deepEqual(lastApply.confirmTables, ['retry_items']);
+  }
+  await deploy.getByText(/已生效 1 \/ 1 步/).waitFor();
+  const result = deploy.getByRole('table', { name: '逐步部署结果' }).locator('tbody tr');
+  assert.equal(await result.count(), 1);
+  assert.deepEqual(await result.locator('td').allTextContents(),
+    ['retry_items引用已有父表 retry_notes引用已有父表 archive', '新建表 retry_items', '已生效']);
+  assert.ok(await fits());
+  await back();
+  await createName.fill('unknown_parent');
+  await open();
+  await press('添加表对');
+  await field('参考表 2 *').selectOption('notes');
+  await moreName.fill('unknown_child');
+  await mode('fk-uncertain');
+  await press('重新预览');
+  await check(tableName('unknown_parent'));
+  await check(tableName('unknown_child'));
+  await press('核对部署');
+  await field('输入完整目标表名 unknown_parent *').fill('unknown_parent');
+  await field('输入完整目标表名 unknown_child *').fill('unknown_child');
+  await press('确认部署 2 步');
+  await deploy.getByText(/请回查目标表/).waitFor();
+  assert.equal(await button('重新预览未执行的表').count(), 0);
+  await back();
   await page.keyboard.press('Escape');
 
   await page.setViewportSize({ width: 900, height: 640 });
@@ -526,5 +705,5 @@ try {
   await back();
   assert.ok(await createButton.isDisabled());
   assert.deepEqual(errors, []);
-  console.log('Structure review, empty targets, mixed CREATE/ALTER, production checks, cancellation, stale sessions, cache and audit export passed.');
+  console.log('Structure review, empty targets, mixed CREATE/ALTER, explicit existing parents, partial recovery, production checks, cancellation, stale sessions, cache and audit export passed.');
 } finally { await browser.close(); }

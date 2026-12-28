@@ -14,6 +14,7 @@ function startup() {
   const options={tamper:false,lost:false,revision:'9',namespace:'1',mismatch:false,deny:'',failSource:false};
   const occupied=new Set<string>(),writes:string[]=[];
   const driver:SqlSchemaCreate=async req=>{
+    if(req.action==='reference')throw Error('No existing reference in this fixture');
     const suffix=req.table.at(-1)!;
     if(req.action==='source') {
       if(options.failSource)throw Error('private table comment and credentials');
@@ -76,25 +77,97 @@ function related() {
   const parent=structuredClone(h.definition),child=structuredClone(h.definition);
   child.foreignKeys=[{name:'fk_parent',columns:['sku'],table:'from_b',references:['sku'],
     onDelete:'CASCADE',onUpdate:'RESTRICT'}];
-  const changes={drift:false,swap:false};
+  const existing=structuredClone(parent);
+  existing.columns.push({name:'regional',type:'TEXT',nullable:true,defaultValue:null});
+  const changes={drift:false,swap:false,reuse:false,revision:'7',same:false};
   h.adapter.capabilities['sql.schema-create']=async req=>{
     const a=req.table.endsWith('a');
     const original=a?child:parent;
     if(req.action==='source')return {kind:'source',identity:(a?'a':'b').repeat(64),revision:'f'.repeat(64),definition:original};
+    if(req.action==='reference'){
+      if(!changes.reuse||req.table!=='to_b')throw Error('unreviewed parent');
+      return {kind:'reference',identity:(changes.same?'b':'3').repeat(64),revision:changes.revision.repeat(64),definition:existing};
+    }
     const identity=(a?'2':'3').repeat(64);
     const references=req.definition.foreignKeys.map(k=>', CONSTRAINT "'+k.name+'" FOREIGN KEY ("sku") REFERENCES "'+
       (changes.swap?'from_b':k.table)+'" ("sku") ON DELETE '+k.onDelete+' ON UPDATE '+k.onUpdate).join('');
     const sql='CREATE TABLE main."'+req.table+'" ("sku" TEXT NOT NULL, "amount" INTEGER, PRIMARY KEY ("sku")'+references+')';
     if(req.action==='probe')return {kind:'missing',identity,sql,indexSql:[]};
     if(req.table==='to_a' && req.definition.foreignKeys[0].table!=='to_a'){
-      expect(req.parents).toEqual([{table:'to_b',identity:'d'.repeat(64),definition:parent}]);
+      expect(req.parents).toEqual(changes.reuse?
+        [{kind:'existing',table:'to_b',identity:'3'.repeat(64),revision:'7'.repeat(64),definition:existing}]:
+        [{kind:'created',table:'to_b',identity:'d'.repeat(64),definition:parent}]);
     } else expect(req.parents).toEqual([]);
     h.writes.push(req.table);
     if(!a && changes.drift)child.foreignKeys[0].onDelete='RESTRICT';
     return {kind:'created',identity:(a?'c':'d').repeat(64),definition:req.definition,rows:0};
   };
-  return {...h,parent,child,changes};
+  return {...h,parent,child,changes,existing};
 }
+
+it('references a reviewed parent without rewriting it, submitting a parent step or exposing its definition',async()=>{
+  const h=related();
+  h.changes.reuse=true;
+  const [child,parent]=h.preview.pairs;
+  const req={...h.preview,pairs:[child,{...parent,mode:'reference' as const}]};
+  const result=await h.run(req);
+  if(result.kind!=='preview')throw Error(JSON.stringify(result));
+  expect(result.plan.tables).toMatchObject([
+    {mode:'create',existingParents:['to_b'],steps:[{name:'to_a',dependsOn:[]}]},
+    {mode:'reference',sourceTable:'from_b',targetTable:'to_b',steps:[],blocked:[]},
+  ]);
+  expect(JSON.stringify(result)).not.toContain('regional');
+  const apply={action:'apply' as const,token:result.plan.token,requestId:'fresh',
+    selected:[result.plan.tables[0].steps[0].id],confirmTables:['to_a']};
+  const done=await h.run(apply);
+  expect(done).toMatchObject({kind:'report',report:{steps:[
+    {targetTable:'to_a',status:'applied',existingParents:['to_b']},
+  ]}});
+  expect(h.approve).toHaveBeenCalledOnce();
+  expect(h.approve.mock.calls[0][1]).toMatchObject({table:'to_a',action:expect.stringContaining('引用已有父表 to_b')});
+  expect(JSON.stringify(done)).not.toMatch(/regional|CASCADE|revision|identity/);
+  expect((await h.run(apply)).kind).toBe('error');
+  expect(h.writes).toEqual(['to_a']);
+});
+
+it('requires explicit and relevant parent pairs and proves the same unique keys on both sides',async()=>{
+  for(const fault of ['missing','unused','wrong-key','origin-key','wrong-type','same','no-access','bad-revision']){
+    const h=related();
+    h.changes.reuse=fault!=='no-access';
+    h.changes.same=fault==='same';
+    if(fault==='wrong-key')h.existing.primaryKey=[];
+    if(fault==='origin-key')h.parent.primaryKey=[];
+    if(fault==='wrong-type')h.existing.columns[0].type='INTEGER';
+    if(fault==='unused')h.child.foreignKeys=[];
+    if(fault==='bad-revision')h.changes.revision='?';
+    const [child,parent]=h.preview.pairs;
+    const pairs=fault==='missing'?[child]:[child,{...parent,mode:'reference' as const}];
+    expect((await h.run({...h.preview,pairs})).kind,fault).toBe('error');
+    expect(h.writes).toEqual([]);
+  }
+});
+
+it('rechecks the parent after approval and refuses stale evidence, extra confirmations and client proofs',async()=>{
+  for(const fault of ['target','source','revision','confirm','client','denied']){
+    const h=related();
+    h.changes.reuse=true;
+    const [child,parent]=h.preview.pairs;
+    const result=await h.run({...h.preview,pairs:[{...parent,mode:'reference'},child]});
+    if(result.kind!=='preview')throw Error(JSON.stringify(result));
+    h.approve.mockImplementation(async()=>{
+      if(fault==='target')h.existing.columns[2].name='other';
+      if(fault==='source')h.parent.columns[1].name='other';
+      if(fault==='revision')h.changes.revision='8';
+      return fault!=='denied';
+    });
+    const request={action:'apply' as const,token:result.plan.token,requestId:'retry',
+      selected:[result.plan.tables[1].steps[0].id],confirmTables:fault==='confirm'?['to_b','to_a']:['to_a'],
+      ...(fault==='client'?{parents:[]}:{}),
+    };
+    expect((await h.run(request)).kind,fault).toBe('error');
+    expect(h.writes).toEqual([]);
+  }
+});
 
 it('orders renamed parent first and checks the approved foreign key and parent proof before the child',async()=>{
   for(const mode of ['success','missing-step','out-of-order','source-drift','late-drift','forged-sql','cycle','absent','wrong-key']){

@@ -371,6 +371,55 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
       }
       expect(await query('SELECT * FROM '+child)).toEqual([{id:1,code:27,tenant:5}]);
       expect(await query('SELECT * FROM '+parent)).toEqual([{code:27,tenant:5}]);
+
+      // A second deployment shares a populated parent. The first new FK must
+      // not invalidate its sibling, and an old review must not survive ALTER.
+      const additional:SchemaPair[]=['a','b'].map(id=>({mode:'create',
+        source:{...scope,table:prefix+'_extra_'+id},
+        target:{...family[0].target,table:prefix+'_resumed_'+id}}));
+      const bound:SchemaPair={...family[1],mode:'reference'};
+      const childNames=additional.map(p=>p.target.table);
+      const resume=async()=>{
+        const result=await tryFamily([...additional,bound]);
+        if(result.kind!=='preview')throw Error(JSON.stringify(result));
+        expect(result.plan.tables).toMatchObject([
+          ...childNames.map(targetTable=>({targetTable,existingParents:[bound.target.table],steps:[{dependsOn:[]}]})),
+          {mode:'reference',targetTable:bound.target.table,steps:[],blocked:[]},
+        ]);
+        return {action:'apply' as const,token:result.plan.token,requestId:randomUUID(),
+          selected:result.plan.tables.slice(0,2).map(t=>t.steps[0].id),confirmTables:childNames};
+      };
+      try {
+        for(const [i,pair] of additional.entries()){
+          await query('CREATE TABLE '+name(pair.source.table)+' (id INTEGER PRIMARY KEY, tenant INTEGER NOT NULL, code INTEGER NOT NULL, '+
+            'CONSTRAINT '+prefix+'_extra_fk_'+i+' FOREIGN KEY (tenant,code) REFERENCES '+local(parent)+' (tenant,code) ON DELETE RESTRICT)');
+        }
+        expect((await tryFamily(additional)).kind).toBe('error');
+        const old=await resume();
+        await execute('ALTER TABLE '+newParent+' ADD COLUMN other INTEGER');
+        expect((await run(old)).kind).toBe('error');
+        const next=await resume();
+        const outcome=await run(next);
+        expect(outcome).toMatchObject({kind:'report',report:{steps:childNames.map(targetTable=>({
+          targetTable,existingParents:[bound.target.table],status:'applied',
+        }))}});
+        expect((await run(next)).kind).toBe('error');
+        for(const id of childNames){
+          const table=targetName(id);
+          expect(await execute('SELECT * FROM '+table)).toEqual([]);
+          await execute('INSERT INTO '+table+' VALUES (11,27,5)',false);
+          await execute('INSERT INTO '+table+' VALUES (11,5,27)');
+          expect(await execute('SELECT * FROM '+table)).toEqual([{id:11,tenant:5,code:27}]);
+        }
+        await execute('DELETE FROM '+newParent+' WHERE tenant=5',false);
+        expect(await execute('SELECT * FROM '+newParent)).toEqual([{code:27,tenant:5,other:null}]);
+        expect(await execute('SELECT * FROM '+newChild)).toEqual([{id:1,code:27,tenant:5}]);
+      }finally{
+        for(const pair of additional){
+          await execute('DROP TABLE IF EXISTS '+targetName(pair.target.table));
+          await query('DROP TABLE IF EXISTS '+name(pair.source.table));
+        }
+      }
     }finally{
       for(const t of [newChild,newTree,newParent])await execute('DROP TABLE IF EXISTS '+t);
       for(const t of [child,tree,parent])await query('DROP TABLE IF EXISTS '+t);

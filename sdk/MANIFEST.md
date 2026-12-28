@@ -118,7 +118,9 @@
 4. `uniqueConstraints` 每项仅含 `name`、`columns`，不重复列出其内部索引。PostgreSQL 传约束名称并按名升序。SQLite 按声明顺序，无名称传 `null`。MySQL 的唯一键归入 `indexes`，此处恒为空数组。两类合计每表最多 32 项。`primaryKey`、`indexes`、`uniqueConstraints` 均必填，没有时传空数组。不支持的索引及约束须拒绝。
 5. `foreignKeys` 必填，每表最多 32 项，没有时传空数组。例如 `{"name":"fk_parent","columns":["tenant","code"],"table":"catalog","references":["tenant","id"],"onDelete":"CASCADE","onUpdate":"RESTRICT"}`。引用属于当前库与 Schema，子列、父列按位置一一对应。只允许完整主键或唯一键。动作是 NO ACTION、RESTRICT、CASCADE、SET NULL 或 SET DEFAULT，MySQL 禁止 SET DEFAULT。MySQL 与 PostgreSQL 按外键名升序，SQLite 按声明顺序，匿名外键仅 SQLite 允许，名称传 `null`。源定义使用实际父表名，宿主根据表对改写引用和自引用。拒绝缺失的父表映射、跨表循环和无法复现的约束。
 6. `probe` 接收定义，无须提前创建父表。核实可写范围、权限、表与索引名称可用性，返回目标身份、限定表名的单条建表语句 `sql` 及有序数组 `indexSql`。MySQL 将各 `KEY` 或 `UNIQUE KEY` 内联到 `sql`，`indexSql` 固定为空数组。其他两种引擎唯一约束放进建表语句，独立索引每项一条语句。不得将目录读取失败解释为目标缺失。身份和修订均为 64 位小写十六进制摘要。宿主独立重建并逐字核对全部语句。
-7. `create` 只接受同一范围、定义、父表数组 `parents`、预期身份 `expected` 与已审核的 `sql`、`indexSql`。按外键首次出现顺序列出已创建的外部父表，去重并排除自引用，没有时传空数组。每项为 `{table,identity,definition}`，身份和完整定义来自对应父表的创建回执。驱动须验证父表身份、完整定义和空表状态。建子表时要重新探测并独立生成相同语句，逐条执行，提交前检查取消信号。拼接文本只供展示。禁止覆盖、使用 `IF NOT EXISTS` 或自动重试。创建后回读对象身份、完整定义和行数，只有验证一致且 `rows: 0` 才能确认成功。结果无法核实时禁止自行删除目标。
+7. `reference` 接收与 `source` 相同的数据库、Schema 和表名，仅读取明确指定的目标父表，拒绝只读目标连接。核实结构和引用权限后返回 `{kind:"reference", identity, revision, definition}`。已有表可以非空，不能通过扫描或导出业务行生成证明。宿主核验源父表和目标父表两端的完整唯一键、顺序与类型，保存预览时的结构快照。未被任何子表使用的引用无效。
+8. `create` 必须提交 `parents` 数组，按外键首次出现顺序列出外部父表，去重并排除自引用。没有时传空数组。本次新建的父表传 `{kind:"created", table, identity, definition}`，证据来自创建回执，要求仍为空表。明确复用的父表传 `{kind:"existing", table, identity, revision, definition}`，证据来自 `reference`，允许有数据。缺少 `kind`、键序不符、夹带其他字段或使用过期证据时必须拒绝。驱动在建子表时复查父表身份和定义，已有父表还要核对修订。不得修改已有父表或关闭外键检查。
+9. `create` 同时核对范围、定义、预期身份 `expected`、已审核的 `sql` 与 `indexSql`。重做目标探测并独立重建语句，逐条执行，提交前检查取消信号。拼接文本只供展示。禁止覆盖、使用 `IF NOT EXISTS` 或自动重试。创建后回读对象身份、完整定义和行数，只有验证一致且 `rows: 0` 才能确认成功。结果无法核实时禁止自行删除目标。
 
 例如更新一行可传入 `{ "type":"update", "primaryKeys":{"id":7}, "originalValues":{"city":null}, "changes":{"city":"苏州"} }`。不要把真实数据、密码或会话标识写入清单和日志。
 

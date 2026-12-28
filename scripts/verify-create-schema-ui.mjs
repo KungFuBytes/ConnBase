@@ -1,7 +1,8 @@
-// node scripts/verify-create-schema-ui.mjs <win-unpacked/ConnBase.exe> <sqlite.cbp>
+// node scripts/verify-create-schema-ui.mjs <win-unpacked/ConnBase.exe> <sqlite.cbp> [--interrupt]
 // Real packaged Electron, signed SQLite connector and UI. Never use an existing profile.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {unlinkSync,watch,writeFileSync} from 'node:fs';
 import {mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
 import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
@@ -10,7 +11,8 @@ import {fileURLToPath} from 'node:url';
 import {_electron} from 'playwright';
 
 assert.equal(process.platform,'win32');
-assert.equal(process.argv.length,4,'Pass win-unpacked/ConnBase.exe and sqlite.cbp');
+const interrupt=process.argv[4]==='--interrupt';
+assert.equal(process.argv.length,interrupt?5:4,'Pass win-unpacked/ConnBase.exe and sqlite.cbp, optionally --interrupt');
 const executablePath=await realpath(resolve(process.argv[2]));
 const plugin=await realpath(resolve(process.argv[3]));
 assert.equal(basename(executablePath).toLowerCase(),'connbase.exe');
@@ -75,7 +77,14 @@ try {
 
   // Independent connections, files and table names. Initialize a real empty file
   // so a failed driver open cannot masquerade as an empty destination.
-  const pathsDb={source:join(profile,'reference.sqlite'),target:join(profile,'空目标.sqlite')};
+  const pathsDb={source:join(profile,'reference.sqlite'),target:join(profile,'空目标.sqlite'),
+    recovery:join(profile,'已建父表.sqlite')};
+  const populated=new DatabaseSync(pathsDb.recovery);
+  try {
+    populated.exec("CREATE TABLE catalog_reused(id INTEGER PRIMARY KEY,label TEXT,region TEXT);"+
+      "INSERT INTO catalog_reused VALUES(9,'private-label','local-region');");
+  }finally{populated.close();}
+  const beforeReuse=await readFile(pathsDb.recovery);
   const seed=new DatabaseSync(pathsDb.source);
   try {
     seed.exec(`PRAGMA foreign_keys=ON;
@@ -115,7 +124,7 @@ try {
   });
   verifySource();
   inspect(pathsDb.target,rows=>assert.deepEqual(rows(tables),[]));
-  const {source,target}=await page.evaluate(async files=>{
+  const {source,target,recovery}=await page.evaluate(async files=>{
     const {connections,sql}=window.nexusApi;
     async function create(name,filePath,readOnly) {
       const now=new Date().toISOString();
@@ -134,7 +143,8 @@ try {
     }
     const source=await create('结构参考',files.source,true);
     const target=await create('结构目标',files.target,false);
-    return {source,target};
+    const recovery=await create('复用目标',files.recovery,false);
+    return {source,target,recovery};
   },pathsDb);
   assert.notEqual(source.id,target.id);
   assert.equal(source.database,basename(pathsDb.source));
@@ -211,11 +221,54 @@ try {
   assert.deepEqual(await readFile(pathsDb.target),initialTarget);
   console.log('PASS parent selection, dependent child reset, renamed foreign key, exact CREATE SQL and no pre-confirmation writes');
   await field('已核对上述目标表和 SQL，确认变更结构').check();
-  await confirm.click();
-  await deploy.getByText(/已生效 2 \/ 2 步/).waitFor();
   const results=deploy.getByRole('table',{name:'逐步部署结果'});
+  if(interrupt){
+    // Simulate a transient source-side journal after the parent file is
+    // published. Only touch a newly created marker in our disposable profile.
+    assert.equal(dirname(pathsDb.source),profile);
+    const sidecar=pathsDb.source+'-journal';
+    let triggered=false;
+    const watcher=watch(profile,(_event,file)=>{
+      if(!triggered && file===basename(pathsDb.target)){
+        writeFileSync(sidecar,'',{flag:'wx'});
+        triggered=true;
+      }
+    });
+    try {
+      await confirm.click();
+      await results.waitFor();
+      assert.ok(triggered,'Expected to observe the first atomic save');
+      assert.match(await results.innerText(),/catalog_target.*已生效.*detail_target.*未执行/s);
+    }finally{
+      watcher.close();
+      if(triggered)unlinkSync(sidecar);
+    }
+    const resume=button('重新预览未执行的表');
+    await resume.waitFor();
+    inspect(pathsDb.target,rows=>assert.deepEqual(rows(tables),[['catalog_target']]));
+    await resume.click();
+    await second.waitFor();
+    assert.equal(await first.count(),0);
+    assert.ok(await second.isEnabled() && !await second.isChecked());
+    assert.ok(await button('核对部署').isDisabled());
+    await second.check();
+    await button('核对部署').click();
+    const again=button('确认部署 1 步');
+    await again.waitFor();
+    assert.ok(await again.isDisabled());
+    assert.match(await deploy.innerText(),/引用已有父表.*catalog_source.*catalog_target/s);
+    assert.equal(await deploy.locator('tbody tr td').last().textContent(),statements[1]);
+    await field('已核对上述目标表和 SQL，确认变更结构').check();
+    await again.click();
+    await deploy.getByText(/已生效 1 \/ 1 步/).waitFor();
+    console.log('PASS interrupted between tables, fresh parent reference and one newly approved child');
+  }else{
+    await confirm.click();
+    await deploy.getByText(/已生效 2 \/ 2 步/).waitFor();
+  }
   const rows=await results.locator('tbody tr').evaluateAll(list=>list.map(row=>[...row.cells].map(c=>c.textContent)));
-  assert.deepEqual(rows,expected.map(s=>[s.targetTable,'新建表 '+s.name,'已生效']));
+  assert.deepEqual(rows,interrupt?[['detail_target引用已有父表 catalog_target','新建表 detail_target','已生效']]:
+    expected.map(s=>[s.targetTable,'新建表 '+s.name,'已生效']));
 
   const audit=join(profile,'audit.json');
   await desktop.evaluate(({dialog},filePath)=>{
@@ -234,7 +287,7 @@ try {
   assert.equal(exported.engine,'sqlite');
   assert.ok(Number.isFinite(Date.parse(exported.completedAt)));
   assert.equal(typeof exported.message,'string');
-  assert.deepEqual(exported.steps,expected);
+  assert.deepEqual(exported.steps,interrupt?[{...expected[1],existingParents:['catalog_target']}]:expected);
   const sensitive=/待'{1,2}签|-37|DEFAULT|CREATE|ix_a_tenant|ix_m_sku_seq|ix_z_note|uq_tenant_sku|fk_detail_catalog|FOREIGN KEY|REFERENCES|sqlite_autoindex/iu;
   assert.doesNotMatch(raw,sensitive);
   assert.doesNotMatch(raw,/private-(label|note)|A-[78]|\.sqlite|catalog_source|detail_source|reportToken|ConnBase-create-schema-|[a-f0-9]{64}/iu);
@@ -244,9 +297,56 @@ try {
   await deploy.waitFor({state:'hidden'});
   await page.keyboard.press('Escape');
   await compare.waitFor({state:'hidden'});
+
+  // Start from just the missing child. Never infer a parent solely by name.
+  await page.getByLabel('搜索数据源',{exact:true}).fill('detail_source');
+  await page.getByRole('button',{name:/^打开 .*detail_source/}).click({button:'right'});
+  await compare.getByLabel('目标操作',{exact:true}).selectOption('create');
+  await compare.getByLabel('目标连接 *').selectOption(recovery.id);
+  await compare.getByLabel('目标数据库 *').selectOption(recovery.database);
+  await name.fill('detail_resumed');
+  await open.click();
+  await deploy.getByText(/引用父表「catalog_source」/).waitFor();
+  await button('添加表对').click();
+  await field('参考表 2 *').selectOption('catalog_source');
+  await field('目标操作 2').selectOption('reference');
+  assert.equal(await field('目标表 2 *').inputValue(),'');
+  assert.ok(await button('重新预览').isDisabled());
+  await field('目标表 2 *').selectOption('catalog_reused');
+  await button('重新预览').click();
+  const onlyChild=choice('detail_resumed');
+  await onlyChild.waitFor();
+  assert.ok(!await onlyChild.isChecked() && await onlyChild.isEnabled());
+  assert.equal(await deploy.getByRole('checkbox').count(),1);
+  await onlyChild.check();
+  await button('核对部署').click();
+  const confirmOne=button('确认部署 1 步');
+  await confirmOne.waitFor();
+  assert.ok(await confirmOne.isDisabled());
+  const resumedSql=statements[1].replaceAll('detail_target','detail_resumed').replaceAll('catalog_target','catalog_reused');
+  assert.match(await deploy.innerText(),/引用已有父表.*catalog_source.*catalog_reused/s);
+  assert.equal(await deploy.locator('tbody tr td').last().textContent(),resumedSql);
+  assert.deepEqual(await readFile(pathsDb.recovery),beforeReuse);
+  await field('已核对上述目标表和 SQL，确认变更结构').check();
+  await confirmOne.click();
+  await deploy.getByText(/已生效 1 \/ 1 步/).waitFor();
+  assert.equal(await results.locator('tbody tr').count(),1);
+  assert.match(await results.innerText(),/detail_resumed.*引用已有父表.*catalog_reused/s);
+  await button('返回对比').click();
+  await deploy.waitFor({state:'hidden'});
+  await page.keyboard.press('Escape');
+  await compare.waitFor({state:'hidden'});
   await page.evaluate(async ids=>{
     for(const id of ids) await window.nexusApi.connections.disconnect(id);
-  },[target.id,source.id]);
+  },[target.id,source.id,recovery.id]);
+  inspect(pathsDb.recovery,rows=>{
+    assert.deepEqual(rows(tables),[['catalog_reused'],['detail_resumed']]);
+    assert.deepEqual(rows('SELECT * FROM catalog_reused'),[[9,'private-label','local-region']]);
+    assert.deepEqual(rows('SELECT * FROM detail_resumed'),[]);
+    assert.deepEqual(rows('PRAGMA main.foreign_key_list(detail_resumed)'),
+      [[0,0,'catalog_reused','tenant','id','RESTRICT','CASCADE','NONE']]);
+  });
+  console.log('PASS explicit existing-parent review, one-step receipt, unchanged populated parent and renamed FK');
   assert.deepEqual(await readFile(pathsDb.source),initialSource);
   verifySource();
   inspect(pathsDb.target,rows=>{

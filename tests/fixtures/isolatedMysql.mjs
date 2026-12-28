@@ -84,7 +84,8 @@ export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls
       ] : []),
       ...(foreignTarget ? [
         'CREATE DATABASE fk_target CHARACTER SET utf8mb4;',
-        "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, TRIGGER, REFERENCES ON fk_target.* TO 'cb_test'@'127.0.0.1';"
+        // ALTER is used only to introduce drift after the existing-parent preview.
+        "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, TRIGGER, REFERENCES ON fk_target.* TO 'cb_test'@'127.0.0.1';"
       ] : []),
       ...(secondDatabase ? [
         'CREATE DATABASE shopmirror CHARACTER SET utf8mb4;',

@@ -202,6 +202,7 @@ function createStatements(engine:Engine,target:Target,definition:CreateDefinitio
 export interface CreatePlan {
   mode:'create';
   pair:SchemaPair;
+  existingParents:string[];
   source:Extract<CreateResult,{kind:'source'}>;
   definition:CreateDefinition;
   target:Extract<CreateResult,{kind:'missing'}>;
@@ -213,6 +214,40 @@ const digest=(s:unknown)=>typeof s==='string' && /^[0-9a-f]{64}$/.test(s);
 function scope({database,schema,table}:TransferTable) { return {database,schema,table}; }
 export class CreateRefused extends Error {}
 
+export interface ReferencePlan {
+  mode:'reference';
+  pair:SchemaPair;
+  source:CreatePlan['source'];
+  target:Extract<CreateResult,{kind:'reference'}>;
+  steps:[];
+  blocked:[];
+}
+
+async function readDefinition<K extends 'source'|'reference'>(engine:Engine,table:TransferTable,
+    action:K,read:SqlSchemaCreate,signal:AbortSignal) {
+  const result=structuredClone(await read({...scope(table),action},signal));
+  shape(result,['kind','identity','revision','definition']);
+  requireValid(result.kind===action && digest(result.identity) && digest(result.revision));
+  createStatements(engine,table,result.definition);
+  return result as Extract<CreateResult,{kind:K}>;
+}
+
+// A referenced table is never a write step. Bind both full snapshots, even
+// when the parent has additional fields that the child does not reference.
+export async function planReference(engine:Engine,pair:SchemaPair,from:SqlSchemaCreate,to:SqlSchemaCreate,
+    signal:AbortSignal,check:()=>void):Promise<ReferencePlan>{
+  try {
+    const source=await readDefinition(engine,pair.source,'source',from,signal);
+    check();
+    const target=await readDefinition(engine,pair.target,'reference',to,signal);
+    check();
+    return {mode:'reference',pair,source,target,steps:[],blocked:[]};
+  } catch {
+    check();
+    throw new CreateRefused('无法核对父表「'+pair.source.table+'」与已有表「'+pair.target.table+'」。请检查两侧表结构、读取权限及目标外键引用权限。');
+  }
+}
+
 // Only a signed, affirmative probe proves absence. Never treat a failed lookup
 // as a missing object, and never use a connector's SQL without reconstructing it.
 export async function planCreate(engine:Engine,pair:SchemaPair,mapping:ReadonlyMap<string,string>,from:SqlSchemaCreate,to:SqlSchemaCreate,
@@ -221,16 +256,12 @@ export async function planCreate(engine:Engine,pair:SchemaPair,mapping:ReadonlyM
   let definition:CreateDefinition;
   let sql:string,indexSql:string[];
   try {
-    const value=structuredClone(await from({...scope(pair.source),action:'source'},signal));
-    shape(value,['kind','identity','revision','definition']);
-    requireValid(value.kind==='source' && digest(value.identity) && digest(value.revision));
-    source=value;
-    createStatements(engine,pair.source,source.definition);
+    source=await readDefinition(engine,pair.source,'source',from,signal);
     // Only explicit pairs can redirect a foreign key. Never fall back to a
     // same-named table in the destination, even if it already happens to exist.
     definition={...source.definition,foreignKeys:source.definition.foreignKeys.map(fk=>{
       const table=mapping.get(fk.table);
-      if(!table)throw new CreateRefused('「'+pair.source.table+'」引用父表「'+fk.table+'」，请将父表作为创建缺表的表对加入本次部署。');
+      if(!table)throw new CreateRefused('「'+pair.source.table+'」引用父表「'+fk.table+'」。请添加表对，选择「创建缺表」或「引用已有父表」。');
       return {...fk,table};
     })};
     ({sql,indexSql}=createStatements(engine,pair.target,definition));
@@ -252,7 +283,7 @@ export async function planCreate(engine:Engine,pair:SchemaPair,mapping:ReadonlyM
     throw new CreateRefused('无法确认目标「'+pair.target.table+'」可新建。请检查表名和索引名冲突、库和 Schema、查看及创建权限。'+hint);
   }
   check();
-  return {mode:'create',pair,source,definition,target,blocked:[],steps:[{
+  return {mode:'create',pair,source,definition,target,existingParents:[],blocked:[],steps:[{
     // Display only. Execution uses separately verified statements.
     kind:'table',id:randomUUID(),name:pair.target.table,sql:[sql,...indexSql].join(';\n'),dependsOn:[],
   }]};
@@ -277,5 +308,5 @@ export async function executeCreate(plan:CreatePlan,to:SqlSchemaCreate,signal:Ab
   shape(result,['kind','identity','definition','rows']);
   requireValid(result.kind==='created' && digest(result.identity) && result.identity!==source.identity &&
     result.identity!==target.identity && result.rows===0 && isDeepStrictEqual(result.definition,definition));
-  return {table:pair.target.table,identity:result.identity,definition};
+  return {kind:'created',table:pair.target.table,identity:result.identity,definition};
 }

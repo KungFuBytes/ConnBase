@@ -102,14 +102,17 @@ export type CreateDefinition = {
   foreignKeys:CreateForeignKey[];
   mysql?:{charset:string;collation:string};
 };
-export type CreateParent = {table:string;identity:string;definition:CreateDefinition};
+export type CreateParent = {table:string;identity:string;definition:CreateDefinition} &
+  ({kind:'created'} | {kind:'existing';revision:string});
 export type CreateRequest = {database:string;schema?:string;table:string} & (
   | {action:'source'}
+  | {action:'reference'}
   | {action:'probe';definition:CreateDefinition}
   | {action:'create';definition:CreateDefinition;expected:string;sql:string;indexSql:string[];parents:CreateParent[]}
 );
 export type CreateResult =
   | {kind:'source';identity:string;revision:string;definition:CreateDefinition}
+  | {kind:'reference';identity:string;revision:string;definition:CreateDefinition}
   | {kind:'missing';identity:string;sql:string;indexSql:string[]}
   | {kind:'created';identity:string;definition:CreateDefinition;rows:0};
 export type SqlSchemaCreate=(input:CreateRequest,signal:AbortSignal)=>Promise<CreateResult>;
