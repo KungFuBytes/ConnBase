@@ -286,7 +286,7 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
       setSnapshot(undefined);
       setSelectedRowIdxs(new Set());
       pushToast({ level: 'success', title: `已提交 ${stagedMutations.length} 项变更，影响 ${result.affectedRows} 行` });
-      void refreshSchema(tab.connectionId);
+      void refreshSchema(tab.connectionId,false,'automatic');
       if (after) proceed(after);
       if (!after || after.kind === 'import' || after.kind === 'window' || after.kind === 'reload') void loadData(view);
     } catch (err) {

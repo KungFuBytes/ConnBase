@@ -132,6 +132,55 @@ try {
     isolated:[{id:1,label:'before'}],pending:[{id:1,label:'pending'}],snapshot:[{id:1,label:'before'}],
     affected:1,conflict:false,after:[{id:1,label:'updated'}],
   });
+  // Keep the Electron session open while another client removes an object. Catalog
+  // searches and failed resolutions must not be recorded as executed SQL.
+  const catalogDb=await mysql.createConnection({...db.options,database:'shop'});
+  let catalogId;
+  try {
+    await catalogDb.query('CREATE VIEW ipc_catalog_visible AS SELECT id FROM ipc_data');
+    catalogId=await page.evaluate(async()=>{
+      const {connections}=window.nexusApi;
+      const {id}=(await connections.list()).connections.find(c=>c.name==='Isolated');
+      if((await connections.connect(id)).status!=='connected') throw Error('Catalog login failed');
+      return id;
+    });
+    const history=()=>page.evaluate(()=>window.nexusApi.workspace.getHistory());
+    const before=await history();
+    const catalog=await page.evaluate(async connectionId=>{
+      const call=req=>window.nexusApi.sql.catalog({connectionId,requestId:crypto.randomUUID(),...req});
+      const search={action:'search',database:'shop',type:'table',field:'column',query:'LABEL',offset:0,limit:10};
+      const exact={action:'resolve',database:'shop',type:'table',name:'ipc_data'};
+      return {
+        databases:await call({action:'databases'}),
+        columns:await call(search),
+        resolved:await call(exact),
+        visible:await call({...exact,type:'view',name:'ipc_catalog_visible'}),
+        wrongCase:(await call({...exact,name:'IPC_DATA'})).kind,
+        outside:(await call({...search,database:'shopmirror'})).kind,
+        injected:(await call({...search,sql:'DELETE FROM ipc_data'})).kind,
+      };
+    },catalogId);
+    const item={database:'shop',name:'ipc_data',type:'table'};
+    assert.deepEqual(catalog,{
+      databases:{kind:'names',names:['shop']},
+      columns:{kind:'objects',items:[{...item,column:'label'}],hasMore:false},
+      resolved:{kind:'objects',items:[item],hasMore:false},
+      visible:{kind:'objects',items:[{database:'shop',name:'ipc_catalog_visible',type:'view'}],hasMore:false},
+      wrongCase:'error',outside:'error',injected:'error',
+    });
+    const [intact]=await catalogDb.query('SELECT id,label FROM ipc_data');
+    assert.deepEqual(intact,[{id:1,label:'updated'}]);
+    await catalogDb.query('DROP VIEW ipc_catalog_visible');
+    const gone=await page.evaluate(connectionId=>window.nexusApi.sql.catalog({
+      connectionId,requestId:crypto.randomUUID(),action:'resolve',database:'shop',type:'view',name:'ipc_catalog_visible',
+    }),catalogId);
+    assert.equal(gone.kind,'error');
+    assert.deepEqual(await history(),before);
+  } finally {
+    await catalogDb.end();
+    if(catalogId) await page.evaluate(id=>window.nexusApi.connections.disconnect(id),catalogId);
+  }
+  console.log('PASS — signed MySQL catalog IPC scopes search, rejects extra SQL and stale objects, and preserves SQL history.');
   // Both tables have the same primary keys and original labels. An optimistic
   // comparison alone would not prevent a write through the wrong database.
   const matchingFile=join(profile,'same-name-matches.json');

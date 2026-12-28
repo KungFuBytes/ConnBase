@@ -62,6 +62,8 @@ export interface ConnectionConfig {
   env: EnvTag;
   /** Exact database names. PROD protects the entire connection. */
   productionDatabases?:string[];
+  /** Skip automatic full SQL catalog loads. The user can still explicitly request one. */
+  deferCatalog?:boolean;
   color?: string;
   // Network fields
   host: string;

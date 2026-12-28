@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { checkTransfers } from './fixtures/transferContract';
 import { checkSchemaDeployment } from './fixtures/schemaDeploymentContract';
 import { checkSelectedSync } from './fixtures/selectedSyncContract';
+import { checkCatalog } from './fixtures/catalogContract';
 import { checkDesignerScope } from './fixtures/designerScope';
 import { checkTemporaryPostgres } from './fixtures/temporaryPostgres';
 import {checkWorkbench, driverPath} from './fixtures/workbenchContract';
@@ -111,6 +112,7 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkTransfers(config,directory);
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSchemaDeployment(registry,id,'postgres');
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSelectedSync(registry,id,'postgres');
+          if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkCatalog(registry,id,'postgres',config);
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkDesignerScope(registry,id,'postgres');
           const schema=await db.getSchemaTree();
           expect(schema.databases[0].name).toBe('postgres');
@@ -125,12 +127,21 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
   }
 },150000);
 
+it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('SQLite 包支持在线搜索、取消和重新核对对象',async()=>{
+  await exercise('sqlite',undefined,(registry,config)=>checkCatalog(registry,config.id,'isolated.sqlite',config));
+},60000);
+
+it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('SQLite 包在隔离副本上应用结构变更和选定行同步',async()=>{
+  await exercise('sqlite',undefined,async(registry,config)=>{
+    await checkSchemaDeployment(registry,config.id,'main');
+    await checkSelectedSync(registry,config.id,'main');
+    await checkDesignerScope(registry,config.id,'main');
+  });
+},60000);
+
 it('SQLite 包可创建临时文件，在重连后通过只读会话查询持久记录',async()=>{
   await exercise('sqlite',undefined,async(registry,config)=>{
     if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkWorkbench(registry,config.id,'main');
-    if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSchemaDeployment(registry,config.id,'main');
-    if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSelectedSync(registry,config.id,'main');
-    if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkDesignerScope(registry,config.id,'main');
     const response = await registry.getSqlAdapter(config.id).executeQuery(
       "CREATE TABLE demo(id INTEGER); INSERT INTO demo VALUES (7);"
     );

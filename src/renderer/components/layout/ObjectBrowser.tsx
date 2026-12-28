@@ -8,6 +8,7 @@ import { isSqlDb, type SqlDialect } from '../../../shared/utils/sqlUtils';
 import { Alert, Button, Dialog, DialogBody, Field, Input, Select } from '../../design-system';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
+import { OnlineObjectSearch, supportsOnlineSearch } from './OnlineObjectSearch';
 import { catalogFor, crossDatabaseKeys, filterObjects, incomingFrom, OBJECT_BATCH, printableDdl,
   readIncoming, resolveForeignKey, validateStructure, type CatalogEntry, type Incoming,
   type ObjectCatalog } from './sqlObjects';
@@ -87,8 +88,8 @@ function useLocalPins(connection: ConnectionConfig, session: ActiveConnectionSta
 
 type BrowserProps = ReturnType<typeof useObjectCatalog> & {
   connection: ConnectionConfig;
-  openTable: (item: CatalogEntry) => void;
-  initial: {item?: CatalogEntry; query?: string; pinned?: boolean; saved?: boolean};
+  openTable: (item: CatalogEntry, fresh?: boolean) => void;
+  initial: {item?: CatalogEntry; query?: string; pinned?: boolean; saved?: boolean; online?: boolean};
   close: () => void;
 };
 
@@ -100,6 +101,7 @@ export function ObjectBrowser({directory,pins,toggle,session,connection,initial,
   const [type,setType] = useState('');
   const [onlyPinned,setOnlyPinned] = useState(Boolean(initial.pinned));
   const [manage,setManage] = useState(Boolean(initial.saved));
+  const [online,setOnline] = useState(Boolean(initial.online));
   const mounted = useRef(false);
   useEffect(()=>{ mounted.current=true; return ()=>{mounted.current=false;}; },[]);
   const [offset,setOffset] = useState(0);
@@ -133,14 +135,25 @@ export function ObjectBrowser({directory,pins,toggle,session,connection,initial,
         {kind:'save',object:{database,schema,name:objectName,type}})}>{localName}</Button></>;
   }
   return <Dialog open width={920} title={'对象浏览器 · '+connection.name} initialFocusRef={input} onClose={close}
-    description="「固定」仅保留到断开或锁屏。「保存到本机」将对象名称和位置写入加密工作区，重连后可用。">
+    description={online?'在线查找仅覆盖当前账号可见的对象，每页 25 条。':
+      '「固定」仅保留到断开或锁屏。「保存到本机」将对象名称和位置写入加密工作区，重连后可用。'}>
     <DialogBody>
       <div className="cb-objects">
-        {directory.unknown>0 && <Alert tone="warning">{directory.unknown} 处目录为空、重复或与 Schema 不一致，范围未知。</Alert>}
+        {!online && directory.unknown>0 && <Alert tone="warning">{directory.unknown} 处目录为空、重复或与 Schema 不一致，范围未知。</Alert>}
         {local.error && <Alert tone="warning">{local.error}
           <Button size="sm" disabled={local.busy} onClick={()=>void local.apply({kind:'list'})}>重新加载固定项</Button>
         </Alert>}
-        {manage ? <>
+        {online ? <OnlineObjectSearch connection={connection} session={session} initialQuery={query} input={input}
+          back={directory.items.length ? ()=>setOnline(false) : undefined} openTable={entry=>openTable(entry,true)}
+          details={(entry,inspect,refresh)=>{
+            const limited = !!directory.unknown || !directory.byId.has(entry.id);
+            return <>
+              {limited ? <small>完整目录未加载或对象未唯一匹配。加载完整目录后可核对反向引用和固定对象。</small>
+                : <div className="cb-objects-actions">{pinButton(entry)}</div>}
+              <ObjectDetails online connectionId={connection.id} dialect={connection.type as SqlDialect} item={entry}
+                directory={directory} inspect={inspect} session={session} limited={limited} refresh={refresh}/>
+            </>;
+          }}/> : manage ? <>
           <div className="cb-objects-actions">
             <Button size="sm" onClick={()=>setManage(false)} disabled={local.busy}><ArrowLeft size={14}/>返回对象列表</Button>
             <b>本机固定 · {local.pins.length}</b>
@@ -185,6 +198,7 @@ export function ObjectBrowser({directory,pins,toggle,session,connection,initial,
           </div>
           <div className="cb-objects-actions">
             <label><input type="checkbox" checked={onlyPinned} onChange={e=>{setOnlyPinned(e.target.checked);setOffset(0);}}/> 仅固定项</label>
+            {supportsOnlineSearch(connection.type) && <Button size="sm" onClick={()=>setOnline(true)}>在线查找</Button>}
             <Button size="sm" disabled={local.busy} onClick={()=>setManage(true)}>本机固定 · {local.pins.length}</Button>
             <span role="status">{results.length? (page+1)+'–'+limit+' / '+results.length+' 个对象':'没有匹配的可见对象'}</span>
             <Button size="sm" disabled={!page} onClick={()=>setOffset(page-OBJECT_BATCH)}>上一页</Button>
@@ -214,6 +228,9 @@ interface DetailsProps {
   item: CatalogEntry;
   directory: ObjectCatalog;
   inspect: (target: CatalogEntry)=>void;
+  limited?: boolean;
+  online?: boolean;
+  refresh?: () => void;
 }
 
 function ObjectDetails(props: DetailsProps) {
@@ -226,8 +243,11 @@ function ObjectDetails(props: DetailsProps) {
       if (useAppStore.getState().statuses[connectionId] !== session) throw new Error('当前连接已切换。');
     };
     check();
-    const value = await getApi().sql.getTableStructure(connectionId,entry.database,entry.name,entry.schema);
+    const value = props.online && entry === item
+      ? await useAppStore.getState().loadTableStructure(connectionId,entry.database,entry.name,entry.schema,true)
+      : await getApi().sql.getTableStructure(connectionId,entry.database,entry.name,entry.schema);
     check();
+    if (!value) throw Error('未能读取对象结构，请核对当前账号权限和连接状态。');
     return validateStructure(entry,value);
   };
   useEffect(()=>{
@@ -236,7 +256,8 @@ function ObjectDetails(props: DetailsProps) {
     void read(item).then(data=>{ if (active) setStructure(data); },err=>{ if (active) setError(formatError(err)); });
     return ()=>{ active=false; };
   },[item,retry]);
-  if (error) return <Alert tone="danger">结构与依赖未知。{error} <Button size="sm" onClick={()=>setRetry(n=>n+1)}>重新读取</Button></Alert>;
+  if (error) return <Alert tone="danger">结构与依赖未知。{error} <Button size="sm"
+    onClick={props.refresh ?? (()=>setRetry(n=>n+1))}>重新读取</Button></Alert>;
   if (!structure) return <p role="status">正在读取对象结构…</p>;
   const ddl = printableDdl(item,structure.ddl);
   const keys = structure.foreignKeys;
@@ -259,13 +280,13 @@ function ObjectDetails(props: DetailsProps) {
       <section><b>引用的表 · {keys.length} 个外键列映射</b>
         {!keys.length && <p>连接器未返回外键。</p>}
         {keys.map((fk,i)=>{
-          const other = resolveForeignKey(directory,item,fk,dialect);
+          const other = !props.limited && resolveForeignKey(directory,item,fk,dialect);
           return <p key={i}>{fk.name} · {fk.column} → {other && structure.columns.some(c=>c.name===fk.column)
             ? <button className="cb-objects-link" disabled={other.id===item.id} onClick={()=>inspect(other)}>{other.label}</button>
             : <span>{[fk.referencedSchema,fk.referencedTable].filter(Boolean).join('.')}（目标未知）</span>}.{fk.referencedColumn}</p>;
         })}
       </section>
-      <IncomingKeys {...props} read={read} structure={structure}/>
+      {!props.limited && <IncomingKeys {...props} read={read} structure={structure}/>}
     </>}
   </>;
 }

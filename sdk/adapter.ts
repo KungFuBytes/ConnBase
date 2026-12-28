@@ -88,6 +88,20 @@ export type SqlSchemaSession = (
   work:(session:SchemaSession)=>Promise<void>,signal:AbortSignal
 ) => Promise<void>;
 
+export type SqlCatalogItem = {
+  database:string; schema?:string; name:string; type:'table'|'view'; column?:string;
+};
+export type SqlCatalogRequest =
+  | {action:'databases'}
+  | {action:'schemas';database:string}
+  | {action:'search';database:string;schema?:string;type:'any'|'table'|'view';
+     field:'name'|'column';query:string;offset:number;limit:number}
+  | {action:'resolve';database:string;schema?:string;type:'table'|'view';name:string};
+export type SqlCatalogResult =
+  | {kind:'names';names:string[]}
+  | {kind:'objects';items:SqlCatalogItem[];hasMore:boolean};
+export type SqlCatalogSearch = (req:SqlCatalogRequest,signal:AbortSignal)=>Promise<SqlCatalogResult>;
+
 export interface SqlAdapter extends BaseAdapter {
   readonly capabilities?: Readonly<Record<string, unknown> & {
     'sql.safe-mutations'?: boolean;
@@ -99,6 +113,7 @@ export interface SqlAdapter extends BaseAdapter {
     'sql.verified-append'?: SqlVerifiedAppend;
     'sql.verified-merge'?: SqlVerifiedMerge;
     'sql.schema-session'?: SqlSchemaSession;
+    'sql.catalog-search'?: SqlCatalogSearch;
   }>;
   readonly kind: 'sql';
   getSchemaTree(): Promise<DatabaseTree>;

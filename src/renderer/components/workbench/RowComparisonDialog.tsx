@@ -161,7 +161,7 @@ export function RowComparisonDialog({ source, onClose }: Props) {
                 reset();
                 const id = e.target.value;
                 setSelection({ id, database: '', schema: '', table: '' });
-                if (!trees[id]) void refreshSchema(id);
+                if (!trees[id]) void refreshSchema(id,true,'automatic');
               }}>
                 {options.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </Select>

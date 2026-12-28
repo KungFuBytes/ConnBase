@@ -141,7 +141,7 @@ export function SchemaDeploymentDialog({ source, target, sourceTables, targetTab
     } catch {
       if (job.current === task) reset(plan ? unknown : '无法预览，请核对两端连接和结构读取权限。');
     } finally {
-      if (plan && right.current()) void useAppStore.getState().refreshSchema(target.connectionId, true);
+      if (plan && right.current()) void useAppStore.getState().refreshSchema(target.connectionId,true,'automatic');
       if (job.current === task) {
         job.current = undefined;
         setBusy(undefined);

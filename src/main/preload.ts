@@ -158,6 +158,7 @@ const api: NexusApi = {
     releaseScript: id => ipcRenderer.invoke('sql:releaseScript',id),
     objectPins: (request) => ipcRenderer.invoke('sql:objectPins', request),
     getSchemaTree: (connectionId) => ipcRenderer.invoke('sql:getSchemaTree', connectionId),
+    catalog: (req) => ipcRenderer.invoke('sql:catalog', req),
     getTableStructure: (connectionId, database, table, schema) =>
       ipcRenderer.invoke('sql:getTableStructure', connectionId, database, table, schema),
     getTableData: (req) => ipcRenderer.invoke('sql:getTableData', req),

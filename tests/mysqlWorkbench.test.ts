@@ -2,6 +2,7 @@ import mysql from 'mysql2/promise';
 import { checkTransfers } from './fixtures/transferContract';
 import { checkSchemaDeployment } from './fixtures/schemaDeploymentContract';
 import { checkSelectedSync } from './fixtures/selectedSyncContract';
+import { checkCatalog } from './fixtures/catalogContract';
 import {checkWorkbench} from './fixtures/workbenchContract';
 import {checkSqlActivity} from './fixtures/sqlActivityContract';
 import { checkLargeComparison } from './fixtures/largeComparisonContract';
@@ -16,7 +17,7 @@ import type {ConnectionConfig} from '../src/shared/types/connection';
 describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台',()=>{
   it('测试、只读、分页、结构预览、提交回滚、导入导出、取消和重连',async()=>{
     const path='./fixtures/isolatedMysql.mjs';
-    const db=await (await import(path)).startIsolatedMysql({activity:!!process.env.CONNBASE_TEST_DEV_CBP_DIR});
+    const db=await (await import(path)).startIsolatedMysql({activity:!!process.env.CONNBASE_TEST_DEV_CBP_DIR,secondDatabase:true});
     const registry=new ConnectionRegistry();
     const conf=(id:string,readOnly:boolean,options=db.options):ConnectionConfig=>({
       id,name:id,type:'mysql',env:'local',...binding,readOnly,host:options.host,port:options.port,username:options.user,
@@ -37,6 +38,7 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台'
       if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkTransfers(writer,db.dataDir);
       if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSchemaDeployment(registry,writer.id,'shop');
       if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSelectedSync(registry,writer.id,'shop');
+      if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkCatalog(registry,writer.id,'shop',conf('catalog-limited',true,db.limited));
       const table={connectionId:writer.id,database:'shop',table:'items'};
       const ddl={...table,isNewTable:true,columns:[
         {name:'id',type:'INT',primaryKey:true,nullable:false,defaultValue:null},

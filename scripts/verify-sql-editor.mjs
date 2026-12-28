@@ -10,16 +10,16 @@ const fixture = await build({
     import { createRoot } from 'react-dom/client';
     import { SqlQueryTab } from './src/renderer/components/workbench/SqlQueryTab';
     import { TabBar } from './src/renderer/components/layout/TabBar';
-    import { useAppStore } from './src/renderer/store/useAppStore';
+    import { useAppStore,structureCacheKey } from './src/renderer/store/useAppStore';
     const store = useAppStore.getState();
     const db = name=>({name,tables:[{name:'items',type:'table'},{name:'stale',type:'table'}]});
     useAppStore.setState({
       settings:{...store.settings, theme:'dark', confirmBeforeDestructive:true},
       connections:[{id:'c',name:'isolated',env:'prod',type:'sqlite'}],
       sqlTrees:{c:{databases:[db('first'),db('second')]}},
-      tableStructures:{'c::first::::items':{database:'first',table:'items',columns:[{name:'one'}]},
-        'c::second::::stale':{database:'first',table:'stale',columns:[{name:'wrong_database'}]},
-        'c::second::::items':{database:'second',table:'items',columns:[{name:'two',type:'VARCHAR',primaryKey:true}]}},
+      tableStructures:{[structureCacheKey('c','first','items')]:{database:'first',table:'items',columns:[{name:'one'}]},
+        [structureCacheKey('c','second','stale')]:{database:'first',table:'stale',columns:[{name:'wrong_database'}]},
+        [structureCacheKey('c','second','items')]:{database:'second',table:'items',columns:[{name:'two',type:'VARCHAR',primaryKey:true}]}},
     });
     const tab={id:'sql',kind:'sql-query',connectionId:'c',dbType:'sqlite',database:'first',initialSql:"SELECT 'a;b';\\nDELETE FROM t;"};
     const calls=window.calls=[];

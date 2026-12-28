@@ -215,7 +215,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
       active.current = undefined;
       canceling.current = '';
       if (applying || !alive.current || !current()) release();
-      if (applying && endpoints[1](right)) void useAppStore.getState().refreshSchema(right.connectionId, true);
+      if (applying && endpoints[1](right)) void useAppStore.getState().refreshSchema(right.connectionId,true,'automatic');
       if (alive.current) {
         if (applying) clearReport();
         setStopping(false);

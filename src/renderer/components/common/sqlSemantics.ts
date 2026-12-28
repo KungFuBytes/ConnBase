@@ -27,7 +27,7 @@ export function sqlLanguage(dialect: SqlDialect) {
 const key = (path: string[]) => JSON.stringify(path.map(s=>s.toLowerCase()));
 const fullName = (table: CatalogTable) => [table.schema,table.name].filter(Boolean).join('.');
 
-export function createCatalog(tables: CatalogTable[], database?: string) {
+export function createCatalog(tables: CatalogTable[], database?: string, partial=false) {
   const lookup = new Map<string,CatalogTable|null>();
   const names: Record<string,string[]> = Object.create(null);
   function add(parts:string[], table:CatalogTable) {
@@ -36,11 +36,12 @@ export function createCatalog(tables: CatalogTable[], database?: string) {
     lookup.set(id, lookup.has(id) ? null : table);
   }
   for (const table of tables) {
-    add([table.name],table);
+    // A partial directory cannot rule out a same-name table in a different search_path.
+    if (!partial || !table.schema) add([table.name],table);
     const qualifier=table.schema || database;
     if (qualifier) add([qualifier,table.name],table);
     // Generic completions must not reveal physical columns behind an alias or CTE.
-    names[table.name] = [];
+    if (!partial || !table.schema) names[table.name] = [];
     if (table.schema) names[fullName(table)] = [];
   }
   return {lookup,names,database};

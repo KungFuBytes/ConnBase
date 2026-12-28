@@ -49,6 +49,8 @@ import type { TransferBatchRequest, TransferBatchResult } from '../../shared/typ
 import type { TransferRequest, TransferResult } from '../../shared/types/transfer';
 import { getGridData, applyGridMutations } from './tableGrid';
 import { DesignerPreviews } from './tableDdl';
+import { CatalogSearch } from './catalogSearch';
+import type { CatalogRequest } from '../../shared/types/catalog';
 import { SchemaDeployments } from './schemaDeployment';
 import type { SchemaDeploymentRequest } from '../../shared/types/schemaDeployment';
 import { ManualSqlSessions } from './manualSql';
@@ -305,6 +307,14 @@ export function registerIpcHandlers(params: {
     return manageObjectPins(store, registry, request, () => params.access.requireOpen(epoch));
   });
 
+  const catalogSearch=new CatalogSearch(registry);
+  handle('sql:catalog',(event,req:CatalogRequest)=>{
+    const epoch=params.access.epoch;
+    return catalogSearch.run(event.sender,req,epoch,()=>{
+      params.access.requireOpen(epoch);
+      params.access.requireOwner(event);
+    });
+  });
   handle('sql:getSchemaTree', async (_e, connectionId: string) => {
     return registry.getSqlAdapter(connectionId).getSchemaTree();
   });

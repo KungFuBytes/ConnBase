@@ -15,6 +15,10 @@
 }
 .cb-objects-filters { display:grid; grid-template-columns:minmax(0,2fr) repeat(3,minmax(0,1fr)); gap:var(--cb-space-2) }
 .cb-objects-filters .cbui-input { min-width:0; max-width:100% }
+.cb-online-scope { grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)) }
+.cb-online-query { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:var(--cb-space-2); align-items:start }
+.cb-online-query > .cbui-button { margin-top:calc(var(--cb-font-body) * 1.55 + var(--cb-space-1)) }
+.cb-online-query .cbui-input { min-width:0; max-width:100% }
 .cb-objects-actions { display:flex; align-items:center; gap:var(--cb-space-2); flex-wrap:wrap }
 .cb-objects-actions > :is(span,b) { flex:1; min-width:min(120px,100%) }
 .cb-objects-actions label { display:flex; gap:var(--cb-space-1); align-items:center }
@@ -28,6 +32,9 @@
 .cb-objects-grid th { position:sticky; top:0; z-index:1 }
 .cb-objects-grid :is(td,th):not(:first-child) { white-space:nowrap; width:1% }
 .cb-objects-grid td { overflow-wrap:anywhere }
+.cb-objects-grid.cb-online-results :is(td,th):nth-child(3):not(:last-child) {
+  width:24%; white-space:normal; overflow-wrap:anywhere; font-family:var(--cb-mono);
+}
 .cb-objects-link { text-align:left; color:var(--cb-accent); overflow-wrap:anywhere; max-width:100% }
 .cb-objects-link:hover:not(:disabled) { text-decoration:underline }
 .cb-objects-link:disabled { color:var(--cb-secondary) }

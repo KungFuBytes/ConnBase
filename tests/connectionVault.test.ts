@@ -34,6 +34,19 @@ afterEach(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 
+it('keeps the on-demand catalog preference without accepting additional configuration types',()=>{
+  const saved=store.saveConnection({...sample,deferCatalog:true});
+  expect(saved.deferCatalog).toBe(true);
+  expect(new AppStore(directory,crypto).getConnections().find(c=>c.id===saved.id)?.deferCatalog).toBe(true);
+  const exported=exportConnections(store.getConnections(),[]);
+  expect(exported.connections[0].deferCatalog).toBe(true);
+  expect(JSON.stringify(exported)).not.toContain('db-password');
+  for (const invalid of [{...sample,deferCatalog:'false'},{...sample,type:'redis',deferCatalog:true}]) {
+    expect(()=>store.saveConnection(invalid as ConnectionConfig)).toThrow();
+  }
+  expect(store.getConnections()[0].deferCatalog).toBe(true);
+});
+
 it('shares a pinned jump by reference only, without opening the owner database credentials', () => {
   const owner = store.saveConnection({ ...sample, ssh: { ...sample.ssh, share: true, hostFingerprint: 'SHA256:'+'A'.repeat(43) } });
   const config = { ...sample, id:'second', host:'second.invalid', password: 'independent',

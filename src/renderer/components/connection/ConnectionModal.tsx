@@ -596,6 +596,18 @@ function ConnectionForm() {
                 <span>只读模式</span>
                 {form.env === 'prod' && <span className="text-[var(--cb-warning)]">生产库请同时使用只读账号</span>}
               </label>
+              {['mysql','postgresql','sqlite'].includes(form.type) && <label
+                className="flex items-start gap-2 text-xs text-[var(--cb-secondary)]">
+                <input type="checkbox" className="cb-connection-check"
+                  disabled={!form.deferCatalog && !active?.profile.capabilities.includes('sql.catalog-search')}
+                  checked={!!form.deferCatalog}
+                  onChange={e=>setForm({...form,deferCatalog:e.target.checked || undefined})}/>
+                <span>按需加载目录
+                  <small className="block text-[var(--cb-muted)]">{active?.profile.capabilities.includes('sql.catalog-search')
+                    ? '连接后使用在线查找。需要完整对象树时手动加载。'
+                    : '请更新连接器以使用在线查找。'}</small>
+                </span>
+              </label>}
               {kind==='sql' && !file && <details className="text-[var(--cb-secondary)]">
                 <summary className="cursor-pointer text-[var(--cb-text)]">
                   生产保护 · {form.env==='prod'?'整个连接':form.productionDatabases?.length?'已指定 '+form.productionDatabases.length+' 个库':'指定数据库'}

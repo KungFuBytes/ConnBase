@@ -147,6 +147,7 @@ export interface NexusApi {
     releaseScript: (id:string) => Promise<void>;
     objectPins: (request: ObjectPinRequest) => Promise<LocalObjectPin[]>;
     getSchemaTree: (connectionId: string) => Promise<DatabaseTree>;
+    catalog: (req:import('./catalog').CatalogRequest)=>Promise<import('./catalog').CatalogResult>;
     getTableStructure: (
       connectionId: string,
       database: string,

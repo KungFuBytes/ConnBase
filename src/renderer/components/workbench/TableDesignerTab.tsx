@@ -279,7 +279,7 @@ export const TableDesignerTab: React.FC<TableDesignerTabProps> = ({ tab }) => {
           title: isNewTable ? `表 ${tableName} 创建成功` : `表结构变更已应用 (${res.statements.length} 条语句)`,
         });
         setPreview(undefined);
-        await refreshSchema(tab.connectionId);
+        await refreshSchema(tab.connectionId,true,'automatic');
         if (isNewTable) {
           updateTab(tab.id, { table: tableName.trim(), title: `设计 · ${tableName.trim()}` });
         } else {

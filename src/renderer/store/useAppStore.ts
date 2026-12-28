@@ -127,7 +127,7 @@ interface AppStoreState {
   connect: (id: string) => Promise<boolean>;
   disconnect: (id: string) => Promise<void>;
   forgetConnectionSession: (id: string) => void;
-  refreshSchema: (id: string, invalidateStructures?: boolean) => Promise<void>;
+  refreshSchema: (id:string, invalidateStructures?:boolean, origin?:'manual'|'automatic')=>Promise<void>;
   loadTableStructure: (
     connectionId: string,
     database: string,
@@ -154,17 +154,25 @@ interface AppStoreState {
   dismissToast: (id: string) => void;
 }
 
+const catalogReads=new Map<string,symbol>();
+const columnReads=new Map<string,symbol>();
+function cachePrefix(id:string) {
+  return id.replaceAll('%','%25').replaceAll(':','%3A')+'::';
+}
+
 export function structureCacheKey(
   connectionId: string,
   database: string,
   table: string,
   schema?: string
 ): string {
-  return `${connectionId}::${database}::${schema || ''}::${table}`;
+  return cachePrefix(connectionId)+JSON.stringify([database,schema,table]);
 }
 
 function withoutStructures(state: AppStoreState, id:string) {
-  return Object.fromEntries(Object.entries(state.tableStructures).filter(([key])=>!key.startsWith(id+'::')));
+  const prefix=cachePrefix(id);
+  for (const key of columnReads.keys()) if (key.startsWith(prefix)) columnReads.delete(key);
+  return Object.fromEntries(Object.entries(state.tableStructures).filter(([key])=>!key.startsWith(prefix)));
 }
 
 export function pendingSqlDraft(tab: WorkspaceTab) {
@@ -376,7 +384,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         .filter((st) => st.status === 'connected')
         .map((st) => st.connectionId);
       if (activeIds.length > 0) {
-        await Promise.all(activeIds.map((id) => get().refreshSchema(id)));
+        await Promise.all(activeIds.map((id) => get().refreshSchema(id,true,'automatic')));
       }
     } catch (err) {
       set({ ready: true });
@@ -513,6 +521,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
     set((s) => {
       const nextStatuses = { ...s.statuses };
+      const sqlTrees={...s.sqlTrees};
+      delete sqlTrees[id];
+      catalogReads.delete(id);
       delete nextStatuses[id];
       // A new edit may have started while deletion was in flight.
       const remainingTabs = s.tabs.filter(t => t.connectionId !== id || pendingSqlDraft(t));
@@ -522,7 +533,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           : remainingTabs[remainingTabs.length - 1]?.id ?? null;
       return {
         connections: s.connections.filter((c) => c.id !== id),
-        statuses: nextStatuses,
+        statuses: nextStatuses, sqlTrees, tableStructures:withoutStructures(s,id),
+        loadingSchemas:{...s.loadingSchemas,[id]:false},
         tabs: remainingTabs,
         activeTabId: nextActive,
         selectedConnectionId: s.selectedConnectionId === id ? null : s.selectedConnectionId,
@@ -616,7 +628,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           title: `已连接 ${conn.name}`,
           detail: `${state.serverVersion || conn.type} · ${state.latencyMs ?? 0} ms`,
         });
-        await get().refreshSchema(id);
+        await get().refreshSchema(id,true,'automatic');
         return true;
       } else {
         get().pushToast({
@@ -651,6 +663,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   forgetConnectionSession: (id) => {
+    catalogReads.delete(id);
     set((s) => {
       const nextStatuses = { ...s.statuses };
       delete nextStatuses[id];
@@ -665,6 +678,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return {
         statuses: nextStatuses,
         sqlTrees: nextSql,
+        loadingSchemas:{...s.loadingSchemas,[id]:false},
         tableStructures: withoutStructures(s,id),
         mongoTrees: nextMongo,
         redisTrees: nextRedis,
@@ -673,19 +687,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
   },
 
-  refreshSchema: async (id, invalidateStructures=false) => {
+  refreshSchema: async (id, invalidateStructures=true,origin='manual') => {
     const conn = get().connections.find((c) => c.id === id);
     if (!conn) return;
     const api = getApi();
     const session = get().statuses[id];
-    const isCurrent = () => session === get().statuses[id];
-    set((s) => ({ loadingSchemas: { ...s.loadingSchemas, [id]: true } }));
+    if (conn.deferCatalog && origin==='automatic' && !invalidateStructures) return;
+    const ticket=Symbol();
+    catalogReads.set(id,ticket);
+    const isCurrent = () => session === get().statuses[id] && catalogReads.get(id)===ticket;
+    const skip=!!conn.deferCatalog && origin==='automatic';
+    set((s) => {
+      const invalidated=isSqlDb(conn.type) && invalidateStructures;
+      const sqlTrees=invalidated ? {...s.sqlTrees} : s.sqlTrees;
+      if (invalidated) delete sqlTrees[id];
+      return {sqlTrees,tableStructures:invalidated ? withoutStructures(s,id) : s.tableStructures,
+        loadingSchemas:{...s.loadingSchemas,[id]:!skip}};
+    });
+    if (skip) {catalogReads.delete(id);return;}
     try {
       if (isSqlDb(conn.type)) {
         const tree = await api.sql.getSchemaTree(id);
         if (!isCurrent()) return;
-        set((s) => ({ sqlTrees: { ...s.sqlTrees, [id]: tree },
-          tableStructures: invalidateStructures ? withoutStructures(s,id) : s.tableStructures }));
+        set((s) => ({ sqlTrees: { ...s.sqlTrees, [id]: tree } }));
       } else if (conn.type === 'mongodb') {
         const dbs = await api.mongo.getDatabases(id);
         if (!isCurrent()) return;
@@ -707,7 +731,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         detail: formatError(err),
       });
     } finally {
-      set((s) => ({ loadingSchemas: { ...s.loadingSchemas, [id]: false } }));
+      if (catalogReads.get(id)===ticket) {
+        catalogReads.delete(id);
+        set((s) => ({ loadingSchemas: { ...s.loadingSchemas, [id]: false } }));
+      }
     }
   },
 
@@ -718,20 +745,35 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
     const tree = get().sqlTrees[connectionId];
     const session = get().statuses[connectionId];
+    const ticket=Symbol();
+    columnReads.set(key,ticket);
+    const current=()=>columnReads.get(key)===ticket && get().sqlTrees[connectionId]===tree &&
+      get().statuses[connectionId]===session;
+    if (force && get().tableStructures[key]) set(s=>{
+      const tableStructures={...s.tableStructures};
+      delete tableStructures[key];
+      return {tableStructures};
+    });
     try {
       const structure = await getApi().sql.getTableStructure(connectionId, database, table, schema);
-      if (get().sqlTrees[connectionId] !== tree || get().statuses[connectionId] !== session) return null;
+      if (!current()) return null;
+      if (structure.database!==database || structure.schema!==schema || structure.table!==table ||
+          !structure.columns?.length || new Set(structure.columns.map(c=>c.name)).size!==structure.columns.length)
+        throw Error('对象范围或字段与请求不符，请重新读取。');
       set((s) => ({
         tableStructures: { ...s.tableStructures, [key]: structure },
       }));
       return structure;
     } catch (err) {
+      if (!current()) return null;
       get().pushToast({
         level: 'error',
         title: `读取表结构失败 (${table})`,
         detail: formatError(err),
       });
       return null;
+    } finally {
+      if (columnReads.get(key)===ticket) columnReads.delete(key);
     }
   },
 

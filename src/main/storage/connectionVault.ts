@@ -45,7 +45,7 @@ function validShape(config: ConnectionConfig): boolean {
     if (rootStrings.has(key)) return value === undefined || typeof value === 'string';
     switch (key) {
       case 'tags': case 'savedSecrets': case 'productionDatabases': return true;
-      case 'readOnly': return value === undefined || typeof value === 'boolean';
+      case 'deferCatalog': case 'readOnly': return value === undefined || typeof value === 'boolean';
       case 'port': case 'redisDb': case 'connectionTimeoutMs':
         return value === undefined || Number.isFinite(value);
       case 'ssh':

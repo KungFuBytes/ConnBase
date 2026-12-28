@@ -28,6 +28,7 @@ import { isSqlDb, splitSqlStatements, type SqlDialect } from '../../../shared/ut
 import { isProduction } from '../../../shared/utils/production';
 import { getApi } from '../../services/api';
 import { structureCacheKey, useAppStore } from '../../store/useAppStore';
+import { useCatalogDatabases } from './useCatalogDatabases';
 import { CodeEditor, type CodeEditorHandle } from '../common/CodeEditor';
 import { createCatalog, inspectLimit, inspectSql, type CatalogTable, type SqlCatalog, type SqlIssue } from '../common/sqlSemantics';
 import { QueryResults } from './QueryResults';
@@ -86,7 +87,12 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
 
   const editorRef = useRef<CodeEditorHandle | null>(null);
   const [sqlText, setSqlText] = useState(() => (tab.initialSql ?? '').replace(/\r\n?/g,'\n'));
-  const [database, setDatabase] = useState(tab.database || sqlTree?.databases[0]?.name || '');
+  const [database, setDatabase] = useState(tab.database || conn?.database || sqlTree?.databases[0]?.name || '');
+  const online=useCatalogDatabases(tab.connectionId,conn?.deferCatalog && !sqlTree ? activeSession : undefined);
+  const databases=sqlTree?.databases.map(d=>d.name) ?? online.names;
+  useEffect(()=>{
+    if (!database && conn?.type==='sqlite' && databases.length===1) setDatabase(databases[0]);
+  },[database,conn?.type,databases]);
   const [running, setRunning] = useState(false);
   const queryId=useRef<string | undefined>(undefined);
   const tx = useSqlTransaction(tab, database, running);
@@ -136,8 +142,14 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
         entries.push({name:tbl.name,schema:tbl.schema,columns});
       }
     }
-    return createCatalog(entries,database);
-  }, [sqlTree, tableStructures, tab.connectionId, database]);
+    if (!sqlTree && database && conn?.deferCatalog) {
+      for (const [key,st] of Object.entries(tableStructures)) {
+        if (st.database===database && key===structureCacheKey(tab.connectionId,database,st.table,st.schema))
+          entries.push({name:st.table,schema:st.schema,columns:st.columns});
+      }
+    }
+    return createCatalog(entries,database,!sqlTree);
+  }, [sqlTree, tableStructures, tab.connectionId, database,conn?.deferCatalog]);
 
   async function previewImpact(sql:string,params:SqlParameter[]) {
     if (queryId.current || running || tx.token || tx.notice || tx.changing || script.busy) return;
@@ -195,6 +207,9 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
       const response = tx.token ? await tx.execute(toRun,queryId.current,params)
         : await execute(tab.connectionId, toRun, database || undefined, queryId.current,params);
       const res = template ? hideParameterDetails(response,template) : response;
+      if (!plan && res.results.some(r => !r.error && /\b(CREATE|ALTER|DROP|RENAME|TRUNCATE)\b/i.test(r.sql))) {
+        void refreshSchema(tab.connectionId,true,'automatic');
+      }
       if (!res.results.length) throw Error('未收到语句执行结果。');
       for (const result of res.results) {
         if (new Set(result.columns.map(c => c.name)).size !== result.columns.length) {
@@ -222,9 +237,6 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
         errorMessage: firstErr,
       });
 
-      if (!plan && res.results.some(r => !r.error && /\b(CREATE|ALTER|DROP)\b/i.test(r.sql))) {
-        refreshSchema(tab.connectionId,true);
-      }
     } catch (err) {
       pushToast({ level: 'error', title: plan ? '未能获取执行计划' : '执行 SQL 异常',
         detail: template ? '数据库消息可能包含参数值，已隐藏详情。请核对目标、参数和执行结果。' : formatError(err) });
@@ -315,7 +327,9 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
           {['mysql','sqlite','postgresql'].includes(dialect) &&
             <Button size="sm" disabled={busy || !!tx.token || !sqlText.trim()} onClick={()=>runSql(undefined,false,true)}
               title="仅统计单表 UPDATE 或 DELETE 的匹配行并读取样本，不执行写入">影响预览</Button>}
-          {sqlTree && sqlTree.databases.length > 0 && (
+          {online.error && <Button size="sm" disabled={busy} title={online.error}
+            onClick={online.retry}>重新读取库名</Button>}
+          {(databases.length > 0 || (conn?.deferCatalog && database)) && (
             <select
               disabled={busy || !!tx.token}
               aria-label="当前数据库"
@@ -326,9 +340,12 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
               }}
               className="px-2 py-1 text-xs rounded-md bg-[var(--cb-input)] border border-[var(--cb-border)] text-[var(--cb-text)] outline-none"
             >
-              {sqlTree.databases.map((d) => (
-                <option key={d.name} value={d.name}>
-                  DB: {d.name}
+              {!databases.includes(database) && <option value={database} disabled>
+                {database ? '待核对 · '+database : '连接默认库'}
+              </option>}
+              {databases.map((name) => (
+                <option key={name} value={name}>
+                  DB: {name}
                 </option>
               ))}
             </select>
@@ -415,7 +432,7 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
 
       {activeSession?.status==='connected' && activeSession.connectionId===tab.connectionId &&
         conn?.readOnly && conn.type===dialect && (dialect==='mysql' || dialect==='postgresql') && !tx.token &&
-        database.trim() && sqlTree?.databases.filter(d=>d.name===database).length===1 &&
+        database.trim() && databases.filter(name=>name===database).length===1 &&
         <TemporaryWriteBar tab={tab.id} connection={conn} session={activeSession} database={database}
           disabled={ordinaryBusy || !!pin} onBusy={setTemporaryBusy}
           getSql={()=>editorRef.current?.getSelectedOrCurrentSql() ?? ''}/>}

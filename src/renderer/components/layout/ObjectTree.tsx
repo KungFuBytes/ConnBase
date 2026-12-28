@@ -32,6 +32,7 @@ import { structureCacheKey, useAppStore } from '../../store/useAppStore';
 import { TableStructureDiffDialog } from '../workbench/TableStructureDiffDialog';
 import type { DiffTable } from '../workbench/tableStructureDiff';
 import { ObjectBrowser, useObjectCatalog } from './ObjectBrowser';
+import { supportsOnlineSearch } from './OnlineObjectSearch';
 import { filterObjects, objectId, type CatalogEntry } from './sqlObjects';
 import { Button } from '../../design-system';
 
@@ -56,11 +57,11 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
   const [loadingTable, setLoadingTable] = useState<Record<string, boolean>>({});
   const [failed, setFailed] = useState<Record<string,boolean>>({});
   const [compareTable, setCompareTable] = useState<DiffTable>();
-  const [browser, setBrowser] = useState<{item?: CatalogEntry; query?: string; pinned?: boolean; saved?:boolean}>();
+  const [browser, setBrowser] = useState<{item?: CatalogEntry; query?: string; pinned?: boolean; saved?:boolean; online?:boolean}>();
   const [limits, setLimits] = useState<Record<string,number>>({});
   const catalog = useObjectCatalog(connection,sqlTree);
   const {directory,pins,toggle} = catalog;
-  React.useEffect(()=>{ setBrowser(undefined); },[catalog.session,sqlTree]);
+  React.useEffect(()=>{ setBrowser(undefined); },[catalog.session,sqlTree,connection.id,connection.type,connection.updatedAt]);
 
   const q = filter.trim().toLowerCase();
   const matches = React.useMemo(()=>q ? filterObjects(directory.items,{query:q}) : [],[directory,q]);
@@ -92,18 +93,21 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
 
   // ─── SQL Object Tree ─────────────────────────────────────────
   if (isSqlDb(connection.type)) {
-    if ((!sqlTree || sqlTree.databases.length === 0) && !catalog.local.pins.length && !catalog.local.error) {
+    const online = supportsOnlineSearch(connection.type);
+    if (!online && !sqlTree?.databases.length && !catalog.local.pins.length && !catalog.local.error) {
       return (
         <div className="pl-7 py-1.5 text-xs text-[var(--cb-muted)]">暂无可见数据库</div>
       );
     }
 
     const dialect = connection.type;
-    const openTable = (item: CatalogEntry) => {
-      if (catalog.session !== useAppStore.getState().statuses[connection.id]) return;
+    const openTable = (item: CatalogEntry, fresh = false) => {
+      const state = useAppStore.getState();
+      if (catalog.session?.status !== 'connected' || catalog.session !== state.statuses[connection.id] ||
+        state.sqlTrees[connection.id] !== sqlTree) return;
       setBrowser(undefined);
       openTab({kind:'sql-table',title:item.name,connectionId:connection.id,dbType:dialect,
-        database:item.database,schema:item.schema,table:item.name}, true);
+        database:item.database,schema:item.schema,table:item.name}, !fresh);
     };
     const renderTableRow = (dbName: string, tbl: TableMeta, schemaName=tbl.schema) => {
       const nodeKey = objectId(dbName,schemaName,tbl.name,tbl.type);
@@ -310,9 +314,14 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
           <ObjectBrowser {...catalog} initial={browser} connection={connection}
           close={()=>setBrowser(undefined)} openTable={openTable}/>}
         <div className="cb-object-tools">
-          <Button size="sm" variant="ghost" onClick={()=>setBrowser({query:filter})}>
+          {(!online || !!directory.items.length || catalog.local.error) && <Button size="sm" variant="ghost" onClick={()=>setBrowser({query:filter})}>
             <SearchCode size={13}/>浏览对象 · {q ? matches.length : directory.items.length}
-          </Button>
+          </Button>}
+          {online && <Button size="sm" variant="ghost" onClick={()=>setBrowser({online:true,query:filter})}>
+            在线查找
+          </Button>}
+          {online && !directory.items.length && <Button size="sm" variant="ghost"
+            onClick={()=>void useAppStore.getState().refreshSchema(connection.id,true)}>加载完整目录</Button>}
           {!!pinned.length && <Button size="sm" variant="ghost" title="仅当前连接会话"
             onClick={()=>setBrowser({pinned:true})}><Pin size={12}/>{pinned.length} 已固定</Button>}
           {!!catalog.local.pins.length && <Button size="sm" variant="ghost" title="管理加密工作区中的固定对象"
@@ -322,11 +331,14 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
           title={t.label} aria-label={'打开固定项 '+t.label} onClick={()=>openTable(t)}>
           <Pin size={12}/><span className="truncate">{t.label}</span>
         </button>)}
+        {online && !directory.items.length && <div className="pl-7 text-xs text-[var(--cb-muted)]">
+          {!sqlTree?'未加载完整目录':!sqlTree.databases.length?'暂无可见数据库':'目录中暂无可见表或视图'}
+        </div>}
         {q ? <>
           {matches.slice(0,100).map(t=>renderTableRow(t.database,t))}
           {matches.length>100 && <button className="pl-7 text-xs text-[var(--cb-accent)]"
             onClick={()=>setBrowser({query:filter})}>查看全部 {matches.length} 个匹配对象</button>}
-          {!matches.length && <div className="pl-7 text-xs text-[var(--cb-muted)]">已加载目录中无匹配对象</div>}
+          {!matches.length && !!directory.items.length && <div className="pl-7 text-xs text-[var(--cb-muted)]">已加载目录中无匹配对象</div>}
         </> : sqlTree?.databases.map((db) => {
           const dbKey = JSON.stringify(['db',db.name]);
           const dbOpen = expanded[dbKey] ?? sqlTree.databases.length === 1;
