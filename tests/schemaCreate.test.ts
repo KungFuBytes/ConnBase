@@ -53,8 +53,66 @@ function startup() {
       selected:p.plan.tables.map(t=>t.steps[0].id),confirmTables:['to_a','to_b']};
     return {plan:p.plan,apply};
   }
-  return {run,prepare,preview,options,occupied,writes,approve,definition,session,adapter,saved:()=>saved};
+  return {host,owner,run,prepare,preview,options,occupied,writes,approve,definition,session,adapter,saved:()=>saved};
 }
+
+it('仅将已建成的表交给原窗口，收回旧预览且独立保留审计记录',async()=>{
+  const h=startup();
+  const [first,second]=h.preview.pairs;
+  for(const p of [first,second])p.target.connectionId='target';
+  const original=h.adapter.capabilities['sql.schema-create']!;
+  let revision='5';
+  h.adapter.capabilities['sql.schema-create']=async (req,signal)=>{
+    if(req.action==='reference' && h.occupied.has(req.table)) return {kind:'reference',definition:h.definition,
+      identity:'c'.repeat(64),revision:revision.repeat(64)};
+    return original(req,signal);
+  };
+  const {apply}=await h.prepare();
+  const done=await h.run({...apply,selected:apply.selected.slice(0,1),confirmTables:['to_a']});
+  if(done.kind!=='report')throw Error(JSON.stringify(done));
+  expect(done.report.transferReady).toBe(true);
+  const {reportToken}=done.report;
+  const item={source:first.source,target:first.target,mode:'append' as const,
+    mapping:['sku','amount'].map(source=>({source,target:source}))};
+  let epoch=1;
+  const open=(candidate:typeof item=item,owner=h.owner)=>h.host.createdTransfer(owner,()=>epoch,reportToken,[candidate]);
+  expect(()=>open(item,startup().owner)).toThrow();
+  expect(()=>open({...item,source:second.source,target:second.target})).toThrow();
+  expect(()=>open({...item,source:second.source})).toThrow();
+  expect(()=>open({...item,mapping:item.mapping.slice(0,1)})).toThrow();
+  expect(()=>open({...item,mode:'upsert'} as unknown as typeof item)).toThrow();
+  const firstPlan=open(),competing=open();
+  const verify=(plan=firstPlan)=>plan.verify(['to_a'],new AbortController().signal,()=>{});
+  const check=async()=>{await verify();};
+  await check();
+  revision='6';
+  await expect(check()).rejects.toThrow();
+  revision='5';
+  epoch=2;
+  await expect(check()).rejects.toThrow();
+  epoch=1;
+  await check();
+  firstPlan.claim();
+  expect(()=>open()).toThrow();
+  await expect(verify(competing)).rejects.toThrow();
+  await check();
+  expect(await h.run({action:'export',reportToken})).toMatchObject({kind:'export',saved:true});
+  expect(h.saved()).not.toMatch(/from_a|secret|revision|identity|sku|amount/);
+  h.owner.emit('did-navigate');
+  await expect(check()).rejects.toThrow();
+});
+
+it('独立回读失效时仍保留已生效的建表回执，禁用快捷传输，审计可导出',async()=>{
+  const h=startup();
+  for(const pair of h.preview.pairs)pair.target.connectionId='other';
+  const done=await h.run((await h.prepare()).apply);
+  if(done.kind!=='report')throw Error(JSON.stringify(done));
+  expect(done.report.transferReady).toBe(false);
+  expect(done.report.steps.map(s=>s.status)).toEqual(['applied','applied']);
+  expect(()=>h.host.createdTransfer(h.owner,()=>1,done.report.reportToken,[])).toThrow();
+  expect(await h.run({action:'export',reportToken:done.report.reportToken})).toEqual({kind:'export',saved:true});
+  expect(h.saved()).not.toMatch(/transferReady|reportToken|targetId|secret-session/);
+});
 
 it('visits a shared ancestor once, follows declared dependencies and refuses a cycle through either branch',()=>{
   const create=(id:string,...dependsOn:string[])=>({mode:'create' as const,

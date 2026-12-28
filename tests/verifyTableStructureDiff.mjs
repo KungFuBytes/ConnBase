@@ -60,7 +60,37 @@ const bundle = await build({
         window.seed = () => useAppStore.setState({ tableStructures: { 'one::cache': {}, 'two::cache': {} } });
         window.mode = 'ok';
         let plan, proposed;
-        window.nexusApi = { sql: {
+        window.transferRequests = [];
+        window.transferReads = [];
+        let transferPlan;
+        window.nexusApi = { io: {
+          onProgress: () => () => {},
+          transferBatch: async request => {
+            window.transferRequests.push(structuredClone(request));
+            if (request.action === 'preview-created') {
+              const tables = request.items.map(item => {
+                const { table } = item.target;
+                const parent = table === 'items_copy' && request.items.some(i => i.target.table === 'notes_copy');
+                return {
+                  sourceTable: item.source.table, targetTable: table, total: 1, mode: item.mode,
+                  dependsOn: parent ? ['notes_copy'] : [],
+                  externalParents: table === 'retry_items' ? ['"other"."retry_notes"', '"other"."archive"'] : [],
+                  counts: { insert: 1, update: 0, skip: 0, unchanged: 0 },
+                  sample: [Object.fromEntries(item.mapping.map(m => [m.target, m.target === 'description' ? table : 1]))],
+                  decisions: [{ action: 'insert', before: null }],
+                };
+              });
+              transferPlan = { token: crypto.randomUUID(), tables };
+              return { kind: 'preview', preview: structuredClone(transferPlan) };
+            }
+            if (request.action !== 'apply' || request.token !== transferPlan?.token) throw Error('Wrong transfer request');
+            const checks = transferPlan.tables.map(({sourceTable,targetTable,counts,mode}) => ({
+              sourceTable, targetTable, counts, mode, scope: 'table', expectedRows: 1, verifiedRows: 1, status: 'committed',
+            }));
+            transferPlan = undefined;
+            return { kind: 'report', report: { reportToken: 'transfer-report', completedAt: new Date().toISOString(), checks } };
+          },
+        }, sql: {
           getSchemaTree: async id => {
             window.refresh.push(id);
             if (window.mode === 'slow-refresh') await new Promise(resolve => { window.finishRefresh = resolve; });
@@ -162,12 +192,28 @@ const bundle = await build({
               scope.tables.push({ name: target.table, type: 'table' });
               catalogs = { ...catalogs, [target.connectionId]: next };
             }
-            return { kind: 'report', report: { reportToken: 'host-report', completedAt: new Date().toISOString(),
+            const reportToken = steps[0]?.kind === 'table' ? 'created-' + steps[0].targetTable : 'host-report';
+            return { kind: 'report', report: { reportToken, completedAt: new Date().toISOString(),
+              transferReady: steps.length > 0 && steps.every(s=>s.kind==='table' && s.status==='applied'),
               steps, message: mode === 'stop' ? '已中止' : '逐步回查完成' } };
           },
           getTableStructure: async (id, database, table, schema) => {
             window.calls++;
             const columns = [{ name: 'id', type: 'integer', primaryKey: true, nullable: false, defaultValue: null }];
+            if (window.transferState) {
+              window.transferReads.push({ connectionId: id, database, table, schema });
+              if (table === 'retry_items' || (table === 'items' && window.mode === 'ref-ok'))
+                columns.push({ name: 'owner_id', type: 'integer', primaryKey: false, nullable: true, defaultValue: null });
+              else columns.push({ name: 'description', type: 'text', primaryKey: false, nullable: true, defaultValue: null });
+              if (id === 'two' && table === 'items_copy') {
+                if (window.transferState === 'missing') throw Error('Missing test table');
+                if (window.transferState === 'wrong-schema') schema = 'other';
+                if (window.transferState === 'wrong-name') columns[1].name = 'different';
+                if (window.transferState === 'wrong-type') columns[1].type = 'integer';
+                if (window.transferState === 'no-key') columns[0].primaryKey = false;
+              }
+              return { database, table, schema, columns, indexes: [], foreignKeys: [], ddl: '' };
+            }
             if (id === 'one') columns.push({ name: window.drift ? 'changed' : 'description', type: 'text',
               primaryKey: false, nullable: true, defaultValue: null });
             if (id === 'one' && window.more) columns.push({ name: 'tail', type: 'text',
@@ -247,6 +293,27 @@ try {
     await deploy.waitFor();
   };
   const back = async () => { await press('返回对比'); await deploy.waitFor({ state: 'hidden' }); };
+  const prepare = button('准备传输新表数据');
+  const blocked = async () => assert.ok(!await prepare.count() || await prepare.isDisabled());
+  const transfer = page.getByRole('dialog', { name: '新表数据传输', exact: true });
+  const transferButton = name => transfer.getByRole('button', { name, exact: true });
+  const selectTable = name => transfer.getByLabel('传输目标表 ' + name, { exact: true });
+  const confirmTable = n => transfer.getByLabel('确认第 ' + n + ' 张目标表名', { exact: true });
+  const preflight = transferButton('预检批次');
+  const transferCalls = () => page.evaluate(() => window.transferRequests);
+  const transferState = value => page.evaluate(state => {
+    window.transferReads = [];
+    window.transferState = state;
+  }, value);
+  const verifyPreflight = async (token, pairs, fields) => {
+    const request = (await transferCalls()).at(-1);
+    assert.ok(request.requestId);
+    assert.deepEqual(request, {
+      requestId: request.requestId, action: 'preview-created', reportToken: token,
+      items: pairs.map(({source,target}) => ({ source, target, mode: 'append',
+        mapping: fields.map(name => ({source:name, target:name})) })),
+    });
+  };
 
   await chooseTarget('db', 'other');
   await page.evaluate(() => { window.more = true; window.seed(); });
@@ -324,6 +391,7 @@ try {
   await press('导出审计记录');
   await deploy.getByText('已导出审计记录。').waitFor();
   assert.deepEqual((await requests('export')).at(-1), { action: 'export', reportToken: 'host-report' });
+  await blocked();
   await back();
   assert.equal(await draft.count(), 0);
 
@@ -466,8 +534,71 @@ try {
   assert.deepEqual((await requests('apply')).at(-1).selected, ['step-1','step-0']);
   assert.equal(await deploy.getByText(/原预览已失效/).count(), 0);
   await deploy.getByText('新建表 items_copy', { exact: true }).waitFor();
+  await prepare.waitFor();
+  for (const state of ['missing', 'wrong-schema', 'wrong-name', 'wrong-type', 'no-key']) {
+    await transferState(state);
+    await prepare.click();
+    await deploy.getByRole('alert').waitFor();
+    assert.ok(await page.evaluate(() => window.transferReads.some(t => t.table === 'items_copy')));
+    assert.equal(await transfer.count(), 0);
+    assert.deepEqual(await transferCalls(), []);
+  }
+  await transferState('ok');
+  await prepare.click();
+  await transfer.waitFor();
+  assert.deepEqual(await transferCalls(), []);
+  const created = [...creations.pairs].reverse();
+  const reads = await page.evaluate(() => window.transferReads);
+  for (const {source,target} of created) {
+    assert.ok(reads.some(r => r.table === source.table && r.connectionId === source.connectionId));
+    assert.ok(reads.some(r => r.table === target.table && r.connectionId === target.connectionId));
+  }
+  assert.equal(await transfer.getByRole('checkbox').count(), 2);
+  for (const [i,pair] of created.entries()) {
+    assert.ok(await selectTable(pair.target.table).isChecked());
+    const strategy = transfer.getByLabel('第 ' + (i+1) + ' 张表写入策略', {exact: true});
+    assert.equal(await strategy.inputValue(), 'append');
+    assert.ok(await strategy.isDisabled());
+  }
+  assert.equal(await transfer.getByLabel('新增源表').count(), 0);
+  for (const label of ['返回单表','移除','读取字段']) assert.equal(await transferButton(label).count(), 0);
+  await selectTable('items_copy').uncheck();
+  await selectTable('notes_copy').uncheck();
+  assert.ok(await preflight.isDisabled());
+  await selectTable('notes_copy').check();
+  await preflight.click();
+  await confirmTable(1).waitFor();
+  await verifyPreflight('created-notes_copy', [created[0]], ['id','description']);
+  assert.equal(await confirmTable(2).count(), 0);
+  await confirmTable(1).fill('notes_copy');
+  await transferButton('调整批次').click();
+  await selectTable('items_copy').check();
+  await preflight.click();
+  await confirmTable(2).waitFor();
+  await verifyPreflight('created-notes_copy', created, ['id','description']);
+  assert.equal(await confirmTable(1).inputValue(), '');
+  assert.equal(await confirmTable(2).inputValue(), '');
+  const submit = transferButton('确认追加 2 张表');
+  await confirmTable(1).fill('items_copy');
+  await confirmTable(2).fill('notes_copy');
+  assert.ok(await submit.isDisabled());
+  assert.equal((await transferCalls()).length, 2);
+  await confirmTable(1).fill('notes_copy');
+  await confirmTable(2).fill('items_copy');
+  assert.ok(await transfer.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await submit.click();
+  await transfer.getByText('本次各表已完成校验，写入 2 行。').waitFor();
+  const sent = await transferCalls();
+  assert.equal(sent.length, 3);
+  assert.ok(sent[2].token && sent[2].token !== sent[1].reportToken && sent[2].token !== (await requests('apply')).at(-1).token);
+  assert.deepEqual(sent[2], { action: 'apply', requestId: sent[2].requestId, token: sent[2].token, confirmTables: ['notes_copy','items_copy'] });
+  await transferButton('返回部署结果').click();
+  await deploy.getByText('新建表 items_copy', { exact: true }).waitFor();
+  await blocked();
+  await transferState('');
   await press('导出审计记录');
   await deploy.getByText('已导出审计记录。').waitFor();
+  assert.equal((await requests('export')).at(-1).reportToken, 'created-notes_copy');
   await back();
   assert.ok(await createButton.isDisabled());
   await page.keyboard.press('Escape');
@@ -502,6 +633,7 @@ try {
   await field('输入完整目标表名 retry_items *').fill('retry_items');
   await press('确认部署 2 步');
   await deploy.getByText(/已生效 1 \/ 2 步/).waitFor();
+  await blocked();
   await deploy.getByText(/已建表会保留.*再勾选和确认/).waitFor();
   assert.equal(await deploy.getByText(/缺失的子表.*引用已有父表/).count(), 0);
   assert.equal(await button('确认部署 2 步').count(), 0);
@@ -564,14 +696,18 @@ try {
     assert.equal(await button('核对部署').count(), 0);
   }
   {
+    await press('添加表对');
+    await field('参考表 4 *').selectOption('archive');
+    await field('新建目标表名 4 *').fill('unselected');
     await mode('ref-ok');
     await press('重新预览');
     const child = field(tableName('retry_items'));
     await child.waitFor();
     assert.deepEqual((await requests('preview')).at(-1).pairs.map(p => [p.mode,p.source.table,p.target.table]),
-      [['create','items','retry_items'],['reference','notes','retry_notes'],['reference','log','archive']]);
+      [['create','items','retry_items'],['reference','notes','retry_notes'],['reference','log','archive'],['create','archive','unselected']]);
     assert.ok(await child.isEnabled());
-    assert.equal(await deploy.getByRole('checkbox').count(), 1);
+    assert.equal(await deploy.getByRole('checkbox').count(), 2);
+    assert.ok(!await field(tableName('unselected')).isChecked());
     await child.focus();
     await page.keyboard.press('Space');
     await press('核对部署');
@@ -592,6 +728,30 @@ try {
   assert.deepEqual(await result.locator('td').allTextContents(),
     ['retry_items引用已有父表 retry_notes引用已有父表 archive', '新建表 retry_items', '已生效']);
   assert.ok(await fits());
+  await transferState('ok');
+  await prepare.click();
+  await transfer.waitFor();
+  assert.equal((await transferCalls()).length, 3);
+  assert.equal(await transfer.getByRole('checkbox').count(), 1);
+  assert.ok(await selectTable('retry_items').isChecked());
+  assert.doesNotMatch(await transfer.innerText(), /→ (retry_notes|archive|unselected)/);
+  await preflight.click();
+  await confirmTable(1).waitFor();
+  assert.equal(await confirmTable(1).inputValue(), '');
+  const [onlyChild] = (await requests('preview')).at(-1).pairs;
+  await verifyPreflight('created-retry_items', [onlyChild], ['id','owner_id']);
+  await transfer.getByText(/批外父表.*retry_notes.*archive/).waitFor();
+  await confirmTable(1).fill('retry_items');
+  const oneTable = transferButton('确认追加 1 张表');
+  assert.ok(await oneTable.isEnabled());
+  await page.evaluate(() => window.reconnect());
+  await transfer.getByText(/连接或表已变化/).waitFor();
+  assert.ok(await oneTable.isDisabled());
+  await transferButton('返回部署结果').click();
+  await result.waitFor();
+  await blocked();
+  assert.equal((await transferCalls()).length, 4);
+  await transferState('');
   await back();
   await createName.fill('unknown_parent');
   await open();
@@ -607,6 +767,7 @@ try {
   await field('输入完整目标表名 unknown_child *').fill('unknown_child');
   await press('确认部署 2 步');
   await deploy.getByText(/请回查目标表/).waitFor();
+  await blocked();
   assert.equal(await button('重新预览未执行的表').count(), 0);
   await back();
   await page.keyboard.press('Escape');
@@ -700,10 +861,12 @@ try {
   assert.equal(await deploy.getByText(/原预览已失效/).count(), 0);
   await page.evaluate(() => window.finishRefresh());
   await deploy.getByText('新建表 new_items', { exact: true }).waitFor();
+  await blocked();
   await press('导出审计记录');
   await deploy.getByText('已导出审计记录。').waitFor();
   await back();
   assert.ok(await createButton.isDisabled());
   assert.deepEqual(errors, []);
   console.log('Structure review, empty targets, mixed CREATE/ALTER, explicit existing parents, partial recovery, production checks, cancellation, stale sessions, cache and audit export passed.');
+  console.log('Created-table transfer passed: fresh mappings, independent approval, reference and unchecked exclusions, stale targets and one-shot receipt.');
 } finally { await browser.close(); }

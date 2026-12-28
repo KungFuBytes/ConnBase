@@ -199,7 +199,7 @@ export function TransferDialog({ source, revision, columns, matching, remembered
 
   const close = () => { if (!job.current) onClose(); };
   const targetPath = path(definition?.config ?? connection, target);
-  if (batch) return <TransferBatchDialog initial={{item:{source,target,mapping:mapping ?? [],mode,filter},columns,targets:definition?.columns ?? []}}
+  if (batch) return <TransferBatchDialog initial={[{item:{source,target,mapping:mapping ?? [],mode,filter},columns,targets:definition?.columns ?? []}]}
     sourcePath={path(sourceConnection,{...source,table:''})}
     targetPath={path(definition?.config ?? connection,{...target,table:''})} production={production}
     stale={!!stale || !mapping} onBack={()=>setBatch(false)} onClose={close} />;

@@ -153,6 +153,30 @@ describe('按目标外键安排传输顺序',()=>{
 });
 
 describe('多表传输凭证和校验记录',()=>{
+  it('仅凭通过回执检查的新表草稿预检单表，生产确认后再次核对，凭证不能重用',async()=>{
+    const f=fixture();
+    let changed=false;
+    const claim=vi.fn();
+    const verify=vi.fn(async()=>{if(changed)throw Error('private inside');});
+    const approve=vi.fn(async()=>{changed=true;});
+    const ticket=vi.fn(()=>({claim,verify}));
+    const batch=new TransferBatches(f.registry,approve,ticket);
+    const run=(req:TransferBatchRequest)=>f.jobs.run(f.tab,req.requestId,job=>batch.run(f.tab,req,job,()=>{}));
+    const request={action:'preview-created' as const,items:items.slice(0,1),reportToken:'receipt',requestId:randomUUID()};
+    await expect(run({action:'preview',items:request.items,requestId:randomUUID()})).rejects.toThrow();
+    const preview=await run(request);
+    if(preview.kind!=='preview')throw Error('missing preview');
+    expect(ticket).toHaveBeenCalledWith(f.tab,'receipt',request.items);
+    expect(approve).not.toHaveBeenCalled();
+    const apply={action:'apply' as const,token:preview.preview.token,confirmTables:['alpha'],requestId:randomUUID()};
+    expect(await run(apply)).toMatchObject({kind:'error',beforeWrite:true,message:expect.not.stringContaining('private')});
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(verify.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(claim).not.toHaveBeenCalled();
+    expect(f.append).not.toHaveBeenCalled();
+    await expect(run(apply)).rejects.toThrow(/失效/);
+    f.tab.emit('destroyed');
+  });
   it('拒绝缺失或未知的策略和在提交时追加的策略，缺少合并能力不能改为追加',async()=>{
     const f=fixture();
     const {mode,...withoutMode}=items[0];

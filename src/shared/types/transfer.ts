@@ -51,6 +51,7 @@ export interface TransferResult {
 export const transferBatchLimit = 8;
 export type TransferBatchRequest = {requestId:string} & (
   | {action:'preview'; items:TransferItem[]}
+  | {action:'preview-created'; reportToken:string; items:TransferItem[]}
   | {action:'apply'; token:string; confirmTables:string[]}
   | {action:'retry'; reportToken:string}
 );

@@ -61,6 +61,8 @@ export interface DeploymentResult {
 }
 export interface DeploymentReport {
   reportToken:string;
+  /** Availability of a separate data preview. Does not authorize any writes. */
+  transferReady:boolean;
   completedAt:string;
   steps:DeploymentResult[];
   message:string;

@@ -927,7 +927,8 @@ export function registerIpcHandlers(params: {
     await reviewWrite(target.connectionId,{database:target.database,table,
       action:'传输并写入目标表 · '+method+' · 新增 '+counts.insert+' 行，更新 '+counts.update+' 行'});
   };
-  const batches=new TransferBatches(registry,approveTransfer);
+  const batches=new TransferBatches(registry,approveTransfer,(owner,token,items)=>
+    deployments.createdTransfer(owner,()=>params.access.epoch,token,items));
   const transfers=new TableTransfers(registry,(owner,proof)=>batches.recordSingle(owner,proof),approveTransfer);
   handle('io:transferBatch',async (event,req:TransferBatchRequest):Promise<TransferBatchResult>=>{
     const epoch=params.access.epoch;

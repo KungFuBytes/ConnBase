@@ -3,7 +3,8 @@ import {isDeepStrictEqual} from 'node:util';
 import type {CreateParent,SchemaSession} from '../../../sdk/adapter';
 import type {ConnectionRegistry} from '../drivers/registry';
 import {isProduction,reviewDatabase} from '../../shared/utils/production';
-import type {TransferTable} from '../../shared/types/transfer';
+import type {TransferItem,TransferTable} from '../../shared/types/transfer';
+import {captureCreated} from './deploymentTransfer';
 import {deploymentOrder,schemaTableLimit, type DeploymentPlan, type DeploymentResult, type DeploymentStep, type SchemaDeploymentRequest,
   type SchemaDeploymentResponse, type SchemaPair} from '../../shared/types/schemaDeployment';
 import {inspectTable,planPair,unchanged,verified,type TablePlan} from './schemaPlan';
@@ -20,7 +21,8 @@ type Guard=()=>void;
 type Job={owner:WebContents;epoch:number;controller:AbortController;check:Guard;cancelled:boolean};
 type WritePlan=TablePlan|CreatePlan;
 type Plan=WritePlan|ReferencePlan;
-type Batch={engine:Engine;production:boolean;tables:Plan[];mapping:ReadonlyMap<string,string>;current:Guard};
+type Batch={engine:Engine;production:boolean;tables:Plan[];mapping:ReadonlyMap<string,string>;current:Guard;connected:Guard};
+type Receipt={json:string;transfer?:Awaited<ReturnType<typeof captureCreated>>};
 type Selection={table:WritePlan;steps:DeploymentStep[]};
 function createReview(table:CreatePlan) {
   const {indexes,uniqueConstraints,columns,foreignKeys}=table.definition;
@@ -148,11 +150,18 @@ function select(batch:Batch,req:Apply) {
 
 export class SchemaDeployments {
   private readonly plans=new WindowTickets<Batch>();
-  private readonly reports=new WindowTickets<string>(900_000,12);
+  private readonly reports=new WindowTickets<Receipt>(900_000,12);
   private readonly jobs=new Map<string,Job>();
   private readonly writing=new Set<string>();
   constructor(private readonly registry:Registry,private readonly review:Approve,
     private readonly save?:(read:()=>string)=>Promise<boolean>) {}
+
+  createdTransfer(owner:WebContents,epoch:()=>number,token:string,items:TransferItem[]) {
+    const read=()=>this.reports.read(owner,epoch(),token);
+    const receipt=read();
+    if(!receipt.transfer)throw Error();
+    return receipt.transfer(items,()=>{if(read()!==receipt)throw Error();});
+  }
 
   async run(owner:WebContents,input:SchemaDeploymentRequest,epoch:number,check:Guard):Promise<SchemaDeploymentResponse> {
     try {
@@ -161,7 +170,7 @@ export class SchemaDeployments {
       if (req.action==='export') {
         exact(req,['action','reportToken']);
         insist(this.save && label(req.reportToken));
-        const read=()=>{check();return this.reports.read(owner,epoch,req.reportToken);};
+        const read=()=>{check();return this.reports.read(owner,epoch,req.reportToken).json;};
         read();
         return {kind:'export',saved:await this.save(read)};
       }
@@ -272,13 +281,16 @@ export class SchemaDeployments {
       targets.add(key);
     }
     let expiresAt=Infinity;
-    const current=()=>{
-      insist(Date.now()<expiresAt,'结构预览已过期，请重新核对。');
+    const connected=()=>{
       insist(from===this.registry.getSession(source.connectionId) && to===this.registry.getSession(target.connectionId) &&
         adapters[0]===this.registry.getSqlAdapter(source.connectionId) && adapters[1]===this.registry.getSqlAdapter(target.connectionId) &&
         from.config.type===engine && to.config.type===engine && production===isProduction(to.config,target.database),
         '连接或环境已变化，请重新预览。');
       insist(!to.config.readOnly,'只读连接不能作为部署目标。');
+    };
+    const current=()=>{
+      insist(Date.now()<expiresAt,'结构预览已过期，请重新核对。');
+      connected();
     };
     const plans:Plan[]=[];
     const mapping=new Map(pairs.filter(p=>p.mode!=='alter').map(p=>[p.source.table,p.target.table]));
@@ -309,7 +321,7 @@ export class SchemaDeployments {
       '结构计划过大，请缩小表范围。');
     const identities=new Set(tables.flatMap(t=>[t.source.identity,t.target.identity]));
     insist(identities.size===2*tables.length,'多个连接指向同一个表，请移除重复项。');
-    const token=this.plans.issue(job.owner,job.epoch,{tables,engine,production,current,mapping});
+    const token=this.plans.issue(job.owner,job.epoch,{tables,engine,production,current,connected,mapping});
     expiresAt=token.expiresAt;
     return {kind:'preview',plan:{...token,engine,production,tables:tables.map(t=>({
       mode:t.mode,sourceTable:t.pair.source.table,targetTable:t.pair.target.table,blocked:t.blocked,...references(t),
@@ -419,7 +431,20 @@ export class SchemaDeployments {
       job.cancelled ? '任务已停止。请核对已提交的步骤。' : '部署未完成，已停止后续步骤。请核对目标结构后重新预览。';
     const completedAt=new Date().toISOString();
     const json=JSON.stringify({engine:batch.engine,completedAt,steps,message},null,2);
-    const {token:reportToken}=this.reports.issue(job.owner,job.epoch,json);
-    return {kind:'report',report:{completedAt,reportToken,steps,message}};
+    const receipt:Receipt={json};
+    const plans=selected.map(s=>s.table);
+    const {source,target}=plans[0].pair;
+    if(source.connectionId!==target.connectionId && steps.every(s=>s.status==='applied') &&
+        plans.every((p):p is CreatePlan=>p.mode==='create')){
+      try {
+        receipt.transfer=await captureCreated(batch.engine,plans,created,t=>this.creator(t),batch.connected,
+          job.controller.signal,()=>{job.check();batch.connected();});
+      } catch {
+        // A post-commit read failure cannot undo or obscure the DDL receipt.
+        // Do not issue a handoff when the new objects cannot be re-identified.
+      }
+    }
+    const {token:reportToken}=this.reports.issue(job.owner,job.epoch,receipt);
+    return {kind:'report',report:{completedAt,reportToken,steps,message,transferReady:!!receipt.transfer}};
   }
 }

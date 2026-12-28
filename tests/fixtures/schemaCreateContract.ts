@@ -284,6 +284,17 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
       return result.results[0].rows;
     };
     const tryFamily=(items=family)=>run({action:'preview',requestId:randomUUID(),pairs:items});
+    const io=new IoJobs();
+    const createdBatches=new TransferBatches(registry,undefined,
+      (sender,token,items)=>host.createdTransfer(sender,()=>1,token,items));
+    const transferCreated=(req:TransferBatchRequest)=>io.run(owner,req.requestId,
+      job=>createdBatches.run(owner,req,job,()=>{}));
+    const mapped=({source,target}:SchemaPair,columns:string[]):TransferItem=>({
+      source,target,mode:'append',mapping:columns.map(field=>({source:field,target:field})),
+    });
+    const fromReceipt=(reportToken:string,items:TransferItem[])=>transferCreated({
+      action:'preview-created',requestId:randomUUID(),reportToken,items,
+    });
     const acquire=async()=>{
       const preview=await tryFamily();
       if(preview.kind!=='preview')throw Error(JSON.stringify(preview));
@@ -327,6 +338,42 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
       expect(done).toMatchObject({kind:'report',report:{steps:order.map(targetTable=>({targetTable,status:'applied'}))}});
       expect(JSON.stringify(done)).not.toMatch(/_fk_child|_from_|_fk_tree|CASCADE/);
       for(const table of [newParent,newChild,newTree])expect(await execute('SELECT * FROM '+table)).toEqual([]);
+      if(done.kind!=='report')throw Error('Expected a creation receipt');
+      const parentItem=mapped(family[1],['code','tenant']);
+      {
+        const receipt=done.report.reportToken;
+        const both=[parentItem,mapped(family[0],['id','code','tenant'])];
+        const parentRows=[{code:27,tenant:5}],childRows=[{id:1,code:27,tenant:5},{id:2,code:27,tenant:5}];
+        // Narrow to one, then change the selection. The empty self-referencing
+        // table must stay outside the batch and both previews stay read-only.
+        const parentPreview={sourceTable:parentItem.source.table,targetTable:order[0],
+          total:1,dependsOn:[],externalParents:[],sample:parentRows};
+        expect(await fromReceipt(receipt,[parentItem])).toMatchObject({
+          kind:'preview',preview:{tables:[parentPreview]},
+        });
+        const all=await fromReceipt(receipt,both);
+        if(all.kind!=='preview')throw Error(JSON.stringify(all));
+        expect(all.preview.tables).toMatchObject([parentPreview,{
+          sourceTable:both[1].source.table,targetTable:order[1],total:2,
+          dependsOn:[order[0]],externalParents:[],sample:childRows,
+        }]);
+        expect(all.preview.token).not.toBe(receipt);
+        for(const table of [newParent,newChild,newTree])expect(await execute('SELECT * FROM '+table)).toEqual([]);
+        const filled=await transferCreated({action:'apply',requestId:randomUUID(),token:all.preview.token,
+          confirmTables:order.slice(0,2)});
+        expect(filled).toMatchObject({kind:'report',report:{checks:both.map((item,i)=>({
+          targetTable:item.target.table,status:'committed',mode:'append',scope:'table',verifiedRows:i+1,
+        }))}});
+        expect(await execute('SELECT * FROM '+newParent)).toEqual(parentRows);
+        expect(await execute('SELECT * FROM '+newChild+' ORDER BY id')).toEqual(childRows);
+        expect(await execute('SELECT * FROM '+newTree)).toEqual([]);
+        expect(await query('SELECT * FROM '+parent)).toEqual(parentRows);
+        expect(await query('SELECT * FROM '+child+' ORDER BY id')).toEqual(childRows);
+        await execute('DELETE FROM '+newParent+' WHERE tenant=5');
+        for(const table of [newParent,newChild])expect(await execute('SELECT * FROM '+table)).toEqual([]);
+        // Empty again: a primary-key conflict cannot hide receipt replay.
+        expect(await fromReceipt(receipt,both)).toMatchObject({kind:'error'});
+      }
       // Distinguish a reversed composite reference, an absent FK, and the wrong action.
       await execute('INSERT INTO '+newParent+' VALUES (27,5)');
       await execute('INSERT INTO '+newChild+' VALUES (2,5,27)',false);
@@ -458,6 +505,7 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
         for(const [i,pair] of additional.entries()){
           await query('CREATE TABLE '+name(pair.source.table)+' (id INTEGER PRIMARY KEY, tenant INTEGER NOT NULL, code INTEGER NOT NULL, '+
             'CONSTRAINT '+prefix+'_extra_fk_'+i+' FOREIGN KEY (tenant,code) REFERENCES '+local(parent)+' (tenant,code) ON DELETE RESTRICT)');
+          await query('INSERT INTO '+name(pair.source.table)+' VALUES (12,5,27)');
         }
         expect((await tryFamily(additional)).kind).toBe('error');
         const old=await resume();
@@ -469,6 +517,17 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
           targetTable,existingParents:[bound.target.table],status:'applied',
         }))}});
         expect((await run(next)).kind).toBe('error');
+        if(outcome.kind!=='report')throw Error('Expected a creation receipt');
+        const items=additional.map(pair=>mapped(pair,['id','tenant','code']));
+        const receipt=outcome.report.reportToken;
+        expect(await fromReceipt(receipt,[parentItem])).toMatchObject({kind:'error'});
+        const onlyChild=await fromReceipt(receipt,[items[1]]);
+        if(onlyChild.kind!=='preview')throw Error(JSON.stringify(onlyChild));
+        expect(onlyChild.preview.tables).toMatchObject([{
+          sourceTable:items[1].source.table,targetTable:childNames[1],total:1,
+          dependsOn:[],externalParents:[reference],sample:[{id:12,tenant:5,code:27}],
+        }]);
+        expect(await execute('SELECT * FROM '+newParent)).toEqual([{code:27,tenant:5,other:null}]);
         for(const id of childNames){
           const table=targetName(id);
           expect(await execute('SELECT * FROM '+table)).toEqual([]);
@@ -485,9 +544,6 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
         // new rows under the old approval, even though the first is unchanged.
         const jobs=new IoJobs(), batches=new TransferBatches(registry);
         const transfer=(req:TransferBatchRequest)=>jobs.run(owner,req.requestId,job=>batches.run(owner,req,job,()=>{}));
-        const items:TransferItem[]=additional.map(({source,target})=>({source,target,mode:'append',
-          mapping:['id','tenant','code'].map(field=>({source:field,target:field}))}));
-        for(const item of items)await query('INSERT INTO '+name(item.source.table)+' VALUES (12,5,27)');
         const review=()=>transfer({action:'preview',requestId:randomUUID(),items});
         const approved=await review();
         if(approved.kind!=='preview')throw Error(JSON.stringify(approved));

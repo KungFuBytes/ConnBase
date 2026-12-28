@@ -10,18 +10,20 @@ import { processTransfer, type ApproveTransfer, type TransferProof } from './tra
 import { TransferConflict, transferMode, written } from './transferReview';
 import { targetRelations, transferOrder } from './transferOrder';
 import { ProductionDeclined } from '../ipc/production';
+import type { CreatedGuard } from '../ipc/deploymentTransfer';
 
-type Saved = {owner:WebContents; release:()=>void; expires:number} & (
+type Saved = {owner:WebContents; release:()=>void; expires:number; created?:CreatedGuard} & (
   | {kind:'preview'; proofs:TransferProof[]}
   | {kind:'report'; report:TransferReport; pending:TransferProof[]; retrying?:boolean}
 );
 const invalid = '请重新选择传输范围和目标表。';
 const expired = '预览或记录已失效，请重新核对。';
+const changed = '无法核实新表、映射或部署记录，未写入任何表。请回查结构和连接后重新选择。';
 const fields = (item:object, allowed:string[])=>Object.keys(item).every(key=>allowed.includes(key));
 const address = (t:TransferTable)=>JSON.stringify([t.connectionId,t.database,t.schema]);
 
-function validate(items:TransferItem[]) {
-  if (!Array.isArray(items) || items.length<2 || items.length>transferBatchLimit) throw Error(invalid);
+function validate(items:TransferItem[],minimum=2) {
+  if (!Array.isArray(items) || items.length<minimum || items.length>transferBatchLimit) throw Error(invalid);
   for (const [index,item] of items.entries()) {
     if (!item || !fields(item,['source','target','mapping','filter','mode']) || !Array.isArray(item.mapping) ||
         (item.filter!==undefined && (index!==0 || !item.filter ||
@@ -50,10 +52,11 @@ function record(proof:TransferProof):TransferCheck {
 /** Only main-owned plans are executable. The renderer cannot turn a report into a new list of writes. */
 export class TransferBatches {
   private saved = new Map<string,Saved>();
-  constructor(private registry:ConnectionRegistry,private approve?:ApproveTransfer) {}
+  constructor(private registry:ConnectionRegistry,private approve?:ApproveTransfer,
+    private fromDeployment?:(owner:WebContents,token:string,items:TransferItem[])=>CreatedGuard) {}
 
   private remember(owner:WebContents, data:Pick<Extract<Saved,{kind:'preview'}>,'kind'|'proofs'> |
-    Pick<Extract<Saved,{kind:'report'}>,'kind'|'report'|'pending'>) {
+    Pick<Extract<Saved,{kind:'report'}>,'kind'|'report'|'pending'>,created?:CreatedGuard) {
     const token = data.kind==='report' ? data.report.reportToken : randomUUID();
     if (owner.isDestroyed()) return token;
     if (this.saved.size>=6) this.saved.values().next().value?.release();
@@ -70,7 +73,7 @@ export class TransferBatches {
     owner.once('destroyed',release);
     owner.once('did-navigate',release);
     owner.once('render-process-gone',release);
-    this.saved.set(token,{...data,owner,release,expires:Date.now()+duration});
+    this.saved.set(token,{...data,owner,release,expires:Date.now()+duration,created});
     return token;
   }
 
@@ -80,9 +83,9 @@ export class TransferBatches {
     return entry;
   }
 
-  private report(owner:WebContents,checks:TransferCheck[],pending:TransferProof[]) {
+  private report(owner:WebContents,checks:TransferCheck[],pending:TransferProof[],created?:CreatedGuard) {
     const report={checks,completedAt:new Date().toISOString(),reportToken:randomUUID()};
-    this.remember(owner,{kind:'report',report:structuredClone(report),pending});
+    this.remember(owner,{kind:'report',report:structuredClone(report),pending},pending.length?created:undefined);
     return report;
   }
 
@@ -104,12 +107,22 @@ export class TransferBatches {
       validate(input.items);
       return this.preview(owner,input.requestId,structuredClone(input.items),job,check);
     }
+    if (input.action==='preview-created' && fields(input,['action','requestId','reportToken','items'])) {
+      validate(input.items,1);
+      const items=structuredClone(input.items);
+      let guard:CreatedGuard;
+      try {
+        if (!this.fromDeployment) throw Error();
+        guard=this.fromDeployment(owner,input.reportToken,items);
+      } catch {return {kind:'error',message:changed};}
+      return this.preview(owner,input.requestId,items,job,check,undefined,guard);
+    }
     if (input.action==='retry' && fields(input,['action','requestId','reportToken'])) {
       const entry=this.find(owner,input.reportToken);
       if (entry.kind!=='report' || !entry.pending.length || entry.retrying) throw Error(expired);
       entry.retrying=true;
       try {
-        const next=await this.preview(owner,input.requestId,entry.pending.map(p=>p.req),job,check,entry.pending);
+        const next=await this.preview(owner,input.requestId,entry.pending.map(p=>p.req),job,check,entry.pending,entry.created);
         if (next.kind==='preview') entry.pending=[];
         return next;
       } finally { entry.retrying=false; }
@@ -136,6 +149,15 @@ export class TransferBatches {
         if (!i && !await this.targetsUnchanged(proofs,job.signal,check)) return {
           kind:'error',beforeWrite:true,message:'无法确认目标表结构和外键与预检一致，未写入任何表。请刷新后重新预检。',
         };
+        if (entry.created) {
+          try {
+            await entry.created.verify(i?[proof.req.target.table]:input.confirmTables,job.signal,check);
+            if (!i) entry.created.claim();
+          } catch (error) {
+            if (!i && !job.signal.aborted) return {kind:'error',message:changed,beforeWrite:true};
+            throw error;
+          }
+        }
         await processTransfer(this.registry,owner,proof.req,{signal:job.signal,progress(phase,rows,total){
           check();
           job.progress(phase,rows,total,i);
@@ -150,7 +172,7 @@ export class TransferBatches {
         break;
       }
     }
-    return {kind:'report',report:this.report(owner,checks,proofs.filter((_,i)=>checks[i].status==='not-run'))};
+    return {kind:'report',report:this.report(owner,checks,proofs.filter((_,i)=>checks[i].status==='not-run'),entry.created)};
   }
 
   private async targetsUnchanged(proofs:TransferProof[],signal:AbortSignal,check:()=>void) {
@@ -172,7 +194,11 @@ export class TransferBatches {
   }
 
   private async preview(owner:WebContents,requestId:string,items:TransferItem[],job:IoJob,check:()=>void,
-    previous?:TransferProof[]):Promise<TransferBatchResult> {
+    previous?:TransferProof[],created?:CreatedGuard):Promise<TransferBatchResult> {
+    if (created) {
+      try {await created.verify(items.map(item=>item.target.table),job.signal,check);}
+      catch {job.signal.throwIfAborted();return {kind:'error',message:changed};}
+    }
     const proofs:TransferProof[]=[];
     const drafts:Omit<TransferBatchPreview['tables'][number],'dependsOn'|'externalParents'>[]=[];
     let sampleBytes=0;
@@ -202,7 +228,7 @@ export class TransferBatches {
     try {
       const order=transferOrder(proofs.map(p=>p.relations));
       const tables=order.map(({index,dependsOn,externalParents})=>({...drafts[index],dependsOn,externalParents}));
-      const token=this.remember(owner,{kind:'preview',proofs:order.map(t=>proofs[t.index])});
+      const token=this.remember(owner,{kind:'preview',proofs:order.map(t=>proofs[t.index])},created);
       return {kind:'preview',preview:{token,tables}};
     } catch (error) {
       if (!(error instanceof TransferConflict)) throw error;

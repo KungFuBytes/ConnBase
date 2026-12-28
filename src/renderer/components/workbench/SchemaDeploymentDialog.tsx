@@ -5,6 +5,10 @@ import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { DeploymentChoices, DeploymentPairs, DeploymentResults, newTableIssue, statusText } from './SchemaDeploymentReview';
 import { sameTable, type DiffTable } from './tableStructureDiff';
+import { isProduction } from '../../../shared/utils/production';
+import { createdPairs, createdTableDrafts } from './createdTableDrafts';
+import { TransferBatchDialog } from './TransferBatchDialog';
+import type { TransferDraft } from './TransferMappingPanel';
 
 interface Props extends SchemaPair {
   sourceTables: DiffTable[];
@@ -65,7 +69,8 @@ function validPlan(plan: DeploymentPlan, pairs: SchemaPair[], engine: string) {
 
 function validReport(report: DeploymentReport, chosen: DeploymentTable[]) {
   const expected = chosen.flatMap(t => t.steps.map(s => ({ ...s, targetTable: t.targetTable, parents: t.existingParents })));
-  return fields(report, ['reportToken', 'message', 'completedAt', 'steps']) &&
+  return fields(report, ['reportToken', 'message', 'completedAt', 'steps', 'transferReady']) &&
+    typeof report.transferReady === 'boolean' &&
     text(report.reportToken) && typeof report.message === 'string' && typeof report.completedAt === 'string' &&
     Number.isFinite(Date.parse(report.completedAt)) && list(report.steps) && report.steps.length === expected.length &&
     report.steps.every((s, i) => {
@@ -123,7 +128,10 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
   const [review, setReview] = useState(false);
   const [names, setNames] = useState<string[]>([]);
   const [checked, setChecked] = useState(false);
-  const [busy, setBusy] = useState<Job['action'] | 'export'>();
+  const [busy, setBusy] = useState<Job['action'] | 'export' | 'transfer'>();
+  const [drafts,setDrafts]=useState<TransferDraft[]>();
+  const [submitted,setSubmitted]=useState(false);
+  const reading=useRef(false);
   const [stopping, setStopping] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -135,6 +143,9 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
   const warning = useRef<HTMLDivElement>(null);
   const pairInputs = useRef<HTMLFieldSetElement>(null);
   const targetTree = useAppStore(s => s.sqlTrees[target.connectionId]);
+  const sourceTree = useAppStore(s => s.sqlTrees[source.connectionId]);
+  const loading = useAppStore(s => !!(s.loadingSchemas[source.connectionId] || s.loadingSchemas[target.connectionId]));
+  const destination = useAppStore(s => s.connections.find(c=>c.id===target.connectionId));
   const present = useMemo(() => pairs.every(p =>
     (!p.source.table || sourceTables.filter(t => sameTable(t, p.source)).length === 1) &&
     (p.mode === 'create' || !p.target.table || targetTables.filter(t => sameTable(t, p.target)).length === 1)
@@ -166,6 +177,34 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
   const references = new Map(pairs.filter(p => p.mode === 'reference').map(p => [p.target.table, p.source.table]));
   const usesExisting = shown.some(t => t.existingParents?.length);
   const remaining = report ? remainingPairs(report, chosen, pairs) : [];
+  const created=report ? createdPairs(report,chosen,pairs) : [];
+  const distinct=source.connectionId!==target.connectionId;
+  const completeCatalog=created.every(pair=>
+    sourceTables.filter(t=>sameTable(t,pair.source)).length===1 &&
+    targetTables.filter(t=>sameTable(t,pair.target)).length===1);
+  const canTransfer=()=>{
+    const state=useAppStore.getState();
+    return !!created.length && !!report?.transferReady && distinct && current() && completeCatalog && !!destination && !destination.readOnly &&
+      plan?.production===isProduction(destination,target.database) &&
+      !state.loadingSchemas[source.connectionId] && !state.loadingSchemas[target.connectionId] &&
+      state.sqlTrees[source.connectionId]===sourceTree && state.sqlTrees[target.connectionId]===targetTree;
+  };
+  async function prepareTransfer(){
+    if(submitted || busy || reading.current || !canTransfer())return;
+    reading.current=true;
+    setBusy('transfer');
+    setNotice('');
+    setError('');
+    try {
+      const next=await createdTableDrafts(created,()=>reading.current && canTransfer());
+      if(reading.current && canTransfer())setDrafts(next);
+    } catch {
+      if(reading.current)setError('无法核对新表的完整同名字段和主键。请检查两端结构、连接与读取权限。');
+    } finally {
+      reading.current=false;
+      setBusy(undefined);
+    }
+  }
   const ready = () => remaining.length > 0 && current() &&
     targetTree === useAppStore.getState().sqlTrees[target.connectionId] &&
     remaining.every(p => p.mode === 'reference'
@@ -277,6 +316,7 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
     queueMicrotask(() => { if (!disposed) void run(); });
     return () => {
       disposed = true;
+      reading.current=false;
       const active = job.current;
       job.current = undefined;
       if (active && !active.stopping)
@@ -303,9 +343,13 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
     else if (!pairInputs.current?.contains(document.activeElement)) heading.current?.focus();
   }, [error, plan, report, review, stale]);
 
+  if (drafts && report && plan) return <TransferBatchDialog initial={drafts}
+    deployment={{reportToken:report.reportToken,onApplied:()=>setSubmitted(true)}}
+    sourcePath={left.label} targetPath={right.label} production={plan.production}
+    stale={loading || !canTransfer()} onClose={()=>setDrafts(undefined)}/>;
   return <Dialog open onClose={() => {
     if (busy === 'apply') void stop();
-    else if (busy !== 'export') close();
+    else if (busy !== 'export') { reading.current=false; close(); }
   }} title="部署结构" width={860}>
     <DialogBody>
       <div className="cbui-stack break-all">
@@ -353,13 +397,29 @@ export function SchemaDeploymentDialog({ mode, source, target, sourceTables, tar
             </label>)}
           </>}
         </>}
+        {!!created.length && !submitted && <p className="text-xs text-[var(--cb-secondary)]">
+          {!distinct ? '同一连接内仅部署结构。跨库传输需要另一个目标连接。' :
+            !report?.transferReady ? '建表已生效，未能再次核实新表。请核对目标结构，再从源表打开跨库传输。' :
+            !left.current() || !right.current() ? '连接已变化，请回查新表后从源表打开跨库传输。' :
+            loading ? '正在刷新表目录…' : !completeCatalog ? '请刷新两端目录，核实新表后再准备传输。' :
+            '准备传输会重新读取字段，仅带入本次建成的表。传输前须另行预检和确认。'}
+        </p>}
+        {submitted && <p role="status">已发起数据传输。请按传输结果核对目标表，勿重复提交。</p>}
         {notice && <p role="status">{notice}</p>}
       </div>
     </DialogBody>
     <DialogFooter>
       {report ? <>
-        <Button busy={busy === 'export'} onClick={save}>导出审计记录</Button>
+        <Button busy={busy === 'export'} disabled={!!busy} onClick={save}>导出审计记录</Button>
         {ready() && <Button disabled={!!busy} onClick={recover}>重新预览未执行的表</Button>}
+        {!!created.length && report.transferReady && !submitted && distinct && left.current() && right.current() && !completeCatalog &&
+          <Button disabled={!!busy || loading} onClick={()=>{
+            const refresh=useAppStore.getState().refreshSchema;
+            void refresh(source.connectionId);
+            void refresh(target.connectionId);
+          }}>刷新两端目录</Button>}
+        {!!created.length && report.transferReady && !submitted && distinct &&
+          <Button busy={busy==='transfer'} disabled={!!busy || loading || !canTransfer()} onClick={prepareTransfer}>准备传输新表数据</Button>}
         <Button variant="primary" disabled={!!busy} onClick={close}>返回对比</Button>
       </> : busy ? <>
         <span className="mr-auto text-xs" role="status">{stopping || (busy === 'preview'

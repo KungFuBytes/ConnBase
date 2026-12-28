@@ -223,7 +223,7 @@ export interface ReferencePlan {
   blocked:[];
 }
 
-async function readDefinition<K extends 'source'|'reference'>(engine:Engine,table:TransferTable,
+export async function readDefinition<K extends 'source'|'reference'>(engine:Engine,table:TransferTable,
     action:K,read:SqlSchemaCreate,signal:AbortSignal) {
   const result=structuredClone(await read({...scope(table),action},signal));
   shape(result,['kind','identity','revision','definition']);

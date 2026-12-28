@@ -1,9 +1,10 @@
-// node scripts/verify-create-schema-ui.mjs <win-unpacked/ConnBase.exe> <sqlite.cbp> [--interrupt]
+// node scripts/verify-create-schema-ui.mjs <win-unpacked/ConnBase.exe> <sqlite.cbp> [--interrupt|--transfer]
+// With --transfer, CB_CREATION_TRANSFER_SCREENS may name a new directory for the three dialog screenshots.
 // Real packaged Electron, signed SQLite connector and UI. Never use an existing profile.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {unlinkSync,watch,writeFileSync} from 'node:fs';
-import {mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
 import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
@@ -12,14 +13,18 @@ import {_electron} from 'playwright';
 
 assert.equal(process.platform,'win32');
 const interrupt=process.argv[4]==='--interrupt';
-assert.equal(process.argv.length,interrupt?5:4,'Pass win-unpacked/ConnBase.exe and sqlite.cbp, optionally --interrupt');
+const handoff=process.argv[4]==='--transfer';
+assert.equal(process.argv.length,interrupt||handoff?5:4,'Pass win-unpacked/ConnBase.exe and sqlite.cbp, optionally --interrupt or --transfer');
+const screens=handoff && process.env.CB_CREATION_TRANSFER_SCREENS && resolve(process.env.CB_CREATION_TRANSFER_SCREENS);
 const executablePath=await realpath(resolve(process.argv[2]));
 const plugin=await realpath(resolve(process.argv[3]));
 assert.equal(basename(executablePath).toLowerCase(),'connbase.exe');
 assert.equal(basename(dirname(executablePath)).toLowerCase(),'win-unpacked');
 assert.equal(basename(plugin).toLowerCase(),'sqlite.cbp');
 const digest=createHash('sha256').update(await readFile(plugin)).digest('hex');
+if(screens)await mkdir(screens);
 const env={...process.env};
+delete env.CB_CREATION_TRANSFER_SCREENS;
 for (const key of Object.keys(env)) {
   if (/^(CONNBASE_|NEXUS_|DEEPSEEK_|ELECTRON_RUN_AS_NODE|VITE_DEV_SERVER_URL|NODE_OPTIONS|NODE_PATH)/i.test(key)) delete env[key];
 }
@@ -270,6 +275,117 @@ try {
   assert.deepEqual(rows,interrupt?[['detail_target引用已有父表 catalog_target','新建表 detail_target','已生效']]:
     expected.map(s=>[s.targetTable,'新建表 '+s.name,'已生效']));
 
+  const structuralFile=handoff?join(profile,'已建空表.sqlite'):pathsDb.target;
+  const verifyTransferred=()=>inspect(pathsDb.target,rows=>{
+    assert.deepEqual(rows(tables),[['catalog_target'],['detail_target']]);
+    assert.deepEqual(rows('SELECT * FROM catalog_target'),[[9,'private-label']]);
+    assert.deepEqual(rows('SELECT * FROM detail_target ORDER BY seq'),[[9,7,'private-note','A-7',-37],[9,8,null,'A-8',-37]]);
+    assert.deepEqual(rows('PRAGMA main.foreign_key_check'),[]);
+  });
+  async function openTransfer(file,existingParent) {
+    const before=await readFile(file);
+    const pairs=[
+      ['catalog_source','catalog_target',['id','label']],
+      ['detail_source',existingParent?'detail_resumed':'detail_target',['tenant','seq','note','sku','qty']],
+    ].slice(existingParent?1:0);
+    inspect(file,rows=>{
+      for(const [,table] of pairs)assert.deepEqual(rows('SELECT * FROM '+table),[]);
+      if(existingParent)assert.deepEqual(rows('SELECT * FROM catalog_reused'),[[9,'private-label','local-region']]);
+    });
+    // Keep an exact image of the empty tables for the independent constraint
+    // probes and the standalone transfer scenario later in this test.
+    if(!existingParent)await writeFile(structuralFile,before,{flag:'wx'});
+    const prepare=button('准备传输新表数据');
+    await prepare.click();
+    const batch=page.getByRole('dialog',{name:'新表数据传输',exact:true});
+    const action=name=>batch.getByRole('button',{name,exact:true});
+    const item=name=>batch.getByLabel(name,{exact:true});
+    const headings=batch.locator('strong').filter({hasText:/_source → /});
+    const order=pairs.map(([source,target],i)=>(i+1)+'. '+source+' → '+target);
+    const capture=async name=>{
+      if(!screens || existingParent)return;
+      const png=await batch.screenshot({animations:'disabled',scale:'css'});
+      await writeFile(join(screens,name+'.png'),png,{flag:'wx'});
+    };
+    const unchanged=async()=>{
+      assert.deepEqual(await readFile(file),before);
+      assert.deepEqual(await readFile(pathsDb.source),initialSource);
+    };
+    await action('预检批次').waitFor();
+    assert.deepEqual(await headings.allTextContents(),order);
+    assert.equal(await batch.getByRole('checkbox').count(),pairs.length);
+    assert.equal(await action('移除').count(),0);
+    assert.equal(await action('返回单表').count(),0);
+    assert.equal(await item('新增目标表').count(),0);
+    for(const [i,[,target,fields]] of pairs.entries()){
+      assert.ok(await item('传输目标表 '+target).isChecked());
+      const mode=item('第 '+(i+1)+' 张表写入策略');
+      assert.equal(await mode.inputValue(),'append');
+      assert.ok(await mode.isDisabled());
+      const summary=batch.getByText('字段映射',{exact:true}).nth(i);
+      await summary.click();
+      for(const name of fields)assert.ok(await batch.getByText(name+' → '+name,{exact:true}).isVisible());
+      await summary.click();
+    }
+    await unchanged();
+    await capture('draft');
+    await action('预检批次').click();
+    const approve=item('确认逐表独立提交');
+    await approve.waitFor();
+    assert.deepEqual(await headings.allTextContents(),order);
+    const apply=action('确认追加 '+pairs.length+' 张表');
+    assert.ok(await apply.isDisabled() && !await approve.isChecked());
+    if(existingParent) {
+      assert.match(await batch.innerText(),/批外父表\s+"main"\."catalog_reused"/);
+      assert.equal(await item('传输目标表 catalog_reused').count(),0);
+      await batch.getByText(/预计写入 2 行/).first().waitFor();
+    }else{
+      assert.match(await batch.innerText(),/批内父表\s+catalog_target/);
+      await batch.getByText(/预计写入 3 行/).waitFor();
+      await capture('review');
+    }
+    const summaries=batch.getByText('字段映射与预览样本',{exact:true});
+    for(const [i,[from]] of pairs.entries()){
+      await summaries.nth(i).click();
+      const values=from==='catalog_source'?['"private-label"']:['"A-7"','"A-8"'];
+      const samples=item('第 '+(i+1)+' 张表预览记录');
+      assert.equal(await samples.locator('option').count(),values.length);
+      for(const [index,value] of values.entries()){
+        await samples.selectOption(String(index));
+        await batch.getByText(value,{exact:true}).waitFor();
+      }
+      await summaries.nth(i).click();
+    }
+    await unchanged();
+    if(!existingParent){
+      await approve.check();
+      assert.ok(await apply.isEnabled());
+      await unchanged();
+      await apply.click();
+      await batch.getByText('本次各表已完成校验，写入 3 行。',{exact:true}).waitFor();
+      const receipt=batch.getByRole('table',{name:'传输结果',exact:true}).locator('tbody tr');
+      assert.equal(await receipt.count(),2);
+      for(const [i,[from,to]] of pairs.entries()){
+        const [pair,mode,status,count]=await receipt.nth(i).getByRole('cell').allTextContents();
+        assert.deepEqual([pair,status,count],[from+' → '+to,'已提交',(i+1)+' / '+(i+1)]);
+        assert.match(mode,/严格追加/);
+      }
+      verifyTransferred();
+      await capture('success');
+    }
+    await action('返回部署结果').click();
+    await batch.waitFor({state:'hidden'});
+    await results.waitFor();
+    if(existingParent){
+      await unchanged();
+      console.log('PASS only the newly created child is offered, existing parent is external and neither file was changed by preview');
+    }else{
+      assert.ok(!await prepare.count() || await prepare.isDisabled());
+      console.log('PASS exact created pairs and mappings, explicit approval, parent-first receipt, independently verified rows and FK');
+    }
+  }
+  if(handoff)await openTransfer(pathsDb.target,false);
+
   const audit=join(profile,'audit.json');
   await desktop.evaluate(({dialog},filePath)=>{
     const original=dialog.showSaveDialog;
@@ -332,6 +448,7 @@ try {
   await deploy.getByText(/已生效 1 \/ 1 步/).waitFor();
   assert.equal(await results.locator('tbody tr').count(),1);
   assert.match(await results.innerText(),/detail_resumed.*引用已有父表.*catalog_reused/s);
+  if(handoff)await openTransfer(pathsDb.recovery,true);
   await button('返回对比').click();
   await deploy.waitFor({state:'hidden'});
   await page.keyboard.press('Escape');
@@ -349,7 +466,8 @@ try {
   console.log('PASS explicit existing-parent review, one-step receipt, unchanged populated parent and renamed FK');
   assert.deepEqual(await readFile(pathsDb.source),initialSource);
   verifySource();
-  inspect(pathsDb.target,rows=>{
+  if(handoff)verifyTransferred();
+  inspect(structuralFile,rows=>{
     assert.deepEqual(rows(tables),[['catalog_target'],['detail_target']]);
     assert.deepEqual(rows('PRAGMA user_version'),[[1]]);
     const columns=table=>rows('PRAGMA main.table_info('+table+')');
@@ -449,7 +567,7 @@ try {
 
   // After both connections are closed, exercise the deployed defaults and each
   // distinct unique tuple independently. No test row survives the transaction.
-  const probe=new DatabaseSync(pathsDb.target);
+  const probe=new DatabaseSync(structuralFile);
   try {
     probe.exec('PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
     try {
@@ -468,15 +586,22 @@ try {
       assert.deepEqual(probe.prepare('PRAGMA main.foreign_key_check').all(),[]);
     } finally { probe.exec('ROLLBACK'); }
   } finally { probe.close(); }
-  inspect(pathsDb.target,rows=>{
+  inspect(structuralFile,rows=>{
     for(const {targetTable} of expected) assert.deepEqual(rows('SELECT count(*) FROM main.'+targetTable),[[0]]);
   });
   console.log('PASS defaults, uniqueness, orphan rejection, restricted updates and cascading delete with full rollback');
 
   // A successful schema approval must not authorize any row writes. Reopen
   // the files, review the separate append batch and check the saved bytes.
-  const transfer=await page.evaluate(async ({source,target})=>{
+  const transfer=await page.evaluate(async ({source,target,copy})=>{
     const {connections,io}=window.nexusApi;
+    if(copy){
+      const saved=(await connections.list()).connections.find(c=>c.id===target.id);
+      if(!saved || saved.type!=='sqlite' || saved.readOnly)throw Error('Missing disposable SQLite target');
+      const cfg=await connections.save({...saved,id:crypto.randomUUID(),name:'独立传输目标',filePath:copy.file});
+      if(cfg.filePath!==copy.file || cfg.id===target.id)throw Error('Expected a separate target for the standalone transfer');
+      target={id:cfg.id,database:copy.name};
+    }
     if((await connections.connect(source.id)).status!=='connected' ||
        (await connections.connect(target.id)).status!=='connected') throw Error('Cannot reopen transfer fixture');
     try {
@@ -495,15 +620,16 @@ try {
       await connections.disconnect(target.id);
       await connections.disconnect(source.id);
     }
-  },{source,target});
+  },{source,target,copy:handoff?{file:structuralFile,name:basename(structuralFile)}:undefined});
   assert.equal(transfer.kind,'report');
   assert.deepEqual(transfer.report.checks.map(c=>[c.targetTable,c.status,c.verifiedRows]),
     [['catalog_target','committed',1],['detail_target','committed',2]]);
-  inspect(pathsDb.target,rows=>{
+  inspect(structuralFile,rows=>{
     assert.deepEqual(rows('SELECT * FROM catalog_target'),[[9,'private-label']]);
     assert.deepEqual(rows('SELECT * FROM detail_target ORDER BY seq'),[[9,7,'private-note','A-7',-37],[9,8,null,'A-8',-37]]);
     assert.deepEqual(rows('PRAGMA main.foreign_key_check'),[]);
   });
+  if(handoff)verifyTransferred();
   verifySource();
   assert.deepEqual(await readFile(pathsDb.source),initialSource);
   assert.deepEqual(errors,[]);
