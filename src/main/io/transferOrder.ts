@@ -43,15 +43,15 @@ export function targetRelations(type:string,structure:TableStructure) {
 
 export type TargetRelations=ReturnType<typeof targetRelations>;
 
-export function transferOrder(targets:TargetRelations[]) {
-  const pending=targets.map(({type,table,parents},index)=>{
-    const dependsOn=new Set<string>(),externalParents=new Set<string>();
+export function transferGraph(targets:TargetRelations[]) {
+  const nodes=targets.map(({type,table,parents},index)=>{
+    const internal=new Set<number>(),externalParents=new Set<string>();
     for (const ref of parents) {
-      const match=targets.find(t=>t.scope===ref.scope &&
+      const parent=targets.findIndex(t=>t.scope===ref.scope &&
         (type==='sqlite'?ascii(t.table)===ascii(ref.table):t.table===ref.table));
-      if (match) {
+      if (parent>=0) {
         // Self references are ordered within this table, never as a table dependency.
-        if (match.table!==table) dependsOn.add(match.table);
+        if (parent!==index) internal.add(parent);
       } else {
         // The server may or may not fold MySQL identifiers. Never guess that a
         // case-only mismatch denotes a different table outside this batch.
@@ -61,17 +61,57 @@ export function transferOrder(targets:TargetRelations[]) {
         externalParents.add(quoteIdent(ref.scope,type)+'.'+quoteIdent(ref.table,type));
       }
     }
-    return {index,targetTable:table,dependsOn:[...dependsOn].sort(),externalParents:[...externalParents].sort()};
+    return {index,targetTable:table,internal,externalParents:[...externalParents].sort()};
+  });
+  // At most eight tables. Only relax edges whose parent can reach the child.
+  // An ordinary parent-first transfer keeps its order even for empty references.
+  const reachable=nodes.map(n=>new Set(n.internal));
+  for (const {index} of nodes) for (const path of reachable) {
+    if (path.has(index)) for (const parent of reachable[index]) path.add(parent);
+  }
+  return {nodes,reachable};
+}
+
+export interface ParentEvidence {
+  child:number; parent:number; needsWrite:boolean; removed:boolean;
+}
+
+export function transferOrder(graph:ReturnType<typeof transferGraph>,evidence:ParentEvidence[]) {
+  const {nodes,reachable}=graph;
+  const pending=nodes.map(({index,targetTable,internal,externalParents})=>{
+    const dependsOn:string[]=[],satisfiedParents:string[]=[];
+    for (const parent of internal) {
+      const table=nodes[parent].targetTable;
+      if (reachable[parent].has(index)) {
+        const keys=evidence.filter(e=>e.child===index && e.parent===parent);
+        if (!keys.length) throw new TransferConflict(invalid);
+        // Removing a referenced unique key may need the *child* to be updated
+        // first or cascade into a later table. The insertion graph cannot prove that safe.
+        if (keys.some(k=>k.removed))
+          throw new TransferConflict('互相引用的表不能在同一批次修改被引用的父键，请分步核对。');
+        if (keys.every(k=>!k.needsWrite)) {
+          satisfiedParents.push(table);
+          continue;
+        }
+      }
+      dependsOn.push(table);
+    }
+    return {index,targetTable,dependsOn:dependsOn.sort(),satisfiedParents:satisfiedParents.sort(),externalParents};
   });
   const resolved=new Set<string>();
   const order:typeof pending=[];
   while (pending.length) {
     const i=pending.findIndex(t=>t.dependsOn.every(name=>resolved.has(name)));
-    if (i===-1) throw new TransferConflict('目标表存在循环外键，无法安排传输顺序。请核对以下表及其父表：'+
+    if (i===-1) throw new TransferConflict('本次写入存在跨表循环依赖，无法逐表提交。请分批传输并核对父记录。涉及的表有 '+
       pending.map(t=>t.targetTable).join('、')+'。');
     const [next]=pending.splice(i,1);
     resolved.add(next.targetTable);
     order.push(next);
   }
   return order;
+}
+
+// Bind execution order and relaxed edges, never row values, to the host's approval.
+export function dependencySignature(order:ReturnType<typeof transferOrder>) {
+  return JSON.stringify(order.map(t=>[t.targetTable,t.dependsOn,t.satisfiedParents,t.externalParents]));
 }

@@ -74,6 +74,7 @@ const bundle = await build({
                 return {
                   sourceTable: item.source.table, targetTable: table, total: 1, mode: item.mode,
                   dependsOn: parent ? ['notes_copy'] : [],
+                  satisfiedParents: [],
                   externalParents: table === 'retry_items' ? ['"other"."retry_notes"', '"other"."archive"'] : [],
                   selfReference: false, verifiedReferences: parent ? 1 : table === 'retry_items' ? 2 : 0,
                   counts: { insert: 1, update: 0, skip: 0, unchanged: 0 },
@@ -582,6 +583,8 @@ try {
   await preflight.click();
   await confirmTable(2).waitFor();
   await verifyPreflight('created-notes_copy', created, ['id','description']);
+  await transfer.getByText(/需先处理的批内父表\s+notes_copy/).waitFor();
+  assert.equal(await transfer.getByText(/无需等待/).count(), 0);
   assert.deepEqual(await transfer.getByText(/^已核对父键 \d+ 次$/).allTextContents(), ['已核对父键 1 次']);
   assert.equal(await confirmTable(1).inputValue(), '');
   assert.equal(await confirmTable(2).inputValue(), '');

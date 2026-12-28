@@ -68,11 +68,22 @@ const bundle = await build({
           if (req.action==='retry') log.batch=log.batch.slice(2);
           const tables=log.batch.map((item,i)=>{
             if (req.action==='retry') return {sourceTable:item.source.table,targetTable:item.target.table,
-              ...preview(item,true),dependsOn:[],externalParents:[]};
+              ...preview(item,true),dependsOn:[],satisfiedParents:[],externalParents:[]};
             const plan=preview(item);
             return {sourceTable:item.source.table,targetTable:item.target.table,...plan,
               verifiedReferences:plan.counts.insert+plan.counts.update,
-              dependsOn:i?[log.batch[i-1].target.table]:[],externalParents:i?[]:['"public"."'+'vendor'.repeat(30)+'"']};
+              dependsOn:i?[log.batch[i-1].target.table]:[],satisfiedParents:[],
+              externalParents:i?[]:['"public"."'+'vendor'.repeat(30)+'"']};
+          });
+          // A satisfied edge may point either way. Only the remaining dependencies constrain the order.
+          if (tables.length===3) {
+            tables[0].satisfiedParents=[tables[2].targetTable];
+            tables[2].satisfiedParents=[tables[0].targetTable];
+          }
+          if (tables.length===2) tables.forEach((table,i)=>{
+            table.dependsOn=[];
+            table.externalParents=[];
+            table.satisfiedParents=[tables[1-i].targetTable];
           });
           if (log.bad==='driver') throw Error('private-parent-key');
           if (log.bad==='noEvidence') delete tables[1].verifiedReferences;
@@ -95,6 +106,13 @@ const bundle = await build({
             }
           }
           if (log.bad==='missing') delete tables[0].dependsOn;
+          if (log.bad==='missingSatisfied') delete tables[1].satisfiedParents;
+          if (log.bad==='typeSatisfied') tables[1].satisfiedParents=tables[2].targetTable;
+          if (log.bad==='invalidSatisfied') tables[1].satisfiedParents=[null];
+          if (log.bad==='repeatSatisfied') tables[1].satisfiedParents=[tables[2].targetTable,tables[2].targetTable];
+          if (log.bad==='outsideSatisfied') tables[1].satisfiedParents=['private-parent-key'];
+          if (log.bad==='selfSatisfied') tables[1].satisfiedParents=[tables[1].targetTable];
+          if (log.bad==='overlapSatisfied') tables[1].satisfiedParents=[tables[0].targetTable];
           if (log.bad==='duplicate') tables[1]=tables[0];
           if (log.bad==='forward') tables[0].dependsOn=[tables[1].targetTable];
           if (log.bad==='unknown') tables[1].dependsOn=['not-selected'];
@@ -314,6 +332,7 @@ try {
   await click('预检批次');
   await dialog.getByText(/第 2 张表存在主键冲突/).waitFor();
   for (const bad of ['legacy','missing','duplicate','forward','unknown','repeat','external','source','mode',
+    'missingSatisfied','typeSatisfied','invalidSatisfied','repeatSatisfied','outsideSatisfied','selfSatisfied','overlapSatisfied',
     'driver','noEvidence','noSelfFlag','fakeSelf','selfAsParent','negative','fraction','rawKey','noParent','noWrite']) {
     await page.evaluate(bad=>{transferTest.bad=bad;},bad);
     await click('预检批次');
@@ -325,7 +344,10 @@ try {
   await click('预检批次');
   await dialog.getByText('1. items → items',{exact:true}).waitFor();
   await dialog.getByText('3. orders → orders_copy',{exact:true}).waitFor();
-  await dialog.getByText(/批内父表.*messages/).waitFor();
+  await dialog.getByText(/需先处理的批内父表\s+messages/).waitFor();
+  const satisfied=dialog.getByText(/^无需等待的批内父表/);
+  assert.deepEqual(await satisfied.allTextContents(),['无需等待的批内父表　orders_copy','无需等待的批内父表　items']);
+  await dialog.getByText(/无需等待的父表仍会传输.*非空引用.*已存在所需父键/).waitFor();
   await dialog.getByText(/批外父表.*"public"\."vendor/).waitFor();
   await dialog.getByText('写入前会再次核对父键，最终由数据库执行外键约束。').waitFor();
   await dialog.getByText('批外父表仅供核对，本次不会写入。').waitFor();
@@ -334,6 +356,7 @@ try {
   await field('确认第 1 张目标表名').fill('items');
   await dialog.getByText(/跳过 2 · 相同 0 · 预计写入 0 行/).waitFor();
   await field('第 1 张表写入策略').selectOption('upsert');
+  assert.equal(await satisfied.count(),0);
   assert.equal(await evidence.count(),0);
   assert.equal(await field('确认第 1 张目标表名').count(),0);
   await dialog.getByText('1. orders → orders_copy',{exact:true}).waitFor();
@@ -472,7 +495,7 @@ try {
     ...['mode','counts','decisions','selfReference','verifiedReferences'].map(omit=>({omit})),
     ...[{mode:'append'},{selfReference:'false'},{selfReference:1},{verifiedReferences:-1},{verifiedReferences:0.5},
       {verifiedReferences:Number.MAX_SAFE_INTEGER+1},{verifiedReferences:'private-parent-key'},
-      {dependsOn:['orders_copy']},{externalParents:[]}].map(forged=>({forged})),
+      {dependsOn:['orders_copy']},{satisfiedParents:[]},{externalParents:[]}].map(forged=>({forged})),
   ]) {
     await page.evaluate(({omit,forged})=>{transferTest.omit=omit;transferTest.forged=forged;},bad);
     await click('预览传输');
@@ -538,6 +561,11 @@ try {
     await click('预检批次');
   };
   await addParent();
+  await dialog.getByText('执行顺序',{exact:true}).waitFor();
+  assert.equal(await dialog.getByText(/需先处理的批内父表|批外父表/).count(),0);
+  assert.deepEqual(await satisfied.allTextContents(),['无需等待的批内父表　orders_copy','无需等待的批内父表　items']);
+  assert.deepEqual(await evidence.allTextContents(),['已核对父键 2 次','已核对父键 2 次']);
+  await assertFits();
   await field('确认逐表独立提交').check();
   await page.clock.fastForward(301000);
   await dialog.getByText(/预览已失效/).waitFor();

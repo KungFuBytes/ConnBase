@@ -76,6 +76,8 @@ export interface TransferBatchPreview {
   /** Execution order. Parent identifiers are resolved from the target catalog by the main process. */
   tables:Array<TransferPreview & {
     sourceTable:string; targetTable:string; dependsOn:string[]; externalParents:string[];
+    /** In-batch FK parents whose rows need not be written first for this plan. */
+    satisfiedParents:string[];
   }>;
 }
 export type TransferBatchResult =

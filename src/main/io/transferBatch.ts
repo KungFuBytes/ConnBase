@@ -9,11 +9,12 @@ import type { IoJob } from './jobs';
 import { processTransfer, recheckTransfers, type ApproveTransfer, type TransferProof } from './transfer';
 import { TransferConflict, transferMode, written } from './transferReview';
 import { inspectParents } from './transferParents';
+import { dependencySignature } from './transferOrder';
 import { ProductionDeclined } from '../ipc/production';
 import type { CreatedGuard } from '../ipc/deploymentTransfer';
 
 type Saved = {owner:WebContents; release:()=>void; expires:number; created?:CreatedGuard} & (
-  | {kind:'preview'; proofs:TransferProof[]}
+  | {kind:'preview'; proofs:TransferProof[]; dependencies:string}
   | {kind:'report'; report:TransferReport; pending:TransferProof[]; retrying?:boolean}
 );
 const invalid = '请重新选择传输范围和目标表。';
@@ -55,7 +56,7 @@ export class TransferBatches {
   constructor(private registry:ConnectionRegistry,private approve?:ApproveTransfer,
     private fromDeployment?:(owner:WebContents,token:string,items:TransferItem[])=>CreatedGuard) {}
 
-  private remember(owner:WebContents, data:Pick<Extract<Saved,{kind:'preview'}>,'kind'|'proofs'> |
+  private remember(owner:WebContents, data:Pick<Extract<Saved,{kind:'preview'}>,'kind'|'proofs'|'dependencies'> |
     Pick<Extract<Saved,{kind:'report'}>,'kind'|'report'|'pending'>,created?:CreatedGuard) {
     const token = data.kind==='report' ? data.report.reportToken : randomUUID();
     if (owner.isDestroyed()) return token;
@@ -149,7 +150,8 @@ export class TransferBatches {
         let ordered;
         if (!i || proof.relations.parents.length) {
           try {
-            ordered=await recheckTransfers(this.registry,owner,i?[proof]:proofs,job,check);
+            ordered=await recheckTransfers(this.registry,owner,i?[proof]:proofs,job,check,
+              i ? {kind:'later'} : {kind:'batch',dependencies:entry.dependencies});
           } catch (error) {
             if (i || job.signal.aborted) throw error;
             const detail=error instanceof TransferConflict?error.message:'无法核实目标结构或父键，请重新预检。';
@@ -189,7 +191,7 @@ export class TransferBatches {
       catch {job.signal.throwIfAborted();return {kind:'error',message:changed};}
     }
     const proofs:TransferProof[]=[];
-    const drafts:Omit<TransferBatchPreview['tables'][number],'dependsOn'|'externalParents'|'verifiedReferences'>[]=[];
+    const drafts:Omit<TransferBatchPreview['tables'][number],'dependsOn'|'satisfiedParents'|'externalParents'|'verifiedReferences'>[]=[];
     let refs:Awaited<ReturnType<typeof inspectParents>>;
     try {
       refs=await inspectParents(this.registry,items.map(t=>t.target),job.signal,check);
@@ -225,12 +227,12 @@ export class TransferBatches {
     check();
     job.signal.throwIfAborted();
     try {
-      const {order}=refs;
-      const {counts}=await refs.finish();
-      const tables=order.map(({index,dependsOn,externalParents})=>({
-        ...drafts[index],dependsOn,externalParents,verifiedReferences:counts[index],
+      const {counts,order}=await refs.finish();
+      const tables=order.map(({index,dependsOn,satisfiedParents,externalParents})=>({
+        ...drafts[index],dependsOn,satisfiedParents,externalParents,verifiedReferences:counts[index],
       }));
-      const token=this.remember(owner,{kind:'preview',proofs:order.map(t=>proofs[t.index])},created);
+      const token=this.remember(owner,{kind:'preview',proofs:order.map(t=>proofs[t.index]),
+        dependencies:dependencySignature(order)},created);
       return {kind:'preview',preview:{token,tables}};
     } catch (error) {
       job.signal.throwIfAborted();

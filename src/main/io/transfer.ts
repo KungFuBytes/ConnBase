@@ -7,7 +7,7 @@ import type { ConnectionRegistry } from '../drivers/registry';
 import type { IoJob } from './jobs';
 import { tableReader } from './tableReader';
 import { checkSqliteSource } from './sqliteComparison';
-import { targetRelations, type TargetRelations } from './transferOrder';
+import { dependencySignature, targetRelations, type TargetRelations } from './transferOrder';
 import { inspectParents } from './transferParents';
 import { decisionDigest, TransferConflict, TransferReview, transferMode, written,
   type ObserveTransfer, type TransferRowPlan } from './transferReview';
@@ -115,7 +115,7 @@ export class TableTransfers {
         ordered=await recheckTransfers(registry,owner,[plan],job,()=>{
           job.signal.throwIfAborted();
           if (owner.isDestroyed()) throw Error(changed);
-        },true);
+        },{kind:'single'});
       } catch (error) { safeTransferFailure(error,job.signal); }
     }
     const {proof,sample,decisions,verifiedReferences}=await processTransfer(registry,owner,req,job,{plan,ordered,single:true});
@@ -143,7 +143,7 @@ export class TableTransfers {
 // Check all participating tables before the first write, but retain only the
 // current table's permutation and original row digests until its transaction.
 export async function recheckTransfers(registry:ConnectionRegistry,owner:WebContents,proofs:TransferProof[],
-  job:IoJob,check:()=>void,single=false):Promise<TransferRowPlan|undefined> {
+  job:IoJob,check:()=>void,scope:{kind:'single'|'later'}|{kind:'batch';dependencies:string}):Promise<TransferRowPlan|undefined> {
   const refs=await inspectParents(registry,proofs.map(p=>p.req.target),job.signal,check,proofs);
   const before:string[]=[];
   for (const [i,old] of proofs.entries()) {
@@ -151,7 +151,7 @@ export async function recheckTransfers(registry:ConnectionRegistry,owner:WebCont
     if (!observe) continue;
     const collect=!i && old.relations.selfReference && old.req.mode!=='append';
     const {proof}=await processTransfer(registry,owner,old.req,{signal:job.signal,progress:check},{
-      preflightKeys:!single,observeRow(row,entry){
+      preflightKeys:scope.kind!=='single',observeRow(row,entry){
         observe(row,entry);
         if (collect) before.push(decisionDigest(row,entry));
       },
@@ -161,7 +161,9 @@ export async function recheckTransfers(registry:ConnectionRegistry,owner:WebCont
         old.total!==proof.total || JSON.stringify(old.targetDigests)!==JSON.stringify(proof.targetDigests))
       throw new TransferConflict('父键核对涉及的连接、映射或数据已变化，请重新预检。');
   }
-  const {orders}=await refs.finish();
+  const {order,orders}=await refs.finish();
+  if (scope.kind==='batch' && (order.some((t,i)=>t.index!==i) || dependencySignature(order)!==scope.dependencies))
+    throw new TransferConflict('批次父键依赖或执行顺序已变化，请重新预检。');
   return orders[0]?{order:orders[0],before}:undefined;
 }
 

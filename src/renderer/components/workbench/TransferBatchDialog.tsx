@@ -22,7 +22,7 @@ function validNames(names:string[]) {
 }
 
 function hasParents(table:TransferBatchPreview['tables'][number]) {
-  return table.selfReference || table.dependsOn.length>0 || table.externalParents.length>0;
+  return table.selfReference || table.dependsOn.length>0 || table.satisfiedParents.length>0 || table.externalParents.length>0;
 }
 
 // Keep the user's draft intact. The host orders approvals by target FK, so match whole
@@ -38,6 +38,8 @@ function orderedReview(plan:TransferBatchPreview, drafts:TransferDraft[]) {
     if (!entry || seen.has(table.targetTable) || entry.item.source.table!==table.sourceTable ||
         !table.total || !validPreview(table,entry.item) || !validNames(table.externalParents) ||
         !validNames(table.dependsOn) || !table.dependsOn.every(parent=>seen.has(parent)) ||
+        !Object.hasOwn(table,'satisfiedParents') || !validNames(table.satisfiedParents) ||
+        table.satisfiedParents.some(parent=>parent===table.targetTable || !targets.has(parent) || table.dependsOn.includes(parent)) ||
         (table.verifiedReferences>0 && !hasParents(table))) throw Error();
     seen.add(table.targetTable);
     entries.push(entry);
@@ -254,7 +256,9 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
           </Alert>
           {deployment && editable && <p>已选 {selected.length} / {items.length} 张表。取消勾选空表前，请先核对外键依赖。</p>}
           {review && <div className="space-y-1">
-            <strong>执行顺序{orderedByParents && ' · 按目标外键先处理父表'}</strong>
+            <strong>执行顺序{orderedByParents && ' · 先处理本次写入依赖的父表'}</strong>
+            {review.tables.some(t=>t.satisfiedParents.length>0) &&
+              <p className="text-xs text-[var(--cb-secondary)]">无需等待的父表仍会传输。本次写入没有非空引用，或目标库已存在所需父键。</p>}
             {review.tables.some(hasParents) &&
               <p className="text-xs text-[var(--cb-secondary)]">{referenceCheckNotice}</p>}
           </div>}
@@ -275,7 +279,9 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
                 }}>移除</Button>}
               </div>
               {table && table.dependsOn.length>0 &&
-                <p className="text-xs break-all">批内父表　{table.dependsOn.join('、')}</p>}
+                <p className="text-xs break-all">需先处理的批内父表　{table.dependsOn.join('、')}</p>}
+              {table && table.satisfiedParents.length>0 &&
+                <p className="text-xs break-all">无需等待的批内父表　{table.satisfiedParents.join('、')}</p>}
               {table && table.externalParents.length>0 && <Alert tone="warning">
                 <div className="min-w-0 space-y-1">
                   <p className="break-all">批外父表　{table.externalParents.join('、')}</p>

@@ -5,7 +5,7 @@ import type { TransferTable } from '../../shared/types/transfer';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { checkSqliteSource } from './sqliteComparison';
 import { tableReader } from './tableReader';
-import { ascii, targetRelations, transferOrder, type TargetRelations } from './transferOrder';
+import { ascii, targetRelations, transferGraph, transferOrder, type ParentEvidence, type TargetRelations } from './transferOrder';
 import { TransferConflict, type ObserveTransfer } from './transferReview';
 import { TransferTree } from './transferTree';
 
@@ -84,7 +84,7 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
     structures.push(s);
     relations.push(ref);
   }
-  const order=transferOrder(relations);
+  const graph=transferGraph(relations);
   const parents=new Map<string,Parent>();
   const locate=async (i:number,fk:ForeignKeyMeta)=>{
     const scope=fk.referencedSchema??'main';
@@ -166,7 +166,6 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
   }
   check();
   return {
-    order,
     observer(index:number):ObserveTransfer|undefined {
       const list=handlers[index];
       if (!list.length) return;
@@ -187,6 +186,7 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
     },
     async finish(){
       check();
+      const evidence:ParentEvidence[]=[];
       for (const need of needs) {
         if (need.partial && type==='postgresql') {
           const t=tables[need.child];
@@ -197,7 +197,11 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
             [t.schema??'public',t.table,need.constraint]);
           if (match!=='s') throw new TransferConflict('复合父键仅部分为空，请核对外键匹配规则。');
         }
-        for (const key of need.offered) need.required.delete(key);
+        let needsWrite=false;
+        for (const key of need.offered) if (need.required.delete(key)) needsWrite=true;
+        if (need.parent.index>=0 && need.child!==need.parent.index) evidence.push({
+          child:need.child,parent:need.parent.index,needsWrite,removed:need.removed.size>0,
+        });
       }
       for (const parent of parents.values()) {
         const missing=needs.filter(n=>n.parent===parent && n.required.size);
@@ -233,7 +237,7 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
           ' 组父键无法匹配。请核对父表「'+parent.address.table+'」的筛选范围、字段映射和已有数据。');
       }
       check();
-      return {counts,orders:trees.map(tree=>tree?.order())};
+      return {counts,order:transferOrder(graph,evidence),orders:trees.map(tree=>tree?.order())};
     },
   };
 }

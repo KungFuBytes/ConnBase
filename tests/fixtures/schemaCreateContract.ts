@@ -553,6 +553,70 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
             await execute('DROP TABLE IF EXISTS '+toNodes);
             await query('DROP TABLE IF EXISTS '+fromNodes);
           }
+
+          // A and B reference each other in the catalog. Only a reference to
+          // a key supplied by this batch requires waiting for the other table.
+          const mutual=['a','b'].map(key=>({...self,source:{...self.source,table:prefix+'_from_pair_'+key},
+            target:{...self.target,table:prefix+'_to_pair_'+key}}));
+          const [fromA,fromB]=mutual.map(item=>name(item.source.table));
+          const [a,b]=mutual.map(item=>item.target.table);
+          const [toA,toB]=[a,b].map(targetName);
+          const pairFk=prefix+'_pair_fk';
+          const pairPreview=()=>transfer({action:'preview',requestId:randomUUID(),items:mutual});
+          const commitPair=async(token:string,order:string[])=>{
+            expect(await approve(token,order)).toMatchObject({kind:'report',report:{checks:
+              order.map(targetTable=>({targetTable,status:'committed',verifiedRows:1}))}});
+          };
+          let linked=false;
+          try {
+            for(const table of [fromA,fromB])await query('CREATE TABLE '+table+' (id INTEGER PRIMARY KEY, root_id INTEGER)');
+            await execute('CREATE TABLE '+toA+' (id INTEGER PRIMARY KEY, root_id INTEGER'+
+              (sqlite?' REFERENCES '+local(toB)+' (id)':'')+')');
+            await execute('CREATE TABLE '+toB+' (id INTEGER PRIMARY KEY, root_id INTEGER, '+
+              'FOREIGN KEY (root_id) REFERENCES '+local(toA)+' (id))');
+            if(!sqlite)await execute('ALTER TABLE '+toA+' ADD CONSTRAINT '+pairFk+
+              ' FOREIGN KEY (root_id) REFERENCES '+toB+' (id)');
+            linked=true;
+            await query('INSERT INTO '+fromA+' VALUES (11,21)');
+            await query('INSERT INTO '+fromB+' VALUES (21,11)');
+            expect(await pairPreview()).toMatchObject({kind:'error',message:expect.stringMatching(/循环/)});
+            for(const table of [toA,toB])expect(await read(table)).toEqual([]);
+
+            // Breaking one link makes B ready first, despite selecting A first.
+            await query('UPDATE '+fromB+' SET root_id=NULL WHERE id=21');
+            const reverse=await pairPreview();
+            if(reverse.kind!=='preview')throw Error(JSON.stringify(reverse));
+            expect(reverse.preview.tables).toMatchObject([
+              {targetTable:b,dependsOn:[],satisfiedParents:[a],externalParents:[],verifiedReferences:0},
+              {targetTable:a,dependsOn:[b],satisfiedParents:[],externalParents:[],verifiedReferences:1},
+            ]);
+            await expect(approve(reverse.preview.token,[a,b])).rejects.toThrow(/顺序/);
+            await commitPair(reverse.preview.token,[b,a]);
+            const aRow={id:11,root_id:21},bRow={id:21,root_id:null};
+            expect(await read(toA)).toEqual([aRow]);
+            expect(await read(toB)).toEqual([bRow]);
+
+            // Both referenced keys now exist outside the incoming rows.
+            // Neither table has to wait, and the original order is stable.
+            await query('UPDATE '+fromA+' SET id=12 WHERE id=11');
+            await query('UPDATE '+fromB+' SET id=22,root_id=11 WHERE id=21');
+            const ready=await pairPreview();
+            if(ready.kind!=='preview')throw Error(JSON.stringify(ready));
+            expect(ready.preview.tables).toMatchObject([
+              {targetTable:a,dependsOn:[],satisfiedParents:[b],externalParents:[],verifiedReferences:1},
+              {targetTable:b,dependsOn:[],satisfiedParents:[a],externalParents:[],verifiedReferences:1},
+            ]);
+            await commitPair(ready.preview.token,[a,b]);
+            expect(await read(toA)).toEqual([aRow,{id:12,root_id:21}]);
+            expect(await read(toB)).toEqual([bRow,{id:22,root_id:11}]);
+          }finally{
+            if(linked){
+              if(sqlite)await execute('UPDATE '+toA+' SET root_id=NULL WHERE root_id IS NOT NULL');
+              else await execute('ALTER TABLE '+toA+' DROP '+(pg?'CONSTRAINT ':'FOREIGN KEY ')+pairFk);
+            }
+            for(const table of [toB,toA])await execute('DROP TABLE IF EXISTS '+table);
+            for(const table of [fromA,fromB])await query('DROP TABLE IF EXISTS '+table);
+          }
           // Both components appear in the selected parents, but in different
           // rows. Neither source FK validity nor column-wise membership suffices.
           await query('INSERT INTO '+parent+' VALUES (28,5),(27,6)');

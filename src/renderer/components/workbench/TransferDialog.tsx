@@ -186,7 +186,7 @@ export function TransferDialog({ source, revision, columns, matching, remembered
         if (plan && filter && plan.total !== filter.totalRows)
           return setError('匹配行数已变化，请刷新源表后重新预览。');
         if (typeof plan?.token!=='string' || !plan.token || Object.hasOwn(plan,'dependsOn') ||
-            Object.hasOwn(plan,'externalParents') || !validPreview(plan,{mode,mapping,filter}))
+            Object.hasOwn(plan,'satisfiedParents') || Object.hasOwn(plan,'externalParents') || !validPreview(plan,{mode,mapping,filter}))
           return setError('预览策略、行数、外键核对结果或样本不完整，请重新核对。');
         if (!plan.total) return setNotice('此范围没有可传输的记录。');
         setPreview(plan);
