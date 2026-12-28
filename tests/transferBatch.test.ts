@@ -7,7 +7,9 @@ import type { ConnectionRegistry } from '../src/main/drivers/registry';
 import { IoJobs } from '../src/main/io/jobs';
 import { TableTransfers } from '../src/main/io/transfer';
 import { TransferBatches } from '../src/main/io/transferBatch';
+import { targetRelations, transferOrder } from '../src/main/io/transferOrder';
 import { ProductionDeclined } from '../src/main/ipc/production';
+import type { ForeignKeyMeta } from '../src/shared/types/database';
 import type { TransferBatchRequest, TransferItem, TransferRequest } from '../src/shared/types/transfer';
 
 const items:TransferItem[]=['alpha','beta','gamma'].map(table=>({
@@ -23,7 +25,9 @@ function fixture(approve?:()=>Promise<void>,merge?:SqlVerifiedMerge) {
   const config={type:'mysql',readOnly:false,env:'prod'};
   const tab=owner();
   const flags={lost:false,changed:false,large:false};
-  const getTableStructure=async(database:string,table:string)=>({database,table,columns:[
+  const relations=new Map<string,readonly ForeignKeyMeta[]|undefined>();
+  const getTableStructure=async(database:string,table:string)=>({database,table,
+    foreignKeys:database==='copy' && relations.has(table)?relations.get(table):[],columns:[
     {name:'id',primaryKey:true},{name:'value',primaryKey:false},
   ]});
   const read:SqlRowStream=async (_req,push)=>push([{id:1,value:flags.large?'x'.repeat(4*1024*1024):'private-value'}]);
@@ -45,8 +49,108 @@ function fixture(approve?:()=>Promise<void>,merge?:SqlVerifiedMerge) {
   const apply=(token:string,client=tab)=>run({action:'apply',token,confirmTables,requestId:randomUUID()},client);
   const transfer=new TableTransfers(registry);
   const single=(req:TransferRequest)=>jobs.run(tab,req.requestId,job=>transfer.run(tab,req,job));
-  return {run,preview,apply,append,flags,config,batches,tab,registry,jobs,single};
+  return {run,preview,apply,append,flags,config,batches,tab,registry,jobs,single,relations};
 }
+
+function fk(referencedTable:string,referencedSchema='copy',column='value') {
+  return {name:'fk_'+column,column,referencedTable,referencedSchema,referencedColumn:'id'};
+}
+
+describe('按目标外键安排传输顺序',()=>{
+  it('限定引用所在库，SQLite 表名仅折叠 ASCII，PostgreSQL 保留大小写',()=>{
+    const structure=(table:string,foreignKeys:ForeignKeyMeta[]=[])=>({
+      table,database:'copy',foreignKeys,indexes:[],ddl:'',
+      columns:[{name:'value',primaryKey:true,type:'int',nullable:false,defaultValue:null}],
+    });
+    const sqlite=(table:string,ref?:string)=>targetRelations('sqlite',structure(table,
+      ref?[{...fk(ref),referencedColumn:'',referencedSchema:undefined}]:[]));
+    expect(transferOrder([sqlite('line','CATALOg'),sqlite('catalog')])).toMatchObject([
+      {targetTable:'catalog'},{targetTable:'line',dependsOn:['catalog']},
+    ]);
+    expect(transferOrder([sqlite('line','Ä'),sqlite('ä')])[0].externalParents).toEqual(['"main"."Ä"']);
+    const pg=(table:string,keys:ForeignKeyMeta[]=[])=>targetRelations('postgresql',{...structure(table,keys),schema:'s'});
+    expect(transferOrder([pg('line',[fk('Catalog','s'),fk('catalog','other"schema')]),pg('catalog')])[0])
+      .toMatchObject({dependsOn:[],externalParents:['"other""schema"."catalog"','"s"."Catalog"']});
+    const mysql=(table:string,keys:ForeignKeyMeta[]=[])=>targetRelations('mysql',structure(table,keys));
+    expect(()=>transferOrder([mysql('line',[fk('Catalog')]),mysql('catalog')])).toThrow(/大小写/);
+    expect(mysql('line',[fk('a'),fk('b')]).signature).toBe(mysql('line',[fk('b'),fk('a')]).signature);
+  });
+  it('多级、复合和库外同名父表不混淆，只接受新顺序并保留首表筛选',async()=>{
+    const f=fixture();
+    f.relations.set('alpha',[fk('beta'),fk('beta','copy','id'),fk('gamma','other')]);
+    f.relations.set('beta',[fk('gamma')]);
+    const draft=items.map((item,i)=>({...item,source:{...item.source,table:'from_'+i},
+      ...(!i && {filter:{whereClause:'id = 1',sortDirection:'ASC' as const,totalRows:1}})}));
+    const result=await f.run({action:'preview',items:draft,requestId:randomUUID()});
+    if (result.kind!=='preview') throw Error(JSON.stringify(result));
+    const {token,tables}=result.preview;
+    expect(tables).toMatchObject([
+      {sourceTable:'from_2',targetTable:'gamma',dependsOn:[],externalParents:[]},
+      {sourceTable:'from_1',targetTable:'beta',dependsOn:['gamma'],externalParents:[]},
+      {sourceTable:'from_0',targetTable:'alpha',dependsOn:['beta'],externalParents:['`other`.`gamma`']},
+    ]);
+    await expect(f.apply(token)).rejects.toThrow(/顺序/);
+    expect(f.append).not.toHaveBeenCalled();
+    const done=await f.run({action:'apply',token,confirmTables:['gamma','beta','alpha'],requestId:randomUUID()});
+    expect(done).toMatchObject({kind:'report',report:{checks:[
+      {targetTable:'gamma',status:'committed',scope:'table'},
+      {targetTable:'beta',status:'committed',scope:'table'},
+      {targetTable:'alpha',status:'committed',scope:'matching'},
+    ]}});
+    expect(f.append.mock.calls.map(([req])=>req.table)).toEqual(['gamma','beta','alpha']);
+    f.tab.emit('destroyed');
+  });
+  it('候选表同等可用时保留添加顺序，拒绝在请求中伪造依赖',async()=>{
+    const f=fixture();
+    f.relations.set('alpha',[fk('gamma')]);
+    const result=await f.run({action:'preview',items,requestId:randomUUID()});
+    if(result.kind!=='preview')throw Error('missing preview');
+    expect(result.preview.tables.map(t=>t.targetTable)).toEqual(['beta','gamma','alpha']);
+    const forged={...items[0],dependsOn:[],externalParents:[]};
+    await expect(f.run({action:'preview',items:[forged,items[1]],requestId:randomUUID()})).rejects.toThrow();
+    f.tab.emit('destroyed');
+  });
+  it('自引用、跨表循环和缺失或畸形外键目录均在确认前拒绝',async()=>{
+    const f=fixture();
+    f.relations.set('beta',[fk('alpha')]);
+    for (const [relations,expected] of [
+      [[fk('alpha')],/自引用/],[[fk('beta')],/循环/],
+      [undefined,/外键/],[[{...fk('beta'),referencedSchema:undefined}],/外键/],
+      [[fk('')],/外键/],[[{...fk('beta'),referencedColumn:''}],/外键/],
+    ] as const) {
+      f.relations.set('alpha',relations);
+      expect(await f.run({action:'preview',items,requestId:randomUUID()}))
+        .toMatchObject({kind:'error',message:expect.stringMatching(expected)});
+    }
+    expect(f.append).not.toHaveBeenCalled();
+    f.tab.emit('destroyed');
+  });
+  it('首次生产确认期间末表外键改变时整批零写入，原凭证不可复用',async()=>{
+    const f=fixture(async()=>{f.relations.set('gamma',[fk('beta')]);});
+    const token=await f.preview();
+    expect(await f.apply(token)).toMatchObject({kind:'error',beforeWrite:true,message:expect.stringMatching(/重新预检/)});
+    expect(f.append).not.toHaveBeenCalled();
+    await expect(f.apply(token)).rejects.toThrow(/失效/);
+    f.tab.emit('destroyed');
+  });
+  it('第二次审批期间父列漂移时停在该表，只允许重新预检尚未执行的表',async()=>{
+    let approval=0;
+    const f=fixture(async()=>{if (++approval===2) f.relations.set('beta',[{...fk('alpha'),referencedColumn:'value'}]);});
+    f.relations.set('beta',[fk('alpha')]);
+    const result=await f.apply(await f.preview());
+    if(result.kind!=='report')throw Error('missing report');
+    expect(result.report.checks.map(c=>c.status)).toEqual(['committed','failed','not-run']);
+    expect(f.append).toHaveBeenCalledTimes(1);
+    const retry={action:'retry' as const,requestId:randomUUID(),reportToken:result.report.reportToken};
+    f.relations.set('gamma',[fk('alpha')]);
+    expect(await f.run(retry)).toMatchObject({kind:'error'});
+    f.relations.delete('gamma');
+    expect(await f.run({...retry,requestId:randomUUID()})).toMatchObject({kind:'preview',preview:{tables:[
+      {targetTable:'gamma',dependsOn:[],externalParents:[]},
+    ]}});
+    f.tab.emit('destroyed');
+  });
+});
 
 describe('多表传输凭证和校验记录',()=>{
   it('拒绝缺失或未知的策略和在提交时追加的策略，缺少合并能力不能改为追加',async()=>{

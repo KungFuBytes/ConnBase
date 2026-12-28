@@ -8,6 +8,7 @@ import type { ConnectionRegistry } from '../drivers/registry';
 import type { IoJob } from './jobs';
 import { processTransfer, type ApproveTransfer, type TransferProof } from './transfer';
 import { TransferConflict, transferMode, written } from './transferReview';
+import { targetRelations, transferOrder } from './transferOrder';
 import { ProductionDeclined } from '../ipc/production';
 
 type Saved = {owner:WebContents; release:()=>void; expires:number} & (
@@ -130,6 +131,11 @@ export class TransferBatches {
         if (this.approve) await this.approve(proof.req.target,proof.req.mode,proof.counts);
         job.signal.throwIfAborted();
         check();
+        // Recheck even late children before committing a first parent. Each
+        // transaction also checks its own signature after production approval.
+        if (!i && !await this.targetsUnchanged(proofs,job.signal,check)) return {
+          kind:'error',beforeWrite:true,message:'无法确认目标表结构和外键与预检一致，未写入任何表。请刷新后重新预检。',
+        };
         await processTransfer(this.registry,owner,proof.req,{signal:job.signal,progress(phase,rows,total){
           check();
           job.progress(phase,rows,total,i);
@@ -147,10 +153,28 @@ export class TransferBatches {
     return {kind:'report',report:this.report(owner,checks,proofs.filter((_,i)=>checks[i].status==='not-run'))};
   }
 
+  private async targetsUnchanged(proofs:TransferProof[],signal:AbortSignal,check:()=>void) {
+    for (const proof of proofs) {
+      check();
+      signal.throwIfAborted();
+      const {connectionId,database,table,schema}=proof.req.target;
+      try {
+        const dst=this.registry.getSqlAdapter(connectionId);
+        if (proof.target!==dst) return false;
+        const structure=await dst.getTableStructure(database,table,schema);
+        const {type}=this.registry.getSession(connectionId).config;
+        if (targetRelations(type,structure).signature!==proof.relations.signature) return false;
+      } catch { return false; }
+    }
+    check();
+    signal.throwIfAborted();
+    return true;
+  }
+
   private async preview(owner:WebContents,requestId:string,items:TransferItem[],job:IoJob,check:()=>void,
     previous?:TransferProof[]):Promise<TransferBatchResult> {
     const proofs:TransferProof[]=[];
-    const tables:TransferBatchPreview['tables']=[];
+    const drafts:Omit<TransferBatchPreview['tables'][number],'dependsOn'|'externalParents'>[]=[];
     let sampleBytes=0;
     for (const [i,item] of items.entries()) {
       check();
@@ -165,7 +189,7 @@ export class TransferBatches {
         sampleBytes+=Buffer.byteLength(JSON.stringify([sample,decisions]),'utf8');
         if (sampleBytes>4*1024*1024) throw new TransferConflict('预览样本超过 4 MiB，请缩小范围或使用单表传输。');
         proofs.push(proof);
-        tables.push({sourceTable:item.source.table,targetTable:item.target.table,total:proof.total,sample,
+        drafts.push({sourceTable:item.source.table,targetTable:item.target.table,total:proof.total,sample,
           decisions,mode:proof.req.mode,counts:{...proof.counts}});
       } catch (error) {
         job.signal.throwIfAborted();
@@ -175,7 +199,14 @@ export class TransferBatches {
     }
     check();
     job.signal.throwIfAborted();
-    const token=this.remember(owner,{kind:'preview',proofs});
-    return {kind:'preview',preview:{token,tables}};
+    try {
+      const order=transferOrder(proofs.map(p=>p.relations));
+      const tables=order.map(({index,dependsOn,externalParents})=>({...drafts[index],dependsOn,externalParents}));
+      const token=this.remember(owner,{kind:'preview',proofs:order.map(t=>proofs[t.index])});
+      return {kind:'preview',preview:{token,tables}};
+    } catch (error) {
+      if (!(error instanceof TransferConflict)) throw error;
+      return {kind:'error',message:error.message+'未写入任何表。'};
+    }
   }
 }

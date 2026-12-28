@@ -13,6 +13,30 @@ import { countsText, modes, TransferModeField, TransferSamples, usePreviewExpiry
 const statuses={committed:'已提交',failed:'失败',unknown:'提交结果未知',stopped:'已停止', 'not-run':'未执行'};
 const stages={preview:'预检',write:'写入',commit:'提交',export:'导出'};
 
+function validNames(names:string[]) {
+  return Array.isArray(names) && new Set(names).size===names.length &&
+    Array.from(names).every(name=>typeof name==='string' && name.length>0 && !name.includes('\0'));
+}
+
+// Keep the user's draft intact. The host orders approvals by target FK, so match whole
+// entries (including source filters and column metadata), never just the row numbers.
+function orderedReview(plan:TransferBatchPreview, drafts:TransferDraft[]) {
+  if (typeof plan.token!=='string' || !plan.token || !Array.isArray(plan.tables) ||
+      plan.tables.length!==drafts.length) throw Error();
+  const targets=new Map(drafts.map(entry=>[entry.item.target.table,entry]));
+  const seen=new Set<string>();
+  const entries:TransferDraft[]=[];
+  for (const table of plan.tables) {
+    const entry=targets.get(table.targetTable);
+    if (!entry || seen.has(table.targetTable) || entry.item.source.table!==table.sourceTable ||
+        !table.total || !validPreview(table,entry.item) || !validNames(table.externalParents) ||
+        !validNames(table.dependsOn) || !table.dependsOn.every(parent=>seen.has(parent))) throw Error();
+    seen.add(table.targetTable);
+    entries.push(entry);
+  }
+  return {token:plan.token,tables:plan.tables,entries};
+}
+
 export function TransferReportExport({token}:{token:string}) {
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState('');
@@ -61,10 +85,11 @@ interface Props {
 }
 
 export function TransferBatchDialog({initial,sourcePath,targetPath,production,stale,onBack,onClose}:Props) {
-  const [entries,setEntries]=useState([initial]);
+  const [draftEntries,setEntries]=useState([initial]);
+  const [review,setReview]=useState<ReturnType<typeof orderedReview>>();
+  const entries=review?.entries ?? draftEntries;
   const items=entries.map(entry=>entry.item);
   const issues=entries.map(({item,columns,targets})=>inspectMapping(item.mode,columns,targets,item.mapping.map(m=>m.target)).issue);
-  const [review,setReview]=useState<TransferBatchPreview>();
   const [report,setReport]=useState<TransferReport>();
   const [history,setHistory]=useState<TransferReport[]>([]);
   const [confirmed,setConfirmed]=useState<string[]>([]);
@@ -83,8 +108,11 @@ export function TransferBatchDialog({initial,sourcePath,targetPath,production,st
   const editable=!review && !report && !history.length && !uncertain;
   const ready=!stale && !pendingDraft && !progress && !uncertain && !draft && !issues.some(Boolean);
   const writes=review?.tables.reduce((n,t)=>n+writeRows(t.counts),0) ?? 0;
+  const orderedByParents=review?.tables.some(t=>t.dependsOn.length>0);
   const appendOnly=items.every(item=>item.mode==='append');
   const pending=report?.checks.filter(c=>c.status==='not-run') ?? [];
+  const activeIndex=progress?.tableIndex ?? 0;
+  const activeTable=report ? pending[activeIndex]?.targetTable : items[activeIndex]?.target.table;
   const complete=items.every((item,i)=>confirmed[i]===item.target.table);
   const finish=()=>{
     if (active.current) return;
@@ -127,32 +155,34 @@ export function TransferBatchDialog({initial,sourcePath,targetPath,production,st
       if (active.current!==requestId) return;
       if (next.kind==='error') {
         resetReview();
-        const expired = next.message==='预览或记录已失效，请重新核对。';
-        if (review && !expired) setUncertain(true);
-        setError(review && !expired ? '批次未获完整确认，请先回查目标表，勿重复提交。' + next.message : next.message);
+        const unknown = review && next.beforeWrite!==true && next.message!=='预览或记录已失效，请重新核对。';
+        if (unknown) setUncertain(true);
+        setError(unknown ? '批次未获完整确认，请先回查目标表，勿重复提交。' + next.message : next.message);
         return;
       }
-      const selected=report ? entries.filter((_,i)=>report.checks[i].status==='not-run') : entries;
-      const checks=next.kind==='preview'?next.preview.tables:next.report.checks;
-      if (checks.length!==selected.length || selected.some(({item},i)=>
-          item.target.table!==checks[i].targetTable || item.source.table!==checks[i].sourceTable || item.mode!==checks[i].mode))
-        throw Error();
       if (next.kind==='preview' && !review) {
-        if (!next.preview.token || next.preview.tables.some((t,i)=>!t.total || !validPreview(t,selected[i].item)))
-          throw Error();
-        if (report) setHistory([...history,report]);
-        setEntries(selected);
-        setReport(undefined);
-        setReview(next.preview);
+        const selected=report ? entries.filter((_,i)=>report.checks[i].status==='not-run') : entries;
+        const ordered=orderedReview(next.preview,selected);
+        if (report) {
+          setHistory([...history,report]);
+          setEntries(selected);
+          setReport(undefined);
+        }
+        setReview(ordered);
       } else if (next.kind==='report' && review) {
-        if (!next.report.reportToken || next.report.checks.some((c,i)=>!validCheck(c,review.tables[i],items[i]))) throw Error();
+        const {reportToken,checks}=next.report;
+        if (!reportToken || !Array.isArray(checks) || checks.length!==items.length ||
+            items.some((item,i)=>checks[i].targetTable!==item.target.table || checks[i].sourceTable!==item.source.table ||
+              !validCheck(checks[i],review.tables[i],item) ||
+              (i>0 && checks[i-1].status!=='committed' && checks[i].status!=='not-run'))) throw Error();
+        setEntries(entries);
         setReport(next.report);
         setReview(undefined);
       } else throw Error('传输状态无法确认，请回查目标表。');
       setConfirmed([]);
     } catch {
       if (active.current!==requestId) return;
-      setError(review?'未收到完整的提交记录，请先回查目标表，勿直接重试。':'预检表清单、策略或样本不完整，请重新核对。');
+      setError(review?'未收到完整的提交记录，请先回查目标表，勿直接重试。':'预检表清单、依赖顺序、策略或样本不完整，请重新核对。');
       if (review) {setReview(undefined);setConfirmed([]);setUncertain(true);}
     } finally {
       if (active.current===requestId) {active.current='';setProgress(undefined);setStopping(false);}
@@ -184,9 +214,16 @@ export function TransferBatchDialog({initial,sourcePath,targetPath,production,st
           <Checks report={report}/>
         </> : <>
           <Alert tone={review && production?'danger':'warning'}>
-            {production && '生产环境 · '}预检逐表扫描源数据和目标主键，单表最多 10 万条源记录。仅检查完全相同的主键，类型转换和唯一约束仍可能引发冲突。
-            {review && <p>{writes?'预计写入 '+writes+' 行。':'无需写入，仅复核并生成报告。'}样本含实际行值，请逐表核对。</p>}
+            <div className="space-y-1">
+              <p>{production && '生产环境 · '}每表最多 10 万条源记录。预检仅匹配完全相同的主键，类型转换和唯一约束仍可能引发冲突。</p>
+              {review && <p>{writes?'预计写入 '+writes+' 行。':'无需写入，仅复核并生成报告。'}样本含实际行值，请逐表核对。</p>}
+            </div>
           </Alert>
+          {review && <div className="space-y-1">
+            <strong>执行顺序{orderedByParents && ' · 按目标外键先处理父表'}</strong>
+            {(orderedByParents || review.tables.some(t=>t.externalParents.length)) &&
+              <p className="text-xs text-[var(--cb-secondary)]">未逐行核对外键，请确认筛选范围和写入策略能覆盖所需的父记录。</p>}
+          </div>}
           {items.map((item,i)=>{
             const table=review?.tables[i];
             return <div key={item.target.table} className="space-y-2 border-b border-[var(--cb-border)] pb-3">
@@ -197,11 +234,19 @@ export function TransferBatchDialog({initial,sourcePath,targetPath,production,st
                   setEntries(entries.filter((_,index)=>index!==i));setError('');
                 }}>移除</Button>}
               </div>
+              {table && table.dependsOn.length>0 &&
+                <p className="text-xs break-all">批内父表　{table.dependsOn.join('、')}</p>}
+              {table && table.externalParents.length>0 && <Alert tone="warning">
+                <div className="min-w-0 space-y-1">
+                  <p className="break-all">批外父表　{table.externalParents.join('、')}</p>
+                  <p>本次不传输这些表，请先核对目标库中已有的父记录。</p>
+                </div>
+              </Alert>}
               <TransferModeField label={'第 '+(i+1)+' 张表写入策略'} value={item.mode}
                 disabled={!!progress || stale || uncertain || !!history.length}
                 onChange={mode=>{
                   resetReview();
-                  setEntries(entries.map((entry,index)=>index===i?{...entry,item:{...item,mode}}:entry));
+                  setEntries(draftEntries.map(entry=>entry.item===item?{...entry,item:{...item,mode}}:entry));
                 }}/>
               {issues[i] && <Alert tone="warning">{issues[i]}{i?'请移除此表后重新添加。':'请返回单表调整映射。'}</Alert>}
               {table && <p className="text-xs tabular-nums">{countsText(table.counts)} · 预计写入 {writeRows(table.counts)} 行</p>}
@@ -233,8 +278,9 @@ export function TransferBatchDialog({initial,sourcePath,targetPath,production,st
     </DialogBody>
     <DialogFooter>
       {progress ? <>
-        <span role="status" className="mr-auto text-xs">
-          第 {(progress.tableIndex ?? 0)+1} 张 · {stages[progress.phase]} · 已处理 {progress.rows} 行
+        <span role="status" className="mr-auto min-w-0 text-xs">
+          第 {activeIndex+1} 张 · {stages[progress.phase]} · 已处理 {progress.rows} 行
+          <span className="block max-w-48 truncate" title={activeTable}>{activeTable}</span>
         </span>
         <Button busy={stopping} onClick={stop}>{progress.phase==='commit'?'本表提交后停止':'停止批次'}</Button>
       </> : <>

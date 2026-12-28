@@ -69,12 +69,15 @@ export interface TransferReport {
 }
 export interface TransferBatchPreview {
   token:string;
-  tables:Array<TransferPreview & { sourceTable:string; targetTable:string }>;
+  /** Execution order. Parent identifiers are resolved from the target catalog by the main process. */
+  tables:Array<TransferPreview & {
+    sourceTable:string; targetTable:string; dependsOn:string[]; externalParents:string[];
+  }>;
 }
 export type TransferBatchResult =
   | {kind:'preview'; preview:TransferBatchPreview}
   | {kind:'report'; report:TransferReport}
-  | {kind:'error'; message:string};
+  | {kind:'error'; message:string; beforeWrite?:true};
 
 export interface IoProgress {
   requestId: string;

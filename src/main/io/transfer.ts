@@ -7,11 +7,12 @@ import type { ConnectionRegistry } from '../drivers/registry';
 import type { IoJob } from './jobs';
 import { tableReader } from './tableReader';
 import { checkSqliteSource } from './sqliteComparison';
+import { targetRelations, type TargetRelations } from './transferOrder';
 import { TransferConflict, TransferReview, transferMode, written } from './transferReview';
 
 type Preview = Extract<TransferRequest,{action:'preview'}>;
 export type TransferProof = {
-  req: Preview; source: object; target: object; signature: string;
+  req: Preview; source: object; target: object; signature: string; relations:TargetRelations;
   digest: string; total: number; counts: TransferCounts; targetDigests: string[];
 };
 type Plan = TransferProof & { owner: WebContents; release: () => void };
@@ -177,7 +178,8 @@ export async function processTransfer(registry:ConnectionRegistry, owner:WebCont
     const matches=(t:TransferTable,actual:typeof a,type:string)=>actual.database===t.database && actual.table===t.table &&
       actual.schema===(t.schema ?? (type==='postgresql'?'public':undefined));
     if (!matches(source,a,origin.config.type) || !matches(target,b,dest.config.type)) throw Error(changed);
-    const signature=JSON.stringify([a.columns,b.columns,origin.config.env,dest.config.env]);
+    const relations=targetRelations(dest.config.type,b);
+    const signature=JSON.stringify([a.columns,relations.signature,origin.config.env,dest.config.env]);
     if (plan && signature!==plan.signature) throw Error(changed);
     const {keys,fields,map}=checkMapping(mapping,a.columns,b.columns,mode);
     const keySet=preflightKeys || mode!=='append' ? new Set<string>() : undefined;
@@ -241,6 +243,6 @@ export async function processTransfer(registry:ConnectionRegistry, owner:WebCont
       },signal);
       check();
     }
-    return {proof:{req,source:src,target:dst,signature,digest:hash.digest('hex'),total:count,
+    return {proof:{req,source:src,target:dst,signature,relations,digest:hash.digest('hex'),total:count,
       counts:review.counts,targetDigests:review.digests},sample,decisions};
 }

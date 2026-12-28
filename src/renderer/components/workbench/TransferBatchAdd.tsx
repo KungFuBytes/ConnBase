@@ -59,7 +59,7 @@ export function TransferBatchAdd({items,onAdd,onDraft,disabled}:{
   };
   const reset=()=>{setError('');setPair(undefined);setMode('append');};
   return <fieldset className="min-w-0 space-y-3" disabled={disabled || loading}>
-    <p>新增表按整表传输，仅首表可沿用已应用的筛选。</p>
+    <p>仅最初选择的表可沿用筛选。新增表按整表传输，预检后按目标外键排列执行顺序。</p>
     <div className="grid grid-cols-2 gap-3">
       <Field label="新增源表">
         <Select value={from} onChange={e=>{

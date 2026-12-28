@@ -20,9 +20,9 @@ export function TransferModeField({value,onChange,disabled,label='写入策略'}
   value:TransferMode; onChange:(mode:TransferMode)=>void; disabled:boolean; label?:string;
 }) {
   return <div className="flex flex-wrap items-center gap-2 text-xs">
-    <label className="inline-flex items-center gap-2">
-      写入策略
-      <Select size="sm" value={value} aria-label={label} disabled={disabled} className="max-w-48"
+    <label className="inline-flex min-w-0 items-center gap-2">
+      <span className="shrink-0 whitespace-nowrap">写入策略</span>
+      <Select size="sm" value={value} aria-label={label} disabled={disabled} className="max-w-48 min-w-0"
         onChange={e=>onChange(e.target.value as TransferMode)}>
         {Object.entries(modes).map(([mode,title])=><option key={mode} value={mode}>{title}</option>)}
       </Select>

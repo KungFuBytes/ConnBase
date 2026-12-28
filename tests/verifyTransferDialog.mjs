@@ -59,16 +59,34 @@ const bundle = await build({
         transferBatch:async req=>{
           (log.batchCalls??=[]).push(req);
           if (req.action==='preview' && log.batchCalls.length===1) return {kind:'error',message:'第 2 张表存在主键冲突'};
-          if (req.action==='preview') log.batch=req.items;
+          if (req.action==='preview') log.batch=[...req.items.slice(1),req.items[0]];
           if (req.action==='retry') log.batch=log.batch.slice(2);
-          const tables=log.batch.map(item=>({sourceTable:item.source.table,targetTable:item.target.table,...preview(item)}));
+          const tables=log.batch.map((item,i)=>({sourceTable:item.source.table,targetTable:item.target.table,...preview(item),
+            dependsOn:i?[log.batch[i-1].target.table]:[],externalParents:i?[]:['"public"."'+'vendor'.repeat(30)+'"']}));
+          if (log.bad==='legacy') {
+            tables.unshift(tables.pop());
+            for (const table of tables) {
+              delete table.dependsOn;
+              delete table.externalParents;
+            }
+          }
+          if (log.bad==='missing') delete tables[0].dependsOn;
+          if (log.bad==='duplicate') tables[1]=tables[0];
+          if (log.bad==='forward') tables[0].dependsOn=[tables[1].targetTable];
+          if (log.bad==='unknown') tables[1].dependsOn=['not-selected'];
+          if (log.bad==='repeat') tables[1].dependsOn.push(tables[0].targetTable);
+          if (log.bad==='external') tables[1].externalParents=[null];
+          if (log.bad==='source') tables[0].sourceTable='orders';
+          if (log.bad==='mode') tables[1].mode='append';
           if (req.action!=='apply') return {kind:'preview',preview:{token:'batch-'+tables.length,tables}};
+          if (log.changed) return {kind:'error',message:'目标外键已变化，未写入任何表。',beforeWrite:true};
+          if (log.badReport) tables.reverse();
           return {kind:'report',report:{completedAt:new Date().toISOString(),reportToken:'report-'+tables.length,
             checks:tables.map((t,i)=>{
               const expectedRows=t.counts.insert+t.counts.update;
               return {sourceTable:t.sourceTable,targetTable:t.targetTable,mode:t.mode,counts:t.counts,
-                scope:log.batch[i].filter?'matching':'table',expectedRows,verifiedRows:i?null:expectedRows,
-                status:['committed','failed','not-run'][i]};
+                scope:log.batch[i].filter?'matching':'table',expectedRows,verifiedRows:i&&!log.batchFull?null:expectedRows,
+                status:log.batchFull?'committed':['committed','failed','not-run'][i]};
             })}};
         },
         onProgress: handler => { handlers.add(handler); return () => handlers.delete(handler); },
@@ -227,22 +245,44 @@ try {
   await assertFits();
   await click('预检批次');
   await dialog.getByText(/第 2 张表存在主键冲突/).waitFor();
+  for (const bad of ['legacy','missing','duplicate','forward','unknown','repeat','external','source','mode']) {
+    await page.evaluate(bad=>{transferTest.bad=bad;},bad);
+    await click('预检批次');
+    await dialog.getByText(/预检表清单/).waitFor();
+    assert.equal(await field('确认第 1 张目标表名').count(),0);
+  }
+  await page.evaluate(()=>{transferTest.bad='';});
   await click('预检批次');
-  await field('确认第 1 张目标表名').fill('orders_copy');
+  await dialog.getByText('1. items → items',{exact:true}).waitFor();
+  await dialog.getByText('3. orders → orders_copy',{exact:true}).waitFor();
+  await dialog.getByText(/批内父表.*messages/).waitFor();
+  await dialog.getByText(/批外父表.*"public"\."vendor/).waitFor();
+  await dialog.getByText(/未逐行核对外键/).waitFor();
+  await field('确认第 1 张目标表名').fill('items');
   await dialog.getByText(/跳过 2 · 相同 0 · 预计写入 0 行/).waitFor();
-  await field('第 2 张表写入策略').selectOption('upsert');
+  await field('第 1 张表写入策略').selectOption('upsert');
   assert.equal(await field('确认第 1 张目标表名').count(),0);
+  await dialog.getByText('1. orders → orders_copy',{exact:true}).waitFor();
+  assert.equal(await field('第 2 张表写入策略').inputValue(),'upsert');
+  await click('预检批次');
+  await field('确认第 1 张目标表名').fill('items');
+  await click('调整批次');
+  await dialog.getByText('1. orders → orders_copy',{exact:true}).waitFor();
   await click('预检批次');
   assert.equal(await field('确认第 1 张目标表名').inputValue(),'');
   await dialog.getByText(/预计写入 5 行/).waitFor();
-  await dialog.getByText('字段映射与预览样本',{exact:true}).nth(2).click();
+  await dialog.getByText('字段映射与预览样本',{exact:true}).nth(1).click();
   await dialog.getByText('"原值-1"',{exact:true}).waitFor();
-  await field('第 3 张表预览记录').selectOption('1');
+  await field('第 2 张表预览记录').selectOption('1');
   await dialog.getByText('目标无此主键 · 跳过，不写入').waitFor();
   await field('确认第 1 张目标表名').fill('orders_copy');
   await field('确认第 2 张目标表名').fill('items');
-  assert.ok(await button('确认写入 3 张表').isDisabled());
   await field('确认第 3 张目标表名').fill('messages');
+  assert.ok(await button('确认写入 3 张表').isDisabled());
+  await field('确认第 1 张目标表名').fill('items');
+  await field('确认第 2 张目标表名').fill('messages');
+  assert.ok(await button('确认写入 3 张表').isDisabled());
+  await field('确认第 3 张目标表名').fill('orders_copy');
   await assertFits();
   await click('确认写入 3 张表');
   await dialog.getByText('未执行',{exact:true}).waitFor();
@@ -252,21 +292,26 @@ try {
   await click('导出校验记录');
   assert.equal(await page.evaluate(()=>transferTest.saved),'report-3');
   await click('重新预检 1 张未执行表');
-  assert.equal(await field('第 1 张表写入策略').inputValue(),'update');
+  assert.equal(await field('第 1 张表写入策略').inputValue(),'append');
+  await dialog.getByText('WHERE name IS NOT NULL',{exact:true}).waitFor();
   assert.ok(await field('第 1 张表写入策略').isDisabled());
-  assert.ok(await button('确认写入 1 张表').isDisabled());
-  await field('确认第 1 张目标表名').fill('messages');
-  await click('确认写入 1 张表');
-  await dialog.getByText('本次各表已完成校验，写入 1 行。').waitFor();
-  await dialog.getByRole('cell',{name:'1 / 1',exact:true}).waitFor();
+  assert.ok(await button('确认追加 1 张表').isDisabled());
+  await field('确认第 1 张目标表名').fill('orders_copy');
+  await click('确认追加 1 张表');
+  await dialog.getByText('本次各表已完成校验，写入 2 行。').waitFor();
+  await dialog.getByRole('cell',{name:'2 / 2',exact:true}).waitFor();
   const batch=await page.evaluate(()=>transferTest.batchCalls);
   assert.deepEqual(batch[0].items.map(item=>item.filter?.totalRows),[2,undefined,undefined]);
   assert.deepEqual(batch[0].items.map(item=>item.mode),['append','skip','update']);
-  assert.deepEqual(batch[2].items.map(item=>item.mode),['append','upsert','update']);
-  assert.deepEqual(batch[3].confirmTables,['orders_copy','items','messages']);
-  assert.equal(batch[4].reportToken,'report-3');
-  assert.deepEqual(batch[5].confirmTables,['messages']);
-  assert.equal(batch[5].items,undefined);
+  assert.deepEqual(batch.at(-4).items.map(item=>item.mode),['append','upsert','update']);
+  for (const req of batch.slice(0,-3)) {
+    assert.deepEqual(req.items.map(item=>item.target.table),['orders_copy','items','messages']);
+    assert.deepEqual(req.items.map(item=>item.filter?.totalRows),[2,undefined,undefined]);
+  }
+  assert.deepEqual(batch.at(-3).confirmTables,['items','messages','orders_copy']);
+  assert.equal(batch.at(-2).reportToken,'report-3');
+  assert.deepEqual(batch.at(-1).confirmTables,['orders_copy']);
+  assert.equal(batch.at(-1).items,undefined);
   await click('关闭批次');
   await field('WHERE').fill('0');
   await click('筛选');
@@ -381,9 +426,47 @@ try {
   assert.equal(applied[0].mode,'update');
   assert.deepEqual(Object.keys(applied[1]).sort(),['action','confirmTable','requestId','token']);
   await click('返回表格');
+  await setup('c');
+  await page.evaluate(()=>{transferTest.batchFull=true;});
+  const addParent=async()=>{
+    await click('添加更多表');
+    await field('新增源表').selectOption('items');
+    await click('读取字段');
+    await click('加入批次');
+    await click('预检批次');
+  };
+  await addParent();
+  await field('确认逐表独立提交').check();
+  await page.clock.fastForward(301000);
+  await dialog.getByText(/预览已失效/).waitFor();
+  await dialog.getByText('1. orders → orders_copy',{exact:true}).waitFor();
+  await click('预检批次');
+  assert.equal(await field('确认逐表独立提交').isChecked(),false);
+  await field('确认逐表独立提交').check();
+  await page.evaluate(()=>{transferTest.changed=true;});
+  await click('确认追加 2 张表');
+  await dialog.getByText('目标外键已变化，未写入任何表。',{exact:true}).waitFor();
+  await dialog.getByText('1. orders → orders_copy',{exact:true}).waitFor();
+  await page.evaluate(()=>{transferTest.changed=false;});
+  await click('预检批次');
+  assert.equal(await field('确认逐表独立提交').isChecked(),false);
+  await field('确认逐表独立提交').check();
+  await click('确认追加 2 张表');
+  await dialog.getByText('本次各表已完成校验，写入 4 行。').waitFor();
+  assert.deepEqual(await page.evaluate(()=>transferTest.batchCalls.at(-1).confirmTables),['items','orders_copy']);
+  await click('关闭批次');
+  await setup('c');
+  await addParent();
+  await field('确认逐表独立提交').check();
+  await page.evaluate(()=>{transferTest.badReport=true;});
+  await click('确认追加 2 张表');
+  await dialog.getByText(/未收到完整的提交记录/).waitFor();
+  assert.equal(await button('预检批次').count(),0);
+  assert.equal(await button('确认追加 2 张表').count(),0);
+  await click('关闭批次');
   assert.equal(await page.evaluate(()=>transferTest.listeners()),0);
   assert.deepEqual(errors,[]);
-  console.log('PASS transfer strategies, row decisions, counts, expiration, retry, confirmation, cancellation and narrow layout');
+  console.log('PASS transfer strategies, dependency order, filtered retry, row decisions, counts, expiration, confirmation, cancellation and narrow layout');
 } finally {
   await browser.close();
 }
