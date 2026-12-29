@@ -1,5 +1,5 @@
 import {app,dialog,powerMonitor} from 'electron';
-import type {SyncRequest} from '../../shared/types/sync';
+import type {SyncRequest,SnippetRef} from '../../shared/types/sync';
 import type {WorkspaceAccess} from '../security/access';
 import type {AppStore} from '../storage/appStore';
 import {SyncService} from '../sync/service';
@@ -47,6 +47,8 @@ export function registerWorkspaceSync(store:AppStore,access:WorkspaceAccess,onSe
   app.on('before-quit',()=>{clearInterval(timer);sync.shutdown();});
 
   handle('workspace:syncStatus',()=>sync.status());
+  handle('workspace:syncProfiles',()=>store.snippetProfiles());
+  handle('workspace:syncForget',(_event,ref:SnippetRef)=>sync.forgetSnippet(ref));
   handle('workspace:syncCheck',(_event,id:string)=>{
     if(typeof id!=='string'||!id)throw Error('请选择定时任务。');
     return check(id);
@@ -58,8 +60,9 @@ export function registerWorkspaceSync(store:AppStore,access:WorkspaceAccess,onSe
   handle('workspace:syncPreview',(_e,req:SyncRequest)=>sync.preview(req,access.session));
   handle('workspace:syncCancel',()=>sync.cancel());
   handle('workspace:syncApply',async (_e,req:SyncRequest,id:string)=>{
-    await sync.apply(req,id,access.session);
+    const result=await sync.apply(req,id,access.session);
     changed();
     if(req.direction==='receive' && req.applySettings)onSettings();
+    return result;
   });
 }

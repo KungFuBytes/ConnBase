@@ -2,6 +2,8 @@ import React,{useEffect,useRef,useState} from 'react';
 import {Cloud} from 'lucide-react';
 import {syncIntervals,type SyncInterval,type SyncCounts,type SyncPreview,type SyncRequest} from '../../../shared/types/sync';
 import {intervalName,ScheduleInfo,type useSyncSchedule} from './SyncSchedule';
+import type {SnippetProvider,SnippetRef} from '../../../shared/types/sync';
+import {providers,SnippetFields,SnippetReview,SnippetSaved,useSnippetFields} from './SnippetFields';
 import {formatError} from '../../../shared/utils/formatters';
 import {Alert,Button,Dialog,DialogBody,DialogFooter,Field,Input,Select} from '../../design-system';
 import {getApi} from '../../services/api';
@@ -16,6 +18,7 @@ function Review({preview:p,request:r}:{preview:SyncPreview;request:SyncRequest})
     <div><div className="font-medium">{send?'保存到':'读取自'}</div>
       <p className="break-all select-text" dir="ltr">{p.location}</p>
       {!send && <p>创建于 {new Date(p.createdAt).toLocaleString()}</p>}</div>
+    {r.destination.kind==='snippet'&&<SnippetReview dest={r.destination} send={send}/>}
     {r.scheduleMinutes&&<Alert tone="info">
       {p.scheduleEffect==='replace'?'替换本机原有定时任务。':''}本次上传成功后，{intervalName(r.scheduleMinutes)}检查一次。
       有变化时按本次范围替换远端文件，{r.includeSql?'包括以后收藏的 SQL。':'不含收藏 SQL。'}
@@ -51,7 +54,11 @@ function Review({preview:p,request:r}:{preview:SyncPreview;request:SyncRequest})
 
 export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:ReturnType<typeof useSyncSchedule>}){
   const [minutes,setMinutes]=useState<SyncInterval>();
-  const [send,setSend]=useState(true),[web,setWeb]=useState(false);
+  const [send,setSend]=useState(true);
+  const [place,setPlace]=useState<'file'|'webdav'|SnippetProvider>('file');
+  const snippet=useSnippetFields();
+  const [result,setResult]=useState<SnippetRef>();
+  const web=place==='webdav',online=place!=='file';
   const [url,setUrl]=useState(''),[username,setUsername]=useState(''),[secret,setSecret]=useState('');
   const [password,setPassword]=useState(''),[repeat,setRepeat]=useState('');
   const [sql,setSql]=useState(false),[settings,setSettings]=useState(true);
@@ -59,15 +66,19 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
   const initial=useRef<HTMLSelectElement>(null);
   const back=useRef<HTMLButtonElement>(null);
+  const problem=useRef<HTMLDivElement>(null);
   useEffect(()=>{if(preview)back.current?.focus();},[preview]);
+  useEffect(()=>{if(error)problem.current?.scrollIntoView({block:'nearest'});},[error]);
   const api=getApi().workspace;
   const request:SyncRequest={direction:send?'send':'receive',password,includeSql:sql,applySettings:settings,
     scheduleMinutes:send&&web?minutes:undefined,
-    destination:web?{kind:'webdav',url:url.trim(),username:username.trim(),secret}:{kind:'file'}};
-  const action=send?(web?'上传':'保存'):'恢复';
+    destination:snippet.dest??(web?{kind:'webdav',url:url.trim(),username:username.trim(),secret}:{kind:'file'})};
+  const action=send?(online?'上传':'保存'):'恢复';
   const mismatch=send && !!repeat && repeat!==password;
-  const ready=!!password.trim() && Array.from(password).length>=10 && Array.from(password).length<=128 &&
-    (!send||password===repeat) && (!web||!!url.trim()&&!!username.trim()&&!!secret.trim());
+  const ready=!snippet.removing && !!password.trim() && Array.from(password).length>=10 && Array.from(password).length<=128 &&
+    (!send||password===repeat) && (!web||!!url.trim()&&!!username.trim()&&!!secret.trim()) &&
+    (!snippet.dest || (!!snippet.dest.token.trim()||!!snippet.profile?.hasToken) &&
+      (send||!!snippet.dest.id) && (snippet.dest.provider!=='gitlab'||!!snippet.dest.instance.trim()));
   const cancel=()=>{
     void api.syncCancel().catch(()=>{});
     if(!busy)close();
@@ -78,7 +89,11 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
     setError('');
     try{
       if(!preview){setPreview(await api.syncPreview(request));return;}
-      await api.syncApply(request,preview.id);
+      const saved=await api.syncApply(request,preview.id);
+      if(saved){
+        setPassword('');setRepeat('');snippet.select();setPreview(null);setResult(saved);
+        return;
+      }
       if(!send)await useAppStore.getState().refreshSyncedWorkspace();
       useAppStore.getState().pushToast({level:'success',title:request.scheduleMinutes?'已上传并开启定时检查':send?'已'+action+'加密快照':'工作台已恢复',
         detail:send?undefined:'已有连接与凭据已保留。请核对新增连接后再使用。'});
@@ -88,22 +103,34 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
       setPreview(null);
     }finally{setBusy(false);}
   };
+  if(result)return <Dialog open title="同步工作台" width={496} icon={<Cloud size={18}/>} onClose={close}>
+    <DialogBody><SnippetSaved result={result}/></DialogBody>
+    <DialogFooter><Button variant="primary" onClick={close}>完成</Button></DialogFooter>
+  </Dialog>;
   return <Dialog open title="同步工作台" width={556} icon={<Cloud size={18}/>} initialFocusRef={initial} onClose={cancel}>
     <DialogBody>
       {!preview&&schedule.failed&&<Alert tone="warning">无法读取定时上传状态。<Button size="sm" onClick={schedule.refresh}>重试</Button></Alert>}
       {!preview&&schedule.job&&<ScheduleInfo key={schedule.job.id} job={schedule.job} disabled={busy}/>}
       {preview?<Review preview={preview} request={request}/>:
-        <fieldset disabled={busy} className="grid grid-cols-2 min-w-0 gap-3" onChange={()=>setError('')}>
+        <fieldset disabled={busy||snippet.removing} className="grid grid-cols-2 min-w-0 gap-3" onChange={()=>setError('')}>
           <Field label="操作">
             <Select ref={initial} value={send?'send':'receive'} onChange={e=>{setSend(e.target.value==='send');setRepeat('');setMinutes(undefined);}}>
               <option value="send">保存快照</option><option value="receive">恢复快照</option>
             </Select>
           </Field>
           <Field label="位置">
-            <Select value={web?'webdav':'file'} onChange={e=>{setWeb(e.target.value==='webdav');setSecret('');setMinutes(undefined);}}>
+            <Select value={place} onChange={e=>{
+              const next=e.target.value as typeof place;
+              setPlace(next);setSecret('');setPassword('');setRepeat('');setMinutes(undefined);
+              snippet.select(next==='file'||next==='webdav'?undefined:next);
+            }}>
               <option value="file">本地文件</option><option value="webdav">WebDAV</option>
+              {Object.entries(providers).map(([key,name])=><option key={key} value={key}
+                disabled={snippet.loading||!!snippet.error}>{name}</option>)}
             </Select>
           </Field>
+          {snippet.error&&<Alert className="col-span-2" tone="warning">{snippet.error}<Button size="sm" onClick={snippet.retry}>重试</Button></Alert>}
+          {snippet.dest&&<SnippetFields key={place} model={snippet} send={send}/>}
           {web && <>
             <Field className="col-span-2" label="WebDAV 文件地址" hint="使用已有目录，文件名以 .cbsync 结尾。预览时会访问该地址。">
               <Input value={url} type="url" autoComplete="off" placeholder="https://dav.example.org/workspace.cbsync"
@@ -136,7 +163,7 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
               '先预览新增和冲突项。已有连接和收藏的 SQL 会保留。请只恢复自己信任的快照。'}</p>
           </div>
         </fieldset>}
-      {error && <Alert tone="danger">{error}</Alert>}
+      {error && <Alert ref={problem} tone="danger">{error}</Alert>}
     </DialogBody>
     <DialogFooter>
       {preview && <Button ref={back} disabled={busy} className="mr-auto" onClick={()=>{
@@ -144,7 +171,7 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
       }}>返回修改</Button>}
       <Button onClick={cancel}>{busy?'停止':'取消'}</Button>
       <Button variant="primary" busy={busy} disabled={!ready} onClick={()=>void submit()}>
-        {preview?(request.scheduleMinutes?'上传并开启定时任务':'确认'+action):web?'预览'+action:'选择文件并预览'}
+        {preview?(request.scheduleMinutes?'上传并开启定时任务':'确认'+action):online?'预览'+action:'选择文件并预览'}
       </Button>
     </DialogFooter>
   </Dialog>;

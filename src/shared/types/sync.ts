@@ -15,9 +15,23 @@ export interface SyncScheduleStatus {
 export type ScheduleResult='deferred'|'unchanged'|'uploaded'|'paused'|'retry';
 export type WebDavDestination={kind:'webdav';url:string;username:string;secret:string};
 
+export type SnippetProvider='github'|'gitee'|'gitlab';
+export interface SnippetRef {
+  provider:SnippetProvider;
+  instance:string;
+  id:string;
+}
+export interface SnippetProfile extends SnippetRef {hasToken:boolean}
+export interface SnippetDestination extends SnippetRef {
+  kind:'snippet';
+  token:string;
+  remember:boolean;
+}
+
 export type SyncDestination =
   | {kind:'file'}
-  | WebDavDestination;
+  | WebDavDestination
+  | SnippetDestination;
 
 export interface SyncRequest {
   direction:'send'|'receive';

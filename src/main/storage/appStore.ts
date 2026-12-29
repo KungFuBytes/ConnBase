@@ -1,5 +1,7 @@
 import {snapshot,merge,validReceipts,type SyncReceipt,type Snapshot} from '../sync/snapshot';
 import {validSchedule,openSchedule,sealSchedule,type StoredSchedule} from '../sync/schedule';
+import {validSnippetProfiles,resolveSnippet,sealSnippet,withSnippet,sameSite,snippetKey,type StoredSnippet} from '../sync/snippetProfiles';
+import type {SnippetDestination,SnippetRef} from '../../shared/types/sync';
 import type {SyncInterval,WebDavDestination,SchedulePause} from '../../shared/types/sync';
 import {validPluginLocale} from '../../shared/plugins/localization';
 import {isNetworkRef,openProfile,routeProfiles,sealProfile,validProfiles,type StoredProfile} from './networkProfiles';
@@ -30,6 +32,7 @@ import {
 interface PersistedState {
   syncReceipts?:SyncReceipt[];
   syncSchedule?:StoredSchedule;
+  snippetProfiles?:StoredSnippet[];
   networkProfiles?:StoredProfile[];
   csvTasks?: StoredCsvTask[];
   objectPins?: StoredObjectPin[];
@@ -134,9 +137,10 @@ export class AppStore {
       const parsed = JSON.parse(this.crypto.openWorkspace(raw)) as PersistedState;
       if (parsed?.version !== STORE_VERSION ||
           !Object.keys(parsed).every(key => ['version', 'connections', 'groups', 'tagNames', 'history', 'snippets',
-            'syncReceipts', 'syncSchedule', 'networkProfiles', 'settings', 'objectPins', 'transferRecoveries', 'activityArchives', 'csvTasks'].includes(key)) ||
+            'syncReceipts', 'syncSchedule', 'snippetProfiles', 'networkProfiles', 'settings', 'objectPins', 'transferRecoveries', 'activityArchives', 'csvTasks'].includes(key)) ||
           !validReceipts(parsed.syncReceipts) ||
           !validSchedule(parsed.syncSchedule) ||
+          !validSnippetProfiles(parsed.snippetProfiles) ||
           !validProfiles(parsed.networkProfiles) ||
           !Array.isArray(parsed.connections) ||
           !parsed.connections.every(isStoredConnection) ||
@@ -237,7 +241,8 @@ export class AppStore {
 
   clearCredentials(): void {
     const networkProfiles=this.state.networkProfiles?.map(({credential,...p})=>({...p,revision:uuidv4()}));
-    this.commit({ ...this.state,networkProfiles, syncSchedule:undefined, connections: this.state.connections.map(removeCredentials) });
+    const snippetProfiles=this.state.snippetProfiles?.map(({credential,...ref})=>ref);
+    this.commit({ ...this.state,networkProfiles,snippetProfiles,syncSchedule:undefined, connections: this.state.connections.map(removeCredentials) });
   }
 
   getTagNames(): string[] {
@@ -261,6 +266,25 @@ export class AppStore {
     return rows;
   }
 
+  snippetProfiles(){
+    return (this.state.snippetProfiles??[]).map(({credential,...ref})=>({...ref,hasToken:!!credential}));
+  }
+
+  resolveSnippet(dest:SnippetDestination,send:boolean){
+    return resolveSnippet(this.crypto,this.state.snippetProfiles??[],dest,send);
+  }
+
+  prepareSnippet(dest:SnippetDestination){return sealSnippet(this.crypto,dest);}
+
+  forgetSnippet(ref:SnippetRef){
+    const profiles=this.state.snippetProfiles??[];
+    const saved=profiles.find(item=>ref&&sameSite(item,ref)&&item.id===ref.id);
+    if(!saved)throw Error('片段记录已变化，请重新打开。');
+    const target=snippetKey(saved);
+    this.commit({...this.state,snippetProfiles:profiles.filter(item=>item!==saved),
+      syncReceipts:this.state.syncReceipts?.filter(r=>r.target!==target)});
+  }
+
   get syncSchedule(){return this.state.syncSchedule && {...this.state.syncSchedule};}
 
   prepareSchedule(dest:WebDavDestination,password:string,minutes:SyncInterval,includeSql:boolean,data:Snapshot){
@@ -279,22 +303,24 @@ export class AppStore {
     this.commit({...this.state,syncSchedule:paused?{...job,paused}:undefined});
   }
 
-  recordSync(receipt:SyncReceipt,schedule?:StoredSchedule){
+  recordSync(receipt:SyncReceipt,{schedule,snippet}:{schedule?:StoredSchedule;snippet?:StoredSnippet}={}){
+    const snippetProfiles=withSnippet(this.state.snippetProfiles,snippet);
     if(schedule && (!validSchedule(schedule)||schedule.target!==receipt.target))throw Error('定时上传配置无效。');
     const previous=this.state.syncSchedule;
     // A manual upload to this exact target supersedes the scheduled scope and credentials.
     const syncSchedule=schedule??(previous?.target===receipt.target?undefined:previous);
-    this.commit({...this.state,syncSchedule,syncReceipts:this.receipts(receipt)});
+    this.commit({...this.state,syncSchedule,snippetProfiles,syncReceipts:this.receipts(receipt)});
   }
 
   previewSnapshot(data:Snapshot){return merge(this.state,data,false).plan;}
 
-  mergeSnapshot(data:Snapshot,applySettings:boolean,receipt?:SyncReceipt){
+  mergeSnapshot(data:Snapshot,applySettings:boolean,receipt?:SyncReceipt,snippet?:StoredSnippet){
     const {plan,patch}=merge(this.state,data,applySettings);
     const syncReceipts=receipt?this.receipts(receipt):this.state.syncReceipts;
     // Never automatically forward newly restored data to a previously approved endpoint.
     const previous=this.state.syncSchedule;
-    this.commit({...this.state,...patch,syncReceipts,syncSchedule:previous?{...previous,paused:'restored'}:undefined});
+    const snippetProfiles=withSnippet(this.state.snippetProfiles,snippet);
+    this.commit({...this.state,...patch,snippetProfiles,syncReceipts,syncSchedule:previous?{...previous,paused:'restored'}:undefined});
     return plan;
   }
 

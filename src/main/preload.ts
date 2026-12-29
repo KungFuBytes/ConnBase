@@ -345,6 +345,8 @@ const api: NexusApi = {
   workspace: {
     syncPreview: request => ipcRenderer.invoke('workspace:syncPreview', request),
     syncApply: (request,id) => ipcRenderer.invoke('workspace:syncApply', request,id),
+    syncProfiles: ()=>ipcRenderer.invoke('workspace:syncProfiles'),
+    syncForget: ref=>ipcRenderer.invoke('workspace:syncForget',ref),
     syncCancel: () => ipcRenderer.invoke('workspace:syncCancel'),
     syncStatus: () => ipcRenderer.invoke('workspace:syncStatus'),
     syncCheck: id => ipcRenderer.invoke('workspace:syncCheck',id),
