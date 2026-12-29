@@ -29,3 +29,32 @@ export interface SqlActivitySnapshot extends Record<ActivityKind, ActivitySample
   sessionToken: string;
   notice?: string;
 }
+
+export const activityPointLimit = 1440;
+export const activityScopeLimit = 8;
+export interface ActivityPoint extends Record<ActivityKind, number | null> {
+  at: number;
+  truncated: ActivityKind[];
+  maxWait: number | null;
+  lowerBound: boolean;
+  limited: boolean;
+}
+export interface ActivityArchiveState {
+  enabled: boolean;
+  count: number;
+  stale: boolean;
+  version: string | null;
+}
+export interface ActivityArchiveView extends ActivityArchiveState {
+  points: ActivityPoint[];
+}
+export interface ActivityReading extends SqlActivitySnapshot {
+  archive: ActivityArchiveState | null;
+}
+export interface ActivityArchiveRequest {
+  connectionId: string;
+  database: string;
+  sessionToken: string;
+  action: 'list' | 'enable' | 'disable' | 'clear';
+  version: string | null;
+}

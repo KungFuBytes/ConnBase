@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { assertReadOnlySql } from '../sdk/readOnlySql';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
-import { readSqlActivity, validateActivityRequest } from '../src/main/ipc/sqlActivity';
+import { ActivityArchives, readSqlActivity, validateActivityRequest } from '../src/main/ipc/sqlActivity';
 import { activityQueries } from '../src/main/ipc/sqlActivityQueries';
 import type { SqlActivityRequest } from '../src/shared/types/sqlActivity';
 
@@ -19,7 +19,7 @@ function fixture(type='postgresql') {
     return result([]);
   });
   const adapter = {executeQuery};
-  const config = {type,readOnly:true,database:req.database,password:'private-password'};
+  const config = {id:req.connectionId,type,readOnly:true,database:req.database,password:'private-password'};
   let session = {config,adapter,state:{connectedAt:'2026-12-29T00:00:00.000Z'}};
   // Keep the timestamp, settings and even the adapter identical to exercise object identity.
   const reconnect = () => { session = {...session}; };
@@ -30,6 +30,36 @@ function fixture(type='postgresql') {
 }
 
 describe('只读会话诊断',()=>{
+  it('只允许当前工作区和数据库管理摘要，不接受前端传入历史记录或重放旧令牌',async()=>{
+    const f=fixture(),sample=await f.read();
+    const input={action:'list',version:null,connectionId:req.connectionId,database:req.database,sessionToken:sample.sessionToken};
+    const connectionRevision=vi.fn(()=>'revision');
+    const activityArchive=vi.fn(()=>({enabled:true,stale:false,version:null,points:[],count:0}));
+    const service=new ActivityArchives(f.registry,{connectionRevision,activityArchive});
+    expect(()=>service.manage(input,0)).toThrow();
+    service.bind(f.registry.getSession(req.connectionId),'revision');
+    for(const invalid of [{action:'append'},{action:'enable',points:[]},{version:'bad'},{database:'other'},
+      {connectionId:'other'},{sessionToken:'b'.repeat(64)},{sessionToken:null},{version:undefined}]){
+      expect(()=>service.manage({...input,...invalid},0)).toThrow();
+    }
+    expect(()=>service.manage(input,1)).toThrow();
+    expect(activityArchive).not.toHaveBeenCalled();
+    expect(service.manage(input,0)).toMatchObject({enabled:true});
+    expect(service.record(req.connectionId,sample,0)).toEqual({enabled:true,stale:false,count:0,version:null});
+    expect(JSON.stringify(activityArchive.mock.calls)).not.toContain(sample.sessionToken);
+    activityArchive.mockImplementationOnce(()=>{throw Error('private store path');});
+    expect(service.record(req.connectionId,sample,0)).toBeNull();
+    activityArchive.mockImplementationOnce(()=>{throw Error('private store path');});
+    expect(()=>service.manage(input,0)).toThrow(/^本机采样摘要操作失败/);
+    connectionRevision.mockReturnValueOnce('edited');
+    expect(()=>service.manage(input,0)).toThrow();
+    f.reconnect();
+    service.bind(f.registry.getSession(req.connectionId),'revision');
+    expect(()=>service.manage(input,0)).toThrow();
+    expect(service.record(req.connectionId,sample,0)).toBeNull();
+    expect(activityArchive).toHaveBeenCalledTimes(4);
+  });
+
   it('首次请求必须显式传空令牌，拒绝旧格式、未知字段和无效令牌',()=>{
     const {sessionToken,...old} = req;
     expect(()=>validateActivityRequest(old)).toThrow(/只接受/);

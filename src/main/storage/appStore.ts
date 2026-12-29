@@ -8,6 +8,9 @@ import { assertLocalSource, isConnection, isConnectionGroup, parseConnectionExpo
 import { CryptoStore } from '../security/cryptoStore';
 import { pinRevision, validObjectPins, type StoredObjectPin } from './objectPins';
 import {
+  updateActivityArchive, validActivityArchives, type ArchiveCommand, type ArchiveScope, type StoredActivityArchive,
+} from './activityArchive';
+import {
   transferRecoveryLimit, validTransferRecoveries, validTransferRecovery, type StoredTransferRecovery,
 } from './transferRecovery';
 import { sqlObjectKey, validObjectIdentity, type LocalObjectPin, type SqlObjectIdentity } from '../../shared/types/objectPins';
@@ -19,6 +22,7 @@ import {
 interface PersistedState {
   objectPins?: StoredObjectPin[];
   transferRecoveries?: StoredTransferRecovery[];
+  activityArchives?: StoredActivityArchive[];
   version: number;
   connections: StoredConnection[];
   groups: ConnectionGroup[];
@@ -114,11 +118,12 @@ export class AppStore {
       const parsed = JSON.parse(this.crypto.openWorkspace(raw)) as PersistedState;
       if (parsed?.version !== STORE_VERSION ||
           !Object.keys(parsed).every(key => ['version', 'connections', 'groups', 'tagNames', 'history', 'snippets',
-            'settings', 'objectPins', 'transferRecoveries'].includes(key)) ||
+            'settings', 'objectPins', 'transferRecoveries', 'activityArchives'].includes(key)) ||
           !Array.isArray(parsed.connections) ||
           !parsed.connections.every(isStoredConnection) ||
           !validObjectPins(parsed.objectPins, parsed.connections) ||
           !validTransferRecoveries(parsed.transferRecoveries, parsed.connections) ||
+          !validActivityArchives(parsed.activityArchives, parsed.connections) ||
           new Set(parsed.connections.map(c => c.config.id)).size !== parsed.connections.length ||
           !Array.isArray(parsed.groups) ||
           !parsed.groups.every(validGroup) ||
@@ -247,12 +252,20 @@ export class AppStore {
       throw new Error('请先在其他连接中解除对这台共享跳板机的引用。');
     }
     this.commit({ ...this.state, connections: this.state.connections.filter(c => c.config.id !== id),
+      activityArchives: this.state.activityArchives?.filter(entry => entry.connectionId !== id),
       transferRecoveries: this.state.transferRecoveries?.filter(record => !record.entries.some(({ item }) =>
         item.source.connectionId === id || item.target.connectionId === id)),
       objectPins: this.state.objectPins?.filter(p => p.connectionId !== id) });
   }
 
-  transferConnectionRevision(id: string): string {
+  activityArchive(scope: ArchiveScope, command: ArchiveCommand) {
+    const state = this.state;
+    const { next, view } = updateActivityArchive(state.activityArchives ?? [], state.connections, scope, command);
+    if (next) this.commit({ ...state, activityArchives: next });
+    return view;
+  }
+
+  connectionRevision(id: string): string {
     return pinRevision(this.state.connections, id);
   }
 

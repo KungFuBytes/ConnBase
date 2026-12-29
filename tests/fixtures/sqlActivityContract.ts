@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, vi } from 'vitest';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
 import { readSqlActivity } from '../../src/main/ipc/sqlActivity';
+import { activitySummary } from '../../src/main/storage/activityArchive';
 import type { ConnectionConfig } from '../../src/shared/types/connection';
 
 /** Only called from the disposable MySQL and PostgreSQL fixtures, never an external connection. */
@@ -41,6 +42,9 @@ export async function checkSqlActivity(registry:ConnectionRegistry, writer:Conne
         expect(report.locks.rows).toHaveLength(1);
         const {session,blocker,seconds} = report.locks.rows[0];
         expect(seconds).toBeGreaterThanOrEqual(1);
+        const point=activitySummary(report);
+        expect(point).toEqual({at:report.locks.sampledAt,queries:report.queries.rows.length,
+          transactions:report.transactions.rows.length,locks:1,truncated:[],maxWait:seconds,lowerBound:false,limited:false});
         expect(blocker).toBeGreaterThan(0);
         expect(blocker).not.toBe(session);
         expect(report.transactions.rows.map(r=>r.session)).toEqual(expect.arrayContaining([session,blocker]));
@@ -50,6 +54,8 @@ export async function checkSqlActivity(registry:ConnectionRegistry, writer:Conne
       },{timeout:6000,interval:250});
       const restricted = await sample(limited.id,null);
       expect(restricted.sessionToken).not.toBe(sessionToken);
+      expect(activitySummary(restricted)).toMatchObject(writer.type==='mysql'
+        ?{queries:null,transactions:null,locks:null,maxWait:null}:{limited:true});
       if (writer.type === 'mysql') {
         expect(restricted.queries.error).toContain('setup_consumers');
         expect(restricted.transactions.error).toContain('PROCESS');

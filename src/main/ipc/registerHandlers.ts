@@ -67,7 +67,7 @@ import { QueryEdits } from './queryEdits';
 import {bindParameters,hideParameterDetails,type SqlParameter} from '../../shared/utils/sqlParameters';
 import { approveSqlWrite, ProductionDeclined, type WriteTarget } from './production';
 import { isProduction } from '../../shared/utils/production';
-import { readSqlActivity, validateActivityRequest } from './sqlActivity';
+import { ActivityArchives, readSqlActivity, validateActivityRequest } from './sqlActivity';
 import { readSlowLog, validateSlowLogRequest } from '../tools/slowLog';
 import type { DmlPreviewRequest } from '../../shared/types/dmlPreview';
 import { buildExplainStatement } from '../../shared/utils/sqlFormatter';
@@ -92,6 +92,7 @@ export function registerIpcHandlers(params: {
   const { getMainWindow, store, registry, agentStore, orchestrator, mcpBridge } = params;
 
   const { handle } = params.access;
+  const activityArchives = new ActivityArchives(registry, store);
 
   async function reviewWrite(id:string,target:WriteTarget) {
     const epoch=params.access.epoch;
@@ -258,7 +259,12 @@ export function registerIpcHandlers(params: {
     }
     await params.access.confirm(config, isProduction(config), false);
     if (store.getConnectionById(id)?.updatedAt !== config.updatedAt) throw new Error('连接已变化，请重新连接。');
-    return registry.connect(store.resolveConnection(config));
+    const revision = store.connectionRevision(id);
+    const state = await registry.connect(store.resolveConnection(config));
+    if (state.status === 'connected' && (config.type === 'mysql' || config.type === 'postgresql')) {
+      activityArchives.bind(registry.getSession(id), revision);
+    }
+    return state;
   });
 
   handle('conn:disconnect', async (_e, id: string) => {
@@ -485,10 +491,22 @@ export function registerIpcHandlers(params: {
   handle('sql:activity', (event, request:unknown)=>{
     validateActivityRequest(request);
     const epoch=params.access.epoch;
-    return cancellable(event,request.requestId,signal=>readSqlActivity(registry,request,epoch,()=>{
+    const check=()=>{
       params.access.requireOpen(epoch);
       params.access.requireOwner(event);
-    },signal));
+    };
+    return cancellable(event,request.requestId,async signal=>{
+      const snapshot=await readSqlActivity(registry,request,epoch,check,signal);
+      check();
+      if(signal?.aborted)throw Error('会话诊断已取消。');
+      return {...snapshot,archive:activityArchives.record(request.connectionId,snapshot,epoch)};
+    });
+  });
+  handle('sql:activityArchive', (event, request:unknown)=>{
+    params.access.requireOwner(event);
+    const epoch=params.access.epoch;
+    params.access.requireOpen(epoch);
+    return activityArchives.manage(request,epoch);
   });
   handle('sql:previewDml', (event,req:DmlPreviewRequest)=>{
     const epoch=params.access.epoch;

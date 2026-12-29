@@ -86,7 +86,7 @@ function resumable() {
       expect(record).toMatchObject({id,revision:version});
       record=undefined;
     },
-    transferConnectionRevision:()=>revision,
+    connectionRevision:()=>revision,
   };
   const driver={id:'sql',version:'1.0.0'};
   const session=f.registry.getSession;

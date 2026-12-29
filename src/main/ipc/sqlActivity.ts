@@ -3,6 +3,10 @@ import { assertReadOnlySql } from '../../../sdk/readOnlySql';
 import type { ActivityKind, ActivityRow, ActivitySample, SqlActivityRequest, SqlActivitySnapshot } from '../../shared/types/sqlActivity';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { activityQueries } from './sqlActivityQueries';
+import { validate as uuid } from 'uuid';
+import type { AppStore } from '../storage/appStore';
+import { activitySummary } from '../storage/activityArchive';
+import type { ActivityArchiveRequest, ActivityArchiveState, ActivityArchiveView } from '../../shared/types/sqlActivity';
 
 const operations = new Map([
   ['statement/sql/select','SELECT'], ['statement/sql/update','UPDATE'],
@@ -43,14 +47,67 @@ function activityToken(session:Session, connectionId:string, database:string, ep
   return createHmac('sha256',seed).update(JSON.stringify([connectionId,database,epoch])).digest('hex');
 }
 
+const validName=(s: unknown) => typeof s === 'string' && s.length > 0 && s.length <= 256 && !s.includes('\0');
+const validToken=(token:unknown):token is string=>typeof token==='string' && /^[a-f0-9]{64}$/.test(token);
 export function validateActivityRequest(value: unknown): asserts value is SqlActivityRequest {
   const req = value as Partial<SqlActivityRequest> | null;
-  const valid = (s: unknown) => typeof s === 'string' && s.length > 0 && s.length <= 256 && !s.includes('\0');
   if (!req || typeof req !== 'object' || Array.isArray(req) || Object.keys(req).length !== 4 ||
       !['connectionId','database','requestId','sessionToken'].every(key=>Object.hasOwn(req,key)) ||
-      !valid(req.requestId) || !valid(req.connectionId) || !valid(req.database) ||
-      (req.sessionToken !== null && (typeof req.sessionToken !== 'string' || !/^[a-f0-9]{64}$/.test(req.sessionToken)))) {
+      !validName(req.requestId) || !validName(req.connectionId) || !validName(req.database) ||
+      (req.sessionToken !== null && !validToken(req.sessionToken))) {
     throw Error('会话诊断只接受当前连接、数据库、请求编号和采样令牌。');
+  }
+}
+
+function validateArchiveRequest(raw:unknown):asserts raw is ActivityArchiveRequest {
+  const req=raw as ActivityArchiveRequest;
+  if(!req || typeof req!=='object' || Array.isArray(req) || Object.keys(req).length!==5 ||
+      !['connectionId','database','sessionToken','action','version'].every(key=>Object.hasOwn(req,key)) ||
+      !validName(req.connectionId) || !validName(req.database) || !validToken(req.sessionToken) ||
+      !['list','enable','disable','clear'].includes(req.action) ||
+      (req.version!==null && (req.action==='list' || typeof req.version!=='string'||!uuid(req.version)))) {
+    throw Error('本机采样摘要请求无效。');
+  }
+}
+
+// Only a successful desktop connection binds a session to a saved profile.
+// The renderer may manage retention but can never submit historical data.
+export class ActivityArchives {
+  private bindings=new WeakMap<Session,string>();
+  constructor(private registry:Pick<ConnectionRegistry,'getSession'>,
+              private store:Pick<AppStore,'activityArchive'|'connectionRevision'>) {}
+  bind(session:Session,revision:string) { this.bindings.set(session,revision); }
+
+  private check(id:string,db:string,token:string,epoch:number) {
+    const session=this.registry.getSession(id);
+    const {config}=session;
+    if(config.id!==id || (config.type!=='mysql'&&config.type!=='postgresql') ||
+       (config.database && config.database!==db) || this.bindings.get(session)!==this.store.connectionRevision(id) ||
+       !timingSafeEqual(Buffer.from(token),Buffer.from(activityToken(session,id,db,epoch)))) {
+      throw Error('采样范围已变化，请重连后打开会话诊断。');
+    }
+  }
+  manage(req:unknown,epoch:number):ActivityArchiveView {
+    validateArchiveRequest(req);
+    const {connectionId,database,sessionToken,action,version}=req;
+    this.check(connectionId,database,sessionToken,epoch);
+    try {
+      return this.store.activityArchive({connectionId,database},{action,version});
+    }catch(error){
+      if(error instanceof Error && /^(?:本机采样|已保留 \d+ 组摘要|连接配置已变化)/.test(error.message))throw error;
+      throw Error('本机采样摘要操作失败，请检查工作区并重试。');
+    }
+  }
+  record(id:string,snapshot:SqlActivitySnapshot,epoch:number):ActivityArchiveState|null {
+    try {
+      this.check(id,snapshot.database,snapshot.sessionToken,epoch);
+      const {enabled,stale,count,version}=this.store.activityArchive({connectionId:id,database:snapshot.database},
+        {action:'append',point:activitySummary(snapshot)});
+      return {enabled,stale,count,version};
+    } catch {
+      // A local write failure must not hide the live diagnostic snapshot.
+      return null;
+    }
   }
 }
 

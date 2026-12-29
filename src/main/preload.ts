@@ -150,6 +150,7 @@ const api: NexusApi = {
       return () => { ipcRenderer.removeListener('sql:slowLogProgress',receive); };
     },
     activity: req => ipcRenderer.invoke('sql:activity', req),
+    activityArchive: req => ipcRenderer.invoke('sql:activityArchive', req),
     previewDml: req => ipcRenderer.invoke('sql:previewDml',req),
     prepareQueryEdit: (source,row) => ipcRenderer.invoke('sql:prepareQueryEdit',source,row),
     applyQueryEdit: req => ipcRenderer.invoke('sql:applyQueryEdit',req),

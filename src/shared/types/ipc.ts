@@ -138,7 +138,8 @@ export interface NexusApi {
 
   // SQL Operations
   sql: import('./slowLog').SlowLogApi & {
-    activity: (req:import('./sqlActivity').SqlActivityRequest) => Promise<import('./sqlActivity').SqlActivitySnapshot>;
+    activity: (req:import('./sqlActivity').SqlActivityRequest) => Promise<import('./sqlActivity').ActivityReading>;
+    activityArchive: (req:import('./sqlActivity').ActivityArchiveRequest) => Promise<import('./sqlActivity').ActivityArchiveView>;
     previewDml: (req:import('./dmlPreview').DmlPreviewRequest) => Promise<import('./dmlPreview').DmlPreview>;
     prepareQueryEdit: (source:string,row:number) => Promise<import('./queryEdits').QueryEditPreview>;
     applyQueryEdit: (req:import('./queryEdits').QueryEditRequest) => Promise<void>;

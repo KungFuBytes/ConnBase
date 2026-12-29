@@ -7,7 +7,7 @@ import type { AppStore } from '../storage/appStore';
 import type { StoredTransferRecovery } from '../storage/transferRecovery';
 import type { TransferProof } from './transfer';
 
-type Store = Pick<AppStore,'transferConnectionRevision'|'listTransferRecoveries'|
+type Store = Pick<AppStore,'connectionRevision'|'listTransferRecoveries'|
   'saveTransferRecovery'|'removeTransferRecovery'>;
 const hash=(value:string)=>createHash('sha256').update(value).digest('hex');
 const stale='传输记录已变化或正在执行，请刷新后重新选择。';
@@ -45,7 +45,7 @@ export class TransferRecoveries {
       const parts=[source,target].map(({connectionId},index)=>{
         const {config,driver,jump}=this.registry.getSession(connectionId);
         if ((index && config.readOnly) || !driver) throw Error();
-        return [this.store.transferConnectionRevision(connectionId),driver,jump];
+        return [this.store.connectionRevision(connectionId),driver,jump];
       });
       return hash(JSON.stringify(parts));
     } catch {throw new RecoveryError(changed);}

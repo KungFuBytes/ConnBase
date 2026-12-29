@@ -3,6 +3,8 @@ import type {SlowLogWindow} from '../../../shared/types/slowLog';
 import type {ActivitySample} from '../../../shared/types/sqlActivity';
 import {Button,Select} from '../../design-system';
 import {sampleLimit,type useActivitySampler} from './useActivitySampler';
+import {ActivityArchiveDialog} from './ActivityArchiveDialog';
+import {Alert} from '../../design-system';
 
 type Sampler = ReturnType<typeof useActivitySampler>;
 const count=(sample:ActivitySample)=>sample.error?'不可用':String(sample.rows.length)+(sample.truncated?'+':'');
@@ -14,8 +16,11 @@ function longest(sample:ActivitySample) {
   return (seconds.length<sample.rows.length || sample.truncated?'≥':'')+Math.max(...seconds);
 }
 
-export function ActivityTimeline({sampler:s,onCheckLog}:{sampler:Sampler;onCheckLog:(range:SlowLogWindow)=>void}) {
+export function ActivityTimeline({sampler:s,onCheckLog,connectionId,name}:{
+  sampler:Sampler;onCheckLog:(range:SlowLogWindow)=>void;connectionId:string;name:string;
+}) {
   const [expanded,setExpanded]=useState(false);
+  const [archiveOpen,setArchiveOpen]=useState(false);
   const [minutes,setMinutes]=useState(5);
   const anchor=s.selected?.snapshot.locks.sampledAt;
   return <>
@@ -33,11 +38,17 @@ export function ActivityTimeline({sampler:s,onCheckLog}:{sampler:Sampler;onCheck
       <Button size="sm" aria-expanded={expanded} disabled={!s.records.length} onClick={()=>setExpanded(!expanded)}>
         采样记录 {s.records.length}
       </Button>
+      <Button size="sm" disabled={s.loading||!s.snapshot} onClick={()=>{s.pause();setArchiveOpen(true);}}>本机摘要</Button>
+      {s.archive?.enabled && <span>留存中 · {s.archive.count} 次</span>}
       {s.selected && <Button size="sm" onClick={()=>s.review()}>返回最新</Button>}
     </div>
+    {s.archive===null && <Alert tone="warning">本轮摘要未保存，连续采样已暂停。请核对连接和本机工作区。</Alert>}
+    {s.archive?.stale && <Alert tone="warning">连接配置有变化，原摘要已隔离。请在「本机摘要」里核对。</Alert>}
+    {archiveOpen && s.snapshot && <ActivityArchiveDialog name={name} connectionId={connectionId} database={s.snapshot.database}
+      sessionToken={s.snapshot.sessionToken} onState={s.setArchive} onCheckLog={onCheckLog} onClose={()=>setArchiveOpen(false)}/>}
     {expanded && <>
       <p className="text-[var(--cb-secondary)]">
-        保留最近 {sampleLimit} 次，关闭后清空。数量按筛选前统计，+ 表示记录被截断。点时间暂停并回看。
+        本窗口保留最近 {sampleLimit} 次详情，关闭后清空。数量按筛选前统计，+ 表示记录被截断。点时间暂停并回看。
       </p>
       <div className="max-h-[24vh] overflow-auto border border-[var(--cb-border)]">
         <table className="cbui-table whitespace-nowrap tabular-nums" aria-label="采样记录">

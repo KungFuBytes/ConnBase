@@ -91,7 +91,7 @@ function SqlActivityDialog({connectionId,name,database,production,engine,onClose
           <strong className="min-w-0 max-w-full flex gap-1"><span className="min-w-0 truncate" title={name}>{name}</span><span className="shrink-0">/</span><span className="shrink-0 max-w-[65%] truncate" title={database}>{database}</span></strong>
           <span className="text-[var(--cb-secondary)]">只读采样 · 隐藏 SQL 原文和账号</span>
         </div>
-        <ActivityTimeline sampler={sampler} onCheckLog={openLog}/>
+        <ActivityTimeline sampler={sampler} connectionId={connectionId} name={name} onCheckLog={openLog}/>
         {loading && <p role="status">正在读取当前库的会话与锁…</p>}
         {error && <Alert tone="danger">{error}{snapshot && ' 已停止采样，下方保留之前的结果。'}</Alert>}
         {snapshot && sample && <>

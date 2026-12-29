@@ -79,7 +79,7 @@ it('锁定后拒绝查看、更新和删除，重启解锁后可继续读取', a
   vault.lock();
   const original = disk();
   expect(() => store.listTransferRecoveries()).toThrow(/锁定/);
-  expect(() => store.transferConnectionRevision('from')).toThrow(/锁定/);
+  expect(() => store.connectionRevision('from')).toThrow(/锁定/);
   expect(() => store.saveTransferRecovery(recovery())).toThrow(/锁定/);
   expect(() => store.removeTransferRecovery(batch.id, batch.revision)).toThrow(/锁定/);
   expect(disk()).toBe(original);
@@ -206,7 +206,7 @@ it.each(['from', 'to'])('删除 %s 端连接时仅清理相关续做任务，重
   store.saveTransferRecovery(keep);
   store.saveTransferRecovery(recovery());
   store.deleteConnection(id);
-  expect(() => store.transferConnectionRevision(id)).toThrow(/不存在/);
+  expect(() => store.connectionRevision(id)).toThrow(/不存在/);
   store.saveConnection(connection(id));
   expect(restart().listTransferRecoveries()).toEqual([keep]);
 });
@@ -217,12 +217,12 @@ it('连接和共享跳板机配置变化会更新绑定版本，其他连接版�
     share: true, hostFingerprint: 'SHA256:' + 'A'.repeat(43),
   } });
   store.saveConnection({ ...connection('from'), ssh: { ...jump.ssh, share: undefined, sharedFrom: jump.id } });
-  const source = store.transferConnectionRevision('from'), target = store.transferConnectionRevision('to');
+  const source = store.connectionRevision('from'), target = store.connectionRevision('to');
   expect(source).toMatch(/^[0-9a-f]{64}$/);
-  expect(restart().transferConnectionRevision('from')).toBe(source);
+  expect(restart().connectionRevision('from')).toBe(source);
   store.saveConnection({ ...jump, name: 'renamed jump' });
-  expect(store.transferConnectionRevision('from')).not.toBe(source);
-  expect(store.transferConnectionRevision('to')).toBe(target);
+  expect(store.connectionRevision('from')).not.toBe(source);
+  expect(store.connectionRevision('to')).toBe(target);
   store.saveConnection({ ...connection('to'), database: 'new_target' });
-  expect(store.transferConnectionRevision('to')).not.toBe(target);
+  expect(store.connectionRevision('to')).not.toBe(target);
 });

@@ -24,6 +24,9 @@ const fixture = await build({
     window.setStatus=status=>useAppStore.setState({statuses:{c:{connectionId:'c',status,connectedAt:'2026-12-29T02:00:00.000Z'}}});
     window.requests=[];
     window.logRequests=[];
+    window.historyRequests=[];
+    window.retention={enabled:false,version:null,points:[],stale:false};
+    const archiveState=()=>({enabled:retention.enabled,version:retention.version,stale:retention.stale,count:retention.points.length});
     const row=(session,seconds,state,operation='')=>({session,seconds,state,operation});
     const sample=(rows,lag=0)=>({sampledAt:Date.now()-lag,truncated:false,rows});
     window.nexusApi={sql:{
@@ -51,6 +54,17 @@ const fixture = await build({
       },
       executionOptions:async()=>({cancel:true,manual:true}),
       cancelQuery:async id=>{window.cancelled=id;},
+      activityArchive:async req=>{
+        window.historyRequests.push(req);
+        if(req.sessionToken!=='a'.repeat(64)||req.database!=='sample'||req.connectionId!=='c')throw Error('范围不符');
+        if(req.action!=='list'){
+          if(req.version!==retention.version||window.changed)throw Error('本机采样记录已变化，请重新打开。');
+          retention.enabled=req.action==='enable';
+          retention.version=crypto.randomUUID();
+          if(req.action==='clear')Object.assign(retention,{points:[],version:null,stale:false});
+        }
+        return {...archiveState(),points:structuredClone(retention.points)};
+      },
       activity:async req=>{
         const offset=100*window.requests.length;
         window.requests.push({...req});
@@ -58,7 +72,7 @@ const fixture = await build({
         if (window.mode==='offline') throw Error('连接已更换');
         const restricted=window.mode==='restricted';
         return {
-          engine:dbType,database:req.database,sessionToken:'a'.repeat(64),
+          engine:dbType,database:req.database,sessionToken:'a'.repeat(64),archive:window.failArchive?null:archiveState(),
           queries:{...sample([row(offset+11,23,'执行中','UPDATE'),row(offset+8,1,'执行中','SELECT')],523),truncated:true},
           transactions:sample([row(offset+41,75,'事务内空闲'),row(offset+11,23,'等待锁')],247),
           locks:restricted ? {...sample([]),error:'请核对锁等待权限'} : sample([{...row(offset+11,19,'事务 ID 锁'),blocker:offset+41}],17),
@@ -126,6 +140,67 @@ async function advance(page,ms,expected) {
   await page.clock.fastForward(ms);
   await settle(page);
   assert.equal(await page.evaluate(()=>window.requests.length),expected);
+}
+
+async function verifyArchive(engine) {
+  const {page,button}=await openPage(engine,true);
+  const archive=page.getByRole('dialog',{name:'本机采样摘要',exact:true});
+  const list=archive.getByRole('table',{name:'本机采样记录'});
+  await button('开始连续采样').click();
+  await button('本机摘要').click();
+  await archive.getByText(/从下一次采样开始/).waitFor();
+  await button('开启本库留存').click();
+  await button('停止留存').waitFor();
+  await button('返回诊断').click();
+  await button('开始连续采样').waitFor();
+  await advance(page,30000,1);
+  const anchor=Date.parse('2026-12-28T23:00:00Z');
+  await page.evaluate(at=>{
+    retention.version=crypto.randomUUID();
+    retention.points=Array.from({length:63},(_,i)=>({at:at-i*60000,queries:100,transactions:null,
+      locks:i?0:2,maxWait:i?null:74,lowerBound:!i,limited:!i,truncated:['queries']}));
+  },anchor);
+  await button('本机摘要').click();
+  await list.waitFor();
+  const rows=list.locator('tbody tr');
+  assert.equal(await rows.count(),50);
+  assert.match(await rows.first().innerText(),/100\+.*不可用.*2.*≥74/s);
+  await button('下一页').click();
+  assert.equal(await rows.count(),13);
+  await archive.getByLabel('只看锁等待').check();
+  assert.equal(await rows.count(),1);
+  assert.ok(await archive.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await archive.getByLabel('慢日志时间范围').selectOption('15');
+  await rows.first().getByRole('button').click();
+  const log=page.getByRole('dialog',{name:'同一时段慢日志',exact:true});
+  await log.waitFor();
+  assert.deepEqual(await log.getByRole('group',{name:'核对时间范围'}).locator('time[datetime]').evaluateAll(
+    all=>all.map(t=>Date.parse(t.dateTime))),[anchor,anchor-900000,anchor+900000]);
+  await button('关闭日志').click();
+  await button('停止留存').click();
+  await button('开启本库留存').waitFor();
+  await button('清除本库摘要').click();
+  await button('取消清除').click();
+  assert.equal(await rows.count(),1);
+  await page.evaluate(()=>window.changed=true);
+  await button('清除本库摘要').click();
+  await button('确认清除').click();
+  await archive.getByText(/采样记录已变化/).waitFor();
+  await button('返回诊断').click();
+  await page.evaluate(()=>window.changed=false);
+  await button('本机摘要').click();
+  await button('清除本库摘要').click();
+  await button('确认清除').click();
+  await archive.getByText(/从下一次采样开始/).waitFor();
+  assert.equal(await list.count(),0);
+  await button('返回诊断').click();
+  await page.evaluate(()=>window.failArchive=true);
+  await button('刷新诊断').click();
+  await page.getByText(/本轮摘要未保存/).waitFor();
+  await button('141').waitFor();
+  for(const req of await page.evaluate(()=>historyRequests))assert.deepEqual(Object.keys(req).sort(),
+    ['action','connectionId','database','sessionToken','version']);
+  await page.close();
 }
 
 async function verifySampling(engine) {
@@ -450,6 +525,7 @@ try {
     await page.close();
   }
   for (const engine of ['mysql','postgresql']) await verifySampling(engine);
+  for (const engine of ['mysql','postgresql']) await verifyArchive(engine);
   for (const engine of ['mysql','postgresql']) await verifyLogWindow(engine);
   await verifyRetention();
   await verifyVisibility();

@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import type {SqlActivitySnapshot} from '../../../shared/types/sqlActivity';
+import type {ActivityArchiveState,SqlActivitySnapshot} from '../../../shared/types/sqlActivity';
 import {formatError} from '../../../shared/utils/formatters';
 import {getApi} from '../../services/api';
 
@@ -11,6 +11,7 @@ export type RecordedActivity = {id:string; snapshot:SqlActivitySnapshot};
 export function useActivitySampler(connectionId:string, database:string, engine:SqlActivitySnapshot['engine']) {
   const [records,setRecords] = useState<RecordedActivity[]>([]);
   const [selected,setSelected] = useState<RecordedActivity>();
+  const [archive,setArchive] = useState<ActivityArchiveState|null>();
   const [seconds,setSeconds] = useState(10);
   const [running,setRunning] = useState(false);
   const [loading,setLoading] = useState(true);
@@ -47,9 +48,10 @@ export function useActivitySampler(connectionId:string, database:string, engine:
         throw Error('诊断会话已变化，请关闭后重新打开。');
       }
       token.current=snapshot.sessionToken;
+      setArchive(snapshot.archive);
       setRecords(previous=>[{id:request.id,snapshot},...previous.slice(0,sampleLimit-1)]);
       setSelected(undefined);
-      if(snapshot.queries.error && snapshot.transactions.error && snapshot.locks.error) pause();
+      if(!snapshot.archive || (snapshot.queries.error && snapshot.transactions.error && snapshot.locks.error)) pause();
     } catch(reason) {
       if(live.current && !request.discard) {
         pause();
@@ -102,5 +104,5 @@ export function useActivitySampler(connectionId:string, database:string, engine:
     setSelected(record);
   };
   return {snapshot:(selected ?? records[0])?.snapshot, records, selected, review, loading, error,
-    running, pause, start, refresh, seconds, setSeconds};
+    running, pause, start, refresh, seconds, setSeconds, archive, setArchive};
 }
