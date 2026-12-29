@@ -8,6 +8,7 @@ import { AgentModelModal } from './components/agent/AgentModelModal';
 import { AgentPanel } from './components/agent/AgentPanel';
 import { ToastContainer } from './components/common/ToastContainer';
 import { ConnectionModal } from './components/connection/ConnectionModal';
+import { ConnectionQuestions } from './components/connection/ConnectionQuestions';
 import { Sidebar } from './components/layout/Sidebar';
 import { StatusBar } from './components/layout/StatusBar';
 import { TabBar } from './components/layout/TabBar';
@@ -226,6 +227,7 @@ function Workspace() {
 
       <StatusBar />
       <ConnectionModal />
+      <ConnectionQuestions />
       <AgentModelModal />
       {securityOpen && <SecurityDialog onClose={() => setSecurityOpen(false)} />}
       <CommandPalette />

@@ -38,6 +38,8 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 
 如需在连接前获取服务参数，使用 [profile.actions 声明表单操作](MANIFEST.md#连接器表单操作)。通过 `node cli.cjs check connector.cbp` 检查允许回填的字段，在桌面端核对原值和新值，再应用到表单。
 
+需要验证码、账号选择或人工确认时，请声明 [connection.input 能力](MANIFEST.md#连接时交互验证)，在适配器的 `connect` 中逐个等待用户回答。回答仅限本次验证，不应记录或保存。
+
 签名驱动与沙箱工具使用不同入口。驱动包携带自己的协议实现和依赖，在桌面主进程中运行，具有本机用户权限并接触连接凭据。**签名验证来源和完整性，不提供沙箱隔离。** 开发新报文协议可直接使用下表中的 `--protocol` 模板，无需签名密钥。
 
 在自己的 TypeScript 项目中完整保留 SDK 的 `shared/` 目录，从 `./sdk/driver` 导入 `DriverModule`、`SqlAdapter` 和 `assertReadOnlySql` 等接口及辅助函数，从 `./sdk/binlog` 导入 `BinlogReader` 和 `BINLOG_READER`。SDK 不包含数据库客户端库。连接器开发、单独构建和签名流程见[独立插件开发](../docs/独立插件开发.md)。

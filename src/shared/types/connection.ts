@@ -106,6 +106,29 @@ export interface ConnectionConfig {
 
 /** Driver input has no authority to reference credentials kept by the desktop. */
 export type DriverLogin = Omit<ConnectionConfig,'savedSecrets'>;
+export type DriverInputSpec={
+  prompt:string;
+  title?:string;
+  timeoutMs?:number;
+} & (
+  | {kind:'secret'|'text'|'confirm';choices?:never}
+  | {kind:'choice';choices:Array<{label:string;value:string}>}
+);
+export interface DriverInputHost {
+  /** Available for the current connect call only. Cancellation stops the connection attempt. */
+  requestInput(spec:DriverInputSpec):Promise<string>;
+}
+export interface ConnectionQuestion {
+  connectorId:string;
+  connectorName:string;
+  version:string;
+  connectionName:string;
+  env:EnvTag;
+  intent:'test'|'connect';
+  spec:DriverInputSpec;
+  expiresAt:number;
+}
+export interface PendingConnectionQuestion extends ConnectionQuestion {id:string}
 export interface DriverActionRequest {
   id:string;
   version:string;

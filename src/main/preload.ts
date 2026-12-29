@@ -134,6 +134,17 @@ const api: NexusApi = {
     cancelTest: id => ipcRenderer.invoke('conn:cancelTest',id),
     formAction: (config,request) => ipcRenderer.invoke('conn:formAction',config,request),
     cancelFormAction: id => ipcRenderer.invoke('conn:cancelFormAction',id),
+    answer:(id,value)=>ipcRenderer.invoke('conn:answer',id,value),
+    onQuestion:(ask,close)=>{
+      const show=(_e:IpcRendererEvent,q:Parameters<typeof ask>[0])=>ask(q);
+      const hide=(_e:IpcRendererEvent,id:string)=>close(id);
+      ipcRenderer.on('conn:question',show);
+      ipcRenderer.on('conn:questionClosed',hide);
+      return ()=>{
+        ipcRenderer.removeListener('conn:question',show);
+        ipcRenderer.removeListener('conn:questionClosed',hide);
+      };
+    },
     onTestProgress: listener => {
       const handler=(_e:IpcRendererEvent,...args:Parameters<typeof listener>)=>listener(...args);
       ipcRenderer.on('conn:progress',handler);

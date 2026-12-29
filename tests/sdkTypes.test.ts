@@ -85,6 +85,8 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   const regionFields=documented.find(sample=>sample.id==='example.regional-sql').extension.runtime.profile.fields;
   expect(regionFields).toHaveLength(6);
   expect(regionFields).toContainEqual({key:'clientCert',type:'file',label:'客户端证书',accept:['.pem','.crt']});
+  expect(documented.find(sample=>sample.id==='example.regional-sql').extension.runtime.profile.capabilities)
+    .toContain('connection.input');
   expect(documented.find(sample=>sample.id==='example.regional-sql').extension.runtime.profile.actions)
     .toMatchObject([{id:'refresh',writes:['batch'],requiresValidForm:false}]);
   const source = Buffer.from('export function run() {}');

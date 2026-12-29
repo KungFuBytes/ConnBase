@@ -4,7 +4,7 @@ import type {
   SftpListResponse,
   SftpTransferProgress,
 } from '../src/shared/types/ssh';
-import type { SSLConfig } from '../src/shared/types/connection';
+import type { DriverInputHost, SSLConfig } from '../src/shared/types/connection';
 import type {
   ApplyMutationsRequest,
   ApplyMutationsResult,
@@ -36,7 +36,7 @@ import type {
 
 export interface BaseAdapter {
   readonly capabilities?: Readonly<Record<string, unknown>>;
-  connect(signal?: AbortSignal): Promise<void>;
+  connect(signal?: AbortSignal,host?:DriverInputHost): Promise<void>;
   disconnect(): Promise<void>;
   ping(): Promise<{ version: string; latencyMs: number }>;
 }

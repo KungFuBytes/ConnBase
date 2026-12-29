@@ -19,6 +19,8 @@
 
 `extension.runtime.profile.actions` 声明只由用户发起的连接器表单操作。驱动导出 `runFormAction(request, signal)`。宿主核对签名、当前连接、操作范围与输出，只将清单允许的普通字段交给用户预览。操作不会自动改写保存的连接。接口、超时和返回格式见 SDK 的 `MANIFEST.md` 中的「连接器表单操作」。
 
+签名驱动可用 `connection.input` 能力在桌面测试或连接期间向用户请求一次性输入。每次请求都由宿主显示和核对，取消或超时会停止连接。使用方法见 SDK 的 `MANIFEST.md` 中的「连接时交互验证」。
+
 ```json
 {
   "schemaVersion":"1.3",

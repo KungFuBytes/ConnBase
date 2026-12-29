@@ -41,6 +41,12 @@ export function connectionFailure(error:unknown, step:ConnectionStep, config:Con
   const fail=(stage:ConnectionDiagnostic['stage'],message:string,hint:string,safeCode=code): Failure=>({
     message,diagnostic:{stage,code:safeCode,hint},
   });
+  if(step==='connect'){
+    if(err.code==='INPUT_REQUIRED')return fail(step,'连接器需要桌面交互验证。','请在桌面工作台手动连接。',err.code);
+    if(err.code==='INPUT_CANCELLED')return fail(step,'已取消连接验证。','需要连接时请重新发起。',err.code);
+    if(err.code==='INPUT_TIMEOUT')return fail(step,'连接验证超时。','请重试并在提示时间内完成验证。',err.code);
+    if(err.code==='INPUT_INVALID')return fail(step,'连接验证请求或回答无效。','请核对输入和连接器版本。',err.code);
+  }
   if(step==='plugin'){
     if(err.code==='DRIVER_FILE')return fail(step,'连接器所需的本机文件不可用。','请检查文件是否已移动或无读取权限，编辑连接后重新选择。','DRIVER_FILE');
     if (/SSH 隧道/.test(detail)) return fail(step,'SSH 隧道连接器不可用。','请在扩展中心安装并启用一个支持 SSH 隧道的连接器。','PLUGIN_UNAVAILABLE');

@@ -20,6 +20,16 @@ try {
     declare const driver: DriverModule;
     declare const adapter: SqlAdapter;
     declare const reader: BinlogReader;
+    const connect:SqlAdapter['connect']=async (signal,host)=>{
+      if(!host || signal?.aborted)throw Error();
+      const answer:string=await host.requestInput({kind:'secret',prompt:'Verification code',timeoutMs:60000});
+      await host.requestInput({kind:'choice',prompt:'Account',choices:[{label:'Analyst',value:'analyst'}]});
+      await host.requestInput({kind:'confirm',prompt:'Continue?'});
+      // @ts-expect-error Selecting an account requires explicit options.
+      await host.requestInput({kind:'choice',prompt:'Missing choices'});
+      // @ts-expect-error Drivers cannot supply a saved value to the verification dialog.
+      await host.requestInput({kind:'secret',prompt:'Code',default:answer});
+    };
     const kind: ConnectorManifest['extension']['runtime']['profile']['kind'] = adapter.kind;
     const providers: NonNullable<SqlAdapter['capabilities']> = {[BINLOG_READER]: reader};
     const factory: DriverModule['createAdapter'] = driver.createAdapter;

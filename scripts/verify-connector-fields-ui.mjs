@@ -11,6 +11,7 @@ import {basename,dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import {_electron} from 'playwright';
+import {inputForm,inputDriver,verifyConnectionInput} from './verify-connection-input-ui.mjs';
 
 const root=resolve(fileURLToPath(new URL('../',import.meta.url)));
 const base=await realpath(tmpdir());
@@ -143,15 +144,16 @@ async function host() {
       builder.onLoad({filter:/[\\/]driverTrust\.ts$/},()=>({loader:'ts',contents:'export const DRIVER_PUBLIC_KEY = '+JSON.stringify(trust)}));
     }}]});
   const {buildToolPackage}=require(join(out,'pack.cjs'));
-  for(const {driver,name,fields,actions} of forms) {
+  for(const {driver,name,fields,actions,capabilities=[]} of [...forms,inputForm]) {
     const file=driver==='formfile';
     const manifest={schemaVersion:'1.3',minAppVersion:'2.0.0-beta.4',kind:'connector',id:'drivers.'+driver,
       version:'1.0.0',name,author:'Local QA',description:'临时表单验证',targets:[],permissions:[],
       extension:{ai:false,ui:false,runtime:{type:'connector',driver,defaultPort:file?0:8100,
-        profile:{kind:'sql',transport:file?'file':'tcp',accentColor:'#347BAA',capabilities:[],fields,actions}}}};
-    const bytes=buildToolPackage(Buffer.from(JSON.stringify(manifest)),Buffer.from(source),undefined,data=>sign(null,data,privateKey));
+        profile:{kind:'sql',transport:file?'file':'tcp',accentColor:'#347BAA',capabilities,fields,actions}}}};
+    const code=driver===inputForm.driver?inputDriver:source;
+    const bytes=buildToolPackage(Buffer.from(JSON.stringify(manifest)),Buffer.from(code),undefined,data=>sign(null,data,privateKey));
     await writeFile(join(dir,driver+'.cbp'),bytes);
-    if(!file) {
+    if(driver==='formcloud') {
       const update=structuredClone(manifest);
       update.version='1.1.0';
       const next=update.extension.runtime.profile.fields;
@@ -201,7 +203,8 @@ async function install(driver){
   const signed=await page.evaluate(async()=>{
     const api=window.nexusApi.tools;
     const {tool,token}=await api.preview();
-    if(!tool.connector.profile.fields.some(f=>f.type==='file' && f.key==='cert'))throw Error('missing file field');
+    if(tool.id==='drivers.formfile' && !tool.connector.profile.fields.some(f=>f.type==='file' && f.key==='cert'))
+      throw Error('missing file field');
     await api.install(token);
     return (await api.verifyPackage(tool.id,tool.version)).signed;
   });
@@ -479,6 +482,11 @@ try{
   console.log('PASS saved path hidden on restart, clear and restore, missing file diagnosed without its name, replacement');
   assert.deepEqual(errors,[]);
   console.log('PASS credential removal, second provider radio and multiline values, narrow dialog, no cross-provider settings');
+  await install(inputForm.driver);
+  await page.reload();
+  await page.getByText('连接工作台',{exact:true}).waitFor();
+  await verifyConnectionInput({page,profile,create,get,button,saved,save});
+  assert.deepEqual(errors,[]);
 } catch(error){
   if(page&&!page.isClosed()) console.log('Alerts',await page.getByRole('alert').allTextContents());
   throw error;

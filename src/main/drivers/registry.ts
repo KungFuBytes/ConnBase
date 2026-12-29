@@ -1,5 +1,6 @@
 import { requireDriverValues } from '../../shared/utils/driverFields';
 import { formActionFor, actionResponse } from './formActions';
+import { connectDriver, type DesktopInput } from './driverInput';
 import type { DriverActionRequest, DriverActionResponse } from '../../shared/types/connection';
 import type {
   ActiveConnectionState,
@@ -189,7 +190,7 @@ export class ConnectionRegistry {
     return {plugin,driver,settings,effectiveHost,effectivePort,viaTunnel,progress};
   }
 
-  private async open(task: Opening, config: ConnectionConfig) {
+  private async open(task: Opening, config: ConnectionConfig, input?:DesktopInput, intent:'test'|'connect'='connect') {
     const {plugin,driver,settings,effectiveHost,effectivePort,viaTunnel,progress}=await this.prepare(task,config);
     this.assertActive(task);
     try {
@@ -215,13 +216,13 @@ export class ConnectionRegistry {
       if (!task.cancelled) reportPluginFailure('driver_failed',plugin);
       throw error;
     }
-    await task.adapter.connect(task.controller.signal);
+    const prompted=await connectDriver(task.adapter,task.controller,plugin,config,intent,input,()=>this.assertActive(task));
     this.assertActive(task);
     progress('ping');
     const { version, latencyMs } = await task.adapter.ping();
     return {
       adapter: task.adapter,
-      serverVersion: safeServerVersion(version, config),
+      serverVersion: prompted?undefined:safeServerVersion(version, config),
       latencyMs: Number.isFinite(latencyMs) && latencyMs >= 0 ? latencyMs : undefined,
     };
   }
@@ -287,13 +288,14 @@ export class ConnectionRegistry {
     }
   }
 
-  async testConnection(config: ConnectionConfig, options?:TestOptions): Promise<ConnectionTestResult> {
-    const task = this.begin(config,options);
+  async testConnection(config: ConnectionConfig, options?:TestOptions & {input?:DesktopInput}): Promise<ConnectionTestResult> {
+    const {input,...job}=options??{};
+    const task = this.begin(config,job);
     if (!task) return { success: false, latencyMs: 0, message: busy };
     const start = performance.now();
     let result: ConnectionTestResult;
     try {
-      const { serverVersion } = await this.open(task, config);
+      const { serverVersion } = await this.open(task, config,input,'test');
       this.assertActive(task);
       result = {
         success: true,
@@ -345,13 +347,13 @@ export class ConnectionRegistry {
     }
   }
 
-  async connect(config: ConnectionConfig): Promise<ActiveConnectionState> {
+  async connect(config: ConnectionConfig,input?:DesktopInput): Promise<ActiveConnectionState> {
     const task = this.begin(config);
     if (!task) return { connectionId: config.id, status: 'error', error: busy };
 
     try {
       if (this.sessions.has(config.id)) await this.closeSession(config.id);
-      const { adapter, serverVersion, latencyMs } = await this.open(task, config);
+      const { adapter, serverVersion, latencyMs } = await this.open(task, config,input);
       this.assertActive(task);
       const state: ActiveConnectionState = {
         connectionId: config.id,

@@ -151,7 +151,7 @@
         "kind": "sql",
         "transport": "tcp",
         "accentColor": "#317DA6",
-        "capabilities": [],
+        "capabilities": ["connection.input"],
         "fields": [
           {"key":"tenant","type":"text","label":"租户代号","required":true},
           {"key":"region","type":"select","label":"接入区域","default":"east",
@@ -219,6 +219,31 @@ exports.runFormAction = async ({ id, config }, signal) => {
 首个参数含 `id`、`mode`（`create` 或 `edit`）、`config`（`DriverLogin`）、`host`、`port` 和 `tunneled`。只返回 `success` 布尔值、可选的单行 `message`（最多 160 个字符）与可选的 `fieldValues`（JSON 最多 16 KiB）。每个建议值都要符合声明的类型、范围及选项，字段在更新前后均须可见。任一值不合规会拒绝整组结果。执行失败时桌面只显示通用提示。
 
 用户可以核对原值和新值后再应用到表单。操作不自动保存。更改普通参数可能需要重新填写原有凭据。编辑其他字段、切换连接器、关闭窗口、停用驱动或锁定工作区后，未应用的结果失效。
+
+#### 连接时交互验证
+
+只有签名驱动可在 `profile.capabilities` 声明 `connection.input`。在适配器的 `connect(signal, host)` 中调用 `await host.requestInput(spec)`，桌面会显示连接器名称、版本、连接、环境和剩余时间。连接测试和正式连接分别请求输入。不要记录回答、把回答写回连接配置，或缓存 `host` 在连接后调用。
+
+```js
+async function connect(signal, host) {
+  signal.throwIfAborted();
+  const code = await host.requestInput({
+    kind: 'secret', title: '登录验证', prompt: '请输入一次性验证码', timeoutMs: 60000
+  });
+  await authenticateWithCode(code, signal);
+}
+```
+
+示例中的 `authenticateWithCode` 由驱动实现。每次提问需指定 `kind` 和单行 `prompt`（1 至 300 个字符）。可选 `title` 最多 64 个字符。可选 `timeoutMs` 为 1 至 300000 的整数，默认 60000。驱动应将等待用户的时间与网络超时分开处理，取消时释放连接资源。
+
+| `kind` | 回答 |
+| --- | --- |
+| `secret` | 隐藏输入，适合一次性验证码 |
+| `text` | 单行明文，只适合非敏感输入 |
+| `choice` | 必须提供 1 至 24 个 `choices`，每项只有 `label` 和 `value`，分别最多 80、128 个字符且各自唯一。返回所选项的 `value` |
+| `confirm` | 用户主动确认后返回 `confirmed` |
+
+文本回答需非空且最多 512 个字符。每次建连最多顺序提问 8 次。用户取消、超时、请求重叠、请求或回答无效时宿主终止本次建连。CLI、MCP 等没有交互窗口的调用如需验证会失败。验证过的连接不回显服务端版本。桌面不会把回答放入连接记录、导出或诊断。驱动运行于受信任的本机环境，仍须单独审核其数据处理。
 
 #### SQL 工作台能力（开发版）
 

@@ -20,6 +20,7 @@ import type {
   ConnectionGroup,
   ConnectionTestResult,
   ConnectionStep,
+  PendingConnectionQuestion,
 } from './connection';
 import type {
   ApplyMutationsRequest,
@@ -130,6 +131,8 @@ export interface NexusApi {
     cancelTest: (requestId:string) => Promise<void>;
     formAction: (config:ConnectionConfig,request:DriverActionRequest)=>Promise<DriverActionResponse>;
     cancelFormAction: (requestId:string)=>Promise<void>;
+    onQuestion: (ask:(question:PendingConnectionQuestion)=>void,close:(id:string)=>void)=>()=>void;
+    answer: (id:string,value:string|null)=>Promise<boolean>;
     onTestProgress: (listener:(id:string,step:ConnectionStep)=>void) => () => void;
     onTunnelLost: (listener:(id:string,connectedAt?:string)=>void) => () => void;
     connect: (id: string) => Promise<ActiveConnectionState>;

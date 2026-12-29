@@ -69,6 +69,7 @@ import { approveSqlWrite, ProductionDeclined, type WriteTarget } from './product
 import { isProduction } from '../../shared/utils/production';
 import { requireDriverValues } from '../../shared/utils/driverFields';
 import { registerDriverActionHandlers } from './driverActionHandlers';
+import { registerConnectionQuestions } from './connectionQuestions';
 import { ActivityArchives, readSqlActivity, validateActivityRequest } from './sqlActivity';
 import { readSlowLog, validateSlowLogRequest } from '../tools/slowLog';
 import type { DmlPreviewRequest } from '../../shared/types/dmlPreview';
@@ -235,6 +236,7 @@ export function registerIpcHandlers(params: {
     if (win && !win.isDestroyed()) win.webContents.send('conn:tunnelLost',id,connectedAt);
   };
   registerDriverActionHandlers(params.access,registry,store);
+  const desktopInput=registerConnectionQuestions(params.access);
   handle('conn:cancelTest', (event,requestId:string)=>{
     if(typeof requestId==='string' && requestId) registry.cancelTest(event.sender.id+'/'+requestId);
   });
@@ -244,19 +246,20 @@ export function registerIpcHandlers(params: {
     await params.access.confirm(config, isProduction(config) || isProduction(prior), true);
     if (prior?.updatedAt !== store.getConnectionById(config.id)?.updatedAt) throw new Error('原连接已变化，请重新测试。');
     const resolved = store.resolveConnection(config);
-    if(!requestId) return registry.testConnection(resolved);
+    const input=desktopInput(event);
+    if(!requestId) return registry.testConnection(resolved,{input});
     const sender=event.sender;
     const id=sender.id+'/'+requestId;
     const stop=()=>registry.cancelTest(id);
     sender.once('destroyed',stop);
     try {
-      return await registry.testConnection(resolved, {requestId:id, report:step=>{
+      return await registry.testConnection(resolved, {requestId:id,input, report:step=>{
         if(!sender.isDestroyed()) sender.send('conn:progress',requestId,step);
       }});
     } finally {sender.removeListener('destroyed',stop);}
   });
 
-  handle('conn:connect', async (_e, id: string) => {
+  handle('conn:connect', async (event, id: string) => {
     const config = store.getConnectionById(id);
     if (!config) {
       throw new Error('Connection configuration not found.');
@@ -264,7 +267,7 @@ export function registerIpcHandlers(params: {
     await params.access.confirm(config, isProduction(config), false);
     if (store.getConnectionById(id)?.updatedAt !== config.updatedAt) throw new Error('连接已变化，请重新连接。');
     const revision = store.connectionRevision(id);
-    const state = await registry.connect(store.resolveConnection(config));
+    const state = await registry.connect(store.resolveConnection(config),desktopInput(event));
     if (state.status === 'connected' && (config.type === 'mysql' || config.type === 'postgresql')) {
       activityArchives.bind(registry.getSession(id), revision);
     }

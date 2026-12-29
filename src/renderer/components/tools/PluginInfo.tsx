@@ -30,6 +30,7 @@ export function capabilityLabel({ driver, profile }: DriverDescriptor) {
   const capabilities = profile.capabilities.map(cap => {
     if (cap === BINLOG_READER && driver === 'mysql') return 'Binlog 读取';
     if (cap === 'ssh.tunnel') return 'SSH 隧道';
+    if (cap === 'connection.input') return '测试或连接时请求验证输入';
     if (cap === 'ssh.shared-tunnel') return '共享 SSH 跳板机';
     if (cap === 'sql.safe-mutations') return '表格写入冲突校验';
     if (cap === 'sql.cancel-query') return '取消查询';
