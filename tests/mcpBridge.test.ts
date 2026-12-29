@@ -75,7 +75,7 @@ async function setupFixture(plugins:PluginCapability[]=[]) {
 
   const cliScriptPath = path.resolve(process.cwd(), 'dist-electron/cli.cjs');
   const bridge = new LocalBridgeServer(dir, cliScriptPath, store, registry, agentStore, {list:()=>plugins});
-  const status = await bridge.start();
+  const status = {...await bridge.start(),mcpToken:bridge.changeClient({kind:'create',policy:{name:'Test',connections:['*'],tools:['builtin:*','plugin:*'],discovery:'flat'}}).token!};
 
   cleanups.push(async () => {
     await bridge.stop();
@@ -115,36 +115,119 @@ describe('MCP request cancellation',()=>{
     });
   }
 
+  it('isolates sessions, in-flight requests and credentials when one client loses access',async()=>{
+    const {item,pending}=slowPlugin();
+    const {bridge,dir,status,agentStore}=await setupFixture([item]);
+    const policy={name:'Other',connections:[],tools:['cb_slow'],discovery:'flat' as const};
+    const other=bridge.changeClient({kind:'create',policy});
+    const a=client(status.mcpEndpoint,other.token!);
+    const b=client(status.mcpEndpoint,status.mcpToken);
+    const first=(await a(init)).headers.get('Mcp-Session-Id')!;
+    const second=(await b(init)).headers.get('Mcp-Session-Id')!;
+    expect(first && second).toBeTruthy();
+    const snapshot=JSON.stringify([agentStore.publicConfig(),bridge.getStatus(),
+      ...['bridge.json','nexusdb-agent.json'].map(f=>fs.readFileSync(path.join(dir,f),'utf8'))]);
+    for(const token of [other.token!,status.mcpToken])expect(snapshot).not.toContain(token);
+    expect(new AgentStore(dir,testCrypto(dir)).getConfig().mcpBridge.clients).toEqual(agentStore.getConfig().mcpBridge.clients);
+    for(const token of ['',status.cliToken])expect((await client(status.mcpEndpoint,token)(init)).status).toBe(401);
+    const headers={Authorization:'Bearer '+other.token};
+    expect((await fetch(status.url+'/api/v1/connections',{headers})).status).toBe(401);
+    expect((await fetch(status.mcpEndpoint,{method:'POST',headers:{...headers,Origin:'https://example.invalid'}})).status).toBe(403);
+    const one=a(call(42),first);
+    await vi.waitFor(()=>expect(pending).toHaveLength(1));
+    const two=b(call(42),second);
+    await vi.waitFor(()=>expect(pending).toHaveLength(2));
+    const three=a(call(42));
+    await vi.waitFor(()=>expect(pending).toHaveLength(3));
+    expect((await b(cancel(42),first)).status).toBe(404);
+    expect((await b(undefined,first)).status).toBe(404);
+    expect(pending.every(p=>!p.signal.aborted)).toBe(true);
+    bridge.changeClient({kind:'update',id:other.id,policy:{...policy,tools:[]}});
+    expect((await one).status).toBe(204);
+    expect((await three).status).toBe(204);
+    expect(pending.map(p=>p.signal.aborted)).toEqual([true,false,true]);
+    expect((await a(call(1),first)).status).toBe(404);
+    expect((await (await a(call(2))).json()).error.code).toBe(-32601);
+    const next=bridge.changeClient({kind:'rotate',id:other.id});
+    expect((await a(init)).status).toBe(401);
+    const rotated=client(status.mcpEndpoint,next.token!);
+    expect((await rotated(init)).status).toBe(200);
+    bridge.changeClient({kind:'remove',id:other.id});
+    expect((await rotated(init)).status).toBe(401);
+    pending[1].finish();
+    expect(await (await two).text()).toContain('late output');
+    expect((await b(undefined,second)).status).toBe(204);
+    expect(JSON.stringify(agentStore.getAuditLogs())).not.toContain(other.token);
+  });
+
+  it('uses the same tool and connection scope for discovery, dispatch and per-client audit',async()=>{
+    const {item}=slowPlugin();
+    const invoke=vi.fn(async()=>({type:'text' as const,text:'executed'}));
+    const plugins=Array.from({length:42},(_,i)=>({...item,invoke,toolName:'cb_op_'+i,
+      info:{...item.info,id:i===41?'demo.hidden':'demo.one'}}));
+    const {bridge,status,agentStore,devConn,prodConn}=await setupFixture(plugins);
+    const policy={name:'Scoped',connections:[] as string[],tools:['builtin:*','cb_op_3'],discovery:'lazy' as const};
+    const {id,token}=bridge.changeClient({kind:'create',policy});
+    const send=client(status.mcpEndpoint,token!);
+    const rpc=async(name:string,args={})=>(await send({...call(7),params:{name,arguments:args}})).json();
+    const read=async(name:string,args={})=>JSON.parse((await rpc(name,args)).result.content[0].text);
+    const list=async()=>((await (await send({jsonrpc:'2.0',method:'tools/list',id:9})).json()).result.tools as {name:string}[]).map(t=>t.name);
+    expect(await read('list_connections')).toEqual([]);
+    expect((await rpc('sql_readonly_query',{connectionId:devConn.id,sql:'SELECT 1'})).result.isError).toBe(true);
+    const nested={pluginId:'demo.one',tool:'cb_op_3',arguments:{}};
+    expect(await read('connbase_plugin_list')).toEqual([{pluginId:'demo.one',version:'1.0.0',tools:1}]);
+    expect(await read('connbase_plugin_tools',{pluginId:'demo.hidden'})).toEqual([]);
+    expect(await read('connbase_plugin_tools',{pluginId:'demo.one'})).toMatchObject([{name:'cb_op_3',inputSchema:{}}]);
+    expect((await rpc('connbase_plugin_call',{...nested,arguments:null})).error.code).toBe(-32602);
+    for(const forbidden of [{...nested,pluginId:'demo.hidden'},{...nested,tool:'cb_op_2'}]){
+      expect((await rpc('connbase_plugin_call',forbidden)).error.code).toBe(-32601);
+    }
+    expect((await rpc('cb_op_3')).error.code).toBe(-32601);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(await read('connbase_plugin_call',nested)).toMatchObject({text:'executed'});
+    expect(agentStore.getAuditLogs()[0].mcpClientId).toBe(id);
+    bridge.changeClient({kind:'update',id,policy:{...policy,connections:[devConn.id,prodConn.id],discovery:'auto'}});
+    expect(await read('list_connections')).toMatchObject([{id:devConn.id}]);
+    expect(await list()).toContain('cb_op_3');
+    expect(await list()).not.toContain('connbase_plugin_call');
+    bridge.changeClient({kind:'update',id,policy:{...policy,tools:['plugin:demo.one:*'],discovery:'auto'}});
+    expect(await list()).toEqual(['connbase_plugin_list','connbase_plugin_tools','connbase_plugin_call']);
+    expect(await read('connbase_plugin_list',{query:'ONE'})).toMatchObject([{pluginId:'demo.one',tools:41}]);
+    expect((await rpc('list_connections')).error.code).toBe(-32601);
+    expect((await rpc('connbase_plugin_call',{pluginId:'demo.hidden',tool:'cb_op_41',arguments:{}})).error.code).toBe(-32601);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
   it('expires only idle sessions and bounds active requests',()=>{
     for(const id of [null,undefined,true,'',1.1,{},'a'.repeat(257)])expect(requestId(id)).toBe(false);
     const sessions=new McpSessions();
     const now=vi.spyOn(Date,'now').mockReturnValue(1000);
     try{
-      const active=sessions.open()!;
-      const idle=sessions.open()!;
-      const client=sessions.find(active);
-      const task=sessions.begin(client,0)!;
-      for(let i=1;i<128;i++)expect(sessions.begin(client,i)).toBeTruthy();
-      expect(sessions.begin(client,128)).toBeUndefined();
-      for(let i=2;i<128;i++)expect(sessions.open()).toBeTruthy();
-      expect(sessions.open()).toBeUndefined();
+      const active=sessions.open('alpha')!;
+      const idle=sessions.open('alpha')!;
+      const client=sessions.find(active,'alpha');
+      const task=sessions.begin(client,0,'alpha')!;
+      for(let i=1;i<128;i++)expect(sessions.begin(client,i,'alpha')).toBeTruthy();
+      expect(sessions.begin(client,128,'alpha')).toBeUndefined();
+      for(let i=2;i<128;i++)expect(sessions.open('alpha')).toBeTruthy();
+      expect(sessions.open('alpha')).toBeUndefined();
       now.mockReturnValue(1000+30*60_000);
-      expect(sessions.find(active)).toBe(client);
-      expect(sessions.find(idle)).toBeUndefined();
-      expect(sessions.open()).toBeTruthy();
+      expect(sessions.find(active,'alpha')).toBe(client);
+      expect(sessions.find(idle,'alpha')).toBeUndefined();
+      expect(sessions.open('alpha')).toBeTruthy();
       task.release();
-      const next=sessions.begin(client,0)!;
+      const next=sessions.begin(client,0,'alpha')!;
       sessions.reset();
       expect(task.controller.signal.aborted).toBe(false);
       expect(next.controller.signal.aborted).toBe(true);
-      expect(sessions.find(active)).toBeUndefined();
+      expect(sessions.find(active,'alpha')).toBeUndefined();
     }finally{now.mockRestore();}
   });
 
   it('cancels by session and typed id only, suppresses late results, rejects closed sessions',async()=>{
     const {item,pending}=slowPlugin();
     const {status,agentStore}=await setupFixture([item]);
-    const send=client(status.mcpEndpoint,status.token);
+    const send=client(status.mcpEndpoint,status.mcpToken);
     const open=async()=>{
       const res=await send(init);
       expect(res.status).toBe(200);
@@ -188,7 +271,7 @@ describe('MCP request cancellation',()=>{
   it('invalidates a previous session on a bridge restart and stops an unrelated stateless call on disconnect',async()=>{
     const {item,pending}=slowPlugin();
     const {status,bridge}=await setupFixture([item]);
-    const send=client(status.mcpEndpoint,status.token);
+    const send=client(status.mcpEndpoint,status.mcpToken);
     const session=(await send(init)).headers.get('Mcp-Session-Id')!;
     const first=send(call(12),session);
     await vi.waitFor(()=>expect(pending).toHaveLength(1));
@@ -203,12 +286,30 @@ describe('MCP request cancellation',()=>{
     const next=await bridge.syncWithConfig();
     await settled;
     expect(pending[0].signal.aborted).toBe(true);
-    expect((await client(next.mcpEndpoint,next.token)(call(13),session)).status).toBe(404);
+    expect((await client(next.mcpEndpoint,status.mcpToken)(call(13),session)).status).toBe(404);
+  });
+
+  it('discards a read that started before the privacy setting changed',async()=>{
+    const {devConn,registry,status,store,agentStore}=await setupFixture();
+    const send=client(status.mcpEndpoint,status.mcpToken);
+    agentStore.saveConfig({schemaOnlyPrivacy:false});
+    await registry.connect(store.resolveConnection(devConn));
+    const adapter=registry.getSqlAdapter(devConn.id);
+    const data=await adapter.executeQuery('SELECT 1234567 AS sample_data');
+    vi.spyOn(adapter,'executeQuery').mockImplementationOnce(async ()=>{
+      agentStore.saveConfig({schemaOnlyPrivacy:true});
+      return data;
+    });
+    const result=await (await send({...call(3),params:{name:'sql_readonly_query',
+      arguments:{connectionId:devConn.id,sql:'SELECT 1234567 AS sample_data'}}})).json();
+    expect(result.result.isError).toBe(true);
+    expect(result.result.content[0].text).toContain('结构保护已变更');
+    expect(JSON.stringify(result)).not.toContain('1234567');
   });
 
   it('signals a SQL read, ignores a late reply and leaves the saved connection open',async()=>{
     const {devConn,registry,status,store,agentStore}=await setupFixture();
-    const send=client(status.mcpEndpoint,status.token);
+    const send=client(status.mcpEndpoint,status.mcpToken);
     const session=(await send(init)).headers.get('Mcp-Session-Id')!;
     expect(session).toBeTruthy();
     await registry.connect(store.resolveConnection(devConn));
@@ -231,8 +332,8 @@ describe('MCP request cancellation',()=>{
 
   it('stdio cancels an active and a queued request without waiting for their replies',async()=>{
     const {item,pending}=slowPlugin();
-    const {dir,cliScriptPath}=await setupFixture([item]);
-    const child=spawn(process.execPath,[cliScriptPath,'mcp','--bridge-file',path.join(dir,'bridge.json')],{windowsHide:true});
+    const {dir,cliScriptPath,status}=await setupFixture([item]);
+    const child=spawn(process.execPath,[cliScriptPath,'mcp','--bridge-file',path.join(dir,'bridge.json')],{windowsHide:true,env:{...process.env,NEXUS_BRIDGE_TOKEN:status.mcpToken}});
     let stdout='';
     child.stdout.setEncoding('utf8').on('data',data=>{stdout+=data;});
     const closed=new Promise(resolve=>child.once('close',resolve));
@@ -256,23 +357,35 @@ describe('MCP request cancellation',()=>{
 });
 
 describe('Local MCP Server & nexusdb CLI Bridge', () => {
+  it('preserves unrecognized discovery data and fails closed on start',async()=>{
+    const {dir,bridge}=await setupFixture();
+    const file=path.join(dir,'bridge.json');
+    await bridge.stop();
+    for(const raw of ['{',JSON.stringify({port:9000,pid:1,token:'unrecognized',updatedAt:new Date().toISOString()})]){
+      fs.writeFileSync(file,raw);
+      expect(await bridge.start()).toMatchObject({running:false,error:expect.stringContaining('bridge.json')});
+      await bridge.stop();
+      expect(fs.readFileSync(file,'utf8')).toBe(raw);
+    }
+  });
+
   it('encrypts bridge bearer token at rest and supports regeneration', () => {
     const dir = makeTmpDir();
     const crypto = testCrypto(dir);
     const agentStore = new AgentStore(dir, crypto);
 
-    const token1 = agentStore.getConfig().mcpBridge.token;
+    const token1 = agentStore.getConfig().mcpBridge.cliToken;
     expect(token1.length).toBeGreaterThanOrEqual(32);
 
     const raw = fs.readFileSync(path.join(dir, 'nexusdb-agent.json'), 'utf8');
     expect(raw).not.toContain(token1);
 
     const reloaded = new AgentStore(dir, testCrypto(dir)).getConfig();
-    expect(reloaded.mcpBridge.token).toBe(token1);
+    expect(reloaded.mcpBridge.cliToken).toBe(token1);
 
-    const updated = agentStore.regenerateBridgeToken();
-    expect(updated.mcpBridge.token).not.toBe(token1);
-    expect(updated.mcpBridge.token.length).toBeGreaterThanOrEqual(32);
+    const updated = agentStore.regenerateCliToken();
+    expect(updated.mcpBridge.cliToken).not.toBe(token1);
+    expect(updated.mcpBridge.cliToken.length).toBeGreaterThanOrEqual(32);
   });
 
   it('serves Streamable HTTP MCP JSON-RPC with Bearer auth, PROD shielding, auto-connect and audit logs', async () => {
@@ -299,7 +412,7 @@ describe('Local MCP Server & nexusdb CLI Bridge', () => {
 
     const authHeaders = {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${status.token}`,
+      Authorization: `Bearer ${status.mcpToken}`,
     };
 
     // MCP initialize
@@ -401,7 +514,7 @@ describe('Local MCP Server & nexusdb CLI Bridge', () => {
       result: { isError?: boolean; content: Array<{ text: string }> };
     };
     expect(prodBlockedJson.result.isError).toBe(true);
-    expect(prodBlockedJson.result.content[0].text).toContain('未对 MCP/CLI 授权暴露');
+    expect(prodBlockedJson.result.content[0].text).toContain('未对其授权');
 
     // Audit log recorded both MCP success and blocked calls
     const logs = agentStore.getAuditLogs();
@@ -417,7 +530,7 @@ describe('Local MCP Server & nexusdb CLI Bridge', () => {
       },
     });
     const listAfterPolicy = await fetch(`${status.url}/api/v1/connections`, {
-      headers: { Authorization: `Bearer ${status.token}` },
+      headers: { Authorization: `Bearer ${status.cliToken}` },
     });
     const listAfterJson = (await listAfterPolicy.json()) as { connections: Array<{ id: string }> };
     expect(listAfterJson.connections.map((c) => c.id)).toEqual([prodConn.id]);
@@ -431,7 +544,7 @@ describe('Local MCP Server & nexusdb CLI Bridge', () => {
     const { status, devConn } = await setupFixture();
     const headers = {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${status.token}`,
+      Authorization: `Bearer ${status.cliToken}`,
     };
 
     // Read-only query blocks DELETE
@@ -474,7 +587,7 @@ describe('Local MCP Server & nexusdb CLI Bridge', () => {
   });
 
   it('executes built nexusdb CLI commands and stdio MCP bridge end-to-end', async () => {
-    const { dir, devConn, cliScriptPath } = await setupFixture();
+    const { dir, devConn, status, cliScriptPath } = await setupFixture();
     if (!fs.existsSync(cliScriptPath)) {
       throw new Error(`Expected built CLI at ${cliScriptPath}. Run pnpm run build:electron first.`);
     }
@@ -523,6 +636,7 @@ describe('Local MCP Server & nexusdb CLI Bridge', () => {
     // 4. nexusdb mcp stdio JSON-RPC bridge
     const mcpResponses = await new Promise<Array<Record<string, unknown>>>((resolve, reject) => {
       const child = spawn(process.execPath, [cliScriptPath, 'mcp', '--bridge-file', bridgeFile], {
+        env:{...process.env,NEXUS_BRIDGE_TOKEN:status.mcpToken},
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       let stdout = '';

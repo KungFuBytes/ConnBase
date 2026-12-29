@@ -67,7 +67,7 @@ async function close(action) {
 async function checkDisk() {
   const serialized = await readFile(join(profile, 'nexusdb-store.json'), 'utf8');
   const agent = await readFile(join(profile, 'nexusdb-agent.json'), 'utf8');
-  assert.equal(JSON.parse(agent).version, 2);
+  assert.equal(JSON.parse(agent).version, 3);
   assert.ok(!agent.includes(modelKey) && !agent.includes(modelAddress));
   await assert.rejects(readFile(join(profile, '.nexus-master.key')), {code:'ENOENT'});
   for (const text of [password, master, host, name, 'offline_user']) {

@@ -86,7 +86,7 @@ export function PluginAccessDialog({tool, channels, access, busy, disabled, erro
           : <span role="status">读取授权状态…</span>)}
         <div className="px-channel-note">
           {binlog && <p>仅分析工作台已连接的 MySQL 单页事件元数据。连接白名单和 PROD 屏蔽仍然生效，开启 Schema-Only 结构保护会阻止分析。</p>}
-          <p>MCP 与 CLI 共用本机桥接令牌。权限按调用入口分别生效。关闭桥接服务后，两者都无法调用插件。</p>
+          <p>授权 MCP 后，请到桥接设置为指定客户端勾选工具和所需连接。CLI 使用独立令牌。关闭桥接服务后，两者都无法调用插件。</p>
         </div>
       </div>
     </DialogBody>

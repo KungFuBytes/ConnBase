@@ -387,7 +387,8 @@ const api: NexusApi = {
   mcp: {
     getStatus: () => ipcRenderer.invoke('mcp:getStatus'),
     updateConfig: (patch) => ipcRenderer.invoke('mcp:updateConfig', patch),
-    regenerateToken: () => ipcRenderer.invoke('mcp:regenerateToken'),
+    changeClient: change => ipcRenderer.invoke('mcp:changeClient',change),
+    regenerateCliToken: () => ipcRenderer.invoke('mcp:regenerateCliToken'),
   },
 };
 

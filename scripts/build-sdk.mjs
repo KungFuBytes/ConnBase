@@ -88,11 +88,11 @@ for (const file of ['manifest.schema.json','index.d.ts']) {
   await copyFile(join(root,'sdk',file),join(out,file));
 }
 // The standalone SDK contains templates and declarations. Desktop-only guide titles stay as plain text.
-for (const [folder,file] of [['sdk','MANIFEST.md'],['sdk','README.md'],['docs','PLUGIN_API_1_3.md'],['docs','独立插件开发.md']]) {
+for (const [folder,file] of [['sdk','MANIFEST.md'],['sdk','README.md'],['docs','PLUGIN_API_1_3.md'],['docs','独立插件开发.md'],['docs','MCP客户端.md']]) {
   const source=await readFile(join(root,folder,file),'utf8');
   const text=source.replaceAll('](../examples/sdk/','](templates/').replaceAll('](../sdk/','](')
     .replaceAll('](../docs/','](').replaceAll('](adapter.ts)','](adapter.d.ts)').replaceAll('[adapter.ts]','[adapter.d.ts]')
-    .replace(/\[([^\]]+)\]\((?:插件数据快照|跨库传输|独立只读工作台|共享跳板机)\.md(?:#[^)]*)?\)/g,'$1');
+    .replace(/\[([^\]]+)\]\((?:插件数据快照|跨库传输|独立只读工作台|本地安全|共享跳板机)\.md(?:#[^)]*)?\)/g,'$1');
   await writeFile(join(out,file),text);
 }
 await writeFile(join(out,'package.json'), JSON.stringify({

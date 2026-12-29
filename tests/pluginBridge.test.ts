@@ -18,6 +18,7 @@ const root = mkdtempSync(join(tmpdir(),'cb-bridge-plugins-'));
 const worker = join(root,'sandbox.cjs');
 let store: AppStore, agent: AgentStore, registry: ConnectionRegistry, tools: LocalToolStore;
 let grants: ExtensionGrants, host: ScriptHost, bridge: LocalBridgeServer, status: McpBridgeStatus;
+let mcpToken:string;
 beforeAll(()=>buildSync({entryPoints:['src/main/plugins/sandbox.ts'],bundle:true,platform:'node',outfile:worker}));
 beforeEach(async()=>{
   const profile = mkdtempSync(join(root,'desktop-'));
@@ -32,6 +33,7 @@ beforeEach(async()=>{
   host = new ScriptHost(registry,tools,worker,grants);
   bridge = new LocalBridgeServer(profile,'cli.cjs',store,registry,agent,host.capabilities);
   status = await bridge.start();
+  mcpToken=bridge.changeClient({kind:'create',policy:{name:'Test',connections:['*'],tools:['builtin:*','plugin:*'],discovery:'flat'}}).token!;
   expect(status.running).toBe(true);
 });
 afterEach(async()=>{
@@ -46,7 +48,7 @@ async function install(path:string) {
   tools.install(preview.token);
   return preview.tool;
 }
-async function request(path:string, body?:unknown, token=status.token) {
+async function request(path:string, body?:unknown, token=path==='/mcp'?mcpToken:status.cliToken) {
   return fetch(status.url+path,{
     method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
     body:body===undefined?undefined:JSON.stringify(body),
@@ -234,9 +236,16 @@ it('executes Binlog analyzers on an allowed live MySQL session and only returns 
     agent.saveConfig({schemaOnlyPrivacy:true});
     expect((await run(tool.id,args)).status).toBe(400);
     agent.saveConfig({schemaOnlyPrivacy:false,mcpBridge:{...agent.getConfig().mcpBridge,allowedConnectionIds:['other']}});
-    expect((await mcpCall(pin.toolName,args)).result.isError).toBe(true);
+    expect((await mcpCall(pin.toolName,args)).error.code).toBe(-32601);
     agent.saveConfig({mcpBridge:{...agent.getConfig().mcpBridge,allowedConnectionIds:[]}});
-    store.saveConnection({...connection,env:'prod'});
+    const modified=store.saveConnection({...connection,username:'changed',savedSecrets:[]});
+    expect((await mcpCall(pin.toolName,args)).result.isError).toBe(true);
+    expect((await run(tool.id,args)).status).toBe(400);
+    await registry.disconnect(modified.id);
+    expect((await registry.connect(store.resolveConnection(modified))).status).toBe('connected');
+    const after=await mcpCall(pin.toolName,args);
+    expect(JSON.parse(after.result.content[0].text)).toEqual(result.result);
+    store.saveConnection({...modified,env:'prod'});
     expect((await run(tool.id,args)).status).toBe(400);
     tools.setEnabled(mysql.id,false);
     expect(pin.authorized()).toBe(false);

@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import {clientChange,validBridge} from '../mcp/clientPolicy';
+import type {McpClientChange} from '../../shared/types/agent';
 import fs from 'node:fs';
 import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
@@ -16,7 +18,7 @@ interface AgentData {
 }
 
 const MAX_AUDIT_ENTRIES = 500;
-const FORMAT_VERSION = 2;
+const FORMAT_VERSION = 3;
 
 function validEndpoint(baseUrl: string): boolean {
   try {
@@ -44,11 +46,7 @@ function validateConfig(config: AgentConfig): void {
       !config.profiles.some((p) => p.id === config.activeProfileId) ||
       !['ask', 'agent', 'auto'].includes(config.permissionMode) ||
       typeof config.schemaOnlyPrivacy !== 'boolean' || typeof config.offlineMode !== 'boolean' ||
-      !bridge || typeof bridge.enabled !== 'boolean' || typeof bridge.excludeProd !== 'boolean' ||
-      !Number.isInteger(bridge.port) || bridge.port < 0 || bridge.port > 65535 ||
-      typeof bridge.token !== 'string' || !bridge.token.trim() ||
-      !Array.isArray(bridge.allowedConnectionIds) ||
-      !bridge.allowedConnectionIds.every((id) => typeof id === 'string')) {
+      !validBridge(bridge)) {
     throw new Error('AI 模型或 MCP 配置格式无效。');
   }
 }
@@ -58,6 +56,7 @@ function isAuditEntry(entry: AgentAuditEntry): boolean {
     typeof entry.toolName === 'string' && typeof entry.summary === 'string' &&
     (entry.connectionId === undefined || typeof entry.connectionId === 'string') &&
     (entry.connectionName === undefined || typeof entry.connectionName === 'string') &&
+    (entry.mcpClientId===undefined || (typeof entry.mcpClientId==='string' && /^[0-9a-f-]{36}$/.test(entry.mcpClientId))) &&
     ['read', 'write'].includes(entry.risk) &&
     ['auto', 'approved', 'rejected', 'blocked'].includes(entry.decision) &&
     typeof entry.success === 'boolean' && Number.isFinite(entry.durationMs);
@@ -138,7 +137,8 @@ export class AgentStore {
     return {
       enabled: false,
       port: 17654,
-      token: crypto.randomBytes(24).toString('hex'),
+      cliToken: crypto.randomBytes(32).toString('hex'),
+      clients: [],
       excludeProd: true,
       allowedConnectionIds: [],
     };
@@ -185,10 +185,7 @@ export class AgentStore {
     return {
       ...config,
       profiles: config.profiles.map((p) => ({ ...p })),
-      mcpBridge: {
-        ...config.mcpBridge,
-        allowedConnectionIds: [...config.mcpBridge.allowedConnectionIds],
-      },
+      mcpBridge: structuredClone(config.mcpBridge),
     };
   }
 
@@ -235,17 +232,22 @@ export class AgentStore {
     return this.commitConfig({
       ...this.data.config,
       ...patch,
-      mcpBridge: patch.mcpBridge
-        ? { ...this.data.config.mcpBridge, ...patch.mcpBridge }
-        : this.data.config.mcpBridge,
+      mcpBridge: patch.mcpBridge ? structuredClone(patch.mcpBridge) : this.data.config.mcpBridge,
     });
   }
 
-  regenerateBridgeToken(): AgentConfig {
+  changeMcpClient(change:McpClientChange){
+    const {mcpBridge}=this.getConfig();
+    const receipt=clientChange(mcpBridge.clients,change);
+    this.saveConfig({mcpBridge});
+    return receipt;
+  }
+
+  regenerateCliToken(): AgentConfig {
     return this.saveConfig({
       mcpBridge: {
         ...this.data.config.mcpBridge,
-        token: crypto.randomBytes(24).toString('hex'),
+        cliToken: crypto.randomBytes(32).toString('hex'),
       },
     });
   }

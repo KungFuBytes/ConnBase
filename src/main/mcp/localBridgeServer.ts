@@ -1,7 +1,12 @@
+import {isBridgeFile} from '../../shared/utils/bridgeFile';
 import { isProduction } from '../../shared/utils/production';
 import type { WorkspaceAccess } from '../security/access';
 import {version} from '../../../package.json';
 import crypto from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import {allowedTool,allowsConnection,matchClient} from './clientPolicy';
+import {pluginDescriptors,routePlugin} from './discovery';
+import type {McpClient,McpClientChange} from '../../shared/types/agent';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -59,15 +64,19 @@ export class LocalBridgeServer {
     const running = Boolean(this.server && this.server.listening);
     const port = running ? this.runningPort : cfg.port;
     const baseUrl = `http://127.0.0.1:${port}`;
+    const tools=[
+      ...this.mcpTools.map(({name})=>({name,label:name})),
+      ...this.visiblePlugins('mcp').map(p=>({name:p.toolName,label:p.info.name,pluginId:p.info.id})),
+    ];
     return {
       running,
       port,
       url: baseUrl,
       mcpEndpoint: `${baseUrl}/mcp`,
-      token: cfg.token,
+      cliToken:cfg.cliToken,tools,
       cliScriptPath: this.cliScriptPath,
       bridgeFilePath: this.bridgeFilePath,
-      exposedToolCount: this.mcpTools.length + this.visiblePlugins('mcp').length,
+      exposedToolCount:tools.length,
       error: this.lastError,
     };
   }
@@ -81,7 +90,12 @@ export class LocalBridgeServer {
     }
     if (this.server && this.server.listening && this.runningPort === cfg.port) {
       this.sessions.reset();
-      this.writeBridgeFile(this.runningPort, cfg.token);
+      try {
+        this.writeBridgeFile(this.runningPort, cfg.cliToken);
+      } catch (error) {
+        await this.stop();
+        this.lastError=String(error);
+      }
       return this.getStatus();
     }
     await this.stop();
@@ -123,8 +137,9 @@ export class LocalBridgeServer {
       const addr = srv.address();
       this.runningPort = typeof addr === 'object' && addr ? addr.port : bridgeCfg.port;
       this.server = srv;
-      this.writeBridgeFile(this.runningPort, bridgeCfg.token);
+      this.writeBridgeFile(this.runningPort, bridgeCfg.cliToken);
     } catch (err) {
+      if(srv.listening)srv.close();
       this.lastError = err instanceof Error ? err.message : String(err);
       this.server = null;
       this.runningPort = 0;
@@ -137,8 +152,7 @@ export class LocalBridgeServer {
   static removeDiscoveryFile(directory: string) {
     const file = path.join(directory, 'bridge.json');
     try {
-      const { port, token, pid, updatedAt } = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (Number.isInteger(port) && typeof token === 'string' && Number.isInteger(pid) && typeof updatedAt === 'string') {
+      if (isBridgeFile(JSON.parse(fs.readFileSync(file,'utf8')))) {
         fs.unlinkSync(file);
       }
     } catch { /* Absent or unrecognized files are left untouched. */ }
@@ -159,32 +173,42 @@ export class LocalBridgeServer {
     }
   }
 
-  private writeBridgeFile(port: number, token: string): void {
+  private writeBridgeFile(port: number, cliToken: string): void {
     try {
       fs.mkdirSync(path.dirname(this.bridgeFilePath), { recursive: true });
+      LocalBridgeServer.removeDiscoveryFile(this.userDataDir);
       fs.writeFileSync(
         this.bridgeFilePath,
-        JSON.stringify({ port, token, pid: process.pid, updatedAt: new Date().toISOString() }, null, 2),
-        { mode: 0o600 }
+        JSON.stringify({ port, cliToken, pid: process.pid, updatedAt: new Date().toISOString() }, null, 2),
+        { mode: 0o600, flag: 'wx' }
       );
     } catch {
-      // ignore
+      throw Error('无法写入 bridge.json。请检查文件格式与写入权限，原文件已保留。');
     }
   }
 
-  private verifyToken(req: http.IncomingMessage): boolean {
-    const expected = this.agentStore.getConfig().mcpBridge.token;
-    const authHeader = req.headers.authorization || '';
-    const match = authHeader.match(/^Bearer\s+(.+)$/i);
-    const provided = match?.[1]?.trim() || '';
-    if (!expected || !provided) return false;
-    const a = Buffer.from(expected, 'utf8');
-    const b = Buffer.from(provided, 'utf8');
-    if (a.length !== b.length) return false;
-    return crypto.timingSafeEqual(a, b);
+  // HTTP sessions identify cancellable calls. Credentials, never a session id, select a policy.
+  private identity(req:http.IncomingMessage,channel:'cli'|'mcp'):McpClient|'cli'|undefined{
+    const cfg=this.agentStore.getConfig().mcpBridge;
+    const match=/^Bearer +([0-9a-f]{64})$/i.exec(req.headers.authorization??'');
+    if(!cfg.enabled || !match)return;
+    if(channel==='mcp')return matchClient(cfg.clients,match[1]);
+    if(crypto.timingSafeEqual(Buffer.from(match[1]),Buffer.from(cfg.cliToken)))return 'cli';
   }
 
-  private isConnectionAllowed(conn: ConnectionConfig): boolean {
+  private current(req:http.IncomingMessage,scope?:McpClient){
+    const identity=this.identity(req,scope?'mcp':'cli');
+    return scope?isDeepStrictEqual(identity,scope):identity==='cli';
+  }
+
+  changeClient(change:McpClientChange){
+    const result=this.agentStore.changeMcpClient(change);
+    if(change.kind!=='create')this.sessions.reset(result.id);
+    return result;
+  }
+
+  private isConnectionAllowed(conn:ConnectionConfig,scope?:McpClient):boolean{
+    if(scope && !allowsConnection(scope,conn.id))return false;
     const cfg = this.agentStore.getConfig().mcpBridge;
     if (cfg.excludeProd && isProduction(conn)) return false;
     if (cfg.allowedConnectionIds.length > 0 && !cfg.allowedConnectionIds.includes(conn.id)) {
@@ -193,17 +217,16 @@ export class LocalBridgeServer {
     return true;
   }
 
-  private resolveConnection(ref: string): ConnectionConfig {
+  private resolveConnection(ref:string,scope?:McpClient):ConnectionConfig{
     const trimmed = ref.trim();
     const all = this.store.getConnections();
     const found =
       all.find((c) => c.id === trimmed) ||
       all.find((c) => c.name === trimmed) ||
       all.find((c) => c.name.toLowerCase() === trimmed.toLowerCase());
-    if (!found) {
-      throw new Error(`未找到匹配 "${ref}" 的连接配置，请先运行 connbase ls 查看可用名称。`);
-    }
-    if (!this.isConnectionAllowed(found)) {
+    if(scope && (!found || !this.isConnectionAllowed(found,scope)))throw Error('未找到此连接或当前客户端未对其授权');
+    if (!found) throw Error('未找到匹配的连接配置，请先运行 connbase ls 查看可用名称。');
+    if (!this.isConnectionAllowed(found,scope)) {
       throw new Error(
         `连接「${found.name}」(${found.env.toUpperCase()}) 未对 MCP/CLI 授权暴露，请在桌面端「MCP & CLI 接入」中检查白名单与 PROD 保护设置。`
       );
@@ -263,22 +286,24 @@ export class LocalBridgeServer {
     res.end(body);
   }
 
-  private permitsTargets(plugin:PluginCapability):boolean {
+  private permitsTargets(plugin:PluginCapability,scope?:McpClient):boolean {
+    if(scope && !allowedTool(scope,plugin.toolName,plugin.info.id))return false;
+    if(scope && plugin.info.kind==='mysql-binlog' && !this.store.getConnections().some(c=>c.type==='mysql' && this.isConnectionAllowed(c,scope)))return false;
     if(!plugin.targets)return true;
     if(!plugin.targets.length || this.agentStore.getConfig().schemaOnlyPrivacy)return false;
     try {
       return plugin.targets.every(({id,revision})=>{
         const saved=this.store.getConnectionById(id);
-        if(!saved || saved.updatedAt!==revision || !this.isConnectionAllowed(saved))return false;
+        if(!saved || saved.updatedAt!==revision || !this.isConnectionAllowed(saved,scope))return false;
         const session=this.registry.getSession(id);
         return session.state.status==='connected' && session.config.id===id &&
-          session.config.updatedAt===revision && this.isConnectionAllowed(session.config);
+          session.config.updatedAt===revision && this.isConnectionAllowed(session.config,scope);
       });
     }catch{return false;}
   }
 
-  private visiblePlugins(channel:'mcp'|'cli'){
-    return this.plugins.list(channel).filter(plugin=>this.permitsTargets(plugin));
+  private visiblePlugins(channel:'mcp'|'cli',scope?:McpClient){
+    return this.plugins.list(channel).filter(plugin=>this.permitsTargets(plugin,scope));
   }
 
   private async invokePlugin(
@@ -287,7 +312,7 @@ export class LocalBridgeServer {
     args: unknown,
     req: http.IncomingMessage,
     res: http.ServerResponse,
-    controller = new AbortController(),
+    controller = new AbortController(),scope?:McpClient,
   ) {
     const start = performance.now();
     const cancel = () => controller.abort();
@@ -298,14 +323,15 @@ export class LocalBridgeServer {
     const checkAccess = () => {
       controller.signal.throwIfAborted();
       const config = this.agentStore.getConfig();
-      requireValid(!res.destroyed && config.mcpBridge.enabled && this.verifyToken(req),'桥接已停止或授权已变更');
-      requireValid(this.permitsTargets(plugin),'该连接动作已不在桥接授权范围');
+      requireValid(!res.destroyed && config.mcpBridge.enabled && this.current(req,scope),'桥接已停止或授权已变更');
+      requireValid(this.permitsTargets(plugin,scope),'该连接动作已不在桥接授权范围');
       if (!target) return;
       const current = this.store.getConnectionById(target.id);
-      requireValid(current?.type==='mysql' && current.updatedAt===target.updatedAt && this.isConnectionAllowed(current)
+      requireValid(current?.type==='mysql' && current.updatedAt===target.updatedAt && this.isConnectionAllowed(current,scope)
         && !config.schemaOnlyPrivacy,'连接授权已变更或已开启结构保护');
       const session = this.registry.getSession(target.id);
-      requireValid(session.config.type==='mysql' && this.isConnectionAllowed(session.config) &&
+      requireValid(session.config.type==='mysql' && this.isConnectionAllowed(session.config,scope) &&
+        session.config.id===current.id && session.config.updatedAt===current.updatedAt &&
         session.config.host===current.host && session.config.port===current.port && session.state.status==='connected',
         '请先在工作台重新连接此 MySQL 实例');
     };
@@ -315,7 +341,7 @@ export class LocalBridgeServer {
       const result = await plugin.invoke(args, {
         checkAccess, signal:controller.signal,
         resolveMySQL: ref => {
-          target = this.resolveConnection(ref);
+          target = this.resolveConnection(ref,scope);
           checkAccess();
           return target.id;
         },
@@ -327,7 +353,7 @@ export class LocalBridgeServer {
       res.off('close',cancel);
       // Do not persist arguments, plugin output or exception text in the audit log.
       this.agentStore.addAuditLog({
-        toolName:'['+channel.toUpperCase()+'] '+auditName, risk:'read',
+        toolName:'['+channel.toUpperCase()+'] '+auditName, risk:'read',mcpClientId:scope?.id,
         connectionId:plugin.targets?.length===1?plugin.targets[0].id:target?.id,
         connectionName:plugin.targets?.map(t=>t.name).join(' / ')??target?.name,
         summary:'插件 '+auditName+' v'+version+(success?' 调用完成':controller.signal.aborted?' 调用已取消':' 调用失败或已阻止'),
@@ -344,6 +370,10 @@ export class LocalBridgeServer {
     const pathname = urlObj.pathname;
     const method = (req.method || 'GET').toUpperCase();
 
+    const host='127.0.0.1:'+this.runningPort;
+    if(req.headers.host!==host || (req.headers.origin!==undefined && req.headers.origin!=='http://'+host)){
+      res.writeHead(403).end();return;
+    }
     if (method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
@@ -360,22 +390,23 @@ export class LocalBridgeServer {
       return;
     }
 
-    if (!this.verifyToken(req)) {
+    const identity=this.identity(req,pathname==='/mcp'?'mcp':'cli');
+    if (!identity) {
       this.sendJson(res, 401, { error: 'Unauthorized: invalid or missing Bearer token.' });
       return;
     }
 
     try {
       // ─── MCP Streamable HTTP Endpoint ─────────────────────────
-      if (pathname === '/mcp') {
+      if (identity!=='cli') {
         const session = req.headers['mcp-session-id'];
-        if (session !== undefined && (typeof session !== 'string' || !this.sessions.find(session))) {
+        if (session !== undefined && (typeof session !== 'string' || !this.sessions.find(session,identity.id))) {
           res.writeHead(404).end();
           return;
         }
         if (method === 'DELETE') {
           if (!session) { res.writeHead(400).end(); return; }
-          this.sessions.close(session);
+          this.sessions.close(session,identity.id);
           res.writeHead(204).end();
           return;
         }
@@ -385,8 +416,8 @@ export class LocalBridgeServer {
         }
         const rpc = await this.readJsonBody<JsonRpcRequest>(req);
         if (res.destroyed) return;
-        if (!this.verifyToken(req)) { res.writeHead(401).end(); return; }
-        await this.serveMcp(rpc, req, res, session);
+        if (!this.current(req,identity)) { res.writeHead(401).end(); return; }
+        await this.serveMcp(rpc,req,res,identity,session);
         return;
       }
 
@@ -687,8 +718,8 @@ export class LocalBridgeServer {
     }
   }
 
-  private async serveMcp(rpc: JsonRpcRequest, req: http.IncomingMessage, res: http.ServerResponse, session?: string) {
-    const client = session ? this.sessions.find(session) : undefined;
+  private async serveMcp(rpc:JsonRpcRequest,req:http.IncomingMessage,res:http.ServerResponse,scope:McpClient,session?:string){
+    const client=session?this.sessions.find(session,scope.id):undefined;
     if (session && !client) { res.writeHead(404).end(); return; }
     const invalid = (message: string) => this.sendJson(res, 200, {
       jsonrpc:'2.0', id:requestId(rpc?.id) ? rpc.id : null, error:{ code:-32600, message },
@@ -703,12 +734,12 @@ export class LocalBridgeServer {
     }
     if (rpc.method === 'initialize') {
       if (session || !requestId(rpc.id)) return invalid('请用新请求初始化 MCP 会话');
-      const created = this.sessions.open();
+      const created = this.sessions.open(scope.id);
       if (!created) { res.writeHead(503).end(); return; }
       res.setHeader('Mcp-Session-Id', created);
     }
     const call = rpc.method === 'tools/call';
-    const task = call && requestId(rpc.id) ? this.sessions.begin(client, rpc.id) : undefined;
+    const task = call && requestId(rpc.id) ? this.sessions.begin(client,rpc.id,scope.id) : undefined;
     if (call && !task) return invalid('请检查请求编号、重复调用和并发上限');
     const stop = () => task?.controller.abort();
     const discard = () => {
@@ -719,7 +750,8 @@ export class LocalBridgeServer {
       task.controller.signal.addEventListener('abort', discard, {once:true});
     }
     try {
-      const reply = await this.handleMcpRpc(rpc, req, res, task?.controller);
+      const reply=await this.handleMcpRpc(rpc,req,res,scope,task?.controller);
+      if(!this.current(req,scope)){discard();return;}
       if (task?.controller.signal.aborted || res.destroyed) return;
       if (reply === null) res.writeHead(202).end();
       else this.sendJson(res, 200, reply);
@@ -731,7 +763,7 @@ export class LocalBridgeServer {
   }
 
   private async handleMcpRpc(rpc: JsonRpcRequest, req: http.IncomingMessage, res: http.ServerResponse,
-    controller?: AbortController): Promise<Record<string, unknown> | null> {
+    scope:McpClient,controller?:AbortController):Promise<Record<string,unknown>|null>{
     const id = rpc.id ?? null;
     const method = rpc.method || '';
 
@@ -757,7 +789,7 @@ export class LocalBridgeServer {
             version,
           },
           instructions:
-            'ConnBase Local MCP Server. Call list_connections first to inspect allowed database and SSH/SFTP connections. All tools are read-only and guarded.',
+            'Only tools and connections granted to this client are available. Refresh tools/list after permission changes.',
         },
       };
     }
@@ -768,13 +800,10 @@ export class LocalBridgeServer {
         id,
         result: {
           tools: [
-            ...this.mcpTools.map(({definition:{function: fn}}) => ({
+            ...this.mcpTools.filter(t=>allowedTool(scope,t.name)).map(({definition:{function:fn}})=>({
               name:fn.name, description:fn.description, inputSchema:fn.parameters,
             })),
-            ...this.visiblePlugins('mcp').map(({toolName,info})=>({
-              name:toolName, inputSchema:info.inputSchema,
-              description:'ConnBase 插件 '+info.id+' · '+info.name+'。'+info.description,
-            })),
+            ...pluginDescriptors(scope,this.visiblePlugins('mcp',scope)),
           ],
         },
       };
@@ -787,14 +816,16 @@ export class LocalBridgeServer {
       };
       const toolName = String(params.name || '');
       const toolArgs = { ...(params.arguments || {}) };
-      const spec = this.mcpToolMap.get(toolName);
+      const spec=allowedTool(scope,toolName)?this.mcpToolMap.get(toolName):undefined;
 
       if (!spec) {
-        const plugin = this.visiblePlugins('mcp').find(p=>p.toolName===toolName);
-        if (plugin) {
+        const route=routePlugin(scope,this.visiblePlugins('mcp',scope),toolName,params.arguments);
+        if(route?.action==='invalid')return {jsonrpc:'2.0',id,error:{code:-32602,message:'请核对插件标识、工具名和参数对象'}};
+        if(route){
           try {
-            const output = await this.invokePlugin('mcp',plugin,params.arguments,req,res,controller);
-            return { jsonrpc:'2.0', id, result:{content:[{type:'text',text:JSON.stringify(output)}]} };
+            const output=route.action==='list'?route.data:
+              await this.invokePlugin('mcp',route.plugin,route.args,req,res,controller,scope);
+            return {jsonrpc:'2.0',id,result:{content:[{type:'text',text:JSON.stringify(output)}]}};
           } catch (error) {
             const text = error instanceof Error ? error.message : '插件调用失败';
             return { jsonrpc:'2.0', id, result:{isError:true,content:[{type:'text',text}]} };
@@ -815,7 +846,7 @@ export class LocalBridgeServer {
           const statuses = this.registry.getStatuses();
           const allowed = this.store
             .getConnections()
-            .filter((c) => this.isConnectionAllowed(c))
+            .filter(c=>this.isConnectionAllowed(c,scope))
             .map((c) => ({
               id: c.id,
               name: c.name,
@@ -834,16 +865,23 @@ export class LocalBridgeServer {
           };
         }
 
-        // Enforce connection whitelist + auto-connect
-        if (toolArgs.connectionId) {
-          targetConn = this.resolveConnection(String(toolArgs.connectionId));
-          toolArgs.connectionId = targetConn.id;
-          await this.ensureConnected(targetConn);
-        }
-
-        const signal = controller?.signal;
-        signal?.throwIfAborted();
-        const cfg = this.agentStore.getConfig();
+        requireValid(typeof toolArgs.connectionId==='string' && !!toolArgs.connectionId.trim(),'请指定已授权的连接');
+        const target=this.resolveConnection(toolArgs.connectionId,scope);
+        targetConn=target;
+        toolArgs.connectionId=target.id;
+        const signal=controller?.signal;
+        const checkAccess=()=>{
+          signal?.throwIfAborted();
+          const saved=this.store.getConnectionById(target.id);
+          requireValid(this.current(req,scope) && saved?.updatedAt===target.updatedAt && this.isConnectionAllowed(saved,scope),
+            '桥接授权或连接已变更');
+          const active=this.registry.getSession(target.id);
+          requireValid(active?.config.id===target.id && active.config.updatedAt===target.updatedAt &&
+            this.isConnectionAllowed(active.config,scope),'请重新连接该目标');
+        };
+        await this.ensureConnected(target);
+        checkAccess();
+        const cfg=this.agentStore.getConfig();
         const out = await spec.execute(toolArgs, {
           store: this.store,
           registry: this.registry,
@@ -851,11 +889,12 @@ export class LocalBridgeServer {
           signal,
           emitChart: () => {},
         });
-        signal?.throwIfAborted();
+        checkAccess();
+        requireValid(this.agentStore.getConfig().schemaOnlyPrivacy===cfg.schemaOnlyPrivacy,'结构保护已变更，请重新查询');
 
         this.agentStore.addAuditLog({
           toolName: `[MCP] ${toolName}`,
-          risk: 'read',
+          risk:'read',mcpClientId:scope.id,
           connectionName: targetConn?.name,
           summary: out.summary,
           decision: 'auto',
@@ -874,7 +913,7 @@ export class LocalBridgeServer {
         const msg = controller?.signal.aborted ? 'MCP 调用已取消。' : err instanceof Error ? err.message : String(err);
         this.agentStore.addAuditLog({
           toolName: `[MCP] ${toolName}`,
-          risk: 'read',
+          risk:'read',mcpClientId:scope.id,
           connectionName: targetConn?.name,
           summary: msg,
           decision: 'blocked',

@@ -9,7 +9,7 @@ import type {
   AgentReadScope,
   AgentRunRequest,
   AgentStreamEvent,
-  McpBridgeConfig,
+  McpBridgeSettings, McpClientChange, McpClientReceipt,
   McpBridgeStatus,
   ModelProfile,
   SystemEnvInfo,
@@ -381,8 +381,9 @@ export interface NexusApi {
   // Local MCP Server & CLI Bridge
   mcp: {
     getStatus: () => Promise<McpBridgeStatus>;
-    updateConfig: (patch: Partial<McpBridgeConfig>) => Promise<McpBridgeStatus>;
-    regenerateToken: () => Promise<McpBridgeStatus>;
+    updateConfig: (patch: Partial<McpBridgeSettings>) => Promise<McpBridgeStatus>;
+    changeClient: (change:McpClientChange) => Promise<McpClientReceipt>;
+    regenerateCliToken: () => Promise<McpBridgeStatus>;
   };
 }
 

@@ -184,14 +184,16 @@ try{
   if(!await page.locator('#qs-select').count())await button('连接与独立工具').click();
   await page.locator('#qs-select').selectOption(id);
   const bridge = await page.evaluate(()=>window.nexusApi.mcp.updateConfig({enabled:true,port:0}));
+  const {token:mcpToken}=await page.evaluate(()=>window.nexusApi.mcp.changeClient({kind:'create',
+    policy:{name:'Test',connections:['*'],tools:['builtin:*','plugin:*'],discovery:'flat'}}));
   assert.ok(bridge.running && bridge.cliScriptPath);
   assert.equal(resolve(bridge.bridgeFilePath), resolve(profile, 'bridge.json'));
   const cli = (args, input='') => execFileSync(process.execPath,[bridge.cliScriptPath,...args,'--bridge-file',bridge.bridgeFilePath],
-    {env, windowsHide:true, input, encoding:'utf8', timeout:15000, stdio:'pipe'});
+    {env:args[0]==='mcp'?{...env,NEXUS_BRIDGE_TOKEN:mcpToken}:env, windowsHide:true, input, encoding:'utf8', timeout:15000, stdio:'pipe'});
   const list = () => JSON.parse(cli(['plugin','list','--json']));
   let session;
   let nextId=0;
-  const headers=()=>({Authorization:'Bearer '+bridge.token,'Content-Type':'application/json',
+  const headers=()=>({Authorization:'Bearer '+mcpToken,'Content-Type':'application/json',
     ...(session?{'Mcp-Session-Id':session}:{})});
   const rpc = async(method,params) => {
     const reply=await fetch(bridge.mcpEndpoint,{method:'POST',headers:headers(),

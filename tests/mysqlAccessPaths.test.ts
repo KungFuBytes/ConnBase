@@ -41,6 +41,7 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 • read-only ac
   let agentStore: AgentStore;
   let bridge: LocalBridgeServer;
   let status: Awaited<ReturnType<LocalBridgeServer['start']>>;
+  let mcpToken:string;
   const registry = new ConnectionRegistry();
 
   beforeAll(async () => {
@@ -74,6 +75,7 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 • read-only ac
     });
     bridge = new LocalBridgeServer(dir, cli, store, registry, agentStore, {list:()=>[]});
     status = await bridge.start();
+    mcpToken=bridge.changeClient({kind:'create',policy:{name:'Test',connections:['*'],tools:['builtin:*','plugin:*'],discovery:'flat'}}).token!;
     expect(status.running).toBe(true);
   }, 180000);
 
@@ -117,7 +119,7 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 • read-only ac
     }, 60000);
 
     it('stops the active MySQL read on MCP cancellation and can query again',async()=>{
-      const headers={'Content-Type':'application/json',Authorization:'Bearer '+status.token};
+      const headers={'Content-Type':'application/json',Authorization:'Bearer '+mcpToken};
       const send=(request:object,session?:string)=>fetch(status.mcpEndpoint,{
         method:'POST',headers:{...headers,...(session?{'Mcp-Session-Id':session}:{})},
         body:JSON.stringify({jsonrpc:'2.0',...request}),signal:AbortSignal.timeout(15000),
@@ -151,7 +153,7 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 • read-only ac
       async function call(name: string, sql: string) {
         const response = await fetch(status.mcpEndpoint, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + status.token },
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + mcpToken },
           body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args(sql) } }),
           signal: AbortSignal.timeout(5000),
         });

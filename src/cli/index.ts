@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { stripVTControlCharacters } from 'node:util';
+import {isBridgeFile} from '../shared/utils/bridgeFile';
 import type { PluginCapabilityInfo } from '../shared/types/pluginCapability';
 import { scriptLimits, type ScriptResult } from '../shared/types/pluginScript';
 
@@ -88,11 +89,15 @@ function defaultBridgeFilePath(): string {
   return path.join(xdg, 'connbase', 'bridge.json');
 }
 
-function resolveBridgeInfo(flags: Record<string, string | boolean>): BridgeConnectionInfo {
+function resolveBridgeInfo(flags: Record<string, string | boolean>,mcp=false): BridgeConnectionInfo {
   const flagUrl = typeof flags.url === 'string' ? flags.url.trim() : '';
   const flagToken = typeof flags.token === 'string' ? flags.token.trim() : '';
   const envUrl = (process.env.NEXUS_BRIDGE_URL || '').trim();
   const envToken = (process.env.NEXUS_BRIDGE_TOKEN || '').trim();
+  if(mcp && !(envToken || flagToken))throw Error('请在桌面为此 MCP 客户端签发令牌，设置 NEXUS_BRIDGE_TOKEN');
+  const selected=flagUrl || envUrl;
+  if(selected && !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/?$/.test(selected))
+    throw Error('本机桥接地址须为 http://127.0.0.1 加端口');
 
   if ((flagUrl || envUrl) && (flagToken || envToken)) {
     return {
@@ -115,20 +120,20 @@ function resolveBridgeInfo(flags: Record<string, string | boolean>): BridgeConne
     );
   }
 
-  let parsed: { port?: number; token?: string; pid?: number };
+  let parsed:unknown;
   try {
     parsed = JSON.parse(fs.readFileSync(bridgeFile, 'utf8'));
   } catch {
     throw new Error(`无法解析本机桥接配置文件: ${bridgeFile}`);
   }
 
-  if (!parsed.port || !parsed.token) {
-    throw new Error(`本机桥接配置文件缺少 port 或 token: ${bridgeFile}`);
+  if (!isBridgeFile(parsed)) {
+    throw new Error('本机桥接配置文件格式无效，请用当前版本桌面重新启动桥接');
   }
 
   return {
     url: (flagUrl || envUrl || `http://127.0.0.1:${parsed.port}`).replace(/\/+$/, ''),
-    token: flagToken || envToken || parsed.token,
+    token: flagToken || envToken || parsed.cliToken,
     source: bridgeFile,
     pid: parsed.pid,
   };
@@ -295,7 +300,7 @@ function printHelp(): void {
   sftp cat <conn> <remotePath>            读取 SFTP 远程文本文件
   export <conn> <table> [--db <db>] [--schema <s?>] [--format csv|json|sql] [-o <file>]
                                           导出表/集合/索引数据到标准输出或文件
-  mcp                                     启动 Stdio JSON-RPC 2.0 MCP Server 桥接（供 Claude/Cursor 等客户端调用）
+  mcp                                     启动 MCP stdio，须提供单独的客户端令牌
 
 全局选项:
   --url <http://127.0.0.1:port>           指定桥接服务地址（或设置 NEXUS_BRIDGE_URL）
@@ -449,7 +454,7 @@ async function runMcpStdioBridge(flags: Record<string, string | boolean>): Promi
     chain = chain.then(async () => {
       try {
         if (signal.aborted) return;
-        const bridge = resolveBridgeInfo(flags);
+        const bridge = resolveBridgeInfo(flags,true);
         if (session && (session.bridge.url!==bridge.url || session.bridge.token!==bridge.token)) {
           throw Error('桥接已变化，请重新连接 MCP。');
         }

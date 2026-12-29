@@ -7,7 +7,7 @@ import type {
   AgentConfig,
   AgentReadScope,
   AgentRunRequest,
-  McpBridgeConfig,
+  McpBridgeSettings, McpClientChange,
   ModelProfile,
   SystemEnvInfo,
 } from '../../shared/types/agent';
@@ -1158,6 +1158,7 @@ export function registerIpcHandlers(params: {
   // ─── AI Agent & Model Hub Handlers ───────────────────────────
   handle('agent:getConfig', () => agentStore.publicConfig());
   handle('agent:saveConfig', (_e, patch: Partial<AgentConfig>) => {
+    if(Object.hasOwn(patch,'mcpBridge'))throw Error('请在 MCP 与 CLI 接入中单独管理客户端和令牌');
     const previous = agentStore.getConfig().schemaOnlyPrivacy;
     agentStore.saveConfig(patch);
     if ('schemaOnlyPrivacy' in patch && previous !== patch.schemaOnlyPrivacy) {
@@ -1220,14 +1221,17 @@ export function registerIpcHandlers(params: {
   // ─── Local MCP & CLI Bridge Handlers ─────────────────────────
   handle('mcp:getStatus', () => mcpBridge.getStatus());
 
-  handle('mcp:updateConfig', async (_e, patch: Partial<McpBridgeConfig>) => {
+  handle('mcp:changeClient',(_e,change:McpClientChange)=>mcpBridge.changeClient(change));
+  handle('mcp:updateConfig', async (_e, patch: Partial<McpBridgeSettings>) => {
+    if(!patch || typeof patch!=='object' || Array.isArray(patch) ||
+      Object.keys(patch).some(k=>!['port','enabled','excludeProd','allowedConnectionIds'].includes(k)))throw Error('桥接设置无效');
     const cur = agentStore.getConfig().mcpBridge;
     agentStore.saveConfig({ mcpBridge: { ...cur, ...patch } });
     return mcpBridge.syncWithConfig();
   });
 
-  handle('mcp:regenerateToken', async () => {
-    agentStore.regenerateBridgeToken();
+  handle('mcp:regenerateCliToken', async () => {
+    agentStore.regenerateCliToken();
     return mcpBridge.syncWithConfig();
   });
 }

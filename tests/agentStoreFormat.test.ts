@@ -27,7 +27,7 @@ function openStore() {
 }
 
 function sealed(data: unknown) {
-  return JSON.stringify({ version: 2, payload: testCrypto(dir).encrypt(JSON.stringify(data)) });
+  return JSON.stringify({ version: 3, payload: testCrypto(dir).encrypt(JSON.stringify(data)) });
 }
 
 function expectRejected(raw: string) {
@@ -59,16 +59,16 @@ describe('AgentStore current file format', () => {
     });
     const raw = fs.readFileSync(file, 'utf8');
     expect(raw).not.toContain('test-api-secret');
-    expect(raw).not.toContain(initial.mcpBridge.token);
+    expect(raw).not.toContain(initial.mcpBridge.cliToken);
     expect(raw).not.toContain(profile.baseUrl);
     expect(raw).not.toContain(log.id);
-    expect(JSON.parse(raw)).toEqual({ version: 2, payload: expect.stringMatching(/^enc:safe:/) });
+    expect(JSON.parse(raw)).toEqual({ version: 3, payload: expect.stringMatching(/^enc:safe:/) });
     const reloaded = openStore();
     expect(reloaded.getConfig()).toEqual(config);
     expect(reloaded.getAuditLogs()).toEqual([log]);
   });
 
-  it.each([undefined, 0, 1, 3, '2'])('rejects version %s without replacing the file', (version) => {
+  it.each([undefined, 0, 1, 2, 4, '3'])('rejects version %s without replacing the file', (version) => {
     openStore();
     const disk = JSON.parse(fs.readFileSync(file, 'utf8'));
     expectRejected(JSON.stringify({ ...disk, version }));
@@ -99,6 +99,8 @@ describe('AgentStore current file format', () => {
       { profiles: [{ ...config.profiles[0], savedApiKey: true }] },
       { mcpBridge: { ...config.mcpBridge, allowedConnectionIds: undefined } },
       { mcpBridge: { ...config.mcpBridge, token: '' } },
+      { mcpBridge: { ...config.mcpBridge, cliToken:'' } },
+      { mcpBridge: { ...config.mcpBridge, clients:undefined } },
     ]) {
       expectRejected(sealed({ config: { ...config, ...patch }, auditLogs: [] }));
     }
@@ -107,15 +109,15 @@ describe('AgentStore current file format', () => {
   it('rejects the obsolete field-encrypted format and unprotected configuration', () => {
     const config = openStore().getConfig();
     const data = { config, auditLogs: [] };
-    expectRejected(JSON.stringify({ version: 2, payload: JSON.stringify(data) }));
+    expectRejected(JSON.stringify({ version: 3, payload: JSON.stringify(data) }));
     expectRejected(JSON.stringify({ ...JSON.parse(sealed(data)), config }));
     config.profiles[0].apiKey = testCrypto(dir).encrypt('previous-secret');
-    config.mcpBridge.token = testCrypto(dir).encrypt(config.mcpBridge.token)!;
+    config.mcpBridge.cliToken = testCrypto(dir).encrypt(config.mcpBridge.cliToken)!;
     expectRejected(JSON.stringify({ version: 1, ...data }));
   });
 
   it('rejects an undecryptable payload without resetting any secrets', () => {
     openStore();
-    expectRejected(JSON.stringify({ version: 2, payload: 'enc:safe:AA==' }));
+    expectRejected(JSON.stringify({ version: 3, payload: 'enc:safe:AA==' }));
   });
 });

@@ -22,20 +22,42 @@ export interface ModelProfile {
   isBuiltin?: boolean;
 }
 
-export interface McpBridgeConfig {
-  enabled: boolean;
-  port: number;
-  token: string;
-  excludeProd: boolean;
-  allowedConnectionIds: string[]; // empty = all non-excluded connections
+export type McpDiscovery = 'flat'|'lazy'|'both'|'auto';
+export interface McpClientPolicy {
+  name:string;
+  /** Empty means no access. Only an explicit "*" grants the whole global connection scope. */
+  connections:string[];
+  tools:string[];
+  discovery:McpDiscovery;
 }
+export interface McpClient extends McpClientPolicy {
+  id:string;
+  fingerprint:string;
+}
+export type McpClientChange =
+  | {kind:'create';policy:McpClientPolicy}
+  | {kind:'update';id:string;policy:McpClientPolicy}
+  | {kind:'remove'|'rotate';id:string};
+export interface McpClientReceipt {id:string;token?:string}
+export interface McpBridgeSettings {
+  enabled:boolean;
+  port:number;
+  excludeProd:boolean;
+  allowedConnectionIds:string[];
+}
+export interface McpBridgeConfig extends McpBridgeSettings {
+  cliToken:string;
+  clients:McpClient[];
+}
+export interface McpToolOption {name:string;label:string;pluginId?:string}
 
 export interface McpBridgeStatus {
   running: boolean;
   port: number;
   url: string;
   mcpEndpoint: string;
-  token: string;
+  cliToken:string;
+  tools:McpToolOption[];
   cliScriptPath: string;
   bridgeFilePath: string;
   exposedToolCount: number;
@@ -138,6 +160,7 @@ export interface AgentContextHint {
 }
 
 export interface AgentAuditEntry {
+  mcpClientId?:string;
   id: string;
   timestamp: string;
   toolName: string;

@@ -159,7 +159,7 @@ node cli.cjs catalog-check release-1.cbtrust
 SDK 的 `node cli.cjs run` 用于离线样本试跑。实际调用由 ConnBase 底座统一管理，插件无需安装额外服务或命令。将打包好的插件导入桌面端，独立工具在「扩展中心 → 已安装 → 调用权限」分别授权。连接工具在「工具箱 → 连接动作授权」确认每个目标。
 
 - 未声明计算动作的独立 QuickJS、Wasm 工具和组合工具只接收 `text`。内置 AI 还需 `extension.ai: true` 和 `ai:tool`。它无需开启桥接。
-- MCP 与 CLI 需要桌面端持续运行并开启本机桥接。两者共用令牌，持有令牌即可访问两个入口。MCP 用 `tools/list` 查询当前工具名和输入定义，CLI 用插件 ID。声明多个动作时，CLI 还需指定动作 ID。
+- MCP 与 CLI 需要桌面端持续运行并开启本机桥接。为每个 MCP 客户端创建单独令牌，勾选所需连接和工具。CLI 使用独立令牌。MCP 调用 `tools/list` 查看可用工具，按需加载时用 `connbase_plugin_list`、`connbase_plugin_tools` 和 `connbase_plugin_call`。CLI 用插件 ID，声明多个动作时还需指定动作 ID。
 
 例如使用上表 `--wasm` 模板的默认标识，安装并授权 CLI 后运行以下命令。`run --json` 输出带 `type` 的结果对象。
 

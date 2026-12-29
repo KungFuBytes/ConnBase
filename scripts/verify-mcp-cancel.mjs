@@ -74,8 +74,10 @@ try{
   },{id,options:db.limited});
   assert.ok(bridge.running);
   assert.equal(resolve(bridge.bridgeFilePath),resolve(profile,'bridge.json'));
+  const {token:mcpToken}=await page.evaluate(()=>window.nexusApi.mcp.changeClient({kind:'create',
+    policy:{name:'Test',connections:['*'],tools:['builtin:*','plugin:*'],discovery:'flat'}}));
   const send=(body,session)=>fetch(bridge.mcpEndpoint,{
-    headers:{Authorization:'Bearer '+bridge.token,'Content-Type':'application/json',...(session?{'Mcp-Session-Id':session}:{})},
+    headers:{Authorization:'Bearer '+mcpToken,'Content-Type':'application/json',...(session?{'Mcp-Session-Id':session}:{})},
     method:body?'POST':'DELETE',body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(15000),
   });
   const open=async()=>{
@@ -101,7 +103,7 @@ try{
   console.log('PASS signed MySQL, HTTP cancellation scoped to the client, database query stopped before unlocking and next read succeeded');
 
   child=spawn(process.execPath,[bridge.cliScriptPath,'mcp','--bridge-file',bridge.bridgeFilePath],{
-    env,windowsHide:true,cwd:profile,timeout:20000,
+    env:{...env,NEXUS_BRIDGE_TOKEN:mcpToken},windowsHide:true,cwd:profile,timeout:20000,
   });
   const closed=new Promise(resolve=>child.once('close',resolve));
   let stdout='';

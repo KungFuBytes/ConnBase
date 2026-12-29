@@ -185,14 +185,16 @@ try {
   assert.equal(await page.evaluate(async()=> (await window.nexusApi.plugins.getAccess('example.word-panel')).ai),false);
   await desktop.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1,checkboxChecked:false});});
   const bridge = await page.evaluate(()=>window.nexusApi.mcp.updateConfig({enabled:true,port:0}));
+  const {token:mcpToken}=await page.evaluate(()=>window.nexusApi.mcp.changeClient({kind:'create',
+    policy:{name:'Test',connections:['*'],tools:['builtin:*','plugin:*'],discovery:'flat'}}));
   assert.ok(bridge.running && existsSync(bridge.cliScriptPath));
   assert.equal(resolve(bridge.bridgeFilePath), resolve(profile, 'bridge.json'));
   const cli = (args, input='') => execFileSync(process.execPath,[bridge.cliScriptPath,...args,'--bridge-file',bridge.bridgeFilePath],
-    {env, windowsHide:true, input, encoding:'utf8', timeout:15000, stdio:'pipe'});
+    {env:args[0]==='mcp'?{...env,NEXUS_BRIDGE_TOKEN:mcpToken}:env, windowsHide:true, input, encoding:'utf8', timeout:15000, stdio:'pipe'});
   const list = () => JSON.parse(cli(['plugin','list','--json']));
   const rpc = async(method,params) => {
     const reply = await fetch(bridge.mcpEndpoint, {method:'POST',
-      headers:{Authorization:'Bearer '+bridge.token,'Content-Type':'application/json'},
+      headers:{Authorization:'Bearer '+mcpToken,'Content-Type':'application/json'},
       body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
     assert.equal(reply.status,200);
     return reply.json();

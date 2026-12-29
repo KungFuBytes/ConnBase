@@ -22,7 +22,7 @@ const server = createServer(async (req, res) => {
   const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
   requests.push({ method: req.method, path: req.url, body });
   res.setHeader('Content-Type', 'application/json');
-  if (req.headers.authorization !== 'Bearer test-token') {
+  if (req.headers.authorization !== 'Bearer '+'e'.repeat(64)) {
     res.statusCode = 401;
     return res.end(JSON.stringify({ error: 'invalid token' }));
   }
@@ -49,7 +49,7 @@ beforeAll(async () => {
   buildSync({ entryPoints: ['src/cli/index.ts'], outfile: cli, bundle: true, platform: 'node', format: 'cjs' });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  writeFileSync(bridge, JSON.stringify({ port: (server.address() as AddressInfo).port, token: 'test-token' }));
+  writeFileSync(bridge, JSON.stringify({ port: (server.address() as AddressInfo).port, pid:process.pid,updatedAt:new Date().toISOString(),cliToken:'e'.repeat(64) }));
 });
 beforeEach(() => { requests.length = 0; });
 afterAll(async () => {

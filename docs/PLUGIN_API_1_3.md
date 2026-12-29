@@ -478,21 +478,36 @@ QuickJS 和 Wasm 可在 `extension.runtime.views` 数组中按顺序注册 1 至
 
 内置 AI 无需桥接，下一轮请求重新获取工具。传回模型的结果上限为 32 KiB。客户端应将插件说明和输出视为不受信任的数据。 面板发起的 Agent 会话只允许当前插件已获 AI 授权的动作。可用动作改变后需重新打开会话。
 
-通过 MCP 与 CLI 调用桌面插件需经运行中的本机桥接，两者共用令牌。持有令牌的客户端可以访问两个入口，入口授权不隔离客户端身份。另有[独立只读模式](独立只读工作台.md)，使用单独配置的签名连接器和表字段授权，不会加载桌面插件授权或调用脚本。
+通过 MCP 与 CLI 调用桌面插件需经运行中的本机桥接。[每个 MCP 客户端](MCP客户端.md)使用独立的本机令牌，CLI 专用令牌只用于 CLI。另有[独立只读模式](独立只读工作台.md)，使用单独配置的签名连接器和表字段授权，不会加载桌面插件授权或调用脚本。
 
-- MCP 每次 `tools/list` 重新列出可用工具，不推送列表变更。`tools/call` 的 `params.name` 使用列表中实际的 `cb_` 开头的名称，`params.arguments` 遵循对应 `inputSchema`。成功时 `result.content[0].text` 为 `ScriptResult` 序列化后的 JSON。
+- MCP 每次 `tools/list` 重新列出可用工具，不推送列表变更。直接列出插件工具时，`tools/call` 的 `params.name` 使用列表中实际的 `cb_` 开头的名称，`params.arguments` 遵循对应 `inputSchema`。成功时 `result.content[0].text` 为 `ScriptResult` 序列化后的 JSON。
 - 桌面构建后，在仓库根目录运行 `node dist-electron/cli.cjs plugin list --json` 返回包含 `id`、`name`、`version`、`description`、`kind`、`inputSchema` 的对象数组。`node dist-electron/cli.cjs plugin run <id> --stdin --json` 从标准输入读取文本，输出 `ScriptResult`。也可用 `--text <文本>` 代替 `--stdin`。
-- 声明动作的插件按获准动作返回多项，`kind` 为 `action`，独立动作由 `id` 和 `action` 共同定位。执行 `plugin run <id> --action <action> --stdin --json` 时只传参数对象，可用 `--args <JSON>` 代替 `--stdin`。不能混入文本或连接选项。MCP HTTP 和 stdio 均以 `tools/list` 给出的工具名为准。
+- 声明动作的插件按获准动作返回多项，`kind` 为 `action`，独立动作由 `id` 和 `action` 共同定位。执行 `plugin run <id> --action <action> --stdin --json` 时只传参数对象，可用 `--args <JSON>` 代替 `--stdin`。不能混入文本或连接选项。MCP HTTP 和 stdio 均以直接列出或按需获取的工具名为准。
 - 连接动作还会返回临时 `target`。即使只有一个目标，CLI 也必须显式传 `--target <target>`。MCP 将目标固定在工具名中。客户端只能提交动作参数，不能通过参数覆盖连接、角色或范围。过期后需重新授权并查询列表。
 - Binlog 的 `connectionId` 可为已连接的 MySQL 连接 ID 或名称。`file` 为日志文件名，`position` 为 4 到 4294967295 的整数，`limit` 为 1 到 500 的整数。CLI 对应 `--connection`、`--file`、`--position`、`--limit`。连接须符合白名单和 PROD 策略，Schema-Only 结构保护须关闭。底座读取事件后只将元数据和可选文本交给脚本，外部仅返回分析结果。
+
+### 插件工具发现
+
+每个客户端有单独的连接和工具列表，空列表不授权。连接列表可选具体标识或单独的 `*`。工具列表可选完整工具名、`builtin:*`、`plugin:*` 或 `plugin:<id>:*`。通配会包含未来满足条件的工具。宿主先核对桌面授权、全局范围、客户端和连接状态，再决定使用哪种发现方式。内置工具按授权直接列出。
+
+- `flat` 直接列出可见插件工具，按其当前名称调用。`lazy` 有插件可见时提供下表的三个工具。`both` 同时提供两者。`auto` 按当前可见插件工具数量选择，40 项以内用 `flat`，超过时用 `lazy`。
+- 表中名称是 `tools/call` 的 `params.name`。所有参数放在 `params.arguments` 中，结果在 `result.content[0].text` 中，按 JSON 解析。
+
+| 名称 | 参数 | 返回 |
+| --- | --- | --- |
+| `connbase_plugin_list` | 空对象或可选字符串 `query` | 数组，每项包含 `pluginId`、`version` 和工具数 `tools` |
+| `connbase_plugin_tools` | `pluginId` | 可见工具的 `name`、`description` 和 `inputSchema`。无权限时返回空数组 |
+| `connbase_plugin_call` | `pluginId`、上一步返回的完整名称 `tool` 和工具参数对象 `arguments` | 与直接调用相同的结果 |
+
+两种入口共用调用授权、取消和审计。按需加载时直接调用未列出的工具、跨插件组合名称或猜测无权使用的名称会返回 `-32601`。查询和调用之间权限可能变化，请重新发现工具。
 
 ### 取消 MCP 工具调用
 
 桌面桥接使用 [MCP 取消通知](https://modelcontextprotocol.io/specification/2024-11-05/basic/utilities/cancellation)。取消只针对当前会话里仍在运行的 `tools/call`，不会撤销插件授权或关闭数据库连接。请求编号用安全整数或 1 至 256 个字符的字符串。数字 `0` 与字符串 `"0"` 不同。请勿在同一会话复用请求编号。
 
 - **stdio** 通过同一进程写入一行 `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":42}}`。其中 `42` 对应之前发出的工具调用编号。通知本身没有 `id`。桥接立即中止活跃请求，跳过尚未执行的已取消请求，后续请求仍可运行。
-- **HTTP** 客户端向 `/mcp` 发送 `initialize`，保存响应头 `Mcp-Session-Id`。后续工具调用和取消通知都须带同一会话头及桥接令牌。取消通知返回 HTTP 202，已取消的原调用以 HTTP 204 结束，均无 JSON 响应。直接发出的无会话请求只能通过关闭对应 HTTP 请求取消。没有会话头的通知不会中断其他客户端的调用。
-- **结束会话** 发出带原会话头的 `DELETE /mcp`，该会话的在途调用一并取消。空闲 30 分钟、重启桥接或更新桥接配置后原会话失效。遇到 HTTP 404 请重新初始化并重新发现工具。最多保留 128 个会话和 128 个在途工具调用。会话头用于区分请求，鉴权仍使用原有桥接令牌。参见 [HTTP 会话管理](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#session-management)。
+- **HTTP** 客户端向 `/mcp` 发送 `initialize`，保存响应头 `Mcp-Session-Id`。后续工具调用和取消通知都须带同一会话头及该客户端的令牌。取消通知返回 HTTP 202，已取消的原调用以 HTTP 204 结束，均无 JSON 响应。直接发出的无会话请求只能通过关闭对应 HTTP 请求取消。没有会话头的通知不会中断其他客户端的调用。
+- **结束会话** 发出带原会话头的 `DELETE /mcp`，该会话的在途调用一并取消。空闲 30 分钟、重启桥接或更新全局桥接配置后原会话失效。遇到 HTTP 404 请重新初始化并重新发现工具。最多保留 128 个会话和 128 个在途工具调用。会话头用于区分请求，鉴权使用该客户端的独立令牌。修改单个客户端权限、重置其令牌或撤销该客户端后，仅它的会话失效，在途调用也会取消。参见 [HTTP 会话管理](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#session-management)。
 
 插件任务和只读 SQL 会收到取消信号。底座丢弃迟到结果，审计不保存取消原因。数据库是否立即停止执行取决于连接器。取消无法收回已经交付的结果。上述行为适用于桌面桥接，独立只读模式使用单独入口。
 

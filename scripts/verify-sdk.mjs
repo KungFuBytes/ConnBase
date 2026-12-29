@@ -12,7 +12,7 @@ const cli = (...args) => execFileSync(process.execPath,[join(sdk,'cli.cjs'),...a
 });
 try {
   cpSync(resolve('dist-sdk'),sdk,{recursive:true});
-  for(const doc of ['README.md','MANIFEST.md','PLUGIN_API_1_3.md','独立插件开发.md']){
+  for(const doc of ['README.md','MANIFEST.md','PLUGIN_API_1_3.md','独立插件开发.md','MCP客户端.md']){
     const text=readFileSync(join(sdk,doc),'utf8');
     for(const [,link] of text.matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g)){
       if(/^https:\/\//.test(link))continue;
