@@ -71,8 +71,10 @@ function Workspace() {
     return getApi().connections.onTunnelLost((id,connectedAt)=>{
       const store=useAppStore.getState();
       if (!connectedAt || store.statuses[id]?.connectedAt !== connectedAt) return;
+      const routed=!!store.statuses[id]?.networkLayers;
       store.forgetConnectionSession(id);
-      store.pushToast({level:'warning',title:'SSH 隧道已断开',detail:'请检查跳板机网络后重新连接。'});
+      store.pushToast({level:'warning',title:routed?'网络路由已断开':'SSH 隧道已断开',
+        detail:routed?'请检查代理和各跳主机，重新连接后复核工具授权。':'请检查跳板机网络后重新连接。'});
     });
   },[electron]);
   // Global IDE Keyboard Shortcuts

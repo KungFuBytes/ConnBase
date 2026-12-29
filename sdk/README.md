@@ -79,6 +79,8 @@ node cli.cjs catalog-check release-1.cbtrust
 
 需要区域、租户、认证令牌等连接参数时，请用 [profile.fields 声明表单](MANIFEST.md#连接器表单与凭据)。桌面端负责显示与校验。签名驱动通过 `DriverLogin.driverOptions` 读取普通参数，通过 `DriverLogin.driverSecrets` 读取本次连接需要的凭据。
 
+桌面主进程负责建立代理和 SSH 路由。数据库驱动使用本次登录提供的目标端点，无需读取网络配置。`DriverLogin` 不包含路由引用和代理凭据。SSH 连接器提供共享会话时需声明 `ssh.shared-tunnel`。
+
 如需在连接前获取服务参数，使用 [profile.actions 声明表单操作](MANIFEST.md#连接器表单操作)。通过 `node cli.cjs check connector.cbp` 检查允许回填的字段，在桌面端核对原值和新值，再应用到表单。
 
 需要验证码、账号选择或人工确认时，请声明 [connection.input 能力](MANIFEST.md#连接时交互验证)，在适配器的 `connect` 中逐个等待用户回答。回答仅限本次验证，不应记录或保存。

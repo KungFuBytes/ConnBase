@@ -1,7 +1,19 @@
 import type { ConnectionConfig, ConnectionDiagnostic, ConnectionStep } from '../../shared/types/connection';
 
 type Failure = { message: string; diagnostic: ConnectionDiagnostic };
+export function networkFault(code?:string){
+  switch(code){
+    case 'PROXY_TARGET':return '代理无法连接指定目标，请核对主机、端口和转发权限。';
+    case 'PROXY_AUTH':return '代理拒绝了指定的认证方式或凭据。';
+    case 'PROXY_TIMEOUT':return '代理握手超时，请检查网络路径和代理服务。';
+    case 'PROXY_CLOSED':case 'PROXY_PROTOCOL':return '无法与代理建立连接，请核对类型、地址和端口。';
+    case 'SSH_HOST_CHANGED':return 'SSH 主机指纹已变化，请重新核对后更新配置。';
+    case 'SSH_AUTH':case 'SSH_KEY':return 'SSH 登录失败，请检查认证方式、凭据或私钥。';
+  }
+}
+
 const codeSet = new Set([
+  'PROXY_TARGET','PROXY_AUTH','PROXY_TIMEOUT','PROXY_CLOSED','PROXY_PROTOCOL',
   'PROTOCOL_CONNECTION_LOST','ECONNRESET','EPIPE','ECONNREFUSED','EHOSTUNREACH','ENETUNREACH',
   'ETIMEDOUT','ERR_SOCKET_CONNECTION_TIMEOUT','ENOTFOUND','EAI_AGAIN','ER_ACCESS_DENIED_ERROR',
   'ER_DBACCESS_DENIED_ERROR','ER_BAD_DB_ERROR','ER_CON_COUNT_ERROR','HANDSHAKE_SSL_ERROR',
@@ -41,6 +53,9 @@ export function connectionFailure(error:unknown, step:ConnectionStep, config:Con
   const fail=(stage:ConnectionDiagnostic['stage'],message:string,hint:string,safeCode=code): Failure=>({
     message,diagnostic:{stage,code:safeCode,hint},
   });
+  if(code.startsWith('PROXY_'))return fail('route','代理连接失败。',networkFault(code)!);
+  if(step==='route' && !code.startsWith('SSH_'))
+    return fail('route','网络路由不可用。','请核对路由顺序、环境和配置版本。');
   if(step==='connect'){
     if(err.code==='INPUT_REQUIRED')return fail(step,'连接器需要桌面交互验证。','请在桌面工作台手动连接。',err.code);
     if(err.code==='INPUT_CANCELLED')return fail(step,'已取消连接验证。','需要连接时请重新发起。',err.code);

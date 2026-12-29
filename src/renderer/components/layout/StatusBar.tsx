@@ -52,10 +52,10 @@ export const StatusBar: React.FC = () => {
                 只读模式
               </span>
             )}
-            {status.sshActive && (
+            {(status.sshActive || status.networkLayers) && (
               <span className="inline-flex items-center gap-1 text-[var(--cb-info)]">
                 <Shield className="w-3 h-3" />
-                SSH 隧道
+                {status.networkLayers ? '网络路由 · '+status.networkLayers+' 跳' : 'SSH 隧道'}
               </span>
             )}
           </>

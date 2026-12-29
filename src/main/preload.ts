@@ -165,6 +165,11 @@ const api: NexusApi = {
     getSystemEnv: () => ipcRenderer.invoke('window:getSystemEnv'),
   },
   connections: {
+    networkProfiles:()=>ipcRenderer.invoke('conn:networkProfiles'),
+    saveNetworkProfile:draft=>ipcRenderer.invoke('conn:saveNetworkProfile',draft),
+    deleteNetworkProfile:ref=>ipcRenderer.invoke('conn:deleteNetworkProfile',ref),
+    probeNetwork:(id,request)=>ipcRenderer.invoke('conn:probeNetwork',id,request),
+    cancelNetwork:id=>ipcRenderer.invoke('conn:cancelNetwork',id),
     duplicate: id => ipcRenderer.invoke('conn:duplicate', id),
     list: () => ipcRenderer.invoke('conn:list'),
     save: (config, groupName, draftId) => ipcRenderer.invoke('conn:save', config, groupName, draftId),

@@ -2,6 +2,8 @@ import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input, Select, 
 import { validProductionList } from '../../../shared/utils/production';
 import './connection.css';
 import { ConnectionFeedback } from './ConnectionFeedback';
+import { NetworkRouteFields,useNetworkProfiles } from './NetworkRouteFields';
+import {sameRoute} from '../../../shared/types/network';
 import { SqlAddressDialog } from './SqlAddressDialog';
 import { ConnectionImportDialog } from './ConnectionImportDialog';
 import { ConnectionLabels, labelError, selectedTags, type LabelDraft } from './ConnectionLabels';
@@ -108,7 +110,7 @@ function ConnectionForm() {
   const connect = useAppStore((s) => s.connect);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [tab, setTab] = useState<'general' | 'ssh' | 'ssl'>('general');
+  const [tab, setTab] = useState<'general' | 'route' | 'ssh' | 'ssl'>('general');
   const [form, setForm] = useState<ConnectionConfig>(() => buildDefaultConfig());
   const [useMongoUri, setUseMongoUri] = useState(false);
   const [pasteAddress, setPasteAddress] = useState(false);
@@ -249,17 +251,21 @@ function ConnectionForm() {
 
   const tunnels = enabledConnectors(plugins).filter(p => p.profile.kind === 'ssh' && p.profile.capabilities.includes('ssh.tunnel'));
   const shareSupported = tunnels.length === 1 && tunnels[0].profile.capabilities.includes('ssh.shared-tunnel');
+  const network=useNetworkProfiles(form,shareSupported);
+  const uriConflict=!!form.route && kind==='mongodb' && useMongoUri;
+  const routeIssue=uriConflict?'网络路由不能使用 MongoDB URI，请关闭连接字符串并填写主机、端口和登录信息。':network.issue;
   const sources = connections.filter(c => c.id !== form.id && c.env === form.env &&
     c.ssh.enabled && c.ssh.share && c.ssh.hostFingerprint && !c.ssh.sharedFrom);
   const source = sources.find(c => c.id === form.ssh.sharedFrom);
   const expired = !!form.ssh.sharedFrom && (!source || source.ssh.host !== form.ssh.host ||
     source.ssh.shareId!==form.ssh.shareId ||
+    !sameRoute(form.route,source.route) ||
     source.ssh.port !== form.ssh.port || source.ssh.hostFingerprint !== form.ssh.hostFingerprint ||
     source.ssh.username !== form.ssh.username || source.ssh.authMethod !== form.ssh.authMethod);
   const chooseJump = (id:string) => {
     const selected = sources.find(c=>c.id === id);
     const ssh = selected?.ssh;
-    setForm({...form, savedSecrets:form.savedSecrets?.filter(key=>!key.startsWith('ssh.')),
+    setForm({...form, route:selected?selected.route:form.route, savedSecrets:form.savedSecrets?.filter(key=>!key.startsWith('ssh.')),
       ssh:ssh ? {enabled:true, sharedFrom:id, shareId:ssh.shareId, host:ssh.host, port:ssh.port, username:ssh.username,
         authMethod:ssh.authMethod, hostFingerprint:ssh.hostFingerprint}
         : {...buildDefaultConfig(form.type).ssh,enabled:true}});
@@ -282,7 +288,7 @@ function ConnectionForm() {
   const actions=useDriverActions({
     connector:supported?active:undefined,form,mode:editing?.id?'edit':'create',
     enabled:tab==='general' && !testing && !saving && !pasteAddress,
-    blocked:unsafe || unrecognized || invalidProtection || plan.invalid || !!sshIssue,
+    blocked:unsafe || unrecognized || invalidProtection || plan.invalid || !!routeIssue || !!sshIssue,
     incomplete:!!issue || missingCredential,payload:preparePayload,close,
     start:()=>{setNotice(null);setTestResult(null);},
     apply:changes=>setForm(prev=>prev===form?{...prev,driverOptions:{...prev.driverOptions,...changes}}:prev),
@@ -291,6 +297,7 @@ function ConnectionForm() {
   const handleTest = async () => {
     if(pending.current){cancelTest();return;}
     if(actions.busy || unsafe || issue || missingCredential || invalidProtection)return;
+    if(routeIssue){setTab(uriConflict?'general':'route');return;}
     if (sshIssue) {setTab('ssh');return;}
     const id=uuidv4();
     pending.current=id;
@@ -320,6 +327,7 @@ function ConnectionForm() {
   const handleSave = async (connectAfter: boolean) => {
     if(actions.busy || !supported || unsafe || issue || invalidProtection || missingUri || (connectAfter && missingCredential))return;
     if (labelError(labels.group) || labelError(labels.pending)) { setTab('general'); return; }
+    if(routeIssue){setTab(uriConflict?'general':'route');return;}
     if(sshIssue){setTab('ssh');return;}
     if(connectAfter && form.ssh.enabled && !form.ssh.hostFingerprint){
       setTab('ssh');
@@ -366,6 +374,7 @@ function ConnectionForm() {
           {(
             [
               ['general', '常规配置'],
+              ['route','代理与多跳'],
               ['ssh', kind === 'ssh' ? '跳板机' : 'SSH 隧道'],
               ['ssl', 'SSL / TLS'],
             ] as const
@@ -380,6 +389,7 @@ function ConnectionForm() {
                 {k === 'ssh' && <KeyRound className="size-[14px]" />}
                 {k === 'ssl' && <Shield className="size-[14px]" />}
                 {label}
+                {k==='route' && form.route && <span className="w-1.5 h-1.5 rounded-full bg-[var(--cb-accent)]" />}
                 {k === 'ssh' && form.ssh.enabled && (
                   <span className="w-1.5 h-1.5 rounded-full bg-[var(--cb-accent)]" />
                 )}
@@ -676,6 +686,9 @@ function ConnectionForm() {
             </>
           )}
 
+          {tab==='route' && <NetworkRouteFields form={form} state={network} sshReady={shareSupported}
+            change={route=>setForm(prev=>({...prev,route}))}/>}
+
           {tab === 'ssh' && (
             <div className="space-y-3.5">
               <label className="flex items-center gap-2 cursor-pointer">
@@ -919,6 +932,11 @@ function ConnectionForm() {
           </Button>
         </Alert>
       )}
+      {routeIssue && <Alert tone="warning" className="cb-connection-notice">
+        {routeIssue} {uriConflict
+          ? tab!=='general' && <Button variant="ghost" size="sm" onClick={()=>setTab('general')}>前往常规配置</Button>
+          : tab!=='route' && <Button variant="ghost" size="sm" onClick={()=>setTab('route')}>前往代理与多跳</Button>}
+      </Alert>}
       {sshIssue && <Alert tone="warning" className="cb-connection-notice">
         {sshIssue} {tab!=='ssh' && <Button variant="ghost" size="sm" onClick={()=>setTab('ssh')}>前往 SSH 隧道</Button>}
       </Alert>}

@@ -7,6 +7,8 @@ import { blockedSecrets, retainedKeyFiles } from '../../shared/utils/connectionS
 import type { CryptoStore } from '../security/cryptoStore';
 import { assertLocalSource, isConnection } from './exportConnection';
 import {v4 as uuid,validate as validUuid} from 'uuid';
+import {validRoute} from './networkProfiles';
+import {sameRoute} from '../../shared/types/network';
 
 type Fields = Partial<Record<ConnectionSecret, string>>;
 
@@ -48,6 +50,7 @@ function validShape(config: ConnectionConfig): boolean {
   return Object.entries(config).every(([key, value]) => {
     if (rootStrings.has(key)) return value === undefined || typeof value === 'string';
     switch (key) {
+      case 'route': return validRoute(config.route);
       case 'tags': case 'savedSecrets': case 'productionDatabases': return true;
       case 'driverOptions': case 'driverSecrets':
         return value===undefined || (!!config.connectorId && !!config.connectorSource && validDriverMap(value,key==='driverSecrets'));
@@ -76,6 +79,7 @@ function split(input: ConnectionConfig) {
   };
   for(const [k,v] of Object.entries(driverSecrets??{})) values[driverSecret(k)]=v;
   const config: ConnectionConfig = { ...metadata, ssh: jump, ssl: { ...metadata.ssl } };
+  if(config.route)config.route=structuredClone(config.route);
   if(metadata.driverOptions)config.driverOptions={...metadata.driverOptions};
   return { config, values, savedSecrets };
 }
@@ -85,6 +89,7 @@ export function isStoredConnection(record: StoredConnection): boolean {
     typeof record.credentials !== 'object' || Array.isArray(record.credentials) ||
     Object.keys(record).some(k => k !== 'config' && k !== 'credentials')) return false;
   const { values } = split(record.config);
+  if(record.config.route && record.config.type==='mongodb' && record.credentials.uri)return false;
   if (Boolean(record.config.ssh.shareId)!==Boolean(record.config.ssh.share || record.config.ssh.sharedFrom)) return false;
   return record.config.savedSecrets === undefined && record.config.driverSecrets===undefined &&
     Object.values(values).every(v => v === undefined) &&
@@ -106,6 +111,8 @@ function prepare(input: ConnectionConfig, prior?: StoredConnection) {
   assertLocalSource(input);
   if (!validShape(input)) throw new Error('连接字段无效，请核对主机、凭据及连接参数。');
   const { config, values, savedSecrets } = split(input);
+  if(config.route && input.type==='mongodb' && (values.uri || savedSecrets.includes('uri')))
+    throw Error('网络路由不能使用 MongoDB URI，请填写主机、端口和登录信息。');
   if (config.ssh.sharedFrom) delete config.ssh.privateKeyPath;
   if (!config.ssh.enabled) delete config.ssh.privateKeyPath;
   if (!config.ssl.enabled) {
@@ -134,7 +141,7 @@ export function sealConnection(crypto: CryptoStore, input: ConnectionConfig, pri
   const jump=config.ssh;
   if (jump.share) {
     const old=prior?.config.ssh;
-    const same=old?.share && prior?.config.env===config.env && old.host===jump.host &&
+    const same=old?.share && sameRoute(prior?.config.route,config.route) && prior?.config.env===config.env && old.host===jump.host &&
       old.port===jump.port && old.username===jump.username && old.authMethod===jump.authMethod &&
       old.hostFingerprint===jump.hostFingerprint;
     jump.shareId=same ? old.shareId : uuid();
@@ -176,6 +183,7 @@ export function jumpOwner(input: ConnectionConfig, records: StoredConnection[]) 
   const source = owner?.config.ssh;
   if (!owner || !source?.enabled || !source.share || source.sharedFrom || owner.config.id === input.id ||
       !source.shareId || target.shareId!==source.shareId ||
+      !sameRoute(input.route,owner.config.route) ||
       input.env !== owner.config.env || target.host !== source.host || target.port !== source.port ||
       target.username !== source.username || target.authMethod !== source.authMethod ||
       target.hostFingerprint !== source.hostFingerprint) {

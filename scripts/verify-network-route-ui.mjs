@@ -1,0 +1,197 @@
+// Only disposable MySQL, SSH, SOCKS5, CONNECT and desktop profiles on loopback.
+import assert from 'node:assert/strict';
+import {mkdtemp,mkdir,readFile,rm} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import {tmpdir} from 'node:os';
+import {dirname,join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {_electron} from 'playwright';
+import offlineProfile from '../dist-fixtures/offline-profile.cjs';
+import {startIsolatedMysql} from '../tests/fixtures/isolatedMysql.mjs';
+import {startJumpHost} from '../tests/fixtures/jumpHost.mjs';
+import {startProxy} from '../tests/fixtures/networkProxy.mjs';
+
+const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
+const exe=process.env.CONNBASE_TEST_EXE;
+const packages=process.env.CONNBASE_TEST_DEV_CBP_DIR;
+assert.ok(packages,'CONNBASE_TEST_DEV_CBP_DIR must contain signed SSH and MySQL builds');
+const env={...process.env};
+for(const key of Object.keys(env)){
+  if(/^(CONNBASE_|ELECTRON_RUN_AS_NODE|VITE_DEV_SERVER_URL|NEXUS_|DEEPSEEK_)/i.test(key))delete env[key];
+}
+const profile=await mkdtemp(join(tmpdir(),'cb-route-test-'));
+const evidence=join(root,'release','qa','network-route');
+const resources=[],secrets=[],errors=[];
+const own=async promise=>{
+  const instance=await promise;
+  resources.unshift(instance);
+  return instance;
+};
+let desktop,page;
+const button=(name,parent=page)=>parent.getByRole('button',{name,exact:true});
+const click=(name,parent)=>button(name,parent).click();
+const row=name=>page.locator('.cb-saved > .cb-row').filter({hasText:name});
+const field=(text,parent=page)=>parent.getByLabel(text,{exact:true});
+
+async function start(){
+  desktop=await _electron.launch({executablePath:exe?resolve(exe):createRequire(import.meta.url)('electron'),
+    cwd:root,env,timeout:35000,args:['--user-data-dir='+profile,...(exe?[]:[root])]});
+  assert.equal(resolve(await desktop.evaluate(({app})=>app.getPath('userData'))),resolve(profile));
+  await desktop.evaluate(({BrowserWindow})=>{
+    globalThis.fetch=async()=>{throw Error('offline');};
+    BrowserWindow.getAllWindows()[0].setSize(1024,660);
+  });
+  page=await desktop.firstWindow({timeout:20000});
+  page.setDefaultTimeout(9000);
+  page.on('pageerror',e=>errors.push(e.name));
+  await page.context().setOffline(true);
+  await page.getByText('连接工作台',{exact:true}).waitFor();
+}
+
+async function install(){
+  for(const name of ['mysql','ssh']){
+    await desktop.evaluate(({dialog},file)=>{
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+    },join(packages,name+'.cbp'));
+    await page.evaluate(async name=>{
+      const tools=window.nexusApi.tools;
+      const id='drivers.'+name;
+      const current=(await tools.list()).find(t=>t.id===id);
+      const preview=await tools.preview();
+      const item=current?.version===preview.tool.version &&
+        (await tools.verifyPackage(id,current.version)).sha256===preview.packageHash?current:
+        (await tools.install(preview.token)).find(t=>t.id===id);
+      if(!item?.enabled || !(await tools.verifyPackage(id,item.version)).signed)throw Error('Expected signed package');
+    },name);
+  }
+  await page.reload();
+  await page.locator('.cb-engines [data-connector="drivers.mysql"]').waitFor();
+}
+
+async function database(name,host,login){
+  await page.locator('.cb-engines [data-connector="drivers.mysql"]').click();
+  const input=text=>page.locator('label').filter({hasText:text}).locator('..').locator('input');
+  await input('连接名称').fill(name);
+  await input('主机地址').fill(host);
+  await input('端口').fill('3306');
+  await field('用户名').fill(login.user);
+  await page.locator('input[type="password"]').fill(login.password);
+  await input('默认数据库').fill(login.database);
+  await page.getByRole('checkbox',{name:/只读/}).check();
+  await click('代理与多跳');
+}
+
+async function layer(name,kind,login,target,fingerprint){
+  await click('新建配置');
+  const dialog=page.getByRole('dialog',{name:'新建网络配置',exact:true});
+  const entry=label=>field(label,dialog);
+  await entry('配置名称').waitFor();
+  assert.ok(await entry('配置名称').evaluate(el=>document.activeElement===el));
+  await entry('配置名称').fill(name);
+  await entry('网络类型').selectOption(kind);
+  await entry('服务地址').fill(login.host);
+  await entry('服务端口').fill(String(login.port));
+  if(!fingerprint)await entry('登录方式').selectOption('password');
+  await entry('登录用户').fill(login.username);
+  await entry('登录密码').fill(login.password);
+  if(target){
+    await entry('测试目标主机').fill(target.host);
+    await entry('测试目标端口').fill(String(target.port));
+  }
+  await click('测试此跳',dialog);
+  if(fingerprint){
+    await dialog.getByText(fingerprint,{exact:true}).waitFor();
+    assert.ok(await button('保存并加入路由',dialog).isDisabled());
+    await click('指纹一致，信任此跳',dialog);
+    await click('测试此跳',dialog);
+    await dialog.getByText('SSH 身份与登录验证通过。',{exact:true}).waitFor();
+  }else await dialog.getByText('代理已连通测试目标。',{exact:true}).waitFor();
+  await click('保存并加入路由',dialog);
+  await dialog.waitFor({state:'hidden'});
+  await page.getByRole('listitem').filter({hasText:name}).first().waitFor();
+}
+
+async function query(name){
+  await button('已连接',row(name)).waitFor();
+  const result=await page.evaluate(async name=>{
+    const {connections,sql}=window.nexusApi;
+    const c=(await connections.list()).connections.find(c=>c.name===name);
+    const state=(await connections.getStatuses())[c.id];
+    const out=await sql.executeQuery(c.id,'SELECT 37 AS marker',c.database);
+    return {count:state.networkLayers,ssh:state.sshActive,row:Number(out.results[0]?.rows?.[0]?.marker),
+      server:state.serverVersion,readOnly:c.readOnly};
+  },name);
+  assert.match(result.server,/MySQL 8\./);
+  assert.ok(result.row===37 && result.ssh && result.readOnly && result.count===4);
+}
+async function shot(name){
+  const dialog=page.getByRole('dialog');
+  assert.ok(await dialog.evaluate(el=>[el,...el.querySelectorAll('li')].every(n=>n.scrollWidth<=n.clientWidth+2)));
+  await dialog.screenshot({path:join(evidence,name+'.png'),scale:'css',animations:'disabled'});
+}
+try{
+  await mkdir(evidence,{recursive:true});
+  const mysql=await own(startIsolatedMysql());
+  const last=await own(startJumpHost(mysql.limited.port));
+  const inner=await own(startProxy('socks5',last.config.port));
+  const first=await own(startJumpHost(inner.draft.port,{destination:inner.draft}));
+  const outer=await own(startProxy('http-connect',first.config.port));
+  secrets.push(mysql.limited.password,last.config.password,inner.draft.password,first.config.password,outer.draft.password);
+  offlineProfile.createOfflineProfile(profile);
+  await start();
+  await install();
+  const names=['办公网络','入口跳板机','内网代理','数据中心跳板机'];
+  await database('路由一','mysql.internal.test',mysql.limited);
+  await layer(names[0],'http-connect',outer.draft,first.config);
+  await layer(names[1],'ssh',first.config,null,first.fingerprint);
+  await layer(names[2],'socks5',inner.draft,last.config);
+  await layer(names[3],'ssh',last.config,null,last.fingerprint);
+  await button('第 2 跳上移').press('Enter');
+  await button('第 1 跳下移').press('Enter');
+  await shot('light');
+  await click('测试连接');
+  await page.getByText(/连接测试通过/).waitFor();
+  await click('保存并连接');
+  await query('路由一');
+  console.log('PASS four layer creation, per-hop tests, host key verification, keyboard reorder, MySQL 8 query');
+  const before=[first.observations.logins,last.observations.logins];
+  await page.locator('button[title="切换深色主题"]').click();
+  await database('路由二','second.internal.test',mysql.limited);
+  const profiles=await page.evaluate(()=>window.nexusApi.connections.networkProfiles());
+  assert.equal(profiles.length,4);
+  for(const name of names){
+    await field('网络配置').selectOption(profiles.find(p=>p.name===name).id);
+    await click('加入路由');
+  }
+  await shot('dark');
+  await click('保存并连接');
+  await query('路由二');
+  assert.deepEqual([first.observations.logins,last.observations.logins],before);
+  assert.ok(secrets.every(s=>!JSON.stringify(profiles).includes(s)));
+  const disk=await readFile(join(profile,'nexusdb-store.json'),'utf8');
+  assert.ok(secrets.every(s=>!disk.includes(s)));
+  outer.drop();
+  for(const name of ['路由一','路由二'])await button('连接',row(name)).waitFor();
+  console.log('PASS two simultaneous SQL sessions, both SSH logins reused, upstream loss clears both sessions');
+  await desktop.close();
+  await start();
+  for(const name of ['路由一','路由二']){
+    await click('连接',row(name));
+    await query(name);
+  }
+  assert.deepEqual([first.observations.logins,last.observations.logins],before.map(v=>v+1));
+  assert.deepEqual(errors,[]);
+  console.log('PASS restart, credential restoration, reconnect with fresh shared logins and both queries');
+}catch(error){
+  const safe=secrets.reduce((s,t)=>s.replaceAll(t,'[redacted]'),String(error.stack||error));
+  console.error(safe);
+  if(page&&!page.isClosed()){
+    const errors=await page.getByRole('alert').allTextContents();
+    console.error(secrets.reduce((s,t)=>s.replaceAll(t,'[redacted]'),errors.join(' ')).slice(0,240));
+  }
+  process.exitCode=1;
+}finally{
+  await desktop?.close().catch(()=>{});
+  for(const resource of resources)await resource.close();
+  await rm(profile,{recursive:true,force:true,maxRetries:6,retryDelay:300});
+}

@@ -39,6 +39,8 @@ import type { AgentStore } from '../agent/agentStore';
 import { testModelProfile } from '../agent/llmClient';
 import type { AgentOrchestrator } from '../agent/orchestrator';
 import { ConnectionRegistry } from '../drivers/registry';
+import type {NetworkRef} from '../../shared/types/connection';
+import type {NetworkDraft,NetworkProbe} from '../../shared/types/network';
 import { exportDatasetToFile, handleImportRequest, publishFile } from '../io/importExport';
 import { IoJobs } from '../io/jobs';
 import type {PanelEvents} from '../plugins/panelEvents';
@@ -206,6 +208,39 @@ export function registerIpcHandlers(params: {
   });
 
   // ─── Connections & Groups ────────────────────────────────────
+  registry.network=store;
+  handle('conn:networkProfiles',()=>store.listNetworkProfiles());
+  handle('conn:saveNetworkProfile',(_event,draft:NetworkDraft)=>{
+    if(draft?.replace)registry.requireNetworkIdle(draft.replace.id);
+    return store.saveNetworkProfile(draft);
+  });
+  handle('conn:deleteNetworkProfile',(_event,ref:NetworkRef)=>{
+    registry.requireNetworkIdle(ref.id);
+    store.deleteNetworkProfile(ref);
+  });
+  const networkTests=new Map<number,{id:string;controller:AbortController}>();
+  handle('conn:probeNetwork',async(event,id:string,request:NetworkProbe)=>{
+    const {sender}=event;
+    const key=sender.id;
+    if(!id || typeof id!=='string' || id.length>80 || networkTests.has(key))throw Error('请等待上次网络测试结束。');
+    const controller=new AbortController();
+    const stop=()=>controller.abort();
+    networkTests.set(key,{id,controller});
+    sender.once('destroyed',stop);
+    sender.once('did-start-navigation',stop);
+    try{
+      return await registry.probeNetwork(request,controller);
+    }finally{
+      sender.removeListener('destroyed',stop);
+      sender.removeListener('did-start-navigation',stop);
+      networkTests.delete(key);
+    }
+  });
+  handle('conn:cancelNetwork',({sender},id:string)=>{
+    const test=networkTests.get(sender.id);
+    if(test?.id===id)test?.controller.abort();
+  });
+
   handle('conn:list', () => ({
     connections: store.getConnections(),
     groups: store.getGroups(),

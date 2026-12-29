@@ -1,4 +1,7 @@
 import {validPluginLocale} from '../../shared/plugins/localization';
+import {isNetworkRef,openProfile,routeProfiles,sealProfile,validProfiles,type StoredProfile} from './networkProfiles';
+import type {NetworkDraft,NetworkProfile} from '../../shared/types/network';
+import type {NetworkRoute,NetworkRef,EnvTag} from '../../shared/types/connection';
 import fs from 'node:fs';
 import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
@@ -22,6 +25,7 @@ import {
 } from './connectionVault';
 
 interface PersistedState {
+  networkProfiles?:StoredProfile[];
   csvTasks?: StoredCsvTask[];
   objectPins?: StoredObjectPin[];
   transferRecoveries?: StoredTransferRecovery[];
@@ -122,7 +126,8 @@ export class AppStore {
       const parsed = JSON.parse(this.crypto.openWorkspace(raw)) as PersistedState;
       if (parsed?.version !== STORE_VERSION ||
           !Object.keys(parsed).every(key => ['version', 'connections', 'groups', 'tagNames', 'history', 'snippets',
-            'settings', 'objectPins', 'transferRecoveries', 'activityArchives', 'csvTasks'].includes(key)) ||
+            'networkProfiles', 'settings', 'objectPins', 'transferRecoveries', 'activityArchives', 'csvTasks'].includes(key)) ||
+          !validProfiles(parsed.networkProfiles) ||
           !Array.isArray(parsed.connections) ||
           !parsed.connections.every(isStoredConnection) ||
           !validObjectPins(parsed.objectPins, parsed.connections) ||
@@ -159,6 +164,34 @@ export class AppStore {
     }
   }
 
+  listNetworkProfiles():NetworkProfile[] {
+    const {networkProfiles=[],connections}=this.state;
+    return networkProfiles.map(({credential,...config})=>({
+      ...config,ready:config.auth==='none'||!!credential,
+      uses:connections.filter(c=>Array.isArray(c.config.route) && c.config.route.some(r=>r.id===config.id)).length,
+    }));
+  }
+
+  saveNetworkProfile(draft:NetworkDraft):NetworkProfile {
+    const profiles=this.state.networkProfiles??[];
+    const next=sealProfile(this.crypto,draft,profiles);
+    const networkProfiles=draft.replace?profiles.map(p=>p.id===next.id?next:p):[...profiles,next];
+    if(!validProfiles(networkProfiles))throw Error('同一环境下配置名称不能重复，最多保存 128 项。');
+    this.commit({...this.state,networkProfiles});
+    return this.listNetworkProfiles().find(p=>p.id===next.id)!;
+  }
+
+  deleteNetworkProfile(ref:NetworkRef){
+    const target=this.listNetworkProfiles().find(p=>isNetworkRef(ref) && p.id===ref.id && p.revision===ref.revision);
+    if(!target)throw Error('网络配置已变化，请刷新。');
+    if(target.uses)throw Error('仍有连接引用此网络配置，请先解除引用。');
+    this.commit({...this.state,networkProfiles:this.state.networkProfiles!.filter(p=>p.id!==ref.id)});
+  }
+
+  openNetworkRoute(route:NetworkRoute|undefined,env:EnvTag){
+    return routeProfiles(route,env,this.state.networkProfiles??[]).map(p=>openProfile(this.crypto,p));
+  }
+
   getConnections(): ConnectionConfig[] {
     return this.state.connections.map(viewConnection);
   }
@@ -169,6 +202,7 @@ export class AppStore {
   }
 
   resolveConnection(config: ConnectionConfig): ConnectionConfig {
+    routeProfiles(config.route,config.env,this.state.networkProfiles??[]);
     const prior = this.state.connections.find(c => c.config.id === config.id);
     const opened = openConnection(this.crypto, config, prior);
     const owner = jumpOwner(opened, this.state.connections);
@@ -192,7 +226,8 @@ export class AppStore {
   }
 
   clearCredentials(): void {
-    this.commit({ ...this.state, connections: this.state.connections.map(removeCredentials) });
+    const networkProfiles=this.state.networkProfiles?.map(({credential,...p})=>({...p,revision:uuidv4()}));
+    this.commit({ ...this.state,networkProfiles, connections: this.state.connections.map(removeCredentials) });
   }
 
   getTagNames(): string[] {
@@ -225,6 +260,7 @@ export class AppStore {
     const idx = connections.findIndex(c => c.config.id === record.id);
     const stored = sealConnection(this.crypto, record, connections[idx], fields);
     jumpOwner(stored.config, connections);
+    routeProfiles(stored.config.route,stored.config.env,this.state.networkProfiles??[]);
     if (idx >= 0) connections[idx] = stored;
     else connections.push(stored);
     this.commit({ ...this.state, connections, groups, tagNames: [...tags] });

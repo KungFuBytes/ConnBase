@@ -69,6 +69,7 @@ export function exportConnection(c:ConnectionConfig):ConnectionConfig{
     redisDb,keySeparator,sshAuthMethod,readOnly,connectionTimeoutMs,createdAt,updatedAt,
     productionDatabases:c.productionDatabases?.slice(),
     deferCatalog:c.deferCatalog,
+    route:c.route===undefined?undefined:'unbound',
     host:plainHost(c.host),database:type==='sqlite'?undefined:c.database,
     ssh:{
       enabled:c.ssh.enabled,host:plainHost(c.ssh.host),port:c.ssh.port,

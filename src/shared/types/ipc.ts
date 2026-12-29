@@ -17,6 +17,7 @@ import type {
 import type {
   ActiveConnectionState,
   ConnectionConfig,
+  NetworkRef,
   ConnectionGroup,
   ConnectionTestResult,
   ConnectionStep,
@@ -124,6 +125,11 @@ export interface NexusApi {
 
   // Connections & Groups (Encrypted storage)
   connections: {
+    networkProfiles:()=>Promise<import('./network').NetworkProfile[]>;
+    saveNetworkProfile:(draft:import('./network').NetworkDraft)=>Promise<import('./network').NetworkProfile>;
+    deleteNetworkProfile:(ref:NetworkRef)=>Promise<void>;
+    probeNetwork:(id:string,request:import('./network').NetworkProbe)=>Promise<import('./network').NetworkResult>;
+    cancelNetwork:(id:string)=>Promise<void>;
     duplicate: (id: string) => Promise<ConnectionConfig>;
     list: () => Promise<{ connections: ConnectionConfig[]; groups: ConnectionGroup[]; tagNames: string[] }>;
     save: (config: ConnectionConfig, groupName?: string, draftId?:string) => Promise<ConnectionConfig>;

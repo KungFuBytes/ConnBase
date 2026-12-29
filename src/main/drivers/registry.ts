@@ -9,7 +9,13 @@ import type {
   ConnectionTestResult,
   ConnectionStep,
 } from '../../shared/types/connection';
-import { connectionFailure, safeServerVersion } from './connectionDiagnosis';
+import { connectionFailure, networkFault, safeServerVersion } from './connectionDiagnosis';
+import type {NetworkRoute} from '../../shared/types/connection';
+import type {NetworkProbe,NetworkResult} from '../../shared/types/network';
+import {sameRoute} from '../../shared/types/network';
+import {NetworkPath,type SshProvider} from './networkPath';
+import type {AppStore} from '../storage/appStore';
+import {validateDraft} from '../storage/networkProfiles';
 import { driverConfig, jumpConfig, sessionConfig, verifyDriverFiles } from './driverCredentials';
 import { isDeepStrictEqual } from 'node:util';
 import { PluginHost } from '../plugins/pluginHost';
@@ -28,6 +34,7 @@ import type {
 
 interface Providers {
   tunnelSource?: string;
+  route?:NetworkRoute;
   driver?: ConnectorPlugin;
   jump?: ConnectorPlugin;
 }
@@ -80,8 +87,55 @@ export class ConnectionRegistry {
 
   constructor(readonly plugins = new PluginHost()) {}
 
+  network?:Pick<AppStore,'openNetworkRoute'>;
+  private readonly probes=new Set<{path:NetworkRoute|undefined;controller:AbortController;provider?:ConnectorPlugin}>();
+
+  requireNetworkIdle(id:string){
+    const uses=(route?:NetworkRoute)=>Array.isArray(route) && route.some(r=>r.id===id);
+    if([...this.opening,...this.sessions.values()].some(s=>uses(s.route)) || [...this.probes].some(p=>uses(p.path)))
+      throw Error('此网络配置正在使用，请先断开相关连接并等待测试结束。');
+  }
+
+  private route(route:NetworkRoute|undefined,env:ConnectionConfig['env']){
+    if(route===undefined)return [];
+    if(!this.network)throw Error('未配置网络路由。');
+    return this.network.openNetworkRoute(route,env);
+  }
+
+  async probeNetwork(request:NetworkProbe,controller:AbortController):Promise<NetworkResult>{
+    const job:{path:NetworkRoute|undefined;controller:AbortController;provider?:ConnectorPlugin}={path:request?.prefix,controller};
+    this.probes.add(job);
+    try{
+      const {draft,prefix,target}=request;
+      validateDraft(draft,true);
+      const hops=this.route(prefix,draft.env);
+      if(draft.replace && hops.some(h=>h.id===draft.replace?.id))throw Error('网络路径不能重复。');
+      let ssh:SshProvider|undefined;
+      if(draft.kind==='ssh'||hops.some(p=>p.kind==='ssh')){
+        const plugin=job.provider=this.plugins.tunnelProvider();
+        ssh={plugin,...await this.plugins.authorizeTunnel(plugin)};
+        this.plugins.requireCurrent(plugin);
+        if(!ssh.createSshHub)return {success:false,message:'请安装支持共享跳板机的 SSH 连接器。'};
+      }
+      controller.signal.throwIfAborted();
+      const path=new NetworkPath(this.tunnels,hops,draft.env,10000,ssh);
+      await path.probe(draft,target,controller.signal);
+      controller.signal.throwIfAborted();
+      if(ssh)this.plugins.requireCurrent(ssh.plugin);
+      return {success:true,message:draft.kind==='ssh'?'SSH 身份与登录验证通过。':'代理已连通测试目标。'};
+    }catch(error){
+      if(controller.signal.aborted)return {success:false,message:'已取消网络测试。'};
+      const {code,fingerprint}=(error??{}) as {code?:string;fingerprint?:string};
+      if(request?.draft?.kind==='ssh' && !request.draft.fingerprint && code==='SSH_TRUST_REQUIRED' &&
+        typeof fingerprint==='string' && /^SHA256:[a-zA-Z0-9+/]{43}$/.test(fingerprint))
+        return {success:false,message:'请向管理员核对以下主机指纹。当前未发送登录凭据。',fingerprint};
+      return {success:false,message:networkFault(code)??'网络验证未完成，请核对输入、前置路由及连接器。'};
+    }finally{this.probes.delete(job);}
+  }
+
   requireIdle(pluginId: string) {
-    if ([...this.sessions.values()].some(s => s.config.connectorId === pluginId || s.jump?.id === pluginId)
+    if ([...this.probes].some(job=>job.provider?.id===pluginId) ||
+        [...this.sessions.values()].some(s => s.config.connectorId === pluginId || s.jump?.id === pluginId)
         || [...this.opening].some(task => task.config.connectorId === pluginId || task.jump?.id === pluginId)) {
       throw new Error('该连接器正在使用，请先断开相关连接或等待连接测试结束。');
     }
@@ -95,6 +149,10 @@ export class ConnectionRegistry {
 
   /** An unavailable connector must not keep its SSH tunnel or live database sessions. */
   async disconnectUnavailable() {
+    for (const job of this.probes) {
+      try { if(job.provider)this.plugins.requireCurrent(job.provider); }
+      catch {job.controller.abort();}
+    }
     for (const task of this.opening) {
       try { this.checkProviders(task); }
       catch { this.abort(task); }
@@ -119,6 +177,7 @@ export class ConnectionRegistry {
     if ([...this.opening].some(task => !task.cancelled && task.config.id === config.id)) return;
     const task: Opening = { config: sessionConfig(config), cancelled:false, controller:new AbortController(), step:'plugin', ...options };
     task.tunnelSource = config.ssh.sharedFrom || (config.ssh.share ? config.id : undefined);
+    task.route=structuredClone(config.route);
     this.opening.add(task);
     return task;
   }
@@ -166,22 +225,29 @@ export class ConnectionRegistry {
     if (task.tunnelSource && (plugin.profile.transport === 'file' || !config.ssh.enabled)) {
       throw Error('当前连接不能使用共享跳板机。');
     }
-    if (plugin.profile.transport !== 'file' && config.ssh?.enabled) {
-      task.jump = this.plugins.tunnelProvider();
-      const {createSshTunnel,createSshHub} = await this.plugins.authorizeTunnel(task.jump);
+    if (config.route!==undefined && plugin.profile.transport==='file')throw Error('文件连接不支持网络路由。');
+    if (config.route!==undefined || (plugin.profile.transport!=='file' && config.ssh.enabled)) {
+      if(config.route!==undefined)progress('route');
+      if(config.route && plugin.profile.kind==='mongodb' && config.uri)throw Error('网络路由不能使用 MongoDB URI。');
+      const hops=this.route(config.route,config.env);
+      let ssh:SshProvider|undefined;
+      if(config.ssh.enabled || hops.some(h=>h.kind==='ssh')){
+        if(config.route!==undefined)progress('plugin');
+        task.jump=this.plugins.tunnelProvider();
+        ssh={plugin:task.jump,...await this.plugins.authorizeTunnel(task.jump)};
+        this.assertActive(task);
+        check();
+        if((task.tunnelSource || hops.some(h=>h.kind==='ssh')) && !ssh.createSshHub)
+          throw Error('请安装支持共享跳板机的 SSH 连接器。');
+      }
+      progress(config.ssh.enabled?'ssh':'route');
+      const path=new NetworkPath(this.tunnels,hops,config.env,config.connectionTimeoutMs||15000,ssh);
+      task.tunnel=await path.open({host:effectiveHost,port:effectivePort},jumpConfig(config.ssh),
+        task.tunnelSource,task.controller.signal,this.tunnelLost(task));
       this.assertActive(task);
-      check();
-      if (task.tunnelSource && !createSshHub) throw Error('请安装支持共享跳板机的 SSH 连接器。');
-      progress('ssh');
-      const jump = jumpConfig(config.ssh);
-      const args = [effectiveHost,effectivePort,config.connectionTimeoutMs || 15000,
-        task.controller.signal,this.tunnelLost(task)] as const;
-      task.tunnel = task.tunnelSource
-        ? await this.tunnels.open(createSshHub!,task.jump,task.tunnelSource,config.env,jump,...args)
-        : await createSshTunnel(jump,...args);
-      this.assertActive(task);
-      effectiveHost = task.tunnel.localHost;
-      effectivePort = task.tunnel.localPort;
+      if(!task.tunnel)throw Error('未能建立指定的网络路由。');
+      effectiveHost=task.tunnel.localHost;
+      effectivePort=task.tunnel.localPort;
     }
 
     check();
@@ -325,7 +391,8 @@ export class ConnectionRegistry {
     signal.throwIfAborted();
     if (this.getSession(config.id) !== base || config.readOnly !== true || base.adapter.kind !== 'sql' ||
         (config.type !== 'mysql' && config.type !== 'postgresql') ||
-        !isDeepStrictEqual(sessionConfig(config), base.config) || !!base.tunnel !== !!config.ssh.enabled) {
+        !isDeepStrictEqual(sessionConfig(config), base.config) || !sameRoute(config.route,base.route) ||
+        !!base.tunnel !== !!(config.ssh.enabled || config.route)) {
       throw Error('只读连接已变化，请重新连接。');
     }
     const login = { ...config, readOnly: false };
@@ -363,12 +430,13 @@ export class ConnectionRegistry {
         status: 'connected',
         serverVersion,
         latencyMs,
-        sshActive: Boolean(task.tunnel),
+        sshActive: Boolean(task.jump),
+        networkLayers: Array.isArray(task.route)?task.route.length+Number(config.ssh.enabled):undefined,
         sslActive: Boolean(config.ssl?.enabled),
         connectedAt: new Date().toISOString(),
       };
       this.sessions.set(config.id, { config:task.config, driver:task.driver, jump:task.jump, adapter,
-        tunnelSource:task.tunnelSource, tunnel:task.tunnel, state });
+        route:task.route, tunnelSource:task.tunnelSource, tunnel:task.tunnel, state });
       this.onSessionEvent?.('opened',state);
       return state;
     } catch (err) {
@@ -426,6 +494,7 @@ export class ConnectionRegistry {
   }
 
   async disconnectAll(): Promise<void> {
+    for(const job of this.probes)job.controller.abort();
     for (const task of this.opening) this.abort(task);
     await Promise.all([...this.sessions.keys()].map(id => this.closeSession(id)));
   }

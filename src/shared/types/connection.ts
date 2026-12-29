@@ -8,6 +8,9 @@ export type DbCategory = 'sql' | 'nosql' | 'server';
 
 export type EnvTag = 'local' | 'dev' | 'staging' | 'prod';
 
+export interface NetworkRef {id:string;revision:string}
+export type NetworkRoute = NetworkRef[] | 'unbound';
+
 export interface SSHConfig {
   enabled: boolean;
   host: string;
@@ -97,6 +100,8 @@ export interface ConnectionConfig {
   sshPassphrase?: string;
   sftpHomePath?: string;
   // Security & Tunnel
+  /** Ordered desktop-only network profiles. Exports require explicit rebinding. */
+  route?:NetworkRoute;
   ssh: SSHConfig;
   ssl: SSLConfig;
   // Options
@@ -107,7 +112,7 @@ export interface ConnectionConfig {
 }
 
 /** Driver input has no authority to reference credentials kept by the desktop. */
-export type DriverLogin = Omit<ConnectionConfig,'savedSecrets'>;
+export type DriverLogin = Omit<ConnectionConfig,'savedSecrets'|'route'>;
 export type DriverInputSpec={
   prompt:string;
   title?:string;
@@ -142,7 +147,7 @@ export interface DriverActionResponse {
   message?:string;
   fieldValues?:Record<string,DriverValue>;
 }
-export type ConnectionStep = 'plugin' | 'ssh' | 'connect' | 'ping';
+export type ConnectionStep = 'plugin' | 'ssh' | 'route' | 'connect' | 'ping';
 export interface ConnectionDiagnostic {
   stage: ConnectionStep | 'dns' | 'tcp' | 'handshake' | 'tls' | 'auth' | 'database' | 'forward';
   code: string;
@@ -165,6 +170,7 @@ export interface ActiveConnectionState {
   serverVersion?: string;
   latencyMs?: number;
   sshActive?: boolean;
+  networkLayers?:number;
   sslActive?: boolean;
   error?: string;
   connectedAt?: string;
