@@ -85,6 +85,21 @@ export async function checkCatalog(registry: ConnectionRegistry, connectionId: s
     await sql('CREATE VIEW ' + path(view) + ' AS SELECT ' + quote(names[0]) + ' AS ' + quote('展示列') + ' FROM ' + path(name));
     cleanup.push(() => sql('DROP VIEW ' + path(view)));
 
+    // Include a chain and a same-named table in a different PostgreSQL schema.
+    const downstream = { ...projected, name: prefix+'downstream' };
+    await sql('CREATE VIEW '+path(downstream.name)+' AS SELECT * FROM '+path(view));
+    try {
+      const inspect = (item:SqlCatalogItem,includeSource=item.type==='view') => run({action:'references',includeSource,...item});
+      const references = await inspect(projected);
+      expect(references).toMatchObject({kind:'references',object:projected,incoming:[downstream],outgoing:[table],partial:false});
+      if(references.kind==='references')expect(references.source).toContain(name);
+      expect(await inspect(projected,false)).toEqual({kind:'references',object:projected,incoming:[downstream],outgoing:[table],partial:false});
+      expect(await inspect(table)).toEqual({kind:'references',object:table,incoming:[projected],outgoing:[],partial:false});
+      expect(await inspect(downstream)).toMatchObject({kind:'references',incoming:[],outgoing:[projected]});
+      if(pg)expect(await inspect({...table,schema:second})).toMatchObject({kind:'references',incoming:[],outgoing:[]});
+      await denied(run({action:'references',...projected,type:'table',includeSource:false}));
+    } finally {await sql('DROP VIEW '+path(downstream.name))}
+
     expect(await run({ action: 'databases' })).toMatchObject({ kind: 'names', names: expect.arrayContaining([database]) });
     expect(await objects(search(prefix + 'absent'))).toEqual(empty);
     // Both wildcards have near matches. A LIKE search without escaping either one leaks extra objects.
@@ -145,6 +160,10 @@ export async function checkCatalog(registry: ConnectionRegistry, connectionId: s
       if (schemas.kind !== 'names') throw Error('Expected visible schemas');
       expect(schemas.names).toContain(schema);
       expect(schemas.names).not.toContain(second);
+      await denied(run({action:'references',...projected,includeSource:true},limited));
+      const visibleLinks=await run({action:'references',...table,includeSource:false},limited);
+      expect(visibleLinks).toMatchObject({kind:'references',incoming:[],outgoing:[]});
+      expect(JSON.stringify(visibleLinks)).not.toContain(view);
       expect((await objects({ ...across, type: 'any', query: prefix }, limited)).items).toEqual([table]);
       expect((await objects(search('单价', { field: 'column' }), limited)).items)
         .toEqual([{ ...table, column: names[0] }]);
@@ -173,6 +192,9 @@ export async function checkCatalog(registry: ConnectionRegistry, connectionId: s
       expect((await objects(resolve(table), limited)).items).toEqual([table]);
       expect(await objects(search(prefix + 'absent'), limited)).toEqual(empty);
       await denied(run(search(prefix, { database: 'shopmirror' }), limited));
+      const hiddenSource=await run({action:'references',...projected,includeSource:true},limited);
+      expect(hiddenSource).not.toHaveProperty('source');
+      if(hiddenSource.kind==='references')expect(hiddenSource.partial).toBe(true);
     } else {
       const unusual = prefix + '.带"引号';
       await sql('CREATE TABLE ' + path(unusual) + ' (' + quote('列."甲') + ' INTEGER)');
@@ -190,6 +212,7 @@ export async function checkCatalog(registry: ConnectionRegistry, connectionId: s
       await mem('CREATE TABLE main.' + quote(unusual) + ' (id INTEGER)');
       expect((await objects(resolve(main), id)).items).toEqual([main]);
       await mem('CREATE TEMP TABLE ' + quote(unusual) + ' (hidden_temp INTEGER)');
+      await denied(run({action:'references',...main,includeSource:false},id));
       expect(await objects(search('hidden_temp', { database: 'memory', field: 'column' }), id)).toEqual(empty);
       await denied(run(resolve(main), id));
       await mem('DROP TABLE temp.' + quote(unusual));

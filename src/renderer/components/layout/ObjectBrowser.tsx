@@ -9,6 +9,7 @@ import { Alert, Button, Dialog, DialogBody, Field, Input, Select } from '../../d
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { OnlineObjectSearch, supportsOnlineSearch } from './OnlineObjectSearch';
+import { ObjectReferences } from './ObjectReferences';
 import { catalogFor, crossDatabaseKeys, filterObjects, incomingFrom, OBJECT_BATCH, printableDdl,
   readIncoming, resolveForeignKey, validateStructure, type CatalogEntry, type Incoming,
   type ObjectCatalog } from './sqlObjects';
@@ -22,18 +23,22 @@ export function useObjectCatalog(connection: ConnectionConfig, tree?: DatabaseTr
   const directory = useMemo(()=>catalogFor(tree),[tree]);
   const [revision, redraw] = useReducer(n=>n+1,0);
   const pins = useMemo(()=>pinsBySession.get(session)?.get(connectionId) ?? new Set<string>(),[session,connectionId,revision]);
-  function toggle(item: CatalogEntry) {
+  function changePins(items:CatalogEntry[],pin:boolean) {
     if (session?.status !== 'connected' || session !== useAppStore.getState().statuses[connectionId]) return;
+    if (items.some(item=>!directory.byId.has(item.id)))return;
     const sets = pinsBySession.get(session) ?? new Map<string,Set<string>>();
-    const next = new Set(pins);
-    if (next.has(item.id)) next.delete(item.id);
-    else next.add(item.id);
+    const next = new Set(sets.get(connectionId));
+    for (const item of items) {
+      if (pin) next.add(item.id);
+      else next.delete(item.id);
+    }
     sets.set(connectionId,next);
     pinsBySession.set(session,sets);
     redraw();
   }
+  function toggle(item: CatalogEntry) { changePins([item],!pins.has(item.id)); }
   const local = useLocalPins(connection,session,tree,directory);
-  return {directory,pins,toggle,session,local};
+  return {directory,pins,toggle,changePins,session,local};
 }
 
 function useLocalPins(connection: ConnectionConfig, session: ActiveConnectionState | undefined,
@@ -93,7 +98,7 @@ type BrowserProps = ReturnType<typeof useObjectCatalog> & {
   close: () => void;
 };
 
-export function ObjectBrowser({directory,pins,toggle,session,connection,initial,openTable,close,local}: BrowserProps) {
+export function ObjectBrowser({directory,pins,toggle,changePins,session,connection,initial,openTable,close,local}: BrowserProps) {
   const [trail,setTrail] = useState<CatalogEntry[]>(initial.item ? [initial.item] : []);
   const [query,setQuery] = useState(initial.query || '');
   const [schema,setSchema] = useState('');
@@ -102,6 +107,9 @@ export function ObjectBrowser({directory,pins,toggle,session,connection,initial,
   const [onlyPinned,setOnlyPinned] = useState(Boolean(initial.pinned));
   const [manage,setManage] = useState(Boolean(initial.saved));
   const [online,setOnline] = useState(Boolean(initial.online));
+  const [bulk,setBulk] = useState(false);
+  const [selected,setSelected] = useState(new Set<string>());
+  const [notice,setNotice] = useState('');
   const mounted = useRef(false);
   useEffect(()=>{ mounted.current=true; return ()=>{mounted.current=false;}; },[]);
   const [offset,setOffset] = useState(0);
@@ -114,6 +122,25 @@ export function ObjectBrowser({directory,pins,toggle,session,connection,initial,
     [query,schema,database,type,onlyPinned,pins,directory]);
   const page = offset < results.length ? offset : 0;
   const limit = Math.min(page+OBJECT_BATCH,results.length);
+  const visible = results.slice(page,limit);
+  const chosen = [...selected].map(key=>directory.byId.get(key)!);
+  const checked = visible.filter(t=>selected.has(t.id)).length;
+  const all = !!visible.length && checked===visible.length;
+  function choose(items:CatalogEntry[],add:boolean) {
+    const next=new Set(selected);
+    for(const item of items) {
+      if(add)next.add(item.id);
+      else next.delete(item.id);
+    }
+    if(next.size<=100){setSelected(next);setNotice('')}
+  }
+  async function copyList() {
+    const labels=chosen.map(t=>t.label);
+    try {
+      await navigator.clipboard.writeText(labels.join('\n'));
+      if(mounted.current)setNotice('已复制 '+labels.length+' 个完整名称。');
+    } catch {if(mounted.current)setNotice('复制失败，请检查剪贴板权限。')}
+  }
   const inspect = (target: CatalogEntry) => setTrail(old=>[...old.slice(-15),target]);
   const current = useRef({session,directory});
   useEffect(()=>{
@@ -198,23 +225,49 @@ export function ObjectBrowser({directory,pins,toggle,session,connection,initial,
           </div>
           <div className="cb-objects-actions">
             <label><input type="checkbox" checked={onlyPinned} onChange={e=>{setOnlyPinned(e.target.checked);setOffset(0);}}/> 仅固定项</label>
+            <Button size="sm" onClick={()=>{setBulk(!bulk);setSelected(new Set());setNotice('')}}>
+              {bulk?'退出批量管理':'批量管理'}
+            </Button>
             {supportsOnlineSearch(connection.type) && <Button size="sm" onClick={()=>setOnline(true)}>在线查找</Button>}
             <Button size="sm" disabled={local.busy} onClick={()=>setManage(true)}>本机固定 · {local.pins.length}</Button>
             <span role="status">{results.length? (page+1)+'–'+limit+' / '+results.length+' 个对象':'没有匹配的可见对象'}</span>
             <Button size="sm" disabled={!page} onClick={()=>setOffset(page-OBJECT_BATCH)}>上一页</Button>
             <Button size="sm" disabled={limit>=results.length} onClick={()=>setOffset(limit)}>下一页</Button>
           </div>
+          {bulk && <>
+            <div className="cb-objects-actions">
+              <span role="status">已选 {chosen.length} / 100 · 本页外 {chosen.length-checked}</span>
+              <Button size="sm" disabled={!visible.length || selected.size+visible.length-checked>100}
+                onClick={()=>choose(visible,!all)}>{all?'取消本页':'选择本页'}</Button>
+              <Button size="sm" disabled={!chosen.length} onClick={()=>choose(chosen,false)}>清空选择</Button>
+              <Button size="sm" disabled={!chosen.some(t=>!pins.has(t.id))}
+                onClick={()=>changePins(chosen,true)}>固定所选</Button>
+              <Button size="sm" disabled={!chosen.some(t=>pins.has(t.id))}
+                onClick={()=>changePins(chosen,false)}>取消固定所选</Button>
+              <Button size="sm" disabled={!chosen.length} onClick={()=>void copyList()}>复制完整名称</Button>
+              <Button size="sm" disabled={!chosen.length || chosen.length>8}
+                onClick={()=>chosen.forEach(t=>openTable(t))}>打开所选</Button>
+            </div>
+            <small>翻页或筛选保留勾选。固定只在本次会话有效。打开所选会读取数据，一次至多 8 个对象。退出批量管理清空选择。</small>
+            {notice && <span role="status">{notice}</span>}
+            {!!chosen.length && supportsOnlineSearch(connection.type) &&
+              <ObjectReferences key={JSON.stringify([...selected])} items={chosen} batch directory={directory} inspect={inspect}
+                connectionId={connection.id} session={session}/>}
+          </>}
           {results.length>0 && <div className="cb-objects-grid" key={page}>
             <table className="cbui-table" aria-label="匹配对象">
               <thead><tr><th>数据库 / Schema / 对象</th><th>类型</th><th>操作</th></tr></thead>
-              <tbody>{results.slice(page,limit).map(t=><tr key={t.id}>
-                <td><button className="cb-objects-link" onClick={()=>inspect(t)}>{t.label}</button></td>
+              <tbody>{visible.map(t=><tr key={t.id}>
+                <td>{bulk && <input type="checkbox" className="mr-2" aria-label={'选择对象 '+t.label}
+                  disabled={!selected.has(t.id) && selected.size>=100} checked={selected.has(t.id)}
+                  onChange={e=>choose([t],e.target.checked)}/>}
+                  <button className="cb-objects-link" onClick={()=>inspect(t)}>{t.label}</button></td>
                 <td>{t.type==='table'?'表':'视图'}</td>
                 <td>{pinButton(t)}<Button size="sm" aria-label={'打开 '+t.label} onClick={()=>openTable(t)}>打开</Button></td>
               </tr>)}</tbody>
             </table>
           </div>}
-          <small><Search size={12}/> 选择对象名称查看列、DDL 和外键依赖。</small>
+          <small><Search size={12}/> 选择对象名称查看列、DDL、外键和视图依赖。</small>
         </>}
       </div>
     </DialogBody>
@@ -256,8 +309,12 @@ function ObjectDetails(props: DetailsProps) {
     void read(item).then(data=>{ if (active) setStructure(data); },err=>{ if (active) setError(formatError(err)); });
     return ()=>{ active=false; };
   },[item,retry]);
-  if (error) return <Alert tone="danger">结构与依赖未知。{error} <Button size="sm"
-    onClick={props.refresh ?? (()=>setRetry(n=>n+1))}>重新读取</Button></Alert>;
+  const references = supportsOnlineSearch(dialect)
+    ? <ObjectReferences key={item.id} items={[item]} connectionId={connectionId} session={session}
+        inspect={inspect} online={props.online} directory={directory}/>
+    : item.type==='view' ? <small>视图依赖未知。当前引擎不支持核对。</small> : null;
+  if (error) return <><Alert tone="danger">结构与依赖未知。{error} <Button size="sm"
+    onClick={props.refresh ?? (()=>setRetry(n=>n+1))}>重新读取</Button></Alert>{references}</>;
   if (!structure) return <p role="status">正在读取对象结构…</p>;
   const ddl = printableDdl(item,structure.ddl);
   const keys = structure.foreignKeys;
@@ -276,7 +333,8 @@ function ObjectDetails(props: DetailsProps) {
       <small>连接器返回的定义可能由列信息生成，仅供核对。请在分享前检查敏感内容。</small>
       <pre>{ddl}</pre>
     </details> : <small>DDL 未知，连接器未返回与对象类型匹配的定义。</small>}
-    {item.type === 'view' ? <small>视图依赖未知。外键元数据无法确认视图引用。</small> : <>
+    {references}
+    {item.type !== 'view' && <>
       <section><b>引用的表 · {keys.length} 个外键列映射</b>
         {!keys.length && <p>连接器未返回外键。</p>}
         {keys.map((fk,i)=>{

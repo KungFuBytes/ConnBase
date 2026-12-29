@@ -30,12 +30,19 @@ const bundle = await build({
           connections,sqlTrees:{one:tree,two:tree},statuses:{one:status('one'),two:status('two')},
         });
         window.tabs = ()=>useAppStore.getState().tabs;
+        Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}});
         window.calls = [];
         window.waiting = [];
         let denied = true;
         window.savedPins = [];
         window.replaceTree = () => useAppStore.setState(s=>({sqlTrees:{...s.sqlTrees,one:{databases:[]}}}));
         window.nexusApi = {sql:{
+          catalog: async ({action,database,schema,type,name,requestId})=>{
+            if(action==='cancel'){window.stopped=requestId;return {kind:'canceled'}}
+            if(window.waitForLinks)await new Promise(resolve=>window.resumeLinks=resolve);
+            if(name==='parent')return {kind:'error',message:'无权查看定义'};
+            return {kind:'references',partial:true,object:{database,schema,type,name},incoming:[],outgoing:[]};
+          },
           objectPins: async ({connectionId,connectionRevision,connectedAt,action}) => {
             const state=useAppStore.getState();
             if (connectionRevision!=='cfg-'+connectionId || state.statuses[connectionId].connectedAt!==connectedAt) throw Error();
@@ -82,7 +89,9 @@ try {
   page.setDefaultTimeout(7000);
   const errors = [];
   page.on('pageerror',e=>errors.push(e.message));
-  await page.setContent('<div id="root"></div>');
+  // The desktop uses crypto.randomUUID for cancelable catalog jobs.
+  await page.route('http://localhost/',route=>route.fulfill({contentType:'text/html',body:'<div id="root"></div>'}));
+  await page.goto('http://localhost/');
   for (const item of bundle.output) {
     if (item.fileName.endsWith('.css')) await page.addStyleTag({content:item.source});
     if (item.type==='chunk' && item.isEntry) await page.addScriptTag({content:item.code,type:'module'});
@@ -101,6 +110,31 @@ try {
   await button('浏览对象 · 125').click();
   await dialog.getByRole('table',{name:'匹配对象'}).waitFor();
   assert.equal(await page.evaluate(()=>document.activeElement.placeholder),'名称或完整路径');
+  await action('批量管理').click();
+  await action('选择本页').click();
+  await dialog.getByText('已选 25 / 100 · 本页外 0').waitFor();
+  assert.ok(await action('打开所选').isDisabled());
+  await action('取消本页').click();
+  const choose=name=>dialog.getByLabel('选择对象 db.public.'+name,{exact:true});
+  await choose('items').check();
+  await choose('parent').check();
+  await action('复制完整名称').click();
+  await dialog.getByText('已复制 2 个完整名称。').waitFor();
+  assert.equal(await page.evaluate(()=>window.copied),'db.public.items\ndb.public.parent');
+  await page.evaluate(()=>window.waitForLinks=true);
+  await action('核对所选视图依赖').click();
+  await page.waitForFunction(()=>!!window.resumeLinks);
+  await action('停止核对依赖').click();
+  await page.waitForFunction(()=>!!window.stopped);
+  await page.evaluate(()=>{window.waitForLinks=false;window.resumeLinks()});
+  await dialog.getByText('已停止 0 / 2').waitFor();
+  await action('核对所选视图依赖').click();
+  await dialog.getByText('已核对 2 / 2 · 失败 1').waitFor();
+  await dialog.locator('summary').filter({hasText:'db.public.parent'}).click();
+  await dialog.getByText('无权查看定义').waitFor();
+  await dialog.locator('summary').filter({hasText:'db.public.items'}).click();
+  await dialog.getByText(/部分定义不可见/).waitFor();
+  await action('退出批量管理').click();
   await action('下一页').click();
   await dialog.getByText('26–50 / 125 个对象').waitFor();
   await dialog.getByLabel('数据库',{exact:true}).selectOption('db');
@@ -178,6 +212,16 @@ try {
   await dialog.waitFor({state:'hidden'});
   const view=await page.evaluate(()=>window.tabs().at(-1));
   assert.deepEqual([view.connectionId,view.database,view.schema,view.table],['one','db','archive','listed']);
+  await button('浏览对象 · 125').click();
+  await action('批量管理').click();
+  await choose('t3').focus();
+  await page.keyboard.press('Space');
+  await choose('t4').check();
+  await dialog.getByText('已选 2 / 100 · 本页外 0').waitFor();
+  assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await action('打开所选').click();
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(()=>window.tabs().slice(-2).map(t=>t.table)),['t3','t4']);
   await page.evaluate(()=>window.replaceTree());
   await button('本机固定 · 1').click();
   await dialog.getByText(/对象缺失/).waitFor();

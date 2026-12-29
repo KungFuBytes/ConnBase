@@ -7,7 +7,7 @@ import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { OBJECT_BATCH, objectId, type CatalogEntry } from './sqlObjects';
 
-type Operation<T = CatalogRequest> = T extends { action: 'cancel' } ? never : Omit<T, 'requestId' | 'connectionId'>;
+type Operation<T = CatalogRequest> = T extends { action: 'cancel'|'references' } ? never : Omit<T, 'requestId' | 'connectionId'>;
 type SearchRequest = Extract<Operation, {action:'search'}>;
 type Task = { requestId: string; req: Operation; open: boolean };
 type Feedback = { text: string; retry: () => void; canceled?: boolean };

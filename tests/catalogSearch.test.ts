@@ -24,6 +24,35 @@ function fixture(fn:SqlCatalogSearch=async()=>result) {
 }
 afterEach(()=>{vi.useRealTimers();});
 
+it('checks the view scope before reading metadata and discards source on reconnect',async()=>{
+  const view={...item,type:'view' as const};
+  const f=fixture(async()=>({...result,items:[view]}));
+  const request={...base,...view,action:'references' as const,includeSource:true};
+  const read=vi.fn(async(sql:string)=>{
+    const rows=sql.includes('view_definition')?[{source:'protected definition'}]:[];
+    return {hasError:false,results:[{sql,rowCount:rows.length,rows}]};
+  });
+  Object.assign(f.session.adapter.capabilities,{'sql.bound-query':read});
+  for (const override of [{includeSource:undefined},{includeSource:1},{type:'table'},{database:'outside'},{sql:'SELECT 1'}]) {
+    expect((await f.run({...request,...override} as CatalogRequest)).kind).toBe('error');
+  }
+  expect(f.search).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+  const batch=await f.run({...request,includeSource:false});
+  expect(batch.kind).toBe('references');
+  expect(batch).not.toHaveProperty('source');
+  expect(read).toHaveBeenCalledOnce();
+  expect(f.search.mock.calls[0][0]).not.toHaveProperty('includeSource');
+  read.mockImplementationOnce(async sql=>{
+    f.reg.getSession=()=>({...f.session});
+    return {hasError:false,results:[{sql,rowCount:1,rows:[{source:'protected definition'}]}]};
+  });
+  const stale=await f.run(request);
+  expect(stale.kind).toBe('error');
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(stale)).not.toContain('protected definition');
+});
+
 it('keeps catalog names literal, strips connection fields and projects only verified metadata',async()=>{
   const f=fixture(async()=>({...result,items:[{...item,debug:'private path'}]}));
   expect(await f.run(search)).toEqual(result);

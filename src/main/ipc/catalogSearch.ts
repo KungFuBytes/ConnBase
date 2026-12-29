@@ -1,6 +1,7 @@
 import type {WebContents} from 'electron';
 import type {SqlCatalogItem,SqlCatalogRequest,SqlCatalogResult} from '../../../sdk/adapter';
-import type {CatalogRequest,CatalogResult} from '../../shared/types/catalog';
+import type {CatalogRequest,CatalogResult,ReferenceRequest} from '../../shared/types/catalog';
+import {readReferences} from './viewReferences';
 import type {ConnectionRegistry} from '../drivers/registry';
 
 type Registry=Pick<ConnectionRegistry,'getSession'|'getSqlAdapter'>;
@@ -19,14 +20,18 @@ function only(input:object,fields:string[]) {
 const label=(s:unknown):s is string=>typeof s==='string' && s.length>0 && s.length<=512 &&
   !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(s);
 
-function validate(request:SqlCatalogRequest,pg:boolean,fixed?:string) {
+function validate(request:SqlCatalogRequest|ReferenceRequest,pg:boolean,fixed?:string) {
   if (request.action==='databases') return only(request,['action']);
   verify(label(request.database) && (!fixed || request.database===fixed),'请选择当前连接允许访问的数据库。');
   if (request.action==='schemas') return only(request,['action','database']);
   verify(request.schema===undefined || (pg && label(request.schema)));
   const base=['action','database','schema','type'];
   const kind=request.type==='table'||request.type==='view';
-  if (request.action==='resolve') {
+  if (request.action==='resolve' || request.action==='references') {
+    if (request.action==='references') {
+      verify(typeof request.includeSource==='boolean' && (!request.includeSource || request.type==='view'));
+      base.push('includeSource');
+    }
     only(request,[...base,'name']);
     verify(kind && label(request.name) && (!pg || label(request.schema)));
     return;
@@ -93,7 +98,8 @@ export class CatalogSearch {
       verify(pg || type==='mysql' || type==='sqlite','此连接暂不支持在线查找。');
       const fixed=type==='sqlite'?undefined:database;
       validate(req,pg,fixed);
-      const search=this.registry.getSqlAdapter(connectionId).capabilities?.['sql.catalog-search'];
+      const adapter=this.registry.getSqlAdapter(connectionId);
+      const search=adapter.capabilities?.['sql.catalog-search'];
       verify(typeof search==='function','连接器缺少在线查找能力，请更新连接器后重连。');
       const controller=new AbortController();
       const cancel=()=>controller.abort();
@@ -121,11 +127,28 @@ export class CatalogSearch {
           guard();
           verify(session===this.registry.getSession(connectionId),'连接已更换，请重新查找。');
         }
-        const result=await Promise.race([search(structuredClone(req),signal),ended]);
+        const lookup:SqlCatalogRequest=req.action==='references'?
+          {action:'resolve',database:req.database,schema:req.schema,name:req.name,type:req.type}:req;
+        const result=await Promise.race([search(structuredClone(lookup),signal),ended]);
         signal.throwIfAborted();
         guard();
         verify(!owner.isDestroyed() && session===this.registry.getSession(connectionId),'连接已更换，请重新查找。');
-        return checkedResult(req,result,pg,fixed);
+        const checked=checkedResult(lookup,result,pg,fixed);
+        if(req.action!=='references')return checked;
+        const execute=adapter.capabilities?.['sql.bound-query'];
+        verify(typeof execute==='function','连接器无法核对视图依赖，请更新后重连。');
+        const current=()=>{
+          signal.throwIfAborted();
+          guard();
+          verify(!owner.isDestroyed() && session===this.registry.getSession(connectionId) &&
+            adapter===this.registry.getSqlAdapter(connectionId),'连接已更换，请重新查找。');
+        };
+        const links=await Promise.race([readReferences(type,req,(...args)=>{
+          current();
+          return execute(...args);
+        },signal),ended]);
+        current();
+        return links;
       } catch(error) {
         if (timedOut) return {kind:'error',message:'在线查找超时，请缩小搜索范围后重试。'};
         if (signal.aborted) return {kind:'canceled'};
