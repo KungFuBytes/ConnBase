@@ -233,6 +233,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   handle('plugins:runSnapshot', (token: string) => snapshots.run(token));
   handle('plugins:revokeSnapshot', (token: string) => snapshots.revoke(token));
   handle('plugins:listBindings',(tool:BindingRef)=>bindings.list(tool));
+  handle('plugins:listConnectionBindings',(id:string)=>bindings.forConnection(id));
   handle('plugins:grantBinding',(request:BindingRequest)=>bindings.grant(request));
   handle('plugins:revokeBinding',(token:string)=>bindings.revoke(token));
   handle('plugins:runBound',(request:BindingRun)=>bindings.run(request));

@@ -57,6 +57,7 @@ const api: NexusApi = {
     runSnapshot: token => ipcRenderer.invoke('plugins:runSnapshot', token),
     revokeSnapshot: token => ipcRenderer.invoke('plugins:revokeSnapshot', token),
     listBindings: tool => ipcRenderer.invoke('plugins:listBindings',tool),
+    listConnectionBindings: id => ipcRenderer.invoke('plugins:listConnectionBindings',id),
     grantBinding: request => ipcRenderer.invoke('plugins:grantBinding',request),
     revokeBinding: token => ipcRenderer.invoke('plugins:revokeBinding',token),
     runBound: request => ipcRenderer.invoke('plugins:runBound',request),

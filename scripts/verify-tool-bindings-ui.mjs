@@ -261,6 +261,26 @@ try {
   assert.match(details[3],/SELECT .*price.* FROM .*orders.*LIMIT 20/);
   assert.doesNotMatch(details.join(''),/private_note|secret|未授权|localhost|password/);
   console.log('PASS context menu, no inherited access, two live connections and selected values only');
+  const review=async connection=>{
+    await button('工作台').click();
+    await get('搜索数据源').fill('');
+    await page.getByText(connection,{exact:true}).first().click({button:'right'});
+    await button('本连接工具授权',page.locator('.ct-menu')).click();
+    const modal=page.getByRole('dialog',{name:'本连接工具授权',exact:true});
+    await modal.getByRole('listitem').first().waitFor();
+    return modal;
+  };
+  const firstReview=await review(name);
+  assert.equal(await firstReview.getByRole('listitem').count(),2);
+  const body=await firstReview.innerText();
+  for(const field of ['连接字段核对','核对两端','archive','orders','price','最多 20 行',refs[0].id,refs[1].id]) {
+    assert.ok(body.includes(field),field);
+  }
+  assert.doesNotMatch(body,/private_note|secret|未授权|localhost|password|本地样例乙|仅连接摘要/);
+  assert.ok(!body.includes(tokens[0]));
+  await firstReview.press('Escape');
+  await firstReview.waitFor({state:'hidden'});
+  console.log('PASS per-connection review shows two independent tools, columns and row bound, no credentials or other grants');
   await button('工作台').click();
   await page.getByText('本地样例乙',{exact:true}).first().click({button:'right'});
   await button('核对两端 · 订单',page.locator('.ct-menu')).click();
@@ -283,6 +303,16 @@ try {
   },id);
   assert.deepEqual(await grants(refs[0]),[]);
   assert.equal((await grants(refs[1])).length,1);
+  const remaining=await review('本地样例乙');
+  assert.equal(await remaining.getByRole('listitem').count(),1);
+  assert.match(await remaining.innerText(),/仅连接摘要/);
+  assert.doesNotMatch(await remaining.innerText(),/archive|price|orders|本地样例甲/);
+  await button('撤销授权',remaining).click();
+  await remaining.getByText('本连接暂无工具授权。',{exact:true}).waitFor();
+  assert.deepEqual(await grants(refs[1]),[]);
+  await button('完成',remaining).click();
+  await remaining.waitFor({state:'hidden'});
+  console.log('PASS scoped withdrawal from connection, summary grant removed and empty state displayed');
   assert.deepEqual(errors,[]);
   console.log('PASS selective revocation, stale tokens denied after reconnect, other grant intact');
 } catch(error) {

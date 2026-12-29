@@ -33,6 +33,7 @@ import { DbIcon } from '../common/DbIcon';
 import { ConnectionTags } from '../common/ConnectionTags';
 import { filterConnections, searchable } from '../common/connectionSearch';
 import { ConnectionTools } from '../tools/ToolCenter';
+import { ConnectionBindingDialog } from '../tools/ConnectionBindingDialog';
 import { ObjectTree } from './ObjectTree';
 import { CopiedTableBar } from './ObjectTransfer';
 import { TransferRecoveryDialog } from '../workbench/TransferRecoveryDialog';
@@ -68,6 +69,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
   const navigate = useAppStore(s => s.navigate);
   const openBinlog = useAppStore(s => s.openBinlog);
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [reviewId,setReviewId] = useState<string>();
   const openTab = useAppStore((s) => s.openTab);
   const sqlTrees = useAppStore((s) => s.sqlTrees);
   const history = useAppStore((s) => s.history);
@@ -342,9 +344,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
         </div>
 
         {hasTools && menu?.id === conn.id && (
-          <ConnectionTools connectionId={conn.id} menu={menu} close={() => setMenu(null)} />
+          <ConnectionTools connectionId={conn.id} menu={menu} close={() => setMenu(null)}
+            review={isConnected ? setReviewId : undefined} />
         )}
-        {hasTools && isExpanded && <ConnectionTools connectionId={conn.id} />}
+        {hasTools && isExpanded && <ConnectionTools connectionId={conn.id} review={setReviewId} />}
         {isExpanded && providesBinlog(plugin) && !hasBinlog && <div className="ct-tree">
           <button className="ct-link" onClick={() => {
             const toolId = inactiveBinlog?.id ?? 'tools.binlog';
@@ -648,6 +651,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
         )}
       </div>
       {recoverTransfers && <TransferRecoveryDialog onClose={() => setRecoverTransfers(false)} />}
+      {reviewId && <ConnectionBindingDialog id={reviewId} onClose={()=>setReviewId(undefined)}/>}
     </aside>
   );
 };

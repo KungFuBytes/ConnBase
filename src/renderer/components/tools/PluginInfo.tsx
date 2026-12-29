@@ -4,6 +4,7 @@ import {useAppStore} from '../../store/useAppStore';
 import { BINLOG_READER } from '../../../shared/types/binlog';
 import { binlogRequirement, driverLabel, extensionLabel as runtimeLabel } from '../../../shared/plugins/labels';
 import { supportsChannel } from '../../../shared/types/pluginScript';
+import type { BindingSelection } from '../../../shared/types/toolBindings';
 import { DbIcon } from '../common/DbIcon';
 
 export const filterLabel = (tool: LocalTool) => tool.extension ? extensionLabel(tool.extension) : tool.script === 'mysql-binlog'
@@ -82,6 +83,13 @@ const permissionText: Record<string, string> = {
 };
 
 export const accessLabel={summary:'仅连接摘要',schema:'指定字段结构',rows:'指定字段结构和原值'};
+
+export function bindingScope(access:keyof typeof accessLabel,scope?:BindingSelection) {
+  if(!scope)return accessLabel[access];
+  const path=[scope.database,scope.schema,scope.table].filter(Boolean).map(s=>JSON.stringify(s)).join(' / ');
+  return [accessLabel[access],path,scope.columns.map(s=>JSON.stringify(s)).join('、'),
+    ...(scope.limit?['最多 '+scope.limit+' 行']:[])].join(' · ');
+}
 
 function BindingRequirements({extension}:{extension:PluginExtension}) {
   const plugins=useAppStore(s=>s.plugins);

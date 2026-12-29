@@ -114,6 +114,36 @@ function fixture(){
   return {host,source,serverGrant,run,request,ref,first,second,state,sessions,list,read,confirm,cancel};
 }
 
+it('reviews only the selected connection in the current window and revokes exactly the reviewed grant',async()=>{
+  const f=fixture();
+  const a=await f.host.grant(f.source),b=await f.host.grant(f.serverGrant);
+  const second=installed({id:'user.other'});
+  f.list.push(second);
+  const tool={id:second.id,version:second.version,scriptHash:second.scriptHash!};
+  const c=await f.host.grant({...f.source,tool});
+  const review=()=>f.host.forConnection(f.source.connectionId);
+  expect(()=>f.host.forConnection('')).toThrow();
+  expect(f.host.forConnection('unknown')).toEqual([]);
+  const items=review();
+  expect(items.map(r=>r.token)).toEqual([a.token,c.token]);
+  expect(items[0]).toEqual({id:f.ref.id,name:f.list[0].name,author:f.list[0].author,version:f.ref.version,
+    role:rows.role,label:rows.label,access:rows.access,token:a.token,selection:f.source.selection});
+  expect(JSON.stringify(items)).not.toMatch(/private|私有|connectionId|scriptHash|password/);
+  items[0].selection!.columns[0]='other';
+  expect(review()[0].selection?.columns).toEqual(['price']);
+  const newer=await f.host.grant(f.source);
+  f.host.revoke(items[0].token);
+  f.host.revoke(items[1].token);
+  expect(review().map(r=>r.token)).toEqual([newer.token]);
+  expect(f.host.forConnection(f.serverGrant.connectionId).map(r=>r.token)).toEqual([b.token]);
+  f.state.private=true;
+  expect(review()).toEqual([]);
+  f.state.owner={};
+  expect(f.host.forConnection(f.serverGrant.connectionId)).toEqual([]);
+  expect(f.read).not.toHaveBeenCalled();
+  expect(f.run).not.toHaveBeenCalled();
+});
+
 it('requires the exact live providers and separate approvals, then sends only the scoped payload',async()=>{
   const f=fixture();
   await expect(f.host.grant({...f.source,connectionId:f.second.config.id})).rejects.toThrow();

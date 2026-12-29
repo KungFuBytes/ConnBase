@@ -1,6 +1,6 @@
 import { Button } from '../../design-system';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Blocks, Database, Plus, X } from 'lucide-react';
+import { ArrowRight, Blocks, Database, Plus, ShieldCheck, X } from 'lucide-react';
 import { isBinlogTool, boundToolsFor, connectorFor, matchingConnectors, matchingConnections, type Plugin, type ToolPlugin } from '../../../shared/plugins/catalog';
 import type { LocalTool, ToolPreview } from '../../../shared/types/localTools';
 import { formatError } from '../../../shared/utils/formatters';
@@ -17,8 +17,9 @@ import { ExtensionRunner } from './ScriptRunner';
 const binlogTools = (plugins: Plugin[]) => plugins.filter((p): p is ToolPlugin =>
   p.kind === 'tool' && p.available && isBinlogTool(p));
 
-export function ConnectionTools({ connectionId, menu, close }: {
+export function ConnectionTools({ connectionId, menu, close, review }: {
   connectionId: string;
+  review?: (id:string) => void;
   menu?: { x: number; y: number };
   close?: () => void;
 }) {
@@ -35,6 +36,8 @@ export function ConnectionTools({ connectionId, menu, close }: {
     position: 'fixed', left: Math.min(menu.x, innerWidth - 255), top: Math.min(menu.y, innerHeight - 300),
   }}>
     {bound.length>0 && <small>连接工具</small>}
+    {bound.length>0 && review && <button onClick={()=>{close?.();review(connectionId);}}>
+      <ShieldCheck/>本连接工具授权</button>}
     {bound.map(({tool,binding})=><button key={tool.id+'/'+binding.role} title={tool.description}
       onClick={()=>{
         close?.();

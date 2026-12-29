@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {connectorFor,pluginCatalog,supportsRequirements} from '../../shared/plugins/catalog';
 import {connectionBindings,type LocalTool,type ToolBinding} from '../../shared/types/localTools';
 import {scriptLimits} from '../../shared/types/pluginScript';
-import type {BindingGrant,BindingRef,BindingRequest,BindingRun,BindingSelection} from '../../shared/types/toolBindings';
+import type {BindingGrant,BindingRef,BindingRequest,BindingReview,BindingRun,BindingSelection} from '../../shared/types/toolBindings';
 import type {ConnectionRegistry} from '../drivers/registry';
 import {inspectTable} from '../ipc/schemaPlan';
 import {isRecord,requireValid} from '../tools/localToolPackage';
@@ -15,6 +15,7 @@ type Session=ReturnType<ConnectionRegistry['getSession']>;
 type Check=()=>void;
 interface Grant {
   info:BindingGrant;
+  review:BindingReview;
   check:Check;
   payload(signal:AbortSignal,check:Check):Promise<object>;
 }
@@ -124,6 +125,12 @@ export class ToolBindings {
     return Array.from(this.grants.values()).filter(g=>g.info.tool.id===ref.id).map(g=>structuredClone(g.info));
   }
 
+  forConnection(id:string):BindingReview[] {
+    requireValid(typeof id==='string' && id.length>0 && id.length<=128,invalid);
+    this.invalidate();
+    return Array.from(this.grants.values()).filter(g=>g.info.connectionId===id).map(g=>structuredClone(g.review));
+  }
+
   private session(id:string) {
     try {return this.registry.getSession(id);} catch {throw Error(expired);}
   }
@@ -173,7 +180,9 @@ export class ToolBindings {
       await this.verify(tool);
       active();
       const info={...request,token:randomUUID()};
-      const grant:Grant={info,check,payload:async(signal,validate)=>{
+      const review:BindingReview={id:tool.id,name:tool.name,author:tool.author,version:tool.version,
+        role:role.role,label:role.label,access:role.access,token:info.token,selection:scope};
+      const grant:Grant={info,review,check,payload:async(signal,validate)=>{
         const result=await data?.read(signal,validate);
         validate();
         return {role:role.role,driver:config.type,capabilities:[...role.capabilities],

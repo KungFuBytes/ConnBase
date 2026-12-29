@@ -1,4 +1,5 @@
 import type { ScriptResult } from './pluginScript';
+import type { LocalTool, ToolBinding } from './localTools';
 
 export interface BindingRef {id:string;version:string;scriptHash:string}
 export type BindingTable=Pick<BindingSelection,'database'|'schema'|'table'>;
@@ -20,6 +21,8 @@ export interface BindingRequest {
   selection?:BindingSelection;
 }
 export interface BindingGrant extends BindingRequest { token:string }
+export type BindingReview = Pick<LocalTool,'id'|'name'|'version'|'author'> &
+  Pick<ToolBinding,'role'|'label'|'access'> & Pick<BindingGrant,'token'|'selection'>;
 export interface BindingRun {
   tool:BindingRef;
   tokens:string[];
@@ -28,6 +31,7 @@ export interface BindingRun {
 }
 export interface BindingApi {
   listBindings(tool:BindingRef):Promise<BindingGrant[]>;
+  listConnectionBindings(connectionId:string):Promise<BindingReview[]>;
   grantBinding(request:BindingRequest):Promise<BindingGrant>;
   revokeBinding(token:string):Promise<void>;
   runBound(request:BindingRun):Promise<ScriptResult>;

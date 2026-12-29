@@ -7,7 +7,7 @@ import {connectionBindings,type LocalTool,type ToolBinding} from '../../../share
 import {sameBindingTable,type BindingLaunch,type BindingTable,type BindingGrant,type BindingRef,type BindingSelection} from '../../../shared/types/toolBindings';
 import type {ConnectionConfig} from '../../../shared/types/connection';
 import type {ColumnMeta} from '../../../shared/types/database';
-import {accessLabel} from './PluginInfo';
+import {bindingScope} from './PluginInfo';
 import {pluginError} from './ExtensionActions';
 
 export function bindingRef(tool:LocalTool):BindingRef {
@@ -122,9 +122,7 @@ function RoleChoice({tool,plugin,role,busy,grant,update,initial}:{
           {role:role.role,created:setCurrent})}>新建{role.label}连接</Button>}
       </>}
     </div>
-    {grant?<p className="break-all">已授权 · {accessLabel[role.access]}{scope &&
-      ' · '+[scope.database,scope.schema,scope.table].filter(Boolean).join(' / ')+' · '+scope.columns.join('、')+
-      (scope.limit?' · 最多 '+scope.limit+' 行':'')}</p>
+    {grant?<p className="break-all">已授权 · {bindingScope(role.access,scope)}</p>
       :config && status?.status==='connected' && (role.access==='summary'
         ? <div><Button size="sm" disabled={busy} onClick={()=>void approve()}>授权{role.label}</Button></div>
         : <TableScope key={config.id+'/'+status.connectedAt} config={config} role={role} busy={busy} onGrant={approve}
