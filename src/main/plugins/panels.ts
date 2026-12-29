@@ -4,10 +4,12 @@ import {BrowserWindow,WebContentsView,session,type IpcMainInvokeEvent,type WebCo
 import {windowIcon} from '../windowIcon';
 import {identity,type ExtensionGrants} from './extensionGrants';
 import {PanelEvents,type EventSubscription} from './panelEvents';
+import {PanelClipboard} from './panelClipboard';
+import {isClipboardCommand} from '../../shared/utils/panelClipboard';
 import {reportPluginFailure} from '../diagnostics/capture';
 import type {ScriptHost} from './scriptHost';
 import {storageFailure,type PanelStorage} from './panelStorage';
-import {isEventService,panelServices,type EventService} from '../../shared/types/localTools';
+import {isClipboardService,isEventService,panelServices,type EventService} from '../../shared/types/localTools';
 import type {LocalTool} from '../../shared/types/localTools';
 import type {AppSettings} from '../../shared/types/workspace';
 import type {PanelAction} from '../../shared/types/pluginScript';
@@ -41,11 +43,14 @@ interface Panel {
 
 export class PluginPanels {
   readonly events=new PanelEvents();
+  private readonly clipboard:PanelClipboard;
   private panels=new Map<string,Panel>();
   constructor(private scripts:ScriptHost,private lookup:(id:string)=>LocalTool,
     private theme:AppSettings['theme'],
     private confirmNative:(owner:BrowserWindow,tool:LocalTool)=>Promise<boolean>,
-    private storage:Pick<PanelStorage,'request'>,private grants:Pick<ExtensionGrants,'pin'>) {}
+    private storage:Pick<PanelStorage,'request'>,private grants:Pick<ExtensionGrants,'pin'>) {
+    this.clipboard=new PanelClipboard(grants);
+  }
 
   setTheme(theme:AppSettings['theme']) {
     if(theme===this.theme)return;
@@ -211,6 +216,18 @@ export class PluginPanels {
       contents.ipc.on('panels:ack',(event,token:unknown,batch:unknown)=>{
         if(closed || event.sender!==contents || event.senderFrame!==contents.mainFrame || typeof batch!=='string')return;
         for(const sub of subscriptions.values())if(sub.token===token)sub.ack(batch);
+      });
+    }
+    if(services.some(isClipboardService)){
+      const host=win??owner;
+      contents.ipc.handle('panels:clipboard',(event,data:unknown)=>{
+        check(event);
+        requireValid(isClipboardCommand(data) &&
+          services.includes(data.op==='readText'?'clipboard:read':'clipboard:write'),'未声明该剪贴板操作或参数无效');
+        const active=()=>!closed && current() && !contents.isDestroyed() && !host.isDestroyed() &&
+          host.isVisible() && (!view || view.getVisible()) && identity(this.lookup(id))===identity(tool);
+        requireValid(active() && host.isFocused() && contents.isFocused(),'请先切换到插件面板');
+        return this.clipboard.request(host,tool,data,active);
       });
     }
     if(services.includes('storage:local')){

@@ -141,6 +141,23 @@ parent.postMessage({type:"connbase.storage", id:"reset", op:"delete", key:"inden
 
 宿主从当前包推导存储范围。工作台和独立窗口在获授权后共享同一包的已保存设置，输入和运行结果仍各自保留。未授权、隐藏、停用、锁定、换包时无法继续访问。撤销会关闭面板，保留已保存的设置。数据由本机系统安全存储加密。仅用于界面偏好，禁止保存凭据或业务数据。该服务不会开放任意文件访问、网络、跨包读取或外部调用。
 
+### 系统剪贴板
+
+在无连接绑定的 QuickJS 或 Wasm 面板中按需申请 `clipboard:read` 与 `clipboard:write`。只复制结果时，设置 `runtime.services: ["clipboard:write"]`、`ui: true` 和 `permissions: ["ui:panel","clipboard:write"]` 即可。用户在「调用权限」分别授权读写。每次访问前，宿主还会显示原生确认框，默认取消。
+
+在获得焦点的可见面板内，由点击或键盘操作发送请求。每次传一个对象，使用与运行协议相同格式的唯一请求 id。以下操作相互独立。
+
+```js
+parent.postMessage({type:'connbase.clipboard', id:'paste-1', op:'readText'}, '*')
+parent.postMessage({type:'connbase.clipboard', id:'copy-1', op:'writeText', text:'测试内容'}, '*')
+// png 是编码后的 PNG 文件字节，类型为 Uint8Array。
+parent.postMessage({type:'connbase.clipboard', id:'copy-2', op:'writePng', png}, '*')
+```
+
+检查 `event.source === parent`、`type === "connbase.clipboardResult"` 和等待中的 id。成功时 `value` 为读到的纯文本或写入成功后的 `null`。拒绝、取消、超限和系统错误只返回 `error`。等待答复期间若输入已变化，保留用户刚修改的内容。完整处理见[剪贴便签](../examples/sdk/clipboard/panel.html)。
+
+文本按 UTF-8 计，非空、不含 NUL，最多 256 KiB。图片仅支持写入 PNG，最多 2 MiB，单边不超过 4096 像素，像素总数不超过 4194304。宿主先检查文件头和尺寸，在确认后解码并复核尺寸。遇到无效图片直接拒绝。禁止后台发起访问。请求处理期间拒绝并发操作，面板隐藏、关闭、插件变化或权限失效时中止未完成的访问。
+
 ### 订阅工作区事件
 
 使用 `node cli.cjs init monitor --observe` 生成[工作区动态](../examples/sdk/observe/panel.html)。仅限无连接绑定的 QuickJS 和 Wasm 面板。只观察查询时，在 `extension.runtime` 设置 `services: ["events:queries"]`，并声明 `ui: true` 和 `permissions: ["ui:panel","events:queries"]`。申请多项服务时，按[清单顺序](../sdk/MANIFEST.md)逐一列出。每一类默认关闭，用户在「调用权限」单独授权，范围为整个工作区。

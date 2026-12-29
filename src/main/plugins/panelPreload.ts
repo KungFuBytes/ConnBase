@@ -1,5 +1,6 @@
 import { ipcRenderer } from 'electron';
 import { scriptLimits } from '../../shared/types/pluginScript';
+import {isClipboardCommand} from '../../shared/utils/panelClipboard';
 import type {PanelEventBatch,PanelUnsubscribed,PanelService} from '../../../sdk';
 import type { AppSettings } from '../../shared/types/workspace';
 import styles from '../../../design-system/connbase.css';
@@ -63,6 +64,7 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
       '<style>'+styles+'</style>'+panelBridge+html;
     let busy=false,saving=false,started=0,count=0;
     let observeStart=0,observeCount=0;
+    let copying=false;
     window.addEventListener('message',async event=>{
       if (event.source!==frame.contentWindow || event.origin!=='null') return;
       if (event.data?.type==='connbase.panelFailed') return reportFailure();
@@ -77,9 +79,25 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
         }
         return;
       }
-      if(!['connbase.run','connbase.storage','connbase.observe'].includes(event.data?.type))return;
+      if(!['connbase.run','connbase.storage','connbase.observe','connbase.clipboard'].includes(event.data?.type))return;
       const {id,text}=event.data;
       if (typeof id!=='string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) return;
+      if(event.data.type==='connbase.clipboard'){
+        const respond=(out:object)=>frame.contentWindow?.postMessage({type:'connbase.clipboardResult',id,...out},'*');
+        const {id:_id,type:_type,...data}=event.data;
+        if(!isClipboardCommand(data))return respond({error:'剪贴板请求无效或超出大小限制'});
+        if(!services.includes(data.op==='readText'?'clipboard:read':'clipboard:write'))
+          return respond({error:'此面板未声明该剪贴板操作'});
+        if(copying || document.activeElement!==frame || !document.hasFocus() || !navigator.userActivation.isActive)
+          return respond({error:'请在面板中点击粘贴或复制按钮'});
+        copying=true;
+        try{
+          const request=data.op==='writePng'?{op:data.op,png:new Uint8Array(data.png)}:data;
+          respond(await ipcRenderer.invoke('panels:clipboard',request));
+        }catch{respond({error:'无法访问剪贴板，请检查面板状态'});}
+        finally{copying=false;}
+        return;
+      }
       if(event.data.type==='connbase.observe'){
         const respond=(out:object)=>frame.contentWindow?.postMessage({type:'connbase.observed',id,...out},'*');
         const {service,enabled}=event.data;

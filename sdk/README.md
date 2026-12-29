@@ -61,6 +61,7 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 | `node cli.cjs init panel --panel` | QuickJS 字词统计，附 panel.html | `node cli.cjs run panel input.json` 试算，桌面端查看面板 |
 | `node cli.cjs init settings --panel-state` | JSON 格式化，可保存缩进宽度 | 在桌面端单独授权「面板存储」，重启验证设置 |
 | `node cli.cjs init monitor --observe` | 工作区动态 | 分别授权和订阅连接、查询、传输、模型或插件事件 |
+| `node cli.cjs init note --clipboard` | 剪贴便签 | 独立授权，逐次确认粘贴纯文本、复制文本或 PNG 图片 |
 | `node cli.cjs init echo --protocol` | RESP 消息编解码 | 使用下文的离线样本 |
 | `node cli.cjs init pipeline --pipeline` | 英文大写转换后统计词频 | 在桌面端安装同来源、指定版本的 upper 和 words，再运行组合 |
 | `node cli.cjs init service --stdio` | 通过本机 Go 程序倒序文本 | 审查 main.go 后自行编译，在桌面端绑定可信程序 |
@@ -121,6 +122,12 @@ Binlog 分析脚本可通过 MCP 或 CLI 分析已连接 MySQL 的一页事件�
 执行 `node cli.cjs init settings --panel-state`，再执行 `node cli.cjs pack settings settings.cbp`。导入后，在「JSON 缩进 → 调用权限」中授权「面板存储」。选择 4 个空格，点击「保存设置」并重启。再次打开时应恢复缩进宽度，输入和结果均为空白。点击「删除设置」恢复 2 个空格并移除已存值。
 
 示例的 `panel.html` 演示了就绪通知、读取、写入和删除。仅存放必要的显示偏好。不要保存连接凭据、令牌、查询内容或用户数据。撤销存储权限会关闭面板，已保存的偏好会保留。更换包或版本后必须重新授权，新版本不能读取原包设置。
+
+## 从面板复制和粘贴
+
+执行 `node cli.cjs init note --clipboard` 和 `node cli.cjs pack note note.cbp`。导入后，在「剪贴便签 → 调用权限」仅授权「写入剪贴板」。输入一段测试文字，点击「复制文本」或「复制图片」。每次替换剪贴板内容前都需要确认。此时「粘贴文本」仍会被拒绝。需要读取时单独授权并确认，先确保系统剪贴板里只有测试文本。
+
+读写各有对应的服务和权限，按需删除。示例的 `note/panel.html` 展示如何在可见面板的点击事件内调用 `connbase.clipboard`，处理取消、错误和迟到的粘贴结果。参见 `index.d.ts` 中的 `PanelClipboardRequest` 与 `PanelClipboardReply`。
 
 ## 订阅工作区事件
 

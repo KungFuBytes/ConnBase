@@ -12,6 +12,14 @@ const cli = (...args) => execFileSync(process.execPath,[join(sdk,'cli.cjs'),...a
 });
 try {
   cpSync(resolve('dist-sdk'),sdk,{recursive:true});
+  for(const doc of ['README.md','MANIFEST.md','PLUGIN_API_1_3.md','独立插件开发.md']){
+    const text=readFileSync(join(sdk,doc),'utf8');
+    for(const [,link] of text.matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g)){
+      if(/^https:\/\//.test(link))continue;
+      assert.ok(existsSync(join(sdk,link)),doc+' has a broken offline link: '+link);
+    }
+  }
+  console.log('PASS standalone SDK documentation links');
   // Compile and run as an external driver author. No repository aliases, node_modules or sources.
   writeFileSync(join(tmp,'driver.ts'),`
     import type {ConnectorManifest} from './sdk';
@@ -201,6 +209,7 @@ try {
     panel: ['word-panel',['index.mjs','panel.html']],
     'panel-state':['panel-state',['index.mjs','panel.html']],
     observe:['observe',['index.mjs','panel.html']],
+    clipboard:['clipboard',['index.mjs','panel.html']],
     protocol: ['protocol',['index.mjs']],
     pipeline: ['pipeline',[]],
     stdio: ['stdio',['main.go']],
@@ -218,6 +227,10 @@ try {
       writeFileSync(file,JSON.stringify(spec));
     }
     const dir = JSON.parse(cli('check',folder));
+    if(runtime==='clipboard'){
+      assert.deepEqual(dir.services,['clipboard:read','clipboard:write']);
+      assert.deepEqual(dir.permissions,['ui:panel',...dir.services]);
+    }
     if(runtime==='observe'){
       assert.deepEqual(dir.services,['events:connections','events:queries','events:transfers','events:ai','events:plugins']);
       assert.deepEqual(dir.permissions,['ui:panel',...dir.services]);

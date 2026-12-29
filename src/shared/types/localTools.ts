@@ -38,12 +38,17 @@ export const serviceInfo:Record<PanelService,{label:string;detail:string}>={
   'events:transfers':{label:'传输事件',detail:'桌面数据任务的阶段和进度数字，不含路径、表名或数据。'},
   'events:ai':{label:'模型事件',detail:'模型任务的启停、工具调用和审批状态，不含对话内容、参数或结果。'},
   'events:plugins':{label:'插件事件',detail:'插件安装、启停、移除和面板开关状态，不含插件名称或标识。'},
+  'clipboard:read':{label:'读取剪贴板',detail:'每次确认后把当前纯文本交给面板，可能包含密码或令牌。'},
+  'clipboard:write':{label:'写入剪贴板',detail:'每次确认后用纯文本或 PNG 图片替换剪贴板内容，不能读取已有内容。'},
 };
 export function isPanelService(value:unknown):value is PanelService{
   return typeof value==='string' && Object.hasOwn(serviceInfo,value);
 }
 export function isEventService(value:unknown):value is EventService{
   return isPanelService(value) && value.startsWith('events:');
+}
+export function isClipboardService(value:unknown):value is import('../../../sdk').ClipboardService{
+  return value==='clipboard:read' || value==='clipboard:write';
 }
 export function validPanelServices(items:unknown):items is PanelService[]{
   return Array.isArray(items) && items.length>0 && items.length<=Object.keys(serviceInfo).length &&

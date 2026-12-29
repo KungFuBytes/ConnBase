@@ -62,6 +62,7 @@ const sources={
   uppercase:['index.wasm','uppercase.wat'], 'word-panel':['index.mjs','panel.html'],
   'panel-state':['index.mjs','panel.html'],
   observe:['index.mjs','panel.html'],
+  clipboard:['index.mjs','panel.html'],
   protocol:['index.mjs'], pipeline:[], stdio:['main.go'],
 };
 for (const [name,files] of Object.entries(sources)) {
@@ -69,13 +70,16 @@ for (const [name,files] of Object.entries(sources)) {
   await mkdir(template,{recursive:true});
   for (const file of ['manifest.json',...files]) await copyFile(join(root,'examples/sdk',name,file),join(template,file));
 }
-const readme = await readFile(join(root, 'sdk/README.md'), 'utf8');
-await writeFile(join(out, 'README.md'), readme.replaceAll('](../docs/', ']('));
-for (const file of ['manifest.schema.json','MANIFEST.md','index.d.ts']) {
+for (const file of ['manifest.schema.json','index.d.ts']) {
   await copyFile(join(root,'sdk',file),join(out,file));
 }
-for (const file of ['PLUGIN_API_1_3.md','独立插件开发.md']) {
-  await copyFile(join(root,'docs',file),join(out,file));
+// The standalone SDK contains templates and declarations. Desktop-only guide titles stay as plain text.
+for (const [folder,file] of [['sdk','MANIFEST.md'],['sdk','README.md'],['docs','PLUGIN_API_1_3.md'],['docs','独立插件开发.md']]) {
+  const source=await readFile(join(root,folder,file),'utf8');
+  const text=source.replaceAll('](../examples/sdk/','](templates/').replaceAll('](../sdk/','](')
+    .replaceAll('](../docs/','](').replaceAll('[adapter.ts](adapter.ts)','[adapter.d.ts](adapter.d.ts)')
+    .replace(/\[([^\]]+)\]\((?:插件数据快照|跨库传输|独立只读工作台|共享跳板机)\.md(?:#[^)]*)?\)/g,'$1');
+  await writeFile(join(out,file),text);
 }
 await writeFile(join(out,'package.json'), JSON.stringify({
   name:'@connbase/sdk',version:'1.3.0',private:true,types:'./index.d.ts',engines:{node:'>=22.12.0'},

@@ -209,7 +209,12 @@ export type ProtocolRun = (input: ProtocolInput) => ProtocolRequest | ScriptResu
 export type PanelRequest = { type: 'connbase.run'; id: string; text: string };
 export type PanelReady = {type:'connbase.ready';services:PanelService[]};
 export type EventService='events:connections'|'events:queries'|'events:ai'|'events:transfers'|'events:plugins';
-export type PanelService='storage:local'|EventService;
+export type ClipboardService='clipboard:read'|'clipboard:write';
+export type PanelService='storage:local'|EventService|ClipboardService;
+export type PanelClipboardCommand={op:'readText'}|{op:'writeText';text:string}|{op:'writePng';png:Uint8Array};
+export type PanelClipboardRequest={type:'connbase.clipboard';id:string} & PanelClipboardCommand;
+export type PanelClipboardReply={type:'connbase.clipboardResult';id:string} &
+  ({value:string|null;error?:never}|{error:string;value?:never});
 export type PanelObserveRequest={type:'connbase.observe';id:string;service:EventService;enabled:boolean};
 export type PanelObserveReply={type:'connbase.observed';id:string} &
   ({subscription:string|null;error?:never}|{error:string;subscription?:never});

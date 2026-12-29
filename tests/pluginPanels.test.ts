@@ -36,7 +36,7 @@ function deferred<T>(){
 const bounds={x:100,y:100,width:600,height:400};
 async function fixture(native=false,observe=false){
   const tool:LocalTool={...extensionBase,author:'Example',enabled:true,filter:{},scriptHash:'a'.repeat(64),
-    extension:{runtime:native?runtimes.stdio:observe?{...runtimes.quickjs,services:['events:queries','events:plugins']}:runtimes.quickjs,ui:true,ai:false}};
+    extension:{runtime:native?runtimes.stdio:observe?{...runtimes.quickjs,services:['events:queries','events:plugins','clipboard:read']}:runtimes.quickjs,ui:true,ai:false}};
   const done=deferred<{result:string}>(),answer=deferred<boolean>();
   const scripts={run:vi.fn((_request:{requestId:string})=>done.promise),cancel:vi.fn()};
   const lookup=vi.fn(()=>tool);
@@ -58,6 +58,26 @@ async function fixture(native=false,observe=false){
   const hide=()=>panels.place(owner,token,null);
   return {panels,tool,lookup,scripts,confirm,answer,done,window,parent,owner,token,mount,view,sender,run,show,hide,handlers,pin};
 }
+
+it('limits clipboard operations to the granted service, trusted wrapper and visible focused panel',async()=>{
+  expect((await fixture()).handlers.has('panels:clipboard')).toBe(false);
+  const f=await fixture(false,true);
+  const host=f.handlers.get('panels:clipboard')!;
+  const event={sender:f.sender,senderFrame:f.sender.mainFrame};
+  const read=()=>host(event,{op:'readText'});
+  Object.assign(f.window,{isFocused:()=>true,isVisible:()=>true});
+  expect(read).toThrow();
+  f.show();
+  expect(read).toThrow();
+  f.sender.isFocused=()=>true;
+  expect(()=>host({...event,senderFrame:{}},{op:'readText'})).toThrow();
+  expect(()=>host(event,{op:'writeText',text:'not granted'})).toThrow();
+  f.pin.mockReturnValueOnce(()=>false);
+  expect(await read()).toEqual({error:expect.stringContaining('授权读取剪贴板')});
+  f.hide();
+  expect(read).toThrow();
+  f.panels.closeAll();
+});
 
 it('requires declared service, visible panel, current grant and the owning frame for a subscription',async()=>{
   const f=await fixture(false,true);

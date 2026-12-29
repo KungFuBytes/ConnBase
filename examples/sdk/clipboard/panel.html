@@ -1,0 +1,100 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+body.cbui-panel { gap:var(--cb-space-3); min-height:100vh }
+header,footer { flex-wrap:wrap }
+header h1 { margin-right:auto }
+#note { flex:1; width:100%; line-height:1.65; min-height:120px }
+small,output { color:var(--cb-secondary); font-size:var(--cb-font-sm); overflow-wrap:anywhere }
+output[data-error=true] { color:var(--cb-danger) }
+</style></head><body class="cbui-panel cbui-stack">
+<header class="cbui-row">
+  <h1 class="cbui-title">剪贴便签</h1>
+  <button class="cbui-button" id="paste">粘贴文本</button>
+</header>
+<label for="note" class="cbui-label">便签内容</label>
+<textarea class="cbui-input" id="note" spellcheck="false" placeholder="在这里输入文本，或点击「粘贴文本」"></textarea>
+<footer class="cbui-row">
+  <button class="cbui-button" data-variant="primary" id="copy" disabled>复制文本</button>
+  <button class="cbui-button" id="image" disabled>复制图片</button>
+  <small id="count">0 个字符</small>
+</footer>
+<output id="status">在「调用权限」分别授权读取或写入。每次操作都需确认。</output>
+<script>
+const el=id=>document.getElementById(id)
+const note=el('note'), statusLine=el('status')
+let pending,seq=0
+function show(text,error=false){
+  statusLine.textContent=text
+  statusLine.dataset.error=String(error)
+}
+function refresh(){
+  el('paste').disabled=!!pending
+  el('copy').disabled=el('image').disabled=!!pending||!note.value
+  el('count').textContent=Array.from(note.value).length+' 个字符'
+}
+async function render(text){
+  if(Array.from(text).length>4096)throw Error()
+  const canvas=document.createElement('canvas')
+  canvas.width=1024
+  const ctx=canvas.getContext('2d')
+  const font='32px "Microsoft YaHei", sans-serif'
+  ctx.font=font
+  const lines=[]
+  let line=''
+  for(const c of text){
+    const newline=c==='\n'
+    if(newline || ctx.measureText(line+c).width>928){
+      lines.push(line)
+      if(lines.length>=32)throw Error()
+      line=''
+    }
+    if(!newline)line+=c
+  }
+  lines.push(line)
+  canvas.height=96+lines.length*50
+  const css=getComputedStyle(document.body)
+  ctx.fillStyle=css.getPropertyValue('--cb-panel')
+  ctx.fillRect(0,0,canvas.width,canvas.height)
+  ctx.fillStyle=css.getPropertyValue('--cb-text')
+  ctx.font=font
+  ctx.textBaseline='middle'
+  lines.forEach((line,index)=>ctx.fillText(line,48,73+index*50))
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'))
+  return new Uint8Array(await blob.arrayBuffer())
+}
+async function request(op){
+  if(pending)return
+  const id='note-'+(++seq), text=note.value
+  pending={id,op,text}
+  refresh()
+  show('等待确认…')
+  const data={type:'connbase.clipboard',id,op}
+  if(op==='writeText')data.text=text
+  if(op==='writePng'){
+    try{data.png=await render(text)}
+    catch{
+      pending=null
+      show('图片生成失败，请把内容缩短到 4096 字符和 32 行以内。',true)
+      refresh()
+      return
+    }
+  }
+  parent.postMessage(data,'*')
+}
+window.addEventListener('message',event=>{
+  if(event.source!==parent||!pending)return
+  const reply=event.data
+  if(reply?.type!=='connbase.clipboardResult'||reply.id!==pending.id)return
+  const {op,text}=pending
+  pending=null
+  if(reply.error)show(reply.error,true)
+  else if(op==='readText'){
+    if(note.value!==text)show('便签已修改，保留当前输入。')
+    else{note.value=reply.value; show('已粘贴文本')}
+  }else show(op==='writeText'?'已复制文本':'已复制图片')
+  refresh()
+})
+note.oninput=()=>{refresh(); if(!pending)show('便签只在当前面板中保留。')}
+el('paste').onclick=()=>request('readText')
+el('copy').onclick=()=>request('writeText')
+el('image').onclick=()=>request('writePng')
+</script></body></html>

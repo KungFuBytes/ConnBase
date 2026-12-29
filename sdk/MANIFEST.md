@@ -37,9 +37,9 @@
 
 `connector`、`protocol`、`binlog`、`binlog-filter` 的 `ui` 和 `ai` 必须为 `false`。`stdio` 禁止开启 AI。按启用的功能在基础权限后依次追加 `ui:panel`、面板服务列表和 `ai:tool`。面板需要 `panel.html`。用户分别授权各项服务和 AI 调用。
 
-只有带面板、无连接绑定的 QuickJS 或 Wasm 工具可声明 `extension.runtime.services`。按需选择 `storage:local`、`events:connections`、`events:queries`、`events:transfers`、`events:ai`、`events:plugins`。`permissions` 在 `ui:panel` 后按相同顺序列出相同服务。例如订阅查询事件时，声明 `services: ["events:queries"]` 和 `permissions: ["ui:panel","events:queries"]`。接收模型任务状态不会赋予 AI 调用工具的权限。
+只有带面板、无连接绑定的 QuickJS 或 Wasm 工具可声明 `extension.runtime.services`。按需选择 `storage:local`、`events:connections`、`events:queries`、`events:transfers`、`events:ai`、`events:plugins`、`clipboard:read`、`clipboard:write`。`permissions` 在 `ui:panel` 后按相同顺序列出相同服务。例如订阅查询事件时，声明 `services: ["events:queries"]` 和 `permissions: ["ui:panel","events:queries"]`。接收模型任务状态不会赋予 AI 调用工具的权限。剪贴板读写分别授权，每次操作还需要用户确认。
 
-不使用面板服务时省略 `services` 和对应权限。空数组、重复值、未知服务、缺少面板、权限增减或顺序不符均会被拒绝。用 `node cli.cjs init settings --panel-state` 或 `node cli.cjs init monitor --observe` 生成示例，使用 `node cli.cjs check monitor` 核验声明与权限顺序。
+不使用面板服务时省略 `services` 和对应权限。空数组、重复值、未知服务、缺少面板、权限增减或顺序不符均会被拒绝。用 `node cli.cjs init settings --panel-state`、`node cli.cjs init monitor --observe` 或 `node cli.cjs init note --clipboard` 生成示例，使用 `node cli.cjs check monitor` 核验声明与权限顺序。
 
 ### 工作台标签和结果视图
 

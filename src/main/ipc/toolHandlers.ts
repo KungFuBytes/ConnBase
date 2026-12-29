@@ -15,7 +15,7 @@ import { ProtocolHost } from '../plugins/protocolHost';
 import { requireValid } from '../tools/localToolPackage';
 import { resolveMembers } from '../plugins/extensionProgram';
 import { supportsGrant, type PluginGrant, type ProtocolProfile, type ScriptRequest } from '../../shared/types/pluginScript';
-import {isEventService,isPanelService,serviceInfo} from '../../shared/types/localTools';
+import {isClipboardService,isEventService,isPanelService,serviceInfo} from '../../shared/types/localTools';
 import { pluginCatalog } from '../../shared/plugins/catalog';
 import { app, dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import type { ConnectionRegistry } from '../drivers/registry';
@@ -166,6 +166,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
         panels.revokeEvent(id,channel);
         return;
       }
+      if(isClipboardService(channel))return;
       if(channel==='storage:local'){
         panels.closeTool(id);
         return;
@@ -201,6 +202,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
         ? '\n插件还可读取桥接允许的 MySQL 连接中指定页的 Binlog 事件元数据，包括库表名、操作和位置。'
         : members.length ? '\n将按顺序调用 '+members.map(p=>p.id+' v'+p.version).join('、')+'。' : '';
       const title=isEventService(channel)?'允许此插件订阅'+label+'？':
+        isClipboardService(channel)?'允许此插件申请'+label+'？':
         channel==='storage:local'?'允许插件在本机保存面板设置？':'允许 '+label+' 调用此插件？';
       const notice=isEventService(channel)?'\n授权范围为本工作区所有连接。面板打开期间可在后台接收，关闭即停止。':'';
       if (!await confirm(window()!,title,
