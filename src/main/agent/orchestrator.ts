@@ -39,6 +39,7 @@ export class AgentOrchestrator {
     private readonly agentStore: AgentStore,
     private readonly pluginTools: (signal:AbortSignal)=>AgentToolSpec[] = () => [],
     private readonly panels?: PanelAi,
+    private readonly boundTools:(signal:AbortSignal,check:()=>void)=>AgentToolSpec[]=()=>[],
   ) {
     this.tools = createAgentTools();
     this.grants = new ReadGrants(store, registry, agentStore);
@@ -231,7 +232,18 @@ export class AgentOrchestrator {
     ];
 
     const plugins = grant || schemaOnlyPrivacy || panel?.mode==='ask' ? [] : this.pluginTools(controller.signal)
-      .filter(t=>!panel || (t.pluginId===panel.toolId && t.risk==='read' && !!t.authorized));
+      .filter(t=>!t.pluginTargets && (!panel || (t.pluginId===panel.toolId && t.risk==='read' && !!t.authorized)));
+    if(!panel && !schemaOnlyPrivacy && allowedIds.size){
+      const bound=this.boundTools(controller.signal,()=>checkScope()).filter(t=>
+        t.risk==='read' && t.authorized?.() && !!t.pluginTargets?.length &&
+        t.pluginTargets.every(({id,revision})=>allowedIds.has(id) && authorizedTargets.get(id)?.updatedAt===revision));
+      for(const tool of bound){
+        const targets=tool.pluginTargets!.map(({role,id})=>({role,connectionId:id}));
+        const fn=tool.definition.function;
+        plugins.push({...tool,definition:{type:'function',function:{...fn,
+          description:fn.description+' 已绑定的角色（只读，不能用参数更改）'+JSON.stringify(targets)}}});
+      }
+    }
     if(panel?.mode==='agent' && (plugins.length!==(panel.actions?.length??1) ||
         panel.actions?.some(a=>!plugins.some(tool=>tool.pluginAction===a.id)))){
       emit({runId:req.runId,type:'error',message:schemaOnlyPrivacy?'结构保护已阻止调用插件。':'原插件的 AI 计算工具不可用。'});
@@ -329,11 +341,13 @@ export class AgentOrchestrator {
           const connection = typeof parsedArgs?.connectionId === 'string' &&
             !plugins.includes(spec) && !['render_chart', 'list_connections'].includes(spec.name)
             ? authorizedTargets.get(parsedArgs.connectionId) : undefined;
+          const boundTargets=spec.pluginTargets?.map(t=>authorizedTargets.get(t.id));
+          const focused=boundTargets?.length===1?boundTargets[0]:connection;
           const record: AgentToolCallRecord = {
             id: uuidv4(),
-            connectionId: connection?.id,
-            connectionName: connection?.name,
-            connectionEnv: isProduction(connection) ? 'prod' : connection?.env,
+            connectionId: focused?.id,
+            connectionName: spec.pluginTargets?.map(t=>t.name).join(' / ')??connection?.name,
+            connectionEnv: isProduction(focused) || boundTargets?.some(c=>isProduction(c)) ? 'prod' : focused?.env,
             name: spec.name,
             label: spec.label,
             risk: spec.risk,
@@ -370,7 +384,7 @@ export class AgentOrchestrator {
             emit({ runId: req.runId, type: 'tool-end', toolCall: { ...record } });
             this.agentStore.addAuditLog({
               toolName: spec.name, risk: spec.risk, summary: error, decision: 'blocked',
-              connectionId: connection?.id, connectionName: connection?.name,
+              connectionId: record.connectionId, connectionName: record.connectionName,
               success: false, durationMs: Math.round(performance.now() - start),
             });
             llmMessages.push({role: 'tool', tool_call_id: tc.id, content: JSON.stringify({blocked: true, error})});
@@ -483,16 +497,27 @@ export class AgentOrchestrator {
           }
 
           // Execute tool
-          checkScope();
           try {
+            checkScope();
             if (decision === 'blocked' || !authorized()) {
               decision = 'blocked';
               throw new Error('审批时不能更改授权连接、目标库或其他参数。');
             }
-            if (controller.signal.aborted) break;
+            if (controller.signal.aborted && !spec.pluginTargets) break;
             const out = await spec.execute(parsedArgs, runtimeCtx);
-            if (controller.signal.aborted) break;
-            checkScope();
+            if (controller.signal.aborted && !spec.pluginTargets) break;
+            try {
+              checkScope();
+            } catch (scopeError) {
+              if (spec.pluginTargets) {
+                this.agentStore.addAuditLog({
+                  toolName:spec.name, risk:spec.risk, connectionId:record.connectionId, connectionName:record.connectionName,
+                  summary:'连接动作已取消或授权已失效。', decision:'blocked', success:false,
+                  durationMs:Math.round(performance.now()-start),
+                });
+              }
+              throw scopeError;
+            }
             record.status = 'completed';
             record.resultSummary = out.summary;
             record.resultData = out.data;
@@ -529,7 +554,8 @@ export class AgentOrchestrator {
             });
           } catch (err) {
             checkScope();
-            const errMsg = panel ? '插件计算失败，请核对输入。' : decision === 'blocked' || !(schemaOnlyPrivacy || grant)
+            const errMsg = spec.pluginTargets ? '连接动作未完成，请核对授权和参数。'
+              : panel ? '插件计算失败，请核对输入。' : decision === 'blocked' || !(schemaOnlyPrivacy || grant)
               ? err instanceof Error ? err.message : String(err) : '读取失败，请检查目标、只读权限或查询内容。';
             record.status = 'error';
             record.error = errMsg;

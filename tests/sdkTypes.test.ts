@@ -9,10 +9,10 @@ import { extensionExamples } from './fixtures/toolPackage';
 
 const read = (file: string) => readFileSync(resolve(file), 'utf8');
 const examples = ['../plugins/connectors/mysql/manifest.json', 'orders-delete.json', 'sdk/text-stats/manifest.json', 'sdk/event-stats/manifest.json',
-  'orders-insert.json', 'orders-update.json', ...['uppercase','filesystem','word-panel','panel-state','clipboard','files','network','browser','workspace','panel-resources','connection-draft','panel-ai','actions','observe','protocol','pipeline','stdio','query-data','workbench','routine-info','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
+  'orders-insert.json', 'orders-update.json', ...['uppercase','filesystem','word-panel','panel-state','clipboard','files','network','browser','workspace','panel-resources','connection-draft','panel-ai','actions','bound-actions','observe','protocol','pipeline','stdio','query-data','workbench','routine-info','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
 ].map(path => JSON.parse(read('examples/' + path)));
 
-it.each(['clipboard','files','network','browser','workspace','panel-resources','connection-draft','panel-ai','actions','observe','panel-state','routine-info', 'estimated-plan', 'workbench', 'bound-tool', 'query-data'])('示例包 %s 与公开的源码一致', name => {
+it.each(['clipboard','files','network','browser','workspace','panel-resources','connection-draft','panel-ai','actions','bound-actions','observe','panel-state','routine-info', 'estimated-plan', 'workbench', 'bound-tool', 'query-data'])('示例包 %s 与公开的源码一致', name => {
   const base = 'examples/sdk/' + name;
   const pkg = parseCbpBytes(readFileSync(resolve(base + '.cbp')));
   expect(pkg.manifest).toEqual(JSON.parse(read(base + '/manifest.json')));
@@ -41,6 +41,16 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
     Object.assign(broken.extension.runtime.actions[0],patch);
     expect(validate(broken)).toBe(false);
   }
+  const metrics=examples.find(x=>x.id==='example.bound-metrics');
+  for(const roles of [undefined,[],['source','source'],['?bad']]){
+    const broken=structuredClone(metrics);
+    broken.extension.runtime.actions[0].roles=roles;
+    expect(validate(broken)).toBe(false);
+  }
+  const standalone=structuredClone(stats);
+  standalone.extension.runtime.actions[0].roles=['source'];
+  expect(validate(standalone)).toBe(false);
+  expect(validate({...metrics,permissions:['connections:bind','data:read']})).toBe(false);
   const aiMismatch=structuredClone(stats);
   aiMismatch.extension.ai=false;
   aiMismatch.permissions=[];
@@ -230,8 +240,15 @@ it('插件入口可在没有 Node、DOM 和宿主声明的 TypeScript 项目中�
   const name = join(process.cwd(), 'sdk', 'guest.ts').replaceAll('\\', '/');
   const source = `
     import type { PluginManifest, Run, ScriptResult, ScriptEvent, ProtocolRun, ProtocolRequest, WasmRun,
-      PanelRequest, PanelReply, StdioRequest, StdioResponse } from './index';
+      PanelRequest, PanelReply, StdioRequest, StdioResponse, BoundToolAction, ToolAction, BoundActionInput } from './index';
     const examples: PluginManifest[] = ${JSON.stringify([...examples, ...extensionExamples])};
+    declare const action: ToolAction;
+    // @ts-expect-error Connection actions always specify roles.
+    const missingRoles: BoundToolAction = action;
+    const scoped: BoundToolAction = {...action,roles:['source']};
+    declare const input: BoundActionInput;
+    // @ts-expect-error A bound action receives arguments, never a second text input.
+    const extraInput = input.text;
     const transform: Run<'extension'> = ({ text }) => ({ type: 'text', text });
     const wasm: WasmRun = (ptr, len) => (BigInt(ptr) << 32n) | BigInt(len);
     const protocol: ProtocolRun = ({ phase, text }) => phase === 'encode'

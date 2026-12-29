@@ -1,4 +1,9 @@
 import {randomUUID} from 'node:crypto';
+import type {ActionCall,BoundToolAction} from '../../../sdk';
+import {actionName,boundActions,checkActionInput} from '../../shared/utils/pluginActions';
+import type {PluginChannel} from '../../shared/types/pluginScript';
+import type {BindingActionRequest,BindingPublication} from '../../shared/types/toolBindings';
+import type {PluginCapability} from './capabilities';
 import {connectorFor,pluginCatalog,supportsRequirements} from '../../shared/plugins/catalog';
 import {connectionBindings,toolViews,type LocalTool,type ToolBinding} from '../../shared/types/localTools';
 import {scriptLimits,type ScriptResult} from '../../shared/types/pluginScript';
@@ -18,10 +23,11 @@ type Check=()=>void;
 interface Grant {
   info:BindingGrant;
   review:BindingReview;
+  detail:string;
   check:Check;
   payload(signal:AbortSignal,check:Check,text:string,propose:(input:string)=>Promise<ScriptResult>):Promise<object>;
 }
-interface Job {controller:AbortController;tokens:string[];worker:string}
+interface Job {controller:AbortController;tokens:string[];worker:string;target?:string}
 const expired='连接或插件授权已失效，请重新选择并授权';
 const invalid='请检查连接角色、读取范围和授权顺序';
 const mismatch='连接器类型、能力或来源与工具要求不符';
@@ -105,11 +111,14 @@ async function tableInput(session:Session,scope:BindingSelection,signal:AbortSig
 // the exact live session. A reconnect with the same saved id never revives a grant.
 export class ToolBindings {
   private grants=new Map<string,Grant>();
+  private routes=new Map<string,{key:string;grant:BindingPublication;capability:PluginCapability}>();
+  private publishing=new Set<string>();
+  private privacyEpoch=0;
   private jobs=new Map<string,Job>();
   private pending=new Map<string,{connectionId:string;controller:AbortController}>();
   constructor(private registry:Pick<ConnectionRegistry,'getSession'>,private scripts:Pick<ScriptHost,'runBound'|'cancel'>,
     private installed:()=>LocalTool[],private verify:(tool:LocalTool)=>Promise<unknown>|unknown,
-    private owner:()=>unknown,private confirm:(detail:string,plan?:boolean)=>Promise<boolean>,private privateMode:()=>boolean) {}
+    private owner:()=>unknown,private confirm:(detail:string,plan?:boolean,channel?:PluginChannel)=>Promise<boolean>,private privateMode:()=>boolean) {}
 
   private tool(ref:BindingRef) {
     shape(ref,['id','version','scriptHash']);
@@ -151,13 +160,13 @@ export class ToolBindings {
     requireValid(role.access==='routine'?isRecord(request.routine):request.routine===undefined,invalid);
     requireValid(plans?identifier(request.planDatabase):request.planDatabase===undefined,invalid);
     const {config,driver,adapter}=session;
-    const label=()=>JSON.stringify([config.name,config.env,config.type,config.readOnly===true]);
+    const label=()=>JSON.stringify([config.updatedAt,session.state.connectedAt,config.name,config.env,config.type,config.readOnly===true]);
     const initial=label();
     const check=()=>{
       const current=this.tool(ref);
       requireValid(this.owner()===owner && identity(current)===signature &&
         this.session(connectionId)===session && session.config===config && session.adapter===adapter &&
-        session.driver===driver && config.id===connectionId && label()===initial,expired);
+        session.state.status==='connected' && session.driver===driver && config.id===connectionId && label()===initial,expired);
       const provider=connectorFor(pluginCatalog(this.installed()),config);
       requireValid(provider?.available && driver && provider.id===driver.id && provider.version===driver.version &&
         provider.driver===driver.driver && provider.profile.kind===adapter.kind &&
@@ -193,7 +202,7 @@ export class ToolBindings {
       const review:BindingReview={id:tool.id,name:tool.name,author:tool.author,version:tool.version,
         role:role.role,label:role.label,access:role.access,token:info.token,selection:scope,
         ...(planner && {planDatabase:request.planDatabase}),...(request.routine && {routine:request.routine})};
-      const grant:Grant={info,review,check,payload:async(signal,validate,text,propose)=>{
+      const grant:Grant={info,review,detail:[recipient,planner?.detail??data?.detail??"仅连接摘要"].join("\n"),check,payload:async(signal,validate,text,propose)=>{
         const plan=planner && await planner.read(signal,validate,planner.request(role.role,text),propose,
           message=>this.confirm(recipient+'\n'+message,true));
         const result=await data?.read(signal,validate);
@@ -202,16 +211,120 @@ export class ToolBindings {
           readOnly:config.readOnly===true,...result,...(plan && {plan})};
       }};
       this.pending.delete(key);
-      for (const g of this.grants.values()) if(g.info.tool.id===tool.id && g.info.role===role.role) this.revoke(g.info.token);
+      const multiple=boundActions(tool.extension).length>0;
+      for (const g of this.grants.values()) if(g.info.tool.id===tool.id && g.info.role===role.role &&
+        (!multiple || g.info.connectionId===connectionId)) this.revoke(g.info.token);
       this.grants.set(info.token,grant);
       return structuredClone(info);
     } finally {this.pending.delete(key);}
   }
 
+  listActions(ref:BindingRef) {
+    this.invalidate();
+    this.tool(ref);
+    return [...this.routes.values()].filter(p=>p.grant.tool.id===ref.id).map(p=>structuredClone(p.grant));
+  }
+
+  async publish(input:BindingActionRequest):Promise<BindingPublication>{
+    shape(input,['tool','action','channel','tokens']);
+    const request=structuredClone(input);
+    const {tool:ref,channel,tokens}=request;
+    const privacyEpoch=this.privacyEpoch;
+    const tool=this.tool(ref);
+    const action=boundActions(tool.extension).find(a=>a.id===request.action && a.channels.includes(channel));
+    requireValid(action && Array.isArray(tokens) && action.roles.length===tokens.length,invalid);
+    const grants=action.roles.map((role,i)=>{
+      const g=this.grants.get(tokens[i]);
+      requireValid(g && g.info.tool.id===tool.id && g.info.role===role,expired);
+      return g;
+    });
+    const check=()=>{
+      requireValid(privacyEpoch===this.privacyEpoch && !this.privateMode(),'结构保护已开启或发生变化，不能向其他入口提供连接动作');
+      for(const g of grants){
+        requireValid(this.grants.get(g.info.token)===g,expired);
+        g.check();
+      }
+    };
+    check();
+    const key=JSON.stringify([ref.id,action.id,channel,tokens]);
+    const already=()=>[...this.routes.values()].some(item=>item.key===key);
+    requireValid(!already() && !this.publishing.has(key),'此动作已经授权或正在等待确认');
+    this.publishing.add(key);
+    try{
+      await this.verify(tool);
+      check();
+      const targets=grants.map(g=>{
+        const {config}=this.session(g.info.connectionId);
+        return {id:config.id,revision:config.updatedAt,name:config.name.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g,' '),role:g.info.role};
+      });
+      const label=targets.map(t=>t.role+' · '+t.name).join(' / ');
+      const detail=[
+        tool.name+' · '+tool.id+' v'+tool.version+' · '+tool.author,
+        action.label+' ('+action.id+') · '+action.description,
+        ...grants.map(g=>g.detail),
+        channel==='ai'?'该动作的结果可能包含所选数据，并发送给当前会话选择的模型。':
+          '持有本机桥接令牌的客户端可以通过 '+channel.toUpperCase()+' 调用此动作并接收结果，结果可能包含所选数据。',
+        '仅限本次连接会话。每次调用都会重新读取上述范围。仅授权可信工具和接收方。',
+      ].join('\n');
+      requireValid(await this.confirm(detail,false,channel),'已取消连接动作授权');
+      check();
+      await this.verify(tool);
+      check();
+      const target=randomUUID();
+      const grant={...request,label,target};
+      const authorized=()=>{
+        if(this.routes.get(target)?.grant!==grant)return false;
+        try{check();return true;}catch{this.unpublish(target);return false;}
+      };
+      const capability:PluginCapability={
+        info:{id:tool.id,name:tool.name+' · '+action.label+' · '+label,version:tool.version,
+          minAppVersion:tool.minAppVersion,description:action.description,kind:'action',action:action.id,target,
+          inputSchema:structuredClone(action.inputSchema)},
+        targets,authorized,toolName:actionName(tool.id,action.id,target.replaceAll('-','')),
+        invoke:async(args,context)=>{
+          const validate=()=>{
+            context.signal?.throwIfAborted();
+            requireValid(authorized(),expired);
+            context.checkAccess?.();
+          };
+          validate();
+          const call={action:action.id,arguments:checkActionInput(action,args)};
+          const requestId=randomUUID();
+          const abort=()=>this.cancel(requestId);
+          context.signal?.addEventListener('abort',abort,{once:true});
+          try{
+            const result=await this.execute({tool:ref,tokens,requestId,text:''},{action,call,validate,target});
+            validate();
+            return result;
+          }finally{context.signal?.removeEventListener('abort',abort);}
+        },
+      };
+      this.routes.set(target,{key,capability,grant});
+      return structuredClone(grant);
+    }finally{this.publishing.delete(key)}
+  }
+
+  published(channel:PluginChannel){
+    this.invalidate();
+    return [...this.routes.values()].filter(p=>p.grant.channel===channel && p.capability.authorized()).map(p=>p.capability);
+  }
+
+  unpublish(target:string){
+    if(!this.routes.delete(target))return;
+    for(const [id,job] of this.jobs)if(job.target===target)this.cancel(id);
+  }
+
   async run(input:BindingRun) {
+    return this.execute(input);
+  }
+
+  private async execute(input:BindingRun,published?:{
+    action:BoundToolAction;call:ActionCall;validate:Check;target:string;
+  }) {
     shape(input,['tool','tokens','text','requestId',...(input.workbenchId!==undefined?['workbenchId']:[])]);
     const {tool:ref,requestId,text,tokens,workbenchId}=structuredClone(input);
-    const tool=this.tool(ref),roles=connectionBindings(tool.extension);
+    const tool=this.tool(ref),all=connectionBindings(tool.extension);
+    const roles=published?published.action.roles.map(name=>all.find(role=>role.role===name)!):all;
     requireValid(workbenchId===undefined || toolViews(tool.extension,'workbench').some(v=>v.id===workbenchId),invalid);
     const route=workbenchId?{workbenchId}:{};
     requireValid(typeof requestId==='string' && /^[a-zA-Z0-9_-]{1,80}$/.test(requestId) &&
@@ -228,6 +341,7 @@ export class ToolBindings {
     const controller=new AbortController(),worker=randomUUID(),{signal}=controller;
     const check=()=>{
       requireValid(!signal.aborted,expired);
+      published?.validate();
       for(const g of grants) {
         requireValid(this.grants.get(g.info.token)===g,expired);
         g.check();
@@ -235,7 +349,7 @@ export class ToolBindings {
     };
     const timer=setTimeout(()=>this.cancel(requestId),60_000);
     timer.unref();
-    this.jobs.set(requestId,{controller,tokens,worker});
+    this.jobs.set(requestId,{controller,tokens,worker,target:published?.target});
     try {
       check();
       await this.verify(tool);
@@ -249,10 +363,10 @@ export class ToolBindings {
       };
       const connections=[];
       for(const grant of grants) {
-        connections.push(await grant.payload(signal,check,text,propose));
+        connections.push(await grant.payload(signal,check,published?JSON.stringify(published.call):text,propose));
         check();
       }
-      const body=JSON.stringify({kind:'connections',text,connections});
+      const body=JSON.stringify({kind:'connections',...(published?published.call:{text}),connections});
       requireValid(Buffer.byteLength(body)<=scriptLimits.maxTextBytes,'输入和授权内容合计超过 64 KiB，请减少行数、列数或文本');
       const response=await this.scripts.runBound({...ref,...route,requestId:worker,text:body},check);
       check();
@@ -262,16 +376,24 @@ export class ToolBindings {
 
   cancel(id:string) {
     const job=this.jobs.get(id);
-    if(job) {job.controller.abort();this.scripts.cancel(job.worker);}
+    if(job && !job.controller.signal.aborted) {job.controller.abort();this.scripts.cancel(job.worker);}
   }
   revoke(token:string) {
     const existing=this.grants.get(token);
     if(!existing) return;
     this.grants.delete(token);
+    for(const [target,route] of this.routes)if(route.grant.tokens.includes(token))this.unpublish(target);
     this.pending.get(existing.info.tool.id)?.controller.abort();
     for(const [id,j] of this.jobs) if(j.tokens.includes(token)) this.cancel(id);
   }
+  privacyChanged() {
+    this.privacyEpoch++;
+    for(const target of this.routes.keys())this.unpublish(target);
+    for(const item of this.pending.values())item.controller.abort();
+    this.invalidate();
+  }
   invalidate() {
+    if(this.privateMode())for(const target of this.routes.keys())this.unpublish(target);
     for(const [key,g] of this.grants) {
       try {g.check();} catch {this.revoke(key);}
     }

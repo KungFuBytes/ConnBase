@@ -88,7 +88,7 @@ function fixture(tool=installed(),capabilities=rows.capabilities){
   const db=driver('postgresql',capabilities),ssh=driver('ssh');
   const list=[tool,db,ssh];
   const ref={id:tool.id,version:tool.version,scriptHash:tool.scriptHash!};
-  const config=(p:LocalTool)=>({id:p.id+'-id',type:p.connector!.driver,connectorId:p.id,connectorSource:'local',
+  const config=(p:LocalTool)=>({updatedAt:'initial',id:p.id+'-id',type:p.connector!.driver,connectorId:p.id,connectorSource:'local',
     name:'私有名称',host:'private-host',password:'private-cred',env:'test',readOnly:true});
   const state={private:false,approve:true,owner:{},revision:'b'.repeat(64)};
   const inspect=vi.fn(async(_scope:unknown,visit:(s:unknown)=>Promise<void>)=>{
@@ -97,7 +97,7 @@ function fixture(tool=installed(),capabilities=rows.capabilities){
         columns:['id','price'].map(name=>({name,type:'integer(13) /* private */',nullable:false,primaryKey:name==='id'}))}})});
   });
   const read=vi.fn(async(_r:unknown,batch:(r:unknown)=>Promise<void>,_signal:AbortSignal)=>batch([{price:41}]));
-  const session=(p:LocalTool)=>({config:config(p),driver:pluginCatalog([p])[0],
+  const session=(p:LocalTool)=>({state:{status:'connected',connectedAt:'first'},config:config(p),driver:pluginCatalog([p])[0],
     adapter:{kind:p.connector!.profile.kind,capabilities:{'sql.stream-rows':read,'sql.schema-session':inspect}}});
   const first=session(db),second=session(ssh);
   const sessions=new Map([first,second].map(s=>[s.config.id,s]));
@@ -113,6 +113,107 @@ function fixture(tool=installed(),capabilities=rows.capabilities){
   const request=(...tokens:string[])=>({tool:ref,requestId:'task',text:'ok',tokens});
   return {host,source,serverGrant,run,request,ref,first,second,state,sessions,list,read,confirm,cancel};
 }
+
+const boundAction={id:'total',label:'合计',description:'汇总已授权的选定字段',roles:['source'],channels:['ai','mcp','cli'],
+  inputSchema:{type:'object',properties:{scale:{type:'integer',minimum:1}},required:['scale'],additionalProperties:false}};
+const boundSpec=(actions:unknown=[boundAction])=>installed({permissions:[...spec.permissions,'ai:tool'],
+  extension:{ai:true,ui:false,runtime:{...runtime,actions}}});
+
+it('requires the exact role set, opt-in and action channel declaration, never grants global access',()=>{
+  const tool=boundSpec();
+  expect(tool.extension!.runtime).toMatchObject({actions:[boundAction]});
+  expect(supportsChannel(tool,'ai')).toBe(false);
+  for(const roles of [undefined,[],['unknown'],['source','source'],['server',null]]){
+    expect(()=>boundSpec([{...boundAction,roles}])).toThrow();
+  }
+  expect(()=>boundSpec([{...boundAction,channels:['cli']}])).toThrow();
+});
+
+it('binds actions only to the chosen roles, grant set, connection and channel',async()=>{
+  const f=fixture(boundSpec());
+  const primary=await f.host.grant(f.source);
+  const other={...f.first,config:{...f.first.config,id:'other',name:'备用'}};
+  f.sessions.set('other',other);
+  const secondary=await f.host.grant({...f.source,connectionId:'other'});
+  const extra=await f.host.grant(f.serverGrant);
+  const request={tool:f.ref,action:'total',channel:'cli' as const,tokens:[primary.token]};
+  expect(f.host.published('cli')).toHaveLength(0);
+  for(const tokens of [[extra.token],[],[primary.token,secondary.token]])await expect(f.host.publish({...request,tokens})).rejects.toThrow();
+  f.state.approve=false;
+  await expect(f.host.publish(request)).rejects.toThrow();
+  f.state.approve=true;
+  const a=await f.host.publish(request);
+  expect(a.channel).toBe('cli');
+  expect(f.host.published('mcp')).toHaveLength(0);
+  const [route]=f.host.published('cli');
+  await expect(route.invoke({scale:0},{})).rejects.toThrow();
+  await expect(route.invoke({scale:1,connectionId:'other'},{})).rejects.toThrow();
+  expect(f.read).not.toHaveBeenCalled();
+  const result=await route.invoke({scale:1},{});
+  expect(result.type).toBe('text');
+  const payload=JSON.parse(f.run.mock.calls[0][0].text);
+  expect(payload).toMatchObject({kind:'connections',action:'total',arguments:{scale:1},connections:[{role:'source',rows:[[41]]}]});
+  expect(payload.connections).toHaveLength(1);
+  for(const value of ['private-','私有名称',primary.token,f.source.connectionId,'other','备用'])expect(JSON.stringify(payload)).not.toContain(value);
+  const b=await f.host.publish({...request,tokens:[secondary.token]});
+  await f.host.publish({...request,channel:'mcp'});
+  expect(a.target).not.toBe(b.target);
+  expect(f.host.published('cli')).toHaveLength(2);
+  f.host.unpublish(a.target);
+  expect(route.authorized()).toBe(false);
+  expect(f.host.published('mcp')).toHaveLength(1);
+  expect(f.host.published('cli')[0].info.target).toBe(b.target);
+  const next=await f.host.publish(request);
+  expect(next.target).not.toBe(a.target);
+  await expect(route.invoke({scale:1},{})).rejects.toThrow();
+  f.sessions.set(f.first.config.id,{...f.first});
+  expect(f.host.published('mcp')).toHaveLength(0);
+  expect(f.host.published('cli')).toHaveLength(1);
+  f.state.private=true;
+  expect(f.host.published('cli')).toHaveLength(0);
+  f.state.private=false;
+  expect(f.host.published('cli')).toHaveLength(0);
+});
+
+it.each(['revision','state','reconnect','privacy'])('expires the approved target on %s even if its id is unchanged',async reason=>{
+  const f=fixture(boundSpec());
+  const grant=await f.host.grant(f.source);
+  await f.host.publish({tool:f.ref,action:'total',channel:'ai',tokens:[grant.token]});
+  const [route]=f.host.published('ai');
+  if(reason==='revision')f.first.config.updatedAt='new';
+  if(reason==='state')f.first.state.status='disconnected';
+  if(reason==='reconnect')f.first.state.connectedAt='another';
+  if(reason==='privacy'){
+    f.state.private=true;
+    f.host.privacyChanged();
+    f.state.private=false;
+    f.host.privacyChanged();
+  }
+  expect(route.authorized()).toBe(false);
+  expect(f.host.published('ai')).toHaveLength(0);
+  await expect(route.invoke({scale:1},{})).rejects.toThrow();
+  expect(f.read).not.toHaveBeenCalled();
+});
+
+it.each(['revoke','cancel','disconnect','policy'])('aborts a running bound action on %s and never delivers stale values',async reason=>{
+  const f=fixture(boundSpec());
+  const grant=await f.host.grant(f.source);
+  const route=await f.host.publish({tool:f.ref,action:'total',channel:'ai',tokens:[grant.token]});
+  const controller=new AbortController();
+  let allowed=true;
+  const checkAccess=()=>{if(!allowed)throw Error()};
+  f.read.mockImplementationOnce(async(_r,batch,signal)=>{
+    if(reason==='revoke')f.host.unpublish(route.target);
+    if(reason==='cancel')controller.abort();
+    if(reason==='disconnect')f.host.clear(f.source.connectionId);
+    if(reason==='policy')allowed=false;
+    if(reason!=='policy')expect(signal.aborted).toBe(true);
+    await batch([{price:42}]);
+  });
+  await expect(f.host.published('ai')[0].invoke({scale:1},{signal:controller.signal,checkAccess})).rejects.toThrow();
+  expect(f.read).toHaveBeenCalled();
+  expect(f.run).not.toHaveBeenCalled();
+});
 
 const role={...rows,access:'routine',capabilities:['sql.catalog-search','sql.routines']};
 const forRoutines=(binding=role,permissions=['connections:bind','schema:read'])=>installed({

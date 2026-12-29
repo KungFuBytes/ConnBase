@@ -100,8 +100,10 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     return tools.extensionFiles(tool);
   }
   const bindings=new ToolBindings(registry,scripts,()=>tools.list(),recheck,()=>window()?.webContents.mainFrame,
-    (detail,plan)=>plan?confirm(window()!,'仅本次允许工具获取预计执行计划？',detail,'获取计划')
+    (detail,plan,channel)=>channel?confirm(window()!,'允许 '+channel.toUpperCase()+' 调用此连接动作？',detail,'授权此动作')
+      :plan?confirm(window()!,'仅本次允许工具获取预计执行计划？',detail,'获取计划')
       :confirm(window()!,'允许工具使用这个连接？',detail,'授权此连接'),schemaOnly);
+  scripts.capabilities.attachBindings(bindings);
   const snapshots = new PluginSnapshots(new SnapshotSources(registry, schemaOnly), scripts,
     () => tools.list(), tool => tools.extensionFiles(tool), () => window()?.webContents.mainFrame,
     (detail,query) => confirm(window()!, query?'仅本次允许工具查询以下表数据？':'仅本次允许工具处理此快照？', detail, '授权并运行'));
@@ -308,6 +310,9 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   handle('plugins:runSnapshot', (token: string) => snapshots.run(token));
   handle('plugins:revokeSnapshot', (token: string) => snapshots.revoke(token));
   handle('plugins:listBindings',(tool:BindingRef)=>bindings.list(tool));
+  handle('plugins:listBoundActions',(tool:BindingRef)=>bindings.listActions(tool));
+  handle('plugins:grantBoundAction',(request:import('../../shared/types/toolBindings').BindingActionRequest)=>bindings.publish(request));
+  handle('plugins:revokeBoundAction',(target:string)=>bindings.unpublish(target));
   handle('plugins:listConnectionBindings',(id:string)=>bindings.forConnection(id));
   handle('plugins:grantBinding',(request:BindingRequest)=>bindings.grant(request));
   handle('plugins:revokeBinding',(token:string)=>{
@@ -425,5 +430,5 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     await writeFile(selected.filePath,json,{encoding:'utf8',mode:0o600});
     return true;
   });
-  return { scripts, panels, snapshots, shutdown };
+  return { scripts, panels, snapshots, shutdown, onPrivacyChanged:()=>bindings.privacyChanged() };
 }

@@ -60,11 +60,13 @@ function validSchema(input:unknown){
   return plain(input) && input.type==='object' && check(input,0);
 }
 
-export function validActions(items:unknown):items is ToolAction[]{
+export function validActions(items:unknown,roles?:string[]):items is ToolAction[]{
   if(!Array.isArray(items) || items.length===0 || items.length>16)return false;
   const ids=new Set<string>();
   for(const item of items){
-    if(!plain(item) || !only(item,['id','label','description','channels','inputSchema']) ||
+    if(!plain(item) || !only(item,['id','label','description','channels','inputSchema',...(roles?['roles']:[])]) ||
+      (roles && (!unique(item.roles) || !item.roles.length ||
+        item.roles.some(role=>typeof role!=='string'||!roles.includes(role)))) ||
       !actionId(item.id) || ids.has(item.id) || !text(item.label,48) || !text(item.description,256) ||
       !unique(item.channels) || !item.channels.length || !item.channels.every(channel) ||
       !validSchema(item.inputSchema))return false;
@@ -123,6 +125,12 @@ export function actionGrant(value:unknown):value is ActionGrant{
 export function toolActions(ext?:PluginExtension){
   const runtime=ext?.runtime;
   return runtime && (runtime.type==='quickjs'||runtime.type==='wasm') && !runtime.bindings?runtime.actions??[]:[];
+}
+/** Bound actions have transient grants only. Never include them in persistent channel grants. */
+export function boundActions(ext?:PluginExtension):import('../../../sdk').BoundToolAction[]{
+  const rt=ext?.runtime;
+  return rt && (rt.type==='quickjs'||rt.type==='wasm') && rt.bindings ?
+    (rt.actions??[]) as import('../../../sdk').BoundToolAction[]:[];
 }
 export function actionGrants(ext?:PluginExtension,scope?:PluginChannel):ActionGrant[]{
   return toolActions(ext).flatMap(action=>action.channels.filter(c=>!scope || scope===c)

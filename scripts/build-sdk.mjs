@@ -71,6 +71,7 @@ const sources={
   'connection-draft':['index.mjs','panel.html'],
   'panel-ai':['index.mjs','panel.html'],
   actions:['index.mjs'],
+  'bound-actions':['index.mjs'],
   filesystem:['driver.cjs','demo.cjs'],
   protocol:['index.mjs'], pipeline:[], stdio:['main.go'],
 };

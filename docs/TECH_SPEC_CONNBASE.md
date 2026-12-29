@@ -25,6 +25,7 @@ ConnBase 在桌面端建立数据库连接、读取日志并运行插件。Windo
 | 安装、启停和运行插件 | [工具箱和扩展中心](../src/renderer/components/tools) | [工具 IPC](../src/main/ipc/toolHandlers.ts)、[插件宿主](../src/main/plugins/pluginHost.ts) |
 | 使用模型或本机桥接 | ConnBase AI、MCP 与 CLI 设置 | [模型编排与工具](../src/main/agent)、[本机桥接服务](../src/main/mcp/localBridgeServer.ts) |
 | 调用插件的计算动作 | [逐项授权与参数预览](本地工具.md#分别授权同一插件的多个动作) | [动作契约与参数校验](../src/shared/utils/pluginActions.ts)、[发现与执行](../src/main/plugins/capabilities.ts)、[授权](../src/main/plugins/extensionGrants.ts) |
+| 调用连接动作 | [选择角色、连接和数据范围](本地工具.md#按连接授权插件动作) | [会话授权与撤销](../src/main/plugins/toolBindings.ts)、[桥接目标校验](../src/main/mcp/localBridgeServer.ts)、[模型会话校验](../src/main/agent/orchestrator.ts) |
 
 ## 本地安全
 
@@ -85,7 +86,7 @@ ConnBase 在桌面端建立数据库连接、读取日志并运行插件。Windo
 - **面板语言和资源**　[显示层](../src/shared/plugins/localization.ts)按完整语言键从原始清单生成译文，连接角色、选项值、包身份和权限保持不变。主进程向存活面板推送环境变更。[资源服务](../src/main/plugins/panelAssets.ts)为每个面板分配随机地址和独立会话，只从核验过的内存文件响应 GET。关闭时注销。全屏请求由[主进程](../src/main/plugins/panelFullscreen.ts)检查窗口、焦点、可见性与授权。
 - **连接草稿**　[主进程](../src/main/plugins/panelEdits.ts)按来源面板、连接修订和驱动包核验一次性标识。[主窗口](../src/renderer/components/tools/PanelConnectionEdits.tsx)独占连接选择，插件只获得字段描述。[连接编辑器](../src/renderer/components/connection/ConnectionModal.tsx)保留真实原记录以核对凭据范围。测试和保存前再次核验草稿，关闭、锁定或撤权会清理关联请求。
 - **面板与 AI**　[主进程](../src/main/plugins/panelAi.ts)按面板实例保管问题清单及快照。主窗口按当前标签取得标题，点击后按生成批次复核，再展示实际发送内容。[模型调用](../src/main/agent/orchestrator.ts)核对模型和隐私设置，拒绝同时传入连接、其他授权或执行模式。Ask 不列出工具，Agent 只接受同一插件另行授权的计算入口。撤权或关闭会终止关联请求。
-- **模型工具**　[授权记录](../src/main/plugins/extensionGrants.ts) 绑定具体插件身份。只有用户授权的计算工具及组合可以注册给模型。每轮生成工具列表，调用前再检查授权和依赖。模型只传入文本，执行结果可能发送给模型服务。撤销授权后已有会话不能继续调用该工具。
+- **模型工具**　[授权记录](../src/main/plugins/extensionGrants.ts) 绑定具体插件身份。只有用户授权的计算工具及组合可以注册给模型。每轮生成工具列表，调用前再检查授权和依赖。独立动作接受声明的参数。连接动作还需另行确认角色、会话与数据范围，全部目标都必须在当前会话授权内。模型不能改写目标。执行结果可能发送给模型服务。撤销授权后已有会话不能继续调用该工具。
 - **本机程序**　用户通过系统文件选择器手动绑定并确认。插件包不能指定程序路径或携带本机可执行文件，调用前会核验程序摘要。绑定的程序拥有操作系统用户权限，不能套用 QuickJS 的隔离假设。
 - **网络请求**　协议插件由用户指定目标端点，可修改端口，TLS 由清单固定。宿主展示实际发送字节供核对，单个连接按次处理请求与应答。取消或超时会断开当前连接。
 

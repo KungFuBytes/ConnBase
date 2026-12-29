@@ -18,6 +18,8 @@ interface Invocation {
 }
 
 export interface PluginCapability {
+  /** Internal policy data only. Never copy this to a transport or plugin. */
+  targets?:Array<{id:string;revision:string;name:string;role:string}>;
   info: PluginCapabilityInfo;
   toolName: string;
   authorized: () => boolean;
@@ -58,6 +60,8 @@ function input(kind: PluginCapabilityInfo['kind'], args: unknown, context: Invoc
 
 /** Discovery is a snapshot. A call keeps its original grant, package and dependencies for the entire job. */
 export class PluginCapabilities {
+  private bindings?:Pick<import('./toolBindings').ToolBindings,'published'>;
+  attachBindings(bindings:Pick<import('./toolBindings').ToolBindings,'published'>){this.bindings=bindings}
   constructor(
     private readonly host: Pick<ScriptHost,'run'|'runAction'|'cancel'>,
     private readonly installed: () => LocalTool[],
@@ -69,6 +73,7 @@ export class PluginCapabilities {
     if (!grants) return [];
     const capabilities: PluginCapability[] = [];
     try {
+      if(this.bindings)capabilities.push(...this.bindings.published(channel));
       const all = this.installed();
       const available = new Set(pluginCatalog(all).filter(p=>p.available).map(p=>p.id));
       for (const item of all) {
@@ -136,16 +141,19 @@ export class PluginCapabilities {
     return capabilities;
   }
 
-  agentTools(signal?: AbortSignal): AgentToolSpec[] {
-    return this.list('ai').map(({info,toolName,authorized,invoke})=>({
+  agentTools(signal?:AbortSignal,boundOnly=false,checkAccess?:()=>void):AgentToolSpec[] {
+    const entries=boundOnly?this.bindings?.published('ai')??[]:this.list('ai').filter(p=>!p.targets);
+    return entries.map(({info,toolName,authorized,invoke,targets})=>({
       name:toolName, label:info.name, risk:'read', authorized, pluginId:info.id,pluginAction:info.action,
+      pluginTargets:targets,
       definition:{type:'function',function:{
-        name:toolName, description:'用户已授权的本地纯计算插件。'+info.description, parameters:info.inputSchema,
+        name:toolName, description:(targets?'只读连接动作 '+info.name+'。':'用户已授权的本地纯计算插件。')+info.description,
+        parameters:info.inputSchema,
       }},
       execute: async args=>{
-        const result = await invoke(args,{signal});
+        const result = await invoke(args,{signal,checkAccess});
         requireValid(Buffer.byteLength(JSON.stringify(result))<=32768,'结果超过 AI 上下文限制，请在工具箱中查看');
-        return {summary:'已调用插件 '+info.name,data:result};
+        return {summary:'已调用插件 '+(targets?info.id+'/'+info.action:info.name),data:result};
       },
     }));
   }

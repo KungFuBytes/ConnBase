@@ -31,6 +31,16 @@ export interface BindingRequest {
   routine?:SqlRoutine;
 }
 export interface BindingGrant extends BindingRequest { token:string }
+export interface BindingActionRequest {
+  tool:BindingRef;
+  action:string;
+  channel:import('./pluginScript').PluginChannel;
+  tokens:string[];
+}
+export interface BindingPublication extends BindingActionRequest {
+  target:string;
+  label:string;
+}
 export type BindingReview = Pick<LocalTool,'id'|'name'|'version'|'author'> &
   Pick<ToolBinding,'role'|'label'|'access'> & Pick<BindingGrant,'token'|'selection'|'planDatabase'|'routine'>;
 export interface BindingRun {
@@ -41,6 +51,9 @@ export interface BindingRun {
   requestId:string;
 }
 export interface BindingApi {
+  listBoundActions(tool:BindingRef):Promise<BindingPublication[]>;
+  grantBoundAction(request:BindingActionRequest):Promise<BindingPublication>;
+  revokeBoundAction(target:string):Promise<void>;
   listBindings(tool:BindingRef):Promise<BindingGrant[]>;
   listConnectionBindings(connectionId:string):Promise<BindingReview[]>;
   grantBinding(request:BindingRequest):Promise<BindingGrant>;

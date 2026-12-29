@@ -58,6 +58,11 @@
     {
       "title": "需要连接的工具",
       "allOf": [{
+        "if":{"properties":{"extension":{"type":"object","properties":{"ai":{"const":true}}}}},
+        "then":{"properties":{"permissions":{"type":"array","contains":{"const":"ai:tool"}},
+          "extension":{"type":"object","properties":{"runtime":{"type":"object","properties":{"actions":{}},"required":["actions"]}}}}},
+        "else":{"properties":{"permissions":{"type":"array","not":{"contains":{"const":"ai:tool"}}}}}
+      },{
         "if": { "properties": { "extension": { "type": "object", "properties": {
           "runtime": { "type": "object", "properties": {
             "bindings": { "type": "array", "contains": { "type": "object", "properties": {
@@ -84,12 +89,16 @@
           "enum": [
             ["connections:bind"], ["connections:bind","schema:read"], ["connections:bind","data:read"], ["connections:bind","schema:read","data:read"],
             ["connections:bind","plans:read"], ["connections:bind","schema:read","plans:read"], ["connections:bind","data:read","plans:read"],
-            ["connections:bind","schema:read","data:read","plans:read"]
+            ["connections:bind","schema:read","data:read","plans:read"],
+            ["connections:bind","ai:tool"], ["connections:bind","schema:read","ai:tool"], ["connections:bind","data:read","ai:tool"],
+            ["connections:bind","schema:read","data:read","ai:tool"], ["connections:bind","plans:read","ai:tool"],
+            ["connections:bind","schema:read","plans:read","ai:tool"], ["connections:bind","data:read","plans:read","ai:tool"],
+            ["connections:bind","schema:read","data:read","plans:read","ai:tool"]
           ]
         },
         "extension": { "type": "object", "properties": {
           "runtime": { "$ref": "#/definitions/boundTool" },
-          "ui": { "const": false }, "ai": { "const": false }
+          "ui": { "const": false }
         } }
       }
     },
@@ -437,7 +446,8 @@
     },
     "originService":{"oneOf":[{"$ref":"#/definitions/networkService"},{"$ref":"#/definitions/browserService"}]},
     "panelService":{"oneOf":[{"$ref":"#/definitions/service"},{"$ref":"#/definitions/originService"}]},
-    "toolActions": {
+    "toolActions":{"allOf":[{"$ref":"#/definitions/actionList"},{"type":"array","items":{"type":"object","not":{"type":"object","properties":{"roles":{}},"required":["roles"]}}}]},
+    "actionList": {
       "type":"array","minItems":1,"maxItems":16,"uniqueItems":true,
       "items":{
         "type":"object","additionalProperties":false,
@@ -447,6 +457,7 @@
           "label":{"type":"string","minLength":1,"maxLength":48},
           "description":{"$ref":"#/definitions/actionDescription"},
           "channels":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"enum":["ai","mcp","cli"]}},
+          "roles":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,31}$"}},
           "inputSchema":{"$ref":"#/definitions/actionObject"}
         }
       }
@@ -545,6 +556,7 @@
           { "$ref":"#/definitions/views" },
           { "type":"array", "items":{ "type":"object","properties":{"slot":{"const":"workbench"}} } }
         ] },
+        "actions":{"allOf":[{"$ref":"#/definitions/actionList"},{"type":"array","items":{"type":"object","properties":{"roles":{}},"required":["roles"]}}]},
         "bindings": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": { "$ref": "#/definitions/role" } }
       },
       "if": { "properties": { "type": { "const": "quickjs" } } },

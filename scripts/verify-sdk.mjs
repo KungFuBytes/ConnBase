@@ -257,6 +257,7 @@ try {
     'connection-draft':['connection-draft',['index.mjs','panel.html']],
     'panel-ai':['panel-ai',['index.mjs','panel.html']],
     actions:['actions',['index.mjs']],
+    'bound-actions':['bound-actions',['index.mjs']],
     protocol: ['protocol',['index.mjs']],
     pipeline: ['pipeline',[]],
     stdio: ['stdio',['main.go']],
@@ -276,6 +277,19 @@ try {
     const dir = JSON.parse(cli('check',folder));
     if(runtime==='connection-draft')assert.deepEqual(dir.services,['connections:edit']);
     if(runtime==='panel-ai')assert.deepEqual(dir.services,['workspace:tabs','ai:conversation']);
+    if(runtime==='bound-actions'){
+      assert.deepEqual(dir.boundActions.map(a=>[a.id,a.roles]),[['summary',['source']],['above',['source']]]);
+      assert.equal(dir.toolActions,undefined);
+      const input={kind:'connections',connections:[{role:'source',rows:[[4],[null],[6]]}]};
+      const run=(action,args)=>{
+        writeFileSync(join(tmp,'fixture.json'),JSON.stringify({text:JSON.stringify({...input,action,arguments:args})}));
+        return JSON.parse(cli('run',folder,'fixture.json')).value;
+      };
+      assert.deepEqual(run('summary',{}),{count:2,sum:10});
+      assert.deepEqual(run('above',{threshold:4}),{count:1});
+      writeFileSync(join(tmp,'fixture.json'),JSON.stringify({action:'summary',arguments:{}}));
+      assert.throws(()=>cli('run',folder,'fixture.json'),/桌面授权/);
+    }
     if(runtime==='actions'){
       assert.deepEqual(dir.toolActions.map(a=>a.id),['summary','exceed']);
       const run=(action,args,extra={})=>{

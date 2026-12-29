@@ -275,7 +275,7 @@ function printHelp(): void {
   ls [--json]                             列出当前授权暴露的连接配置
   plugin list [--json]                    列出已授权 CLI 的插件，JSON 输出含输入定义的数组
   plugin run <id> (--text <文本> | --stdin) [--json]
-  plugin run <id> --action <动作> (--args <JSON> | --stdin) [--json]
+  plugin run <id> --action <动作> [--target <连接动作目标>] (--args <JSON> | --stdin) [--json]
                                           通过底座运行插件，JSON 输出含 type 的结果对象
   plugin run <id> --connection <名称或ID> --file <日志名> --position <起点> --limit <数量>
                                           分析一页 Binlog，另可指定 --text 或 --stdin 及 --json
@@ -347,7 +347,7 @@ async function pluginCommand({ positionals, flags }: ParsedArgs) {
   const [, action, id] = positionals;
   const allowed = new Set(['json', 'url', 'token', 'bridge-file']);
   if (action === 'run') {
-    for (const key of ['action', 'args', 'text', 'stdin', 'connection', 'file', 'position', 'limit']) allowed.add(key);
+    for (const key of ['action', 'target', 'args', 'text', 'stdin', 'connection', 'file', 'position', 'limit']) allowed.add(key);
   }
   for (const [key, value] of Object.entries(flags)) {
     const bool = key === 'stdin' || key === 'json';
@@ -363,8 +363,8 @@ async function pluginCommand({ positionals, flags }: ParsedArgs) {
     if (flags.json) console.log(JSON.stringify(plugins, null, 2));
     else if (!plugins.length) console.log('暂无已授权 CLI 的插件。请在扩展中心检查插件权限。');
     else console.log(stripVTControlCharacters(renderTable(
-      ['ID', 'ACTION', 'NAME', 'VERSION', 'MIN APP', 'KIND', 'DESCRIPTION'],
-      plugins.map(p => [p.id, p.action || '-', p.name, p.version, p.minAppVersion, p.kind, p.description])
+      ['ID', 'ACTION', 'TARGET', 'NAME', 'VERSION', 'MIN APP', 'KIND', 'DESCRIPTION'],
+      plugins.map(p => [p.id, p.action || '-', p.target || '-', p.name, p.version, p.minAppVersion, p.kind, p.description])
     )));
     return;
   }
@@ -373,6 +373,8 @@ async function pluginCommand({ positionals, flags }: ParsedArgs) {
   }
   const page = binlogArgs(flags);
   const structured=flags.action!==undefined || flags.args!==undefined;
+  if(flags.target!==undefined && (!structured || typeof flags.target!=='string' ||
+    !/^[0-9a-f-]{36}$/.test(flags.target)))throw Error('请用 plugin list --json 核对当前连接动作目标。');
   if(structured && (typeof flags.action!=='string' || !/^[a-z][a-z0-9_]{0,23}$/.test(flags.action) ||
     page || flags.text!==undefined || !!flags.stdin===(flags.args!==undefined))){
     throw Error('请使用 --action 指定动作，并使用 --args 或 --stdin 提供一个 JSON 对象。');
@@ -389,7 +391,7 @@ async function pluginCommand({ positionals, flags }: ParsedArgs) {
   }
   const { result } = await apiRequest<{ result: ScriptResult }>(
     bridge, 'POST', '/api/v1/plugins/run', structured
-      ? {id,action:flags.action,arguments:args} : {id,arguments:{text,...page}}
+      ? {id,action:flags.action,target:flags.target,arguments:args} : {id,arguments:{text,...page}}
   );
   if (!result || !['text', 'json', 'table'].includes(result.type)) throw new Error('底座返回的插件结果无效。');
   if (flags.json) console.log(JSON.stringify(result, null, 2));

@@ -86,6 +86,7 @@ import type { ObjectPinRequest } from '../../shared/types/objectPins';
 export function registerIpcHandlers(params: {
   events:PanelEvents;
   snapshots: PluginSnapshots;
+  onPrivacyChanged: () => void;
   access: WorkspaceAccess;
   getMainWindow: () => BrowserWindow | null;
   store: AppStore;
@@ -1160,6 +1161,7 @@ export function registerIpcHandlers(params: {
     const previous = agentStore.getConfig().schemaOnlyPrivacy;
     agentStore.saveConfig(patch);
     if ('schemaOnlyPrivacy' in patch && previous !== patch.schemaOnlyPrivacy) {
+      params.onPrivacyChanged();
       params.snapshots.revoke();
       params.snapshots.sources.clear();
       params.snapshots.tasks.clear();

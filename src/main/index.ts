@@ -105,12 +105,13 @@ app.whenReady().then(async () => {
     const store = new AppStore(userDataDir, vault);
     const agentStore = new AgentStore(userDataDir, vault);
     const activeWindow = () => access.ready ? mainWindow : null;
-    const { scripts, panels, snapshots, shutdown } = registerToolHandlers(
+    const { scripts, panels, snapshots, shutdown, onPrivacyChanged } = registerToolHandlers(
       activeWindow, userDataDir, registry, store.getSettings().theme, vault, () => agentStore.getConfig().schemaOnlyPrivacy,
       id=>store.getConnectionById(id));
     panels.setEnvironment(store.getSettings());
     const orchestrator = new AgentOrchestrator(store, registry, agentStore,
-      signal => scripts.capabilities.agentTools(signal), panels.ai);
+      signal => scripts.capabilities.agentTools(signal), panels.ai,
+      (signal,check)=>scripts.capabilities.agentTools(signal,true,check));
     const cliScriptPath = app.isPackaged
       ? path.join(process.resourcesPath, 'app.asar.unpacked', 'dist-electron', 'cli.cjs')
       : path.join(__dirname, 'cli.cjs');
@@ -119,6 +120,7 @@ app.whenReady().then(async () => {
     registerIpcHandlers({
       access, getMainWindow: activeWindow, store, registry, snapshots, agentStore, orchestrator, mcpBridge: bridge,
       events:panels.events,
+      onPrivacyChanged,
       onPanelSettingsChanged: settings => panels.setEnvironment(settings),
       checkPanelDraft:(request,id)=>panels.edits.requireDraft(request,id),
     });

@@ -1,5 +1,7 @@
 import {useLayoutEffect,useRef,useState} from 'react';
 import {Button,Field,Select} from '../../design-system';
+import {boundActions} from '../../../shared/utils/pluginActions';
+import type {BindingPublication} from '../../../shared/types/toolBindings';
 import {getApi} from '../../services/api';
 import {useAppStore} from '../../store/useAppStore';
 import {invalidateBindings,onBindingChange} from '../../store/bindingChanges';
@@ -130,8 +132,9 @@ function TableScope({config,role,onGrant,busy,initial,fixed}:{
   </>;
 }
 
-function RoleChoice({tool,plugin,role,busy,grant,update,initial,fixed}:{
+function RoleChoice({tool,plugin,role,busy,grant,update,initial,fixed,choice,choose}:{
   tool:LocalTool;plugin:ToolPlugin;role:ToolBinding;busy:boolean;grant?:BindingGrant;
+  choice?:string;choose?:(id:string)=>void;
   update:(action:()=>Promise<unknown>)=>Promise<void>;initial?:BindingLaunch;fixed?:boolean;
 }) {
   const {plugins,connections,statuses,connect,newConnection,selectedConnectionId}=useAppStore();
@@ -139,7 +142,7 @@ function RoleChoice({tool,plugin,role,busy,grant,update,initial,fixed}:{
   const matches=matchingConnectors(plugins,plugin,role.role);
   const preferred=initial?.connectionId??selectedConnectionId;
   const [current,setCurrent]=useState(()=>options.find(c=>c.id===preferred)?.id??(options.length===1?options[0].id:''));
-  const config=options.find(c=>c.id===(grant?.connectionId??(fixed?initial?.connectionId:current)));
+  const config=options.find(c=>c.id===(grant?.connectionId??(fixed?initial?.connectionId:choice??current)));
   const status=config && statuses[config.id];
   const scope=grant?.selection;
   const provider=matches[0];
@@ -151,7 +154,8 @@ function RoleChoice({tool,plugin,role,busy,grant,update,initial,fixed}:{
   return <fieldset className="min-w-0 grid gap-2 py-2 border-t border-[var(--cb-border)]" aria-label={role.label}>
     <div className="flex flex-wrap items-end gap-2">
       <Field label={role.label+' · 连接'} className="min-w-40 flex-1">
-        <Select disabled={fixed||busy||!!grant||!options.length} value={config?.id??''} onChange={e=>setCurrent(e.target.value)}>
+        <Select disabled={fixed||busy||(!choose&&!!grant)||!options.length} value={config?.id??''}
+          onChange={e=>{setCurrent(e.target.value);choose?.(e.target.value)}}>
           <option value="">{options.length?'选择匹配的连接':'暂无匹配连接'}</option>
           {options.map(c=><option key={c.id} value={c.id}>{c.name} · {c.env.toUpperCase()} · {c.type} · {statuses[c.id]?.status==='connected'?'已连接':'未连接'}</option>)}
         </Select>
@@ -180,27 +184,48 @@ export function BindingControls({tool,busy,onTokens,initial,anchor}:{
   tool:LocalTool;busy:boolean;onTokens:(tokens:string[])=>void;initial?:BindingLaunch;anchor?:boolean;
 }) {
   const roles=connectionBindings(tool.extension);
+  const actions=boundActions(tool.extension);
+  const multiple=actions.length>0;
+  const [choices,setChoices]=useState<Record<string,string>>({});
+  const [routes,setRoutes]=useState<BindingPublication[]>([]);
+  function pick(role:string,granted:BindingGrant[]){
+    const items=granted.filter(g=>g.role===role);
+    if(!multiple)return items[0];
+    const locked=initial?.role===role && (anchor || initial.routine);
+    const connection=locked?initial?.connectionId:choices[role]??(initial?.role===role?initial.connectionId:undefined);
+    return connection!==undefined?items.find(item=>item.connectionId===connection):items.length===1?items[0]:undefined;
+  }
   const plugins=useAppStore(s=>s.plugins);
   const statuses=useAppStore(s=>s.statuses);
   const plugin=plugins.find(p=>p.id===tool.id);
   const [grants,setGrants]=useState<BindingGrant[]>([]);
   const [waiting,setWaiting]=useState(false);
   const [problem,setProblem]=useState('');
+  const [notice,setNotice]=useState('');
   const seq=useRef(0);
   const accepted=useRef<typeof initial>(undefined);
   async function update(action?:()=>Promise<unknown>) {
     const ticket=++seq.current;
     onTokens([]);setWaiting(true);setProblem('');
     try {
+      setNotice('');
       if(action) {
-        await action();
-        invalidateBindings(tool.id);
-        return;
+        try{
+          await action();
+          invalidateBindings(tool.id);
+          return;
+        }catch(error){
+          if(seq.current!==ticket)return;
+          setNotice(pluginError(error));
+        }
       }
       const approved=await getApi().plugins.listBindings(bindingRef(tool));
+      const exposed=multiple?await getApi().plugins.listBoundActions(bindingRef(tool)):[];
       if(seq.current!==ticket)return;
-      setGrants(approved);
-      const different=initial && approved.some(g=>g.role===initial.role &&
+      setRoutes(exposed);
+      const selected=roles.map(r=>pick(r.role,approved)).filter((g):g is BindingGrant=>!!g);
+      setGrants(selected);
+      const different=initial && selected.some(g=>g.role===initial.role &&
         (g.connectionId!==initial.connectionId || (initial.table && !sameBindingTable(g.selection,initial.table)) ||
           (initial.routine && routineKey(initial.routine)!==routineKey(g.routine))));
       if(!different)accepted.current=initial;
@@ -209,7 +234,7 @@ export function BindingControls({tool,busy,onTokens,initial,anchor}:{
           '当前入口与已授权连接或数据表不同。请先撤销原授权，再核对新目标。');
         return;
       }
-      const tokens=roles.flatMap(role=>approved.filter(item=>item.role===role.role).map(item=>item.token));
+      const tokens=roles.flatMap(role=>selected.filter(item=>item.role===role.role).map(item=>item.token));
       if(tokens.length===roles.length)onTokens(tokens);
     } catch(error) {
       if(seq.current===ticket)setProblem(pluginError(error));
@@ -221,17 +246,56 @@ export function BindingControls({tool,busy,onTokens,initial,anchor}:{
     const unsubscribe=onBindingChange(id=>{if(id===tool.id)void update();});
     void update();
     return ()=>{seq.current++;unsubscribe();};
-  },[statuses,plugins,tool,initial]);
+  },[statuses,plugins,tool,initial,choices]);
   if(plugin?.kind!=='tool'||!plugin.available)return null;
   return <div className="grid gap-2 px-3 py-2 text-sm">
     {roles.map(role=><RoleChoice key={role.role} role={role} tool={tool} plugin={plugin}
       fixed={(anchor || !!initial?.routine) && initial?.role===role.role}
       initial={initial?.role===role.role?initial:undefined}
+      choice={choices[role.role]} choose={multiple?id=>{onTokens([]);setChoices(prev=>({...prev,[role.role]:id}))}:undefined}
       busy={waiting||busy} grant={grants.find(g=>g.role===role.role)} update={update}/>)}
     <div className="flex flex-wrap items-center gap-2">
       <span>连接断开或工作台锁定后需重新授权。</span>
+      {notice&&<span role="status" className="ct-error">{notice}</span>}
       {problem&&<><span role="alert" className="ct-error">{problem}</span>
         <Button size="sm" disabled={waiting} onClick={()=>void update()}>重新核对授权</Button></>}
     </div>
+    {multiple && <section className="grid gap-2 border-t border-[var(--cb-border)] pt-2" aria-label="连接动作授权">
+      <b>连接动作授权</b>
+      <p className="text-xs text-[var(--cb-secondary)]">只对当前选择的连接和字段生效。切换连接不会撤销其他目标的授权。</p>
+      {actions.map(action=>{
+        const tokens=action.roles.flatMap(role=>grants.filter(g=>g.role===role).map(g=>g.token));
+        const ready=!waiting && !problem && tokens.length===action.roles.length;
+        const approvals=routes.filter(route=>route.action===action.id);
+        return <div className="grid gap-2 py-1" key={action.id}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="break-all">{action.label} · {action.id}</span>
+            {action.channels.map(channel=>{
+              const existing=approvals.find(a=>a.channel===channel && a.tokens.length===tokens.length &&
+                a.tokens.every((token,i)=>token===tokens[i]));
+              return <Button key={channel} size="sm" disabled={busy||!ready||!!existing}
+                aria-label={(existing?'已授权 ':'授权 ')+channel.toUpperCase()+' · '+action.label}
+                onClick={()=>void update(()=>getApi().plugins.grantBoundAction({tool:bindingRef(tool),channel,action:action.id,tokens}))}>
+                {channel.toUpperCase()}{existing?' 已授权':' 授权'}
+              </Button>
+            })}
+          </div>
+          <details className="text-xs break-words">
+            <summary className="cursor-pointer text-[var(--cb-accent)]">{action.description} · 查看参数和所需角色</summary>
+            {action.roles.map(role=><p key={role}>{roles.find(r=>r.role===role)?.label} · {role}</p>)}
+            <pre className="whitespace-pre-wrap break-all">{JSON.stringify(action.inputSchema,null,2)}</pre>
+          </details>
+          {approvals.map(item=><div className="flex items-center gap-2 min-w-0" key={item.target}>
+            <div className="flex-1 min-w-0 break-all text-xs">
+              {item.channel.toUpperCase()} · {item.label}
+              {item.channel==='cli' && <code className="block select-text">{
+                'connbase plugin run '+tool.id+' --action '+action.id+' --target '+item.target+' --stdin --json'}</code>}
+            </div>
+            <Button size="sm" disabled={waiting} aria-label={'撤销 '+item.channel.toUpperCase()+' · '+action.label+' · '+item.label}
+              onClick={()=>void update(()=>getApi().plugins.revokeBoundAction(item.target))}>撤销</Button>
+          </div>)}
+        </div>
+      })}
+    </section>}
   </div>;
 }

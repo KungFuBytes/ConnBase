@@ -65,7 +65,7 @@ export class LocalBridgeServer {
       token: cfg.token,
       cliScriptPath: this.cliScriptPath,
       bridgeFilePath: this.bridgeFilePath,
-      exposedToolCount: this.mcpTools.length + this.plugins.list('mcp').length,
+      exposedToolCount: this.mcpTools.length + this.visiblePlugins('mcp').length,
       error: this.lastError,
     };
   }
@@ -259,6 +259,24 @@ export class LocalBridgeServer {
     res.end(body);
   }
 
+  private permitsTargets(plugin:PluginCapability):boolean {
+    if(!plugin.targets)return true;
+    if(!plugin.targets.length || this.agentStore.getConfig().schemaOnlyPrivacy)return false;
+    try {
+      return plugin.targets.every(({id,revision})=>{
+        const saved=this.store.getConnectionById(id);
+        if(!saved || saved.updatedAt!==revision || !this.isConnectionAllowed(saved))return false;
+        const session=this.registry.getSession(id);
+        return session.state.status==='connected' && session.config.id===id &&
+          session.config.updatedAt===revision && this.isConnectionAllowed(session.config);
+      });
+    }catch{return false;}
+  }
+
+  private visiblePlugins(channel:'mcp'|'cli'){
+    return this.plugins.list(channel).filter(plugin=>this.permitsTargets(plugin));
+  }
+
   private async invokePlugin(
     channel: 'mcp' | 'cli',
     plugin: PluginCapability,
@@ -276,6 +294,7 @@ export class LocalBridgeServer {
     const checkAccess = () => {
       const config = this.agentStore.getConfig();
       requireValid(!res.destroyed && config.mcpBridge.enabled && this.verifyToken(req),'桥接已停止或授权已变更');
+      requireValid(this.permitsTargets(plugin),'该连接动作已不在桥接授权范围');
       if (!target) return;
       const current = this.store.getConnectionById(target.id);
       requireValid(current?.type==='mysql' && current.updatedAt===target.updatedAt && this.isConnectionAllowed(current)
@@ -302,7 +321,9 @@ export class LocalBridgeServer {
       res.off('close',cancel);
       // Do not persist arguments, plugin output or exception text in the audit log.
       this.agentStore.addAuditLog({
-        toolName:'['+channel.toUpperCase()+'] '+auditName, risk:'read', connectionName:target?.name,
+        toolName:'['+channel.toUpperCase()+'] '+auditName, risk:'read',
+        connectionId:plugin.targets?.length===1?plugin.targets[0].id:target?.id,
+        connectionName:plugin.targets?.map(t=>t.name).join(' / ')??target?.name,
         summary:'插件 '+auditName+' v'+version+(success?' 调用完成':' 调用失败或已阻止'),
         decision:success?'auto':'blocked', success, durationMs:Math.round(performance.now()-start),
       });
@@ -363,16 +384,18 @@ export class LocalBridgeServer {
 
       // ─── CLI REST Endpoints ───────────────────────────────────
       if (method === 'GET' && pathname === '/api/v1/plugins') {
-        this.sendJson(res, 200, { plugins:this.plugins.list('cli').map(p=>p.info) });
+        this.sendJson(res, 200, { plugins:this.visiblePlugins('cli').map(p=>p.info) });
         return;
       }
       if (method === 'POST' && pathname === '/api/v1/plugins/run') {
         const body = await this.readJsonBody<unknown>(req);
         requireValid(isRecord(body) && typeof body.id==='string' && isRecord(body.arguments)
-          && Object.keys(body).every(k=>k==='id'||k==='arguments'||k==='action') &&
+          && Object.keys(body).every(k=>k==='id'||k==='arguments'||k==='action'||k==='target') &&
+          (!Object.hasOwn(body,'target') || (typeof body.target==='string' && typeof body.action==='string')) &&
           (!Object.hasOwn(body,'action') || (typeof body.action==='string' && /^[a-z][a-z0-9_]{0,23}$/.test(body.action))),
           '请提供插件 id、arguments 和已声明的动作');
-        const plugin = this.plugins.list('cli').find(p=>p.info.id===body.id && p.info.action===body.action);
+        const plugin = this.visiblePlugins('cli').find(p=>p.info.id===body.id && p.info.action===body.action &&
+          p.info.target===body.target);
         if (!plugin) {
           this.sendJson(res,404,{error:'插件未安装、已停用或未授权 CLI 调用'});
           return;
@@ -698,7 +721,7 @@ export class LocalBridgeServer {
             ...this.mcpTools.map(({definition:{function: fn}}) => ({
               name:fn.name, description:fn.description, inputSchema:fn.parameters,
             })),
-            ...this.plugins.list('mcp').map(({toolName,info})=>({
+            ...this.visiblePlugins('mcp').map(({toolName,info})=>({
               name:toolName, inputSchema:info.inputSchema,
               description:'ConnBase 插件 '+info.id+' · '+info.name+'。'+info.description,
             })),
@@ -717,7 +740,7 @@ export class LocalBridgeServer {
       const spec = this.mcpToolMap.get(toolName);
 
       if (!spec) {
-        const plugin = this.plugins.list('mcp').find(p=>p.toolName===toolName);
+        const plugin = this.visiblePlugins('mcp').find(p=>p.toolName===toolName);
         if (plugin) {
           try {
             const output = await this.invokePlugin('mcp',plugin,params.arguments,req,res);

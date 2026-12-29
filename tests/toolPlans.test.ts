@@ -43,7 +43,7 @@ function fixture(engine='postgresql'){
     rows:records,rowCount:records.length,message:'secret-message',durationMs:15}]});
   const executeQuery=vi.fn(async(statement:string,_database:string,_signal:AbortSignal)=>
     respond(statement,[Object.fromEntries(columns.map(name=>[name,name==='id'?1:'scan']))]));
-  let session={config,driver:{...driver.connector,id:driver.id,version:driver.version},
+  let session={state:{status:'connected'},config,driver:{...driver.connector,id:driver.id,version:driver.version},
     adapter:{kind:'sql',executeQuery,capabilities:{'sql.cancel-query':true,
       'sql.catalog-search':async()=>({kind:'names',names:['shop']})}}};
   const registry={getSession:()=>session} as unknown as ConnectionRegistry;

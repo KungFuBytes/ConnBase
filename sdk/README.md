@@ -70,6 +70,7 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 | `node cli.cjs init draft --connection-draft` | 连接调整助手 | 主窗口选择连接，按字段说明预填编辑草稿 |
 | `node cli.cjs init batch --panel-ai` | 批次耗时分析 | 工作台推荐问题、快照预览、同插件计算和追问 |
 | `node cli.cjs init metrics --actions` | 样本指标 | [按动作分别授权 AI、MCP 和 CLI](#试跑计算动作)，校验数组、枚举和嵌套对象 |
+| `node cli.cjs init bound --bound-actions` | 连接数值统计 | [试跑连接动作](#试跑连接动作)，按角色、目标和入口分别授权 |
 | `node cli.cjs init filebox --filesystem` | 文件柜 | 启动临时服务，验证两个提供方的分页、内容和版本检查。 |
 | `node cli.cjs init echo --protocol` | RESP 消息编解码 | 使用下文的离线样本 |
 | `node cli.cjs init pipeline --pipeline` | 英文大写转换后统计词频 | 在桌面端安装同来源、指定版本的 upper 和 words，再运行组合 |
@@ -112,7 +113,7 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 
 ## 从桌面端调用已安装的插件
 
-SDK 的 `node cli.cjs run` 用于离线样本试跑。实际调用由 ConnBase 底座统一管理，插件无需安装额外服务或命令。将打包好的插件导入桌面端，在「扩展中心 → 已安装 → 调用权限」分别授权。
+SDK 的 `node cli.cjs run` 用于离线样本试跑。实际调用由 ConnBase 底座统一管理，插件无需安装额外服务或命令。将打包好的插件导入桌面端，独立工具在「扩展中心 → 已安装 → 调用权限」分别授权。连接工具在「工具箱 → 连接动作授权」确认每个目标。
 
 - 未声明计算动作的独立 QuickJS、Wasm 工具和组合工具只接收 `text`。内置 AI 还需 `extension.ai: true` 和 `ai:tool`。它无需开启桥接。
 - MCP 与 CLI 需要桌面端持续运行并开启本机桥接。两者共用令牌，持有令牌即可访问两个入口。MCP 用 `tools/list` 查询当前工具名和输入定义，CLI 用插件 ID。声明多个动作时，CLI 还需指定动作 ID。
@@ -146,6 +147,21 @@ connbase plugin list --json
 ```
 
 此时列表只应列出该插件的 `summary`。再为 CLI 授权「筛选超限值」，把动作改为 `exceed`，传入 `{"samples":[1,2,3,4],"rule":{"operator":"gte","threshold":3}}`，预期得到 `[3,4]`。声明与限额见[计算动作](MANIFEST.md#计算动作)。
+
+## 试跑连接动作
+
+在 PowerShell 生成[连接数值统计](../examples/sdk/bound-actions/index.mjs)。`check` 返回的 `boundActions` 会展示每个动作需要的角色。离线运行只验证脚本对模拟数据的处理，不能接入工作台连接。用 `text` 提供模拟的 `BoundActionInput`。
+
+```powershell
+node cli.cjs init bound --bound-actions
+node cli.cjs check bound
+$sample = '{"kind":"connections","action":"summary","arguments":{},"connections":[{"role":"source","rows":[[10],[20]]}]}'
+@{text=$sample} | ConvertTo-Json -Compress | Set-Content -Encoding ascii sample.json
+node cli.cjs run bound sample.json
+node cli.cjs pack bound bound-actions.cbp
+```
+
+预期返回数量 2、总和 30。要实测宿主授权，请导入包，在工具箱为「样本」选择兼容的在线连接、表和数值列，确认最大行数。再单独授权 CLI 的「数值汇总」。打开本机桥接，运行 `connbase plugin list --json`，核对当前连接的 `target`。使用工具箱显示的命令，以标准输入传 `{}`。断开后旧目标立即失效。完整契约见[连接动作](MANIFEST.md#连接动作)。
 
 ## 让面板记住设置
 

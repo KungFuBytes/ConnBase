@@ -131,6 +131,7 @@ export interface ToolAction {
   inputSchema:ActionObject;
 }
 export interface ActionCall {action:string;arguments:Record<string,JsonValue>}
+export type BoundToolAction = ToolAction & {roles:string[]};
 export type ComputeRuntime =
   | { type: 'quickjs'; entry: 'index.mjs'; views?: ToolViews; actions?:ToolAction[] }
   | { type: 'wasm'; entry: 'index.wasm'; views?: ToolViews; actions?:ToolAction[] }
@@ -175,13 +176,16 @@ export interface ToolBinding {
   capabilities:string[];
   access:'summary'|'schema'|'rows'|'plan'|'routine';
 }
-type BoundRuntime=Extract<ComputeRuntime,{type:'wasm'|'quickjs'}> & {
+type BoundRuntime=({type:'quickjs';entry:'index.mjs'}|{type:'wasm';entry:'index.wasm'}) & {
   bindings:[ToolBinding,...ToolBinding[]]; views?:Array<ToolView & {slot:'workbench'}>;
+  actions?:BoundToolAction[];
 };
 type BasePermissions=['connections:bind']|['connections:bind','schema:read']|
   ['connections:bind','data:read']|['connections:bind','schema:read','data:read'];
 type BoundPermissions=BasePermissions|[...BasePermissions,'plans:read'];
-export type BoundManifest=Omit<Manifest<BoundRuntime,BoundPermissions>,'targets'> & {targets:[string,...string[]]};
+export type BoundManifest=(Omit<Manifest<BoundRuntime,BoundPermissions>,'targets'> |
+  Omit<Manifest<BoundRuntime & {actions:[BoundToolAction,...BoundToolAction[]]},[...BoundPermissions,'ai:tool'],false,true>,'targets'>)
+  & {targets:[string,...string[]]};
 /** Only approved plan roles receive this request. No session id or database name crosses the boundary. */
 export interface PlanRequest {
   kind:'planRequest';
@@ -206,6 +210,7 @@ export interface SqlRoutine {
   type: 'function' | 'procedure';
   signature?: string;
 }
+export type BoundActionInput=Omit<BoundToolInput,'text'> & ActionCall;
 export interface BoundToolInput {
   kind:'connections';
   text:string;

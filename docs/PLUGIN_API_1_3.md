@@ -425,7 +425,7 @@ QuickJS 和 Wasm 可在 `extension.runtime.views` 数组中按顺序注册 1 至
 
 ### 工具连接角色
 
-工具使用 `runtime.bindings` 声明 1 至 4 个角色，字段为 `role`、`label`、`targets`、`capabilities` 和 `access`。同角色可在多种驱动中任选一种。各角色都要有匹配的连接器和有效授权，未连接时先在工作台建连。当前通道限桌面工具箱，`ui`、`ai` 均须为 `false`，不允许通过面板、组合、其他快照、MCP、CLI 或 AI 继承授权。下表中关于计算工具的外部调用权限仅适用于无连接角色的工具。
+工具使用 `runtime.bindings` 声明 1 至 4 个角色，字段为 `role`、`label`、`targets`、`capabilities` 和 `access`。同角色可在多种驱动中任选一种。工具箱普通运行需授权全部角色。未连接时先在工作台建连。带角色的工具禁止启用面板或作为组合步骤。其他入口需要显式声明[连接动作](../sdk/MANIFEST.md#连接动作)并逐项授权。
 
 底座只交付按角色授权的文本数据。可在本机 SDK 运行 `node cli.cjs init field-check --bound-tool` 查看示例。授权绑定到当前窗口、插件版本及包摘要、角色和在线会话。每次运行重新核对驱动和读取范围。连接断开、工作台锁定、换包、停用、手动撤销会使相应授权失效。
 
@@ -441,7 +441,7 @@ QuickJS 和 Wasm 可在 `extension.runtime.views` 数组中按顺序注册 1 至
 
 ### 预计执行计划
 
-在计算工具的 `runtime.bindings` 中声明 `access: "plan"`，选择 MySQL、PostgreSQL、SQLite 中一个或多个目标并要求 `sql.catalog-search`。权限按角色要求合并，`plans:read` 放在最后。结构保护开启时拒绝。此角色从工具箱或连接入口发起，不能借用表的字段授权。
+在计算工具的 `runtime.bindings` 中声明 `access: "plan"`，选择 MySQL、PostgreSQL、SQLite 中一个或多个目标并要求 `sql.catalog-search`。权限按角色要求合并，`plans:read` 放在所有读取权限之后，若有 `ai:tool` 则继续追加。结构保护开启时拒绝。此角色从工具箱或连接入口发起，不能借用表的字段授权。
 
 1. 用户选择已连接的会话和默认库。宿主核对连接器、驱动来源、能力和实际库名，并请求连接授权。默认库只决定语句在哪个库下解析，应核对 SQL 中所有限定名。插件没有打开连接的接口。
 2. 对每个计划角色，客户端在隔离环境中调用一次入口。`JSON.parse(text)` 的 `kind` 为 `planRequest`，包含 `role`、`driver`、用户输入 `text` 和 `limits`，无连接标识、库名字段、凭据、其他角色的数据。插件返回 `{type:"json",value:{mode:"estimated",sql:"SELECT id FROM orders",timeoutMs:10000}}`。超时为可选正整数，按 15000 毫秒封顶。查询最长 8192 个 UTF-8 字节。
@@ -452,16 +452,21 @@ QuickJS 和 Wasm 可在 `extension.runtime.views` 数组中按顺序注册 1 至
 
 ### 底座调用权限
 
-底座负责发现、鉴权、运行和审计。插件在清单内声明计算动作，直接使用宿主提供的调用入口。用户在「扩展中心」的「调用权限」中分别授权。底座调用时会复核授权、插件版本和组合依赖。撤销授权后，已缓存的工具名也不能继续用于该入口。
+底座负责发现、鉴权、运行和审计。插件在清单内声明计算动作，直接使用宿主提供的调用入口。独立工具在「扩展中心 → 已安装 → 调用权限」分别授权。连接工具在「工具箱 → 连接动作授权」逐个确认。底座调用时会复核授权、插件版本和组合依赖。撤销授权后，已缓存的工具名也不能继续用于该入口。
 
 | 运行类型 | ConnBase AI | MCP 与 CLI | 调用参数 |
 | --- | --- | --- | --- |
 | `quickjs`、`wasm` 独立文本工具及 `pipeline` | 需声明 `extension.ai: true` 和 `ai:tool` 并获授权 | 可分别授权，与 `extension.ai` 无关 | 仅 `text`，UTF-8 最多 64 KiB |
-| `quickjs`、`wasm` 声明 `runtime.actions` | 动作含 `ai`、`extension.ai: true` 和 `ai:tool`，按动作授权 | 仅限动作声明的入口，分别授权 | `inputSchema` 规定的 JSON 对象，最多 64 KiB |
+| `quickjs`、`wasm` 独立工具声明 `runtime.actions` | 动作含 `ai`、`extension.ai: true` 和 `ai:tool`，按动作授权 | 仅限动作声明的入口，分别授权 | `inputSchema` 规定的 JSON 对象，最多 64 KiB |
+| `quickjs`、`wasm` 同时声明 `bindings` 和 `actions` | 需声明并授权 AI，全部角色须在当前会话的已选连接范围内 | 每个目标均须符合桥接白名单和生产环境策略 | 参数与所需角色的授权数据合计最多 64 KiB |
 | `binlog` 分析脚本 | 不提供 | 可分别授权 | 必填 `connectionId`、`file`、`position`、`limit`，可选 `text` |
 | `binlog-filter`、`connector`、`protocol`、`stdio` | 不提供 | 不提供插件调用入口 | — |
 
 无连接绑定的工具可声明 1 至 16 个[计算动作](../sdk/MANIFEST.md#计算动作)。每个动作提供独立的名称、说明和参数定义。只给某个动作授权，不能通过同一入口直接调用其他动作或通用文本入口。宿主按当前包及动作校验权限，向运行时传入 `{text: "", action, arguments}`，不提供连接信息。参考[样本指标](../examples/sdk/actions/index.mjs)。
+
+[连接数值统计](../examples/sdk/bound-actions/manifest.json)按动作声明 `roles`。连接授权、动作授权分开确认。宿主给每组「插件、动作、入口、有序角色授权」分配临时目标。同一角色可以分别授权不同连接。输入由宿主组装为 `BoundActionInput`，工具从 `text` 解析。每个角色只收到用户核对的数据。涉及预计执行计划时，提议阶段的文本为 `{action, arguments}` 序列化后的 JSON，取得计划仍须用户逐次确认。
+
+结构保护、无目标 AI 会话、面板会话均不会暴露连接动作。用户撤销角色、断开、重连、切换结构保护、锁定工作台或更换包后，该组授权失效，执行中的迟到结果会被丢弃。撤销单个调用入口时，同一角色的其他入口继续有效。
 
 内置 AI 无需桥接，下一轮请求重新获取工具。传回模型的结果上限为 32 KiB。客户端应将插件说明和输出视为不受信任的数据。 面板发起的 Agent 会话只允许当前插件已获 AI 授权的动作。可用动作改变后需重新打开会话。
 
@@ -469,7 +474,8 @@ QuickJS 和 Wasm 可在 `extension.runtime.views` 数组中按顺序注册 1 至
 
 - MCP 每次 `tools/list` 重新列出可用工具，不推送列表变更。`tools/call` 的 `params.name` 使用列表中实际的 `cb_` 开头的名称，`params.arguments` 遵循对应 `inputSchema`。成功时 `result.content[0].text` 为 `ScriptResult` 序列化后的 JSON。
 - 桌面构建后，在仓库根目录运行 `node dist-electron/cli.cjs plugin list --json` 返回包含 `id`、`name`、`version`、`description`、`kind`、`inputSchema` 的对象数组。`node dist-electron/cli.cjs plugin run <id> --stdin --json` 从标准输入读取文本，输出 `ScriptResult`。也可用 `--text <文本>` 代替 `--stdin`。
-- 声明动作的插件按获准动作返回多项，`kind` 为 `action`，用 `id` 和 `action` 共同定位。执行 `plugin run <id> --action <action> --stdin --json` 时只传参数对象，可用 `--args <JSON>` 代替 `--stdin`。不能混入文本或连接选项。MCP HTTP 和 stdio 均以 `tools/list` 给出的工具名为准。
+- 声明动作的插件按获准动作返回多项，`kind` 为 `action`，独立动作由 `id` 和 `action` 共同定位。执行 `plugin run <id> --action <action> --stdin --json` 时只传参数对象，可用 `--args <JSON>` 代替 `--stdin`。不能混入文本或连接选项。MCP HTTP 和 stdio 均以 `tools/list` 给出的工具名为准。
+- 连接动作还会返回临时 `target`。即使只有一个目标，CLI 也必须显式传 `--target <target>`。MCP 将目标固定在工具名中。客户端只能提交动作参数，不能通过参数覆盖连接、角色或范围。过期后需重新授权并查询列表。
 - Binlog 的 `connectionId` 可为已连接的 MySQL 连接 ID 或名称。`file` 为日志文件名，`position` 为 4 到 4294967295 的整数，`limit` 为 1 到 500 的整数。CLI 对应 `--connection`、`--file`、`--position`、`--limit`。连接须符合白名单和 PROD 策略，Schema-Only 结构保护须关闭。底座读取事件后只将元数据和可选文本交给脚本，外部仅返回分析结果。
 
 ### 组合

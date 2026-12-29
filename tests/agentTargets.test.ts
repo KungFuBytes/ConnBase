@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentStore } from '../src/main/agent/agentStore';
 import { streamChatCompletion } from '../src/main/agent/llmClient';
 import { AgentOrchestrator } from '../src/main/agent/orchestrator';
+import type { AgentToolSpec } from '../src/main/agent/tools';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
 import { AppStore } from '../src/main/storage/appStore';
 import type { AgentReadScope, AgentRunRequest, AgentStreamEvent } from '../src/shared/types/agent';
@@ -58,14 +59,15 @@ async function setup(privacy = false) {
   }
   const scope: AgentReadScope = { targets, recipient, schemaOnlyPrivacy: privacy, offlineMode: true, productionConfirmed: true };
   const plugins = vi.fn(() => []);
-  const ai = new AgentOrchestrator(store, registry, settings, plugins);
+  const bound:AgentToolSpec[]=[];
+  const ai = new AgentOrchestrator(store, registry, settings, plugins, undefined, ()=>bound);
   const readGrant = ai.authorizeTargets(scope);
   const run = async (extra: Partial<AgentRunRequest> = {}) => {
     const events: AgentStreamEvent[] = [];
     await ai.run({ runId: 'compare', readGrant, messages, ...extra }, e => events.push(e));
     return events;
   };
-  return { ai, run, scope, readGrant, settings, registry, store, plugins };
+  return { ai, run, scope, readGrant, settings, registry, store, plugins, bound };
 }
 
 describe('explicit database comparison grants', () => {
@@ -110,6 +112,37 @@ describe('explicit database comparison grants', () => {
     for (const id of ['left', 'right']) {
       const count = await registry.getSqlAdapter(id).executeQuery(query);
       expect(count.results[0].rows).toEqual([{ total: id === 'left' ? 6 : 7 }]);
+    }
+  });
+
+  it.each(['done','revoked','cancelled'])('exposes actions only for a complete set of current targets and audits %s', async state=>{
+    const {ai,run,scope,settings,bound}=await setup();
+    let enabled=true;
+    const execute=vi.fn(async()=>{
+      if(state==='revoked')enabled=false;
+      if(state==='cancelled')ai.abort('compare');
+      return {summary:'已调用插件 demo/compare',data:'transient-result'};
+    });
+    const pair=scope.targets.map((t,i)=>({id:t.connectionId,revision:t.connectionRevision,name:'同名订单库',role:'input'+i}));
+    const action=(name:string,pluginTargets:typeof pair):AgentToolSpec=>({
+      name,label:'比较',pluginAction:'compare',pluginId:'demo',pluginTargets,authorized:()=>enabled,risk:'read',
+      definition:{type:'function',function:{name,description:'比较',parameters:{type:'object'}}},execute,
+    });
+    bound.push(action('cb_pair',pair),action('cb_outside',[pair[0],{...pair[1],id:'not-selected'}]),
+      action('cb_changed',[{...pair[0],revision:'stale'}]),action('cb_none',[]));
+    const calls=['cb_outside','cb_changed','cb_none','cb_pair'].map(name=>({name,id:name,arguments:'{}'}));
+    provider.mockResolvedValueOnce({...response,toolCalls:calls}).mockResolvedValueOnce(response);
+    const events=await run();
+    expect(provider.mock.calls[0][0].tools.map(t=>t.function.name).filter(n=>n.startsWith('cb_'))).toEqual(['cb_pair']);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(events.at(-1)?.type).toBe(state==='done'?'done':'error');
+    const audit=settings.getAuditLogs().filter(log=>log.toolName==='cb_pair');
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({success:state==='done',connectionName:'同名订单库 / 同名订单库'});
+    expect(JSON.stringify(audit)).not.toContain('transient-result');
+    if(state!=='done'){
+      expect(provider).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(events)).not.toContain('transient-result');
     }
   });
 

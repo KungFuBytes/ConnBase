@@ -102,7 +102,7 @@ QuickJS 在 `run({text, view})` 中用 `view.id` 和 `view.slot` 区分入口。
 
 ### 需要已有连接的工具
 
-用 `node cli.cjs init field-check --bound-tool` 创建完整示例。在 `extension.runtime.bindings` 声明 1 至 4 个角色。全部角色都要满足，每个角色可在自己列出的驱动中任选其一。独立工具省略此字段。连接工具的 `ui`、`ai` 均为 `false`，不允许作为组合步骤。SDK 的 `check` 和打包校验还会检查跨字段约束，编辑器 Schema 只做结构检查。
+用 `node cli.cjs init field-check --bound-tool` 创建完整示例。在 `extension.runtime.bindings` 声明 1 至 4 个角色。工具箱普通运行需授权全部角色，每个角色可在自己列出的驱动中任选其一。独立工具省略此字段。连接工具的 `ui` 必须为 `false`，禁止作为组合步骤。若需要 AI、MCP 或 CLI，须声明[连接动作](#连接动作)。仅当至少一个动作包含 `ai` 入口时才设 `ai: true`。SDK 的 `check` 和打包校验还会检查跨字段约束，编辑器 Schema 只做结构检查。
 
 | 角色字段 | 约束 |
 | --- | --- |
@@ -112,7 +112,7 @@ QuickJS 在 `run({text, view})` 中用 `view.id` 和 `view.slot` 区分入口。
 | `capabilities` | 0 至 16 个不重复的能力标识。选中的连接器必须全部具备。声明能力用于筛选，无法直接调用驱动方法 |
 | `access` | `summary` 只收角色标识、驱动类型、要求的能力和连接的只读标志。`schema` 增加指定列名、基础类型、可空和主键标志。`rows` 同时增加所选列的原值。`plan` 增加单次确认后的预计执行计划。`routine` 增加指定函数或存储过程的标识 |
 
-权限列表以 `connections:bind` 开头。按顺序追加 `schema:read`（`schema` 或 `routine`）、`data:read`（`rows`）、`plans:read`（`plan`），每种只写一次。MySQL、PostgreSQL、SQLite 均支持 `schema`、`rows` 和 `plan`。`schema` 和 `rows` 需要 `sql.schema-session`，`rows` 还需 `sql.stream-rows`。用户在本机确认库、表、字段和行数。结构保护开启后禁止交付行值和执行计划。
+权限列表以 `connections:bind` 开头。按顺序追加 `schema:read`（`schema` 或 `routine`）、`data:read`（`rows`）、`plans:read`（`plan`），每种只写一次。若启用 AI，再追加 `ai:tool`。MySQL、PostgreSQL、SQLite 均支持 `schema`、`rows` 和 `plan`。`schema` 和 `rows` 需要 `sql.schema-session`，`rows` 还需 `sql.stream-rows`。用户在本机确认库、表、字段和行数。结构保护开启后禁止交付行值和执行计划。
 
 `routine` 需要 `sql.catalog-search` 和 `sql.routines`。宿主按角色生成函数和存储过程的右键菜单。运行时对应角色的 `routine` 包含 `database`、`type`（`function` 或 `procedure`）、`name`，可含 `schema`、`packageName` 和 `signature`。允许重载的连接器必须用参数类型签名区分目标。授权前和每次运行前精确核对。禁止返回定义、参数名、默认值、连接标识和凭据。该角色只读标识，不获得执行权限。
 
@@ -464,9 +464,9 @@ async function connect(signal, host) {
 
 ## 计算动作
 
-要为同一个工具提供多种计算，在 `extension.runtime.actions` 中声明 1 至 16 个动作。参见[样本指标清单](../examples/sdk/actions/manifest.json)和[实现](../examples/sdk/actions/index.mjs)。仅支持不带 `bindings` 的 QuickJS 和 Wasm 工具。连接器表单里的 `profile.actions` 用于刷新配置参数，不能用作计算动作。
+要为同一个工具提供多种计算，在 `extension.runtime.actions` 中声明 1 至 16 个动作。参见[样本指标清单](../examples/sdk/actions/manifest.json)和[实现](../examples/sdk/actions/index.mjs)。支持 QuickJS 和 Wasm 工具。连接器表单里的 `profile.actions` 用于刷新配置参数，不能用作计算动作。
 
-每项只含以下五个字段。插件声明哪些入口可以申请权限，用户再按动作和入口逐一授权。声明动作后，AI、MCP 和 CLI 不再提供该插件的通用文本调用。
+独立动作只含以下五个字段。带连接角色的动作还必须声明 `roles`。插件声明哪些入口可以申请权限，用户再按动作和入口逐一授权。声明动作后，AI、MCP 和 CLI 不再提供该插件的通用文本调用。
 
 | 字段 | 约束 |
 | --- | --- |
@@ -485,7 +485,16 @@ async function connect(signal, host) {
 
 根节点深度为 0，最大深度 5，最多 128 个模式节点。动作标识和各层字段禁用 `__proto__`、`prototype`、`constructor`、`connectionId`、`connectionName`、`lifecycle`。不支持未列出的关键字、默认值和类型转换。调用须显式传入 JSON 对象，参数最多 65536 个节点，序列化后最多 64 KiB。即使所有参数均为可选项，空参数也应传 `{}`。
 
-宿主先核对授权并校验参数，再向 `run` 传入 `action`、`arguments` 和空字符串 `text`。Wasm 入口读取同样的 JSON。桌面工具箱仍可独立传入 `text`，此时没有动作字段。返回值见[执行接口](../docs/PLUGIN_API_1_3.md#执行接口)。
+对于独立动作，宿主先核对授权并校验参数，再向 `run` 传入 `action`、`arguments` 和空字符串 `text`。Wasm 入口读取同样的 JSON。桌面工具箱仍可独立传入 `text`，此时没有动作字段。返回值见[执行接口](../docs/PLUGIN_API_1_3.md#执行接口)。
+
+### 连接动作
+
+用 `node cli.cjs init metrics --bound-actions` 创建[连接数值统计](../examples/sdk/bound-actions/manifest.json)。清单须同时声明 `runtime.bindings` 与 `runtime.actions`。每个动作的 `roles` 按输入顺序列出 1 至 4 个已声明的角色标识，禁止重复、空列表和未知角色。例如 `["source"]` 只读取当前授权的样本，即使工具还声明了其他角色。独立动作禁止包含 `roles`。
+
+- 授权时先为每个角色选定连接和读取范围，再为对应动作与调用入口确认这组目标。同一角色可分别绑定多条连接。重新授权同一连接的同一角色会使依赖原授权的动作失效。
+- 调用时宿主验证目标与参数。它将 `BoundActionInput` 序列化为 UTF-8 JSON，通过 QuickJS 的 `text` 或 Wasm 输入字节传入。解析结果为 `{kind:"connections", action, arguments, connections}`，其中 `connections` 只含所需角色，顺序与 `roles` 一致。工具箱普通调用传入 `{kind:"connections", text, connections}`。参见[两种输入的处理](../examples/sdk/bound-actions/index.mjs)。
+- 输入总计最多 64 KiB。宿主不会把授权令牌、连接 ID、地址或凭据放进角色数据。参数与所选字段的值仍可能含敏感信息。动作输出可能发送给模型或持有桥接令牌的客户端。请按最小范围申请权限，优先返回统计结果。
+- 每次调用重新核对连接会话、版本和范围。`plan` 仍需用户逐次核对语句。撤销、锁定、重连或切换结构保护后必须重新授权动作。
 
 ## 打包前验证
 

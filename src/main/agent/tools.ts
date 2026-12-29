@@ -27,6 +27,7 @@ export interface ToolRuntimeContext {
 export interface AgentToolSpec {
   pluginId?: string;
   pluginAction?: string;
+  pluginTargets?:Array<{id:string;revision:string;name:string;role:string}>;
   name: string;
   label: string;
   risk: ToolRiskLevel;
