@@ -33,7 +33,23 @@ describe('异构字段无损转换',()=>{
     expect(()=>resolveMapping({kind:'pairs',stamp:'now',key:'primary',pairs:[
       {left:'id',right:'id',conversion:descriptor},pair]},'primary',choices)).toThrow(ComparisonError);
   });
-  it('不自动转换键、近似数、日期、时间、定长文本、枚举、数组或未知声明',()=>{
+  it('不同精度仅允许同族普通列，拒绝时区、精度损失和伪造的转换描述',()=>{
+    const mysql=rule('mysql','datetime(3)','datetime(6)');
+    expect(mysql.kind).toBe('temporal');
+    const calc=compileConversion(mysql);
+    expect(calc.left('2024-02-29 23:59:59.012')).toBe('2024-02-29 23:59:59.012000');
+    expect(calc.left(null)).toBeNull();
+    expect(calc.right(null)).toBeNull();
+    expect(()=>calc.right('2024-02-29 23:59:59.012')).toThrow(ComparisonError);
+    expect(()=>compileConversion({...mysql,kind:'text'})).toThrow(ComparisonError);
+    const pg=rule('postgresql','time(6) without time zone','time(3) without time zone');
+    expect(conversionValue(pg,'12:30:00.12')).toBe('12:30:00.12');
+    expect(()=>conversionValue(pg,'12:30:00.122001')).toThrow(ComparisonError);
+    expect(conversionFor('mysql',col('time(3)','a',true),col('time(6)','b',true))).toBeUndefined();
+    expect(conversionFor('mysql',col('timestamp(3)'),col('timestamp(6)'))).toBeUndefined();
+    expect(conversionFor('postgresql',col('time(6) with time zone'),col('time(3) with time zone'))).toBeUndefined();
+  });
+  it('不把键、近似数、日期、时间、定长文本、枚举、数组或未知声明直接转成文本',()=>{
     for (const engine of ['mysql','sqlite','postgresql'] as const) {
       expect(conversionFor(engine,col('int'),col('INT'))).toBeUndefined();
       expect(conversionFor(engine,col('int','id',true),col('bigint','id',true))).toBeUndefined();

@@ -45,7 +45,7 @@ export interface ComparisonConversion {
   engine: ComparisonEngine;
   from: string;
   to: string;
-  kind: 'integer'|'text'|'integerToText'|'textToInteger'|'decimal';
+  kind: 'integer'|'text'|'integerToText'|'textToInteger'|'decimal'|'temporal';
 }
 export type ComparisonPair = { left:string; right:string; conversion?:ComparisonConversion };
 export type ComparisonMapping = { kind:'names' } | {

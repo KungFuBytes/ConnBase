@@ -156,21 +156,27 @@ it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在�
 },150000);
 
 const signedConversions = !!process.env.CONNBASE_TEST_DEV_CBP_DIR;
-it.skipIf(!signedConversions || !process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 签名包核对异构字段转换与选中行同步',async()=>{
+const networkConversions = [
+  { title: '异构字段转换', section: 'conversion' },
+  { title: '时间精度转换', section: 'temporal' },
+] as const;
+it.skipIf(!signedConversions || !process.env.CONNBASE_TEST_MYSQL_HOME).each(networkConversions)(
+  'MySQL 签名包核对 $title 与选中行同步',async({section})=>{
   const fixture='./fixtures/isolatedMysql.mjs';
   const db=await (await import(fixture)).startIsolatedMysql({activity:true});
   try {
     const {port,user,password}=db.options;
     await exercise('mysql',undefined,(registry,config)=>
-      checkMappedComparison(registry,config.id,'shop',undefined,'conversion'),
+      checkMappedComparison(registry,config.id,'shop',undefined,section),
     {port,username:user,password,database:'shop'});
   } finally { await db.close(); }
 },180000);
 
-it.skipIf(!signedConversions || !pgHome)('PostgreSQL 签名包核对异构字段转换与选中行同步',async()=>{
+it.skipIf(!signedConversions || !pgHome).each(networkConversions)(
+  'PostgreSQL 签名包核对 $title 与选中行同步',async({section})=>{
   await withPostgres(async(_directory,port,password)=>{
     await exercise('postgresql',undefined,(registry,config)=>
-      checkMappedComparison(registry,config.id,'postgres',undefined,'conversion'),
+      checkMappedComparison(registry,config.id,'postgres',undefined,section),
     {port,username:'postgres',password,database:'postgres'});
   });
 },240000);

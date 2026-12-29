@@ -1,11 +1,15 @@
 import React from 'react';
 import { comparisonLabels, comparisonRightName, type ComparedRow, type ComparisonMapping } from '../../../shared/types/rowComparison';
 
-export function fieldLabel(name: string, mapping?: ComparisonMapping) {
-  if (!mapping || mapping.kind === 'names') return name;
+export function fieldLabelParts(name: string, mapping?: ComparisonMapping) {
+  if (!mapping || mapping.kind === 'names') return [name];
   const label = name + ' → ' + comparisonRightName(mapping, name);
   const change = mapping.pairs.find(p => p.left === name)?.conversion;
-  return change ? label + '（' + change.from + ' → ' + change.to + '）' : label;
+  return change ? [label, '（' + change.from + ' → ' + change.to + '）'] : [label];
+}
+
+export function fieldLabel(name: string, mapping?: ComparisonMapping) {
+  return fieldLabelParts(name,mapping).join('');
 }
 
 function values(row: ComparedRow, side: 'left' | 'right', keyLabel: string, mapping?: ComparisonMapping) {

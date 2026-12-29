@@ -1,6 +1,7 @@
 import {canPairColumns, type ComparisonColumn, type ComparisonConversion, type ComparisonEngine,
   type ComparisonMapping} from '../types/rowComparison';
 import {ComparisonError} from './comparisonRows';
+import {temporalConverter} from './comparisonTemporal';
 
 type Integer = {family:'integer'; bits:number; unsigned:boolean};
 type Text = {family:'text'; characters?:number; bytes?:number};
@@ -45,6 +46,8 @@ function declaration(engine:ComparisonEngine,type:string):Declaration|undefined 
 
 export function conversionFor(engine:ComparisonEngine,left:ComparisonColumn,right:ComparisonColumn):ComparisonConversion|undefined {
   if (!['mysql','postgresql','sqlite'].includes(engine) || left.primaryKey || right.primaryKey || canPairColumns(left,right)) return;
+  if (temporalConverter(engine,left.type,right.type))
+    return {engine,from:left.type,to:right.type,kind:'temporal'};
   const a=declaration(engine,left.type),b=declaration(engine,right.type);
   if (!a || !b || (a.family!==b.family && (a.family==='decimal' || b.family==='decimal'))) return;
   const kind=a.family===b.family ? a.family : a.family==='integer'?'integerToText':'textToInteger';
@@ -102,6 +105,10 @@ export function compileConversion(spec:ComparisonConversion) {
   const column=(type:string)=>({type,name:'',primaryKey:false});
   if (typeof from!=='string' || typeof to!=='string' ||
       !sameConversion(conversionFor(engine,column(from),column(to)),spec)) return reject(invalid);
+  if (spec.kind==='temporal') {
+    const write=temporalConverter(engine,from,to)!,read=temporalConverter(engine,to,to)!;
+    return {left:(v:unknown)=>v===null?null:write(v),right:(v:unknown)=>v===null?null:read(v)};
+  }
   const a=declaration(engine,from)!, b=declaration(engine,to)!;
   function convert(source:Declaration,value:unknown):Value {
     if (value===null) return null;

@@ -10,7 +10,7 @@ import { conversionFor } from '../../src/shared/utils/comparisonConversion';
 import { ComparisonError } from '../../src/shared/utils/comparisonRows';
 
 export async function checkMappedComparison(registry: ConnectionRegistry, connectionId: string, database: string,
-    restricted?: string, section: 'all' | 'complete' | 'partial' | 'conversion' = 'all') {
+    restricted?: string, section: 'all' | 'complete' | 'partial' | 'conversion' | 'temporal' = 'all') {
   const { config, tunnel } = registry.getSession(connectionId);
   if (config.env !== 'local' || config.readOnly || !config.connectorId || tunnel ||
       (config.type !== 'sqlite' && (!['mysql','postgresql'].includes(config.type) ||
@@ -193,6 +193,101 @@ export async function checkMappedComparison(registry: ConnectionRegistry, connec
     expect(await source()).toEqual(before);
   }
 
+  async function temporalMappings() {
+    if (config.type !== 'mysql' && config.type !== 'postgresql') throw Error('Expected a network database');
+    const pg = config.type === 'postgresql';
+    const dateTime = (p: number) => pg ? 'timestamp(' + p + ') without time zone' : 'datetime(' + p + ')';
+    const time = (p: number) => 'time(' + p + ')' + (pg ? ' without time zone' : '');
+    const fields = ['started_at', 'ended_at', 'start_time', 'end_time', 'exact_at'];
+    const from = [dateTime(3), dateTime(6), time(3), time(6), dateTime(5)];
+    const to = [dateTime(6), dateTime(3), time(6), time(3), dateTime(6)];
+    const create = (table: string, types: string[]) => query('CREATE TABLE ' + table +
+      ' (id INT PRIMARY KEY, ' + fields.map((name, i) => name + ' ' + types[i]).join(', ') + ')');
+    await create(a, from);
+    await create(b, to);
+    const duration = pg ? '23:45:56.123' : '-123:45:56.123';
+    await query("INSERT INTO " + a + " VALUES (1,'2024-02-29 00:00:00.120','2025-12-31 23:59:59.123000'," +
+      "'07:08:09.003','04:05:06.200000','2025-01-02 03:04:05.98765')," +
+      "(2,'2025-01-01 00:00:00.000',NULL,'" + duration + "','00:00:00.000000',NULL)");
+    // Three target values differ by only a microsecond. JS Date would lose these differences.
+    await query("INSERT INTO " + b + " VALUES (1,'2024-02-29 00:00:00.120001','2025-12-31 23:59:59.555'," +
+      "'07:08:09.003001','04:05:06.111','2025-01-02 03:04:05.987651')");
+    const read = (table: string) => query('SELECT id, ' + fields.map(name => pg ? name + '::text AS ' + name : name)
+      .join(', ') + ' FROM ' + table + ' ORDER BY id');
+    const original = await read(b);
+    const match = { kind: 'primary' as const };
+    await expect(run({ action: 'fields', requestId: randomUUID(), left, right, match, mapping: { kind: 'names' } }))
+      .rejects.toThrow(/除主键外没有名称和类型相同的列/);
+    const compare = async () => {
+      const info = await run({ action: 'mapping', requestId: randomUUID(), left, right });
+      if (info.kind !== 'mapping') throw Error('Missing temporal mapping');
+      expect(info.left.slice(1).map(c => c.type.toLowerCase())).toEqual(from);
+      expect(info.right.slice(1).map(c => c.type.toLowerCase())).toEqual(to);
+      expect(conversionFor(info.engine, info.left[1], info.right[3])).toBeUndefined();
+      const pairs = info.left.map((column, i) => {
+        const dest = info.right[i];
+        if (!i) return { left: column.name, right: dest.name };
+        const conversion = conversionFor(info.engine, column, dest);
+        expect(conversion).toEqual({ engine: config.type, kind: 'temporal', from: column.type, to: dest.type });
+        return { left: column.name, right: dest.name, conversion };
+      });
+      const mapping = { kind: 'pairs' as const, key: 'primary' as const, stamp: info.stamp, pairs };
+      const report = await run({ action: 'compare', requestId: randomUUID(), left, right, match, mapping, ignored: [] });
+      if (report.kind !== 'report') throw Error('Missing temporal comparison');
+      expect(report.sync.disabled).toBeFalsy();
+      return report;
+    };
+    await query("UPDATE " + a + " SET ended_at='2025-12-31 23:59:59.123001' WHERE id=1");
+    await expect(compare()).rejects.toThrow(/ended_at.*舍入/);
+    await query("UPDATE " + a + " SET ended_at='2025-12-31 23:59:59.123000', end_time='04:05:06.200999' WHERE id=1");
+    await expect(compare()).rejects.toThrow(/end_time.*舍入/);
+    await query("UPDATE " + a + " SET end_time='04:05:06.200000' WHERE id=1");
+    const source = await read(a);
+    const { token, counts } = await compare();
+    expect(counts).toEqual({ left: 1, changed: 1, right: 0, same: 0 });
+    const view = await page(token);
+    expect(view.rows).toMatchObject([
+      { key: { id: 2 }, status: 'left' },
+      { key: { id: 1 }, status: 'changed', different: fields },
+    ]);
+    const ids = view.rowIds.map(id => id!);
+    const plan = await preview(token, ids, fields);
+    if (plan.kind !== 'syncPreview') throw Error('Missing temporal preview');
+    // PostgreSQL omits trailing zeros, MySQL includes the full declared scale.
+    const updated = {
+      started_at: '2024-02-29 00:00:00.' + (pg ? '12' : '120000'), ended_at: '2025-12-31 23:59:59.123',
+      start_time: pg ? '07:08:09.003' : '07:08:09.003000', end_time: pg ? '04:05:06.2' : '04:05:06.200',
+      exact_at: '2025-01-02 03:04:05.' + (pg ? '98765' : '987650'),
+    };
+    const inserted = {
+      started_at: '2025-01-01 00:00:00' + (pg ? '' : '.000000'), ended_at: null,
+      start_time: duration + (pg ? '' : '000'), end_time: pg ? '00:00:00' : '00:00:00.000', exact_at: null,
+    };
+    expect(plan.rows).toStrictEqual([
+      { id: ids[0], action: 'insert', fields: ['id', ...fields], ignoredValues: {}, converted: inserted },
+      { id: ids[1], action: 'update', fields, converted: updated },
+    ]);
+    expect(await read(b)).toEqual(original);
+    expect(await apply(token, plan.approval)()).toEqual({ kind: 'synced', insert: 1, update: 1 });
+    expect(await read(a)).toEqual(source);
+    expect(await read(b)).toEqual([{ id: 1, ...updated }, { id: 2, ...inserted }]);
+    const fresh = await compare();
+    expect(fresh.counts).toEqual({ left: 0, changed: 0, right: 0, same: 2 });
+    await run({ action: 'release', requestId: randomUUID(), token: fresh.token });
+    // A precision-only schema change may leave every PG text value, column
+    // name and table OID intact. Neither a saved mapping nor approval survives.
+    await query("UPDATE " + a + " SET end_time='04:05:06.222000' WHERE id=1");
+    const stale = await compare();
+    const pending = await preview(stale.token, (await page(stale.token)).rowIds.map(id=>id!), ['end_time']);
+    if (pending.kind !== 'syncPreview') throw Error('Missing precision change preview');
+    await query('ALTER TABLE ' + b + (pg ? ' ALTER COLUMN end_time TYPE ' : ' MODIFY COLUMN end_time ') + time(4));
+    const preserved = await read(b);
+    await expect(apply(stale.token, pending.approval)()).rejects.toThrow(/重新对比|已变化/);
+    await expect(run({ action: 'fields', requestId: randomUUID(), left, right, match, mapping: stale.mapping }))
+      .rejects.toThrow(/列定义已变化/);
+    expect(await read(b)).toEqual(preserved);
+  }
+
   async function completeMappings() {
     // Both familiar names exist in the target, with opposite meanings. The PK order also changes.
     await query('CREATE TABLE ' + a + '(tenant INT NOT NULL,item_id INT NOT NULL,amount INT,label VARCHAR(40),' +
@@ -320,6 +415,7 @@ export async function checkMappedComparison(registry: ConnectionRegistry, connec
   }
 
   try {
+    if (section === 'temporal') return await temporalMappings();
     if (section === 'conversion') return await convertedMappings();
     if (section !== 'partial') await completeMappings();
     if (section === 'complete') return;

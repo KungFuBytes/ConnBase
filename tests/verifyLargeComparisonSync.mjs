@@ -59,6 +59,11 @@ const bundle = await build({
               if (req.action === 'release') return { kind: 'released' };
               if (req.action === 'mapping') {
                 const col = (name, type, primaryKey = false) => ({ name, type, primaryKey });
+                if (test.temporal) return {kind:'mapping',engine:'postgresql',stamp:'e'.repeat(64),
+                  left:[col('id','integer',true),col('event_at','timestamp(3) without time zone'),
+                    col('zoned','timestamp(6) with time zone')],
+                  right:[col('id','integer',true),col('event_at','timestamp(6) without time zone'),
+                    col('zoned','timestamp(6) with time zone')]};
                 if (test.convert) return { kind:'mapping',engine:'postgresql',stamp:'c'.repeat(64),
                   left: [col('tenant','TEXT',true),col('id','int',true),col('title','integer'),col('note','text')],
                   right: [col('tenant','TEXT',true),col('id','int',true),col('amount','text'),col('memo','integer')] };
@@ -479,7 +484,17 @@ try {
   assert.ok(await fits());
   await click('调整选择');
   await click('恢复同名匹配');
-  await page.evaluate(() => { test.convert = false; });
+  await page.evaluate(() => { test.convert = false; test.temporal = true; });
+  await click('字段映射');
+  await allow.check();
+  const event = field('右方列 event_at');
+  assert.equal(await event.inputValue(),'');
+  assert.equal(await event.locator('option[value=zoned]').count(),0);
+  await event.selectOption('event_at');
+  await wait(/仅调整小数秒位数，不转换时区/);
+  assert.ok(await fits());
+  await click('取消映射');
+  await page.evaluate(() => { test.temporal = false; });
   await mode('normal');
   await start();
   assert.deepEqual((await requests('compare')).at(-1).ignored, []);

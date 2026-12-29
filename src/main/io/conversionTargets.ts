@@ -7,6 +7,40 @@ import {ComparisonError} from '../../shared/utils/comparisonRows';
 type Target={table:TransferTable;type:string;adapter:SqlAdapter};
 const unverified='无法确认转换目标的字符集，请检查目录读取权限和列定义。';
 
+const pgTime=/^(time|timestamp)(?:\(([0-6])\))? (with(?:out)?) time zone$/i;
+
+// information_schema.data_type omits fractional precision. Recover it also
+// for ordinary name matching, before picking comparable fields or keys.
+export async function precisePostgresColumns(adapter:SqlAdapter,table:TransferTable,columns:ColumnMeta[],signal:AbortSignal) {
+  if (!columns.some(c=>pgTime.test(c.type))) return columns;
+  const sql='SELECT a.attname AS field_name, pg_catalog.format_type(a.atttypid,a.atttypmod) AS declared '+
+    'FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class t ON t.oid=a.attrelid '+
+    'JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace '+
+    'WHERE n.nspname=$1 AND t.relname=$2 AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum';
+  try {
+    signal.throwIfAborted();
+    const query=adapter.capabilities?.['sql.bound-query'];
+    if (!query || !table.schema) throw Error();
+    const response=await query(sql,[table.schema,table.table],table.database,signal);
+    signal.throwIfAborted();
+    const [set]=response.results;
+    if (response.hasError || response.results.length!==1 || set.error || set.cancelled ||
+        set.rowCount!==columns.length || set.rows.length!==columns.length) throw Error();
+    return columns.map((column,i)=>{
+      const {field_name,declared}=set.rows[i];
+      if (field_name!==column.name || typeof declared!=='string') throw Error();
+      const known=pgTime.exec(column.type.toLowerCase()),actual=pgTime.exec(declared.toLowerCase());
+      if (!known && !actual) return column;
+      if (!known || !actual || known[1]!==actual[1] || known[3]!==actual[3] ||
+          (known[2]!==undefined && known[2]!==actual[2])) throw Error();
+      return {...column,type:declared};
+    });
+  } catch {
+    signal.throwIfAborted();
+    throw new ComparisonError('无法核对 PostgreSQL 时间精度，请检查目录读取权限和列定义。');
+  }
+}
+
 // Character counts alone cannot prove that the destination can represent the
 // text. Query the column rather than assuming the server or table default.
 async function encodings({adapter,type,table}:Target,names:Set<string>,signal:AbortSignal) {

@@ -37,9 +37,17 @@ function fixture(target:Partial<TransferTable>={},type='postgresql') {
   const session={config:{type,env:'local',readOnly:false}};
   const registry={getSession:()=>session,getSqlAdapter:(id:string)=>id===left.connectionId?a:b} as unknown as ConnectionRegistry;
   const controller=new AbortController();
-  const capture=()=>captureScope(registry,left,right,[columns,columns],[],controller.signal);
+  const capture=(actual=columns)=>captureScope(registry,left,right,[columns,actual],[],controller.signal);
   return {a,b,capture,controller};
 }
+
+it('rejects a mismatch between the mapped temporal declaration and the verified table snapshot',async()=>{
+  for (const [engine,type] of [['postgresql','timestamp(6) without time zone'],['mysql','datetime(3)']]) {
+    const {capture}=fixture({table:'target'},engine);
+    const result=await capture([columns[0],{...columns[1],type}]);
+    expect(result.sync.disabled).toBeTruthy();
+  }
+});
 
 it('blocks same-table aliases even when equivalent PostgreSQL start times use different precision',async()=>{
   const {a,b,capture,controller}=fixture();

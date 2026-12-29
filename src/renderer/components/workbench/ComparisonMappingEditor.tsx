@@ -166,6 +166,8 @@ export function ComparisonMappingEditor({ source, mapping, mode, left, right, ca
           每列只能使用一次。切换方式会重置选择，只预选同名同类型的列。</p>
         {allow && <p>请手动选择可转换的非键列。按右方类型比较和写入，类型变化的列不能作为匹配键。
           {source.engine !== 'sqlite' && '定点数不舍入。'}</p>}
+        {changes.some(p=>p.conversion?.kind==='temporal') &&
+          <p>仅调整小数秒位数，不转换时区。缩短精度时只能移除末尾的零。</p>}
         {stale && <Alert tone="warning">表结构已变化，请重新核对映射。</Alert>}
         {error && <Alert tone="danger">{error}请调整映射或返回选表。</Alert>}
         <table className="cbui-table table-fixed" aria-label="字段映射">

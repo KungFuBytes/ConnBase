@@ -6,7 +6,7 @@ import { differenceTypes } from '../../shared/types/rowComparison';
 import type { TransferTable } from '../../shared/types/transfer';
 import { canonical, ComparisonError, comparisonTable, definition, inspect, projection, rowId } from '../../shared/utils/comparisonRows';
 import { mappedConversions } from '../../shared/utils/comparisonConversion';
-import { conversionTargets } from './conversionTargets';
+import { conversionTargets, precisePostgresColumns } from './conversionTargets';
 import { checkSqliteSource } from './sqliteComparison';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { ComparisonSpool } from './comparisonSpool';
@@ -52,7 +52,8 @@ function endpoint(registry: ConnectionRegistry, t: TransferTable) {
       signal.throwIfAborted();
       if (type === 'sqlite') await checkSqliteSource(adapter, table, signal);
       if (result.schema !== table.schema) throw new ComparisonError(changed);
-      return inspect(table, result);
+      const columns=inspect(table, result);
+      return type==='postgresql' ? precisePostgresColumns(adapter,table,columns,signal) : columns;
     },
     async count(signal: AbortSignal) {
       const result = await adapter.executeQuery(sql, t.database, signal);

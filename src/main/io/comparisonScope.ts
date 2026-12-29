@@ -11,6 +11,7 @@ export type SyncScope={
   recheck:(signal:AbortSignal)=>Promise<void>;
 };
 const changed='连接、权限或表结构已变化，请重新对比。';
+const temporal=/^(?:datetime|time|timestamp)(?:\(| |$)/i;
 
 // Read-only comparison can still run on views or on a session that cannot prove its write scope.
 export async function captureScope(registry:ConnectionRegistry,left:TransferTable,right:TransferTable,
@@ -66,8 +67,14 @@ export async function captureScope(registry:ConnectionRegistry,left:TransferTabl
       if (stamp) throw Error(changed);
       const snapshot=await inspectTable(session,table);
       const fields=snapshot.structure.columns;
-      if (fields.length!==columns[index].length || fields.some((c,i)=>
-        c.name!==columns[index][i].name || c.primaryKey!==columns[index][i].primaryKey)) throw Error(changed);
+      if (fields.length!==columns[index].length || fields.some((c,i)=>{
+        const expected=columns[index][i];
+        if (c.name!==expected.name || c.primaryKey!==expected.primaryKey) return true;
+        // These types use the same catalog spelling in both snapshots. Do not
+        // authorize a mapping across a concurrent change to fractional seconds.
+        return (temporal.test(c.type) || temporal.test(expected.type)) &&
+          c.type.toLowerCase()!==expected.type.toLowerCase();
+      })) throw Error(changed);
       stamp=snapshot.identity+snapshot.revision;
     },abort);
     abort.throwIfAborted();

@@ -4,7 +4,7 @@ import {
   type ComparisonMapping, type ComparisonMatch, type SelectedSyncPreview,
 } from '../../../shared/types/rowComparison';
 import { Alert, Button, DialogBody, DialogFooter, Field, Input, Select } from '../../design-system';
-import { ComparisonRows, fieldLabel } from './ComparisonRows';
+import { ComparisonRows, fieldLabel, fieldLabelParts } from './ComparisonRows';
 import { OmittedColumns } from './ComparisonMappingEditor';
 import { mappedConversions } from '../../../shared/utils/comparisonConversion';
 
@@ -256,8 +256,12 @@ export function SyncReview({ plan, match, mapping, ignored, left, right, table, 
           <tbody>{item.fields.map(k => {
             const ignored = item.action === 'insert' && Object.hasOwn(item.ignoredValues, k);
             const source = originalValue(item, row, k);
+            const [label, types] = fieldLabelParts(k, mapping);
             return <tr key={k}>
-              <td>{fieldLabel(k, mapping)}{ignored && <strong className="block text-[var(--cb-danger)]">忽略列</strong>}</td>
+              <td className="[word-break:normal] [overflow-wrap:anywhere]">{label}
+                {types && <span className="block text-[var(--cb-secondary)]">{types}</span>}
+                {ignored && <strong className="block text-[var(--cb-danger)]">忽略列</strong>}
+              </td>
               <td className="select-text font-mono-code whitespace-pre-wrap">{adding ? '无此主键' : value(row.right![k])}</td>
               <td className="select-text font-mono-code whitespace-pre-wrap">{value(source)}</td>
               {item.converted && <td className="select-text font-mono-code whitespace-pre-wrap">
