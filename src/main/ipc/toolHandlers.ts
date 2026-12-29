@@ -3,6 +3,8 @@ import type { CryptoStore } from '../security/cryptoStore';
 import { writeFile } from 'node:fs/promises';
 import { ScriptHost } from '../plugins/scriptHost';
 import { PluginSnapshots } from '../plugins/pluginSnapshots';
+import {ToolBindings} from '../plugins/toolBindings';
+import type {BindingRef,BindingRequest,BindingRun} from '../../shared/types/toolBindings';
 import { SnapshotSources } from '../plugins/snapshotSources';
 import type { SnapshotRequest, ToolQueryRequest } from '../../shared/types/pluginSnapshot';
 import { ExtensionGrants, identity, fingerprint } from '../plugins/extensionGrants';
@@ -90,16 +92,20 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     requireValid(identity(available(tool.id))===identity(tool),'插件已更换，请重新确认');
     return tools.extensionFiles(tool);
   }
+  const bindings=new ToolBindings(registry,scripts,()=>tools.list(),recheck,()=>window()?.webContents.mainFrame,
+    detail=>confirm(window()!,'允许工具使用这个连接？',detail,'授权此连接'),schemaOnly);
   const snapshots = new PluginSnapshots(new SnapshotSources(registry, schemaOnly), scripts,
     () => tools.list(), tool => tools.extensionFiles(tool), () => window()?.webContents.mainFrame,
     (detail,query) => confirm(window()!, query?'仅本次允许工具查询以下表数据？':'仅本次允许工具处理此快照？', detail, '授权并运行'));
   registry.onSessionClosed = id => {
+    bindings.clear(id);
     snapshots.sources.clear(id);
     snapshots.invalidate();
   };
   const panels=new PluginPanels(scripts,available,theme,(owner,tool)=>
     confirm(owner,'允许面板启动本机程序？',tool.name+'\n'+grants.executable(tool)+'\n该程序以当前用户权限运行。','运行'));
   function invalidate() {
+    bindings.invalidate();
     snapshots.revoke();
     scripts.invalidate();
     protocols.invalidate();
@@ -118,6 +124,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     }
   }
   function reset(id:string) {
+    bindings.clear(undefined,id);
     scripts.cancelPlugin(id);
     clearAccess(id,tools.list());
     invalidate();
@@ -126,6 +133,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   const localFiles = new LocalBinlogFiles(() => window()?.webContents.mainFrame);
   function shutdown() {
     generation++;
+    bindings.clear();
     localFiles.close();
     resetPreview();
     snapshots.revoke();
@@ -224,8 +232,12 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   handle('plugins:previewToolQuery', (request: ToolQueryRequest) => snapshots.previewQuery(request));
   handle('plugins:runSnapshot', (token: string) => snapshots.run(token));
   handle('plugins:revokeSnapshot', (token: string) => snapshots.revoke(token));
+  handle('plugins:listBindings',(tool:BindingRef)=>bindings.list(tool));
+  handle('plugins:grantBinding',(request:BindingRequest)=>bindings.grant(request));
+  handle('plugins:revokeBinding',(token:string)=>bindings.revoke(token));
+  handle('plugins:runBound',(request:BindingRun)=>bindings.run(request));
   handle('plugins:run',(request: ScriptRequest)=>scripts.run(request));
-  handle('plugins:cancel',(id: string)=>{ scripts.cancel(id); protocols.cancel(id); });
+  handle('plugins:cancel',(id: string)=>{ bindings.cancel(id);scripts.cancel(id); protocols.cancel(id); });
   registry.plugins.attach(tools);
   handle('tools:list', () => tools.list());
   handle('tools:official', () => catalog().list());

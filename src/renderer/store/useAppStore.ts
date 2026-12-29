@@ -1,5 +1,5 @@
-import { connectorFor, matchingConnectors, toolRequirements, enabledConnectors, pluginCatalog, type Plugin, type ToolPlugin } from '../../shared/plugins/catalog';
-import type { LocalTool } from '../../shared/types/localTools';
+import { isBinlogTool, connectorFor, matchingConnectors, toolRequirements, enabledConnectors, pluginCatalog, type Plugin, type ToolPlugin } from '../../shared/plugins/catalog';
+import {connectionBindings,type LocalTool} from '../../shared/types/localTools';
 import type { BinlogLocation } from '../../shared/types/workspace';
 import type { BinlogTable } from '../components/tools/binlogScope';
 import { create } from 'zustand';
@@ -45,6 +45,7 @@ export type DesktopPage = 'workbench' | 'tools' | 'extensions';
 interface AppStoreState {
   page: DesktopPage;
   protocolPluginId:string|null;
+  bindingLaunch?:{id:string;connectionId:string;role:string};
   openProtocol:(id:string)=>void;
   dependency?: DependencyTask;
   focusPlugin?: string;
@@ -52,8 +53,8 @@ interface AppStoreState {
   returnFromDependency: (cancel?: boolean) => void;
   navigate: (page: DesktopPage) => void;
   plugins: Plugin[];
-  newConnection: (pluginId: string, tool?: ToolPlugin) => void;
-  connectionTool?: Pick<ToolPlugin, 'id' | 'version'>;
+  newConnection: (pluginId: string, tool?: ToolPlugin, binding?:{role:string;created:(id:string)=>void}) => void;
+  connectionTool?: Pick<ToolPlugin, 'id' | 'version'> & {binding?:{role:string;created:(id:string)=>void}};
   requestedConnector: string | null;
   localTools: LocalTool[];
   setLocalTools: (tools: LocalTool[]) => void;
@@ -260,10 +261,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().navigate('extensions');
       return;
     }
-    set({page:'tools',protocolPluginId:id,agentPanelOpen:false});
+    set({page:'tools',protocolPluginId:id,bindingLaunch:undefined,agentPanelOpen:false});
   },
   navigate: page => set(s => ({
-    page, protocolPluginId:null, agentPanelOpen: false,
+    page, bindingLaunch:undefined, protocolPluginId:null, agentPanelOpen: false,
     sidebarTab: page === 'workbench' && s.sidebarTab === 'history' ? 'explorer' : s.sidebarTab,
     dependency: page === 'extensions' && s.page === 'extensions' ? s.dependency : undefined, focusPlugin:undefined,
   })),
@@ -290,15 +291,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (get().statuses[conn.id] && !connectorFor(plugins,conn)?.available) get().forgetConnectionSession(conn.id);
     }
   },
-  newConnection: (pluginId, tool) => {
+  newConnection: (pluginId, tool, binding) => {
     const {plugins} = get();
-    const choices = tool ? matchingConnectors(plugins, tool) : enabledConnectors(plugins);
+    const choices = tool ? matchingConnectors(plugins, tool,binding?.role) : enabledConnectors(plugins);
     if (!choices.some(p => p.id === pluginId)) {
       get().pushToast({level:'warning', title:'连接器不可用，请在扩展中心检查插件。'});
       return;
     }
     set({ requestedConnector:pluginId, editingConnection:null, connectionModalOpen:true,
-      connectionTool:tool && {id:tool.id, version:tool.version} });
+      connectionTool:tool && {id:tool.id, version:tool.version,...(binding && {binding})} });
   },
   openBinlog: (connectionId, toolId, at, target) => {
     const { connections, plugins, openTab, pushToast } = get();
@@ -318,11 +319,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       });
       return;
     }
-    if (connector?.available && toolId && (!tool?.available || !tool.targets.includes('mysql'))) {
+    if (connector?.available && toolId && (!tool?.available || !isBinlogTool(tool))) {
       get().resolveDependency({ id:toolId, taskName:'Binlog', binlogTool:true, binlog:{connectionId,toolId,at,target} });
       return;
     }
-    if (!connector || tool?.kind !== 'tool' || !tool.targets.includes('mysql') ||
+    if (!connector || tool?.kind !== 'tool' || !isBinlogTool(tool) ||
         !matchingConnectors(plugins,tool).includes(connector)) {
       pushToast({level: 'warning', title: tool?.reason || '此连接不支持 Binlog 读取，请选择兼容的 MySQL 连接。'});
       get().navigate('extensions');

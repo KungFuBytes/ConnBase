@@ -6,7 +6,7 @@ import type { LocalTool } from '../../../shared/types/localTools';
 import type { ScriptResult } from '../../../shared/types/pluginScript';
 import type { ConnectionConfig } from '../../../shared/types/connection';
 import type { WorkspaceTab } from '../../../shared/types/workspace';
-import { connectorFor, matchingConnections, matchingConnectors, toolRequirements, type ToolPlugin } from '../../../shared/plugins/catalog';
+import { isBinlogTool, connectorFor, matchingConnections, matchingConnectors, toolRequirements, type ToolPlugin } from '../../../shared/plugins/catalog';
 import { formatError } from '../../../shared/utils/formatters';
 import { useAppStore } from '../../store/useAppStore';
 import { getApi } from '../../services/api';
@@ -26,7 +26,7 @@ export function BinlogTab({tab}: {tab: WorkspaceTab}) {
   const conn = connections.find(c => c.type === 'mysql' && c.id === tab.connectionId);
   const status = statuses[tab.connectionId];
   const tool = localTools.find(t => t.id === tab.toolId && !t.connector);
-  const plugin = plugins.find((p): p is ToolPlugin => p.id === tab.toolId && p.kind === 'tool' && p.targets.includes('mysql'));
+  const plugin = plugins.find((p): p is ToolPlugin => p.id === tab.toolId && p.kind === 'tool' && isBinlogTool(p));
   const connector = conn && connectorFor(plugins, conn);
   const options = plugin ? matchingConnections(plugins,plugin,connections) : [];
   const driver = plugin && matchingConnectors(plugins,plugin)[0];

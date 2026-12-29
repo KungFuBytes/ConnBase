@@ -1,0 +1,182 @@
+import {useLayoutEffect,useRef,useState} from 'react';
+import {Button,Field,Select} from '../../design-system';
+import {getApi} from '../../services/api';
+import {useAppStore} from '../../store/useAppStore';
+import {matchingConnections,matchingConnectors,type ToolPlugin} from '../../../shared/plugins/catalog';
+import {connectionBindings,type LocalTool,type ToolBinding} from '../../../shared/types/localTools';
+import type {BindingGrant,BindingRef,BindingSelection} from '../../../shared/types/toolBindings';
+import type {ConnectionConfig} from '../../../shared/types/connection';
+import type {ColumnMeta} from '../../../shared/types/database';
+import {accessLabel} from './PluginInfo';
+import {pluginError} from './ExtensionActions';
+
+export function bindingRef(tool:LocalTool):BindingRef {
+  return {id:tool.id,version:tool.version,scriptHash:tool.scriptHash!};
+}
+
+type GrantAction=(target?:BindingSelection)=>Promise<void>;
+
+function TableScope({config,role,onGrant,busy}:{
+  config:ConnectionConfig;role:ToolBinding;onGrant:GrantAction;busy:boolean;
+}) {
+  const id=config.id;
+  const tree=useAppStore(s=>s.sqlTrees[id]);
+  const loading=useAppStore(s=>!!s.loadingSchemas[id]);
+  const refresh=useAppStore(s=>s.refreshSchema);
+  const tables=(tree?.databases??[]).flatMap(db=>{
+    const objects=db.schemas?.flatMap(sc=>sc.tables.map(t=>({table:t.name,schema:sc.name}))) ??
+      (db.tables??[]).map(t=>({table:t.name,schema:t.schema}));
+    return objects.map(t=>({database:db.name,table:t.table,
+      ...(config.type==='postgresql' && {schema:t.schema??'public'})}));
+  });
+  const [key,setKey]=useState('');
+  const [columns,setColumns]=useState<ColumnMeta[]>([]);
+  const [selected,setSelected]=useState<string[]>([]);
+  const [limit,setLimit]=useState(20);
+  const [problem,setProblem]=useState('');
+  const [fetching,setFetching]=useState(false);
+  const table=tables.find(t=>JSON.stringify(t)===key);
+  const target=table?key:'';
+  useLayoutEffect(()=>{
+    let current=true;
+    setProblem('');setColumns([]);setSelected([]);setFetching(!!target);
+    if (target) {
+      const {database,table,schema}=JSON.parse(target);
+      void getApi().sql.getTableStructure(id,database,table,schema).then(result=>{
+        if(current) setColumns(result.columns);
+      },()=>{if(current) setProblem('无法读取字段，请刷新表目录后重试。');})
+        .finally(()=>{if(current) setFetching(false);});
+    }
+    return ()=>{current=false;};
+  },[id,target,tree]);
+  const rows=role.access==='rows';
+  return <>
+    <div className="flex flex-wrap gap-2 items-end">
+      <Field label={role.label+' · 数据表'} className="flex-1 min-w-40">
+        <Select value={target} disabled={busy||loading} onChange={e=>setKey(e.target.value)}>
+          <option value="">{loading?'正在读取目录':tables.length?'选择数据表':'请加载表目录'}</option>
+          {tables.map(t=><option key={JSON.stringify(t)} value={JSON.stringify(t)}>
+            {[t.database,t.schema,t.table].filter(Boolean).join(' / ')}
+          </option>)}
+        </Select>
+      </Field>
+      <Button size="sm" disabled={busy||loading} onClick={()=>void refresh(id)}>刷新表目录</Button>
+      {rows && <Field label={role.label+' · 行数上限'}>
+        <Select value={limit} disabled={busy} onChange={e=>setLimit(Number(e.target.value))}>
+          {[1,10,20,50,100,200].map(n=><option key={n} value={n}>{n} 行</option>)}
+        </Select>
+      </Field>}
+    </div>
+    {fetching && <div role="status">正在读取字段…</div>}
+    {problem && <p role="alert" className="ct-error">{problem}</p>}
+    {table && !!columns.length && <>
+      <div className="max-h-40 overflow-auto grid gap-1" style={{gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,180px),1fr))'}}>
+        {columns.map(({name})=><label key={name} className="flex items-center gap-2 min-w-0">
+          <input type="checkbox" disabled={busy||(!selected.includes(name)&&selected.length>=32)}
+            checked={selected.includes(name)} onChange={e=>setSelected(e.target.checked?
+              [...selected,name]:selected.filter(s=>s!==name))}/>
+          <span className="truncate" title={name}>{name}</span>
+        </label>)}
+      </div>
+      <p>{rows?'按整表范围读取所选字段的原值，行顺序不固定。':'只发送字段名、基础类型、可空和主键信息。'}已选 {selected.length} / 32 列</p>
+      <div><Button size="sm" disabled={!selected.length||busy} onClick={()=>void onGrant({...table,
+        columns:columns.map(c=>c.name).filter(name=>selected.includes(name)),...(rows&&{limit})})}>授权{role.label}</Button></div>
+    </>}
+  </>;
+}
+
+function RoleChoice({tool,plugin,role,busy,grant,update,initial}:{
+  tool:LocalTool;plugin:ToolPlugin;role:ToolBinding;busy:boolean;grant?:BindingGrant;
+  update:(action:()=>Promise<unknown>)=>Promise<void>;initial?:string;
+}) {
+  const {plugins,connections,statuses,connect,newConnection,selectedConnectionId}=useAppStore();
+  const options=matchingConnections(plugins,plugin,connections,role.role);
+  const matches=matchingConnectors(plugins,plugin,role.role);
+  const preferred=initial??selectedConnectionId;
+  const [current,setCurrent]=useState(()=>options.find(c=>c.id===preferred)?.id??(options.length===1?options[0].id:''));
+  const config=options.find(c=>c.id===(grant?.connectionId??current));
+  const status=config && statuses[config.id];
+  const scope=grant?.selection;
+  const provider=matches[0];
+  const approve:GrantAction=async selection=>{
+    if(!config)return;
+    await update(()=>getApi().plugins.grantBinding({tool:bindingRef(tool),role:role.role,connectionId:config.id,
+      ...(selection && {selection})}));
+  };
+  return <fieldset className="min-w-0 grid gap-2 py-2 border-t border-[var(--cb-border)]" aria-label={role.label}>
+    <div className="flex flex-wrap items-end gap-2">
+      <Field label={role.label+' · 连接'} className="min-w-40 flex-1">
+        <Select disabled={busy||!!grant||!options.length} value={config?.id??''} onChange={e=>setCurrent(e.target.value)}>
+          <option value="">{options.length?'选择匹配的连接':'暂无匹配连接'}</option>
+          {options.map(c=><option key={c.id} value={c.id}>{c.name} · {c.env.toUpperCase()} · {c.type} · {statuses[c.id]?.status==='connected'?'已连接':'未连接'}</option>)}
+        </Select>
+      </Field>
+      {grant?<Button size="sm" onClick={()=>void update(()=>getApi().plugins.revokeBinding(grant.token))}>撤销{role.label}授权</Button>:<>
+        {config && status?.status!=='connected' && <Button size="sm" disabled={busy||status?.status==='connecting'}
+          onClick={()=>void connect(config.id)}>连接{role.label}</Button>}
+        {provider && <Button size="sm" disabled={busy} onClick={()=>newConnection(provider.id,plugin,
+          {role:role.role,created:setCurrent})}>新建{role.label}连接</Button>}
+      </>}
+    </div>
+    {grant?<p className="break-all">已授权 · {accessLabel[role.access]}{scope &&
+      ' · '+[scope.database,scope.schema,scope.table].filter(Boolean).join(' / ')+' · '+scope.columns.join('、')+
+      (scope.limit?' · 最多 '+scope.limit+' 行':'')}</p>
+      :config && status?.status==='connected' && (role.access==='summary'
+        ? <div><Button size="sm" disabled={busy} onClick={()=>void approve()}>授权{role.label}</Button></div>
+        : <TableScope key={config.id+'/'+status.connectedAt} config={config} role={role} busy={busy} onGrant={approve}/>)}
+  </fieldset>;
+}
+
+export function BindingControls({tool,busy,onTokens,initial}:{
+  tool:LocalTool;busy:boolean;onTokens:(tokens:string[])=>void;initial?:{connectionId:string;role:string};
+}) {
+  const roles=connectionBindings(tool.extension);
+  const plugins=useAppStore(s=>s.plugins);
+  const statuses=useAppStore(s=>s.statuses);
+  const plugin=plugins.find(p=>p.id===tool.id);
+  const [grants,setGrants]=useState<BindingGrant[]>([]);
+  const [waiting,setWaiting]=useState(false);
+  const [problem,setProblem]=useState('');
+  const seq=useRef(0);
+  const accepted=useRef<typeof initial>(undefined);
+  async function update(action?:()=>Promise<unknown>) {
+    const ticket=++seq.current;
+    onTokens([]);setWaiting(true);setProblem('');
+    try {
+      if(action) {
+        await action();
+        if(seq.current!==ticket)return;
+      }
+      const approved=await getApi().plugins.listBindings(bindingRef(tool));
+      if(seq.current!==ticket)return;
+      setGrants(approved);
+      const different=initial && approved.some(g=>g.role===initial.role && g.connectionId!==initial.connectionId);
+      if(!different)accepted.current=initial;
+      if(different && accepted.current!==initial) {
+        setProblem('当前入口与已授权连接不同。请先撤销原授权，再核对新连接。');
+        return;
+      }
+      const tokens=roles.flatMap(role=>approved.filter(item=>item.role===role.role).map(item=>item.token));
+      if(tokens.length===roles.length)onTokens(tokens);
+    } catch(error) {
+      if(seq.current===ticket)setProblem(pluginError(error));
+    } finally {
+      if(seq.current===ticket)setWaiting(false);
+    }
+  }
+  useLayoutEffect(()=>{
+    void update();
+    return ()=>{seq.current++;};
+  },[statuses,plugins,tool,initial]);
+  if(plugin?.kind!=='tool'||!plugin.available)return null;
+  return <div className="grid gap-2 px-3 py-2 text-sm">
+    {roles.map(role=><RoleChoice key={role.role} role={role} tool={tool} plugin={plugin}
+      initial={initial?.role===role.role?initial.connectionId:undefined}
+      busy={waiting||busy} grant={grants.find(g=>g.role===role.role)} update={update}/>)}
+    <div className="flex flex-wrap items-center gap-2">
+      <span>连接断开或工作台锁定后需重新授权。</span>
+      {problem&&<><span role="alert" className="ct-error">{problem}</span>
+        <Button size="sm" disabled={waiting} onClick={()=>void update()}>重新核对授权</Button></>}
+    </div>
+  </div>;
+}

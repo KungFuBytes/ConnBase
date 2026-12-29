@@ -162,7 +162,7 @@ function ConnectionForm() {
   const label = active?.name ?? form.type;
   const kind = active?.profile.kind;
   const file = active?.profile.transport === 'file';
-  const choices = task ? tool?.kind === 'tool' ? matchingConnectors(plugins,tool) : []
+  const choices = task ? tool?.kind === 'tool' ? matchingConnectors(plugins,tool,task.binding?.role) : []
     : enabledConnectors(plugins).filter(p => !editing || p.driver === editing.type);
   const supported = !!active && choices.includes(active);
   const canSwitch = choices.length > 1 || (!supported && choices.length > 0);
@@ -292,7 +292,8 @@ function ConnectionForm() {
       const state = useAppStore.getState();
       if (!state.connectionModalOpen || state.connectionTool !== task) return;
       close();
-      if (task) state.openBinlog(saved.id, task.id);
+      if (task?.binding) task.binding.created(saved.id);
+      else if (task) state.openBinlog(saved.id, task.id);
       if (connectAfter) {
         await connect(saved.id);
       } else {
@@ -313,6 +314,7 @@ function ConnectionForm() {
       title={canSwitch ? action + '连接' : `${action} ${label} 连接`}
       icon={<DbIcon type={form.type} size={22} />}
       description={!supported ? '连接器或工具不可用，请切换连接器或在扩展中心恢复插件。'
+        : task?.binding ? `用于「${tool?.name}」。已按连接角色筛选，保存后回到工具确认授权。`
         : task ? `用于「${tool?.name}」。仅显示匹配的连接器，连接成功后自动检测日志读取权限。` : undefined}
       onClose={() => { if (!saving) close(); }}
       initialFocusRef={initialFocus}

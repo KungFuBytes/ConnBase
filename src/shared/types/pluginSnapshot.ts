@@ -1,4 +1,4 @@
-import type { LocalTool } from './localTools';
+import {connectionBindings,type LocalTool} from './localTools';
 import { scriptLimits, type ScriptResult } from './pluginScript';
 import { pluginCatalog } from '../plugins/catalog';
 
@@ -44,7 +44,7 @@ export function snapshotTools(installed: LocalTool[]) {
   const available = new Set(pluginCatalog(installed).filter(item => item.available && item.kind === 'tool').map(item => item.id));
   return installed.filter(tool => {
     const runtime = tool.extension?.runtime.type;
-    return available.has(tool.id) && tool.script === 'extension' && !tool.connector && !!tool.scriptHash &&
+    return available.has(tool.id) && tool.script === 'extension' && !tool.connector && !!tool.scriptHash && !connectionBindings(tool.extension).length &&
       (runtime === 'quickjs' || runtime === 'wasm' || runtime === 'pipeline');
   });
 }

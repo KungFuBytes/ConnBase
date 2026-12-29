@@ -1,7 +1,7 @@
 import { Button } from '../../design-system';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Blocks, Database, Plus, X } from 'lucide-react';
-import { connectorFor, matchingConnectors, matchingConnections, type Plugin, type ToolPlugin } from '../../../shared/plugins/catalog';
+import { isBinlogTool, boundToolsFor, connectorFor, matchingConnectors, matchingConnections, type Plugin, type ToolPlugin } from '../../../shared/plugins/catalog';
 import type { LocalTool, ToolPreview } from '../../../shared/types/localTools';
 import { formatError } from '../../../shared/utils/formatters';
 import { getApi } from '../../services/api';
@@ -15,7 +15,7 @@ import { ProtocolWorkspace } from './ProtocolWorkspace';
 import { ExtensionRunner } from './ScriptRunner';
 
 const binlogTools = (plugins: Plugin[]) => plugins.filter((p): p is ToolPlugin =>
-  p.kind === 'tool' && p.available && p.targets.includes('mysql'));
+  p.kind === 'tool' && p.available && isBinlogTool(p));
 
 export function ConnectionTools({ connectionId, menu, close }: {
   connectionId: string;
@@ -23,17 +23,25 @@ export function ConnectionTools({ connectionId, menu, close }: {
   close?: () => void;
 }) {
   const plugins = useAppStore(s => s.plugins);
-  const connection = useAppStore(s => s.connections.find(c => c.id === connectionId && c.type === 'mysql'));
+  const connection = useAppStore(s => s.connections.find(c => c.id === connectionId));
   const tools = useAppStore(s => s.localTools);
   const open = useAppStore(s => s.openBinlog);
   const navigate = useAppStore(s => s.navigate);
   const visible = connection ? binlogTools(plugins).filter(tool =>
     matchingConnections(plugins,tool,[connection]).length > 0) : [];
-  if (!menu && !visible.length) return null;
+  const bound=connection?boundToolsFor(plugins,connection):[];
+  if (!menu && !visible.length && !bound.length) return null;
   const list = <div className="ct-tree" style={menu && {
     position: 'fixed', left: Math.min(menu.x, innerWidth - 255), top: Math.min(menu.y, innerHeight - 300),
   }}>
-    <small>MySQL 专项工具</small>
+    {bound.length>0 && <small>连接工具</small>}
+    {bound.map(({tool,binding})=><button key={tool.id+'/'+binding.role} title={tool.description}
+      onClick={()=>{
+        close?.();
+        navigate('tools');
+        useAppStore.setState({bindingLaunch:{id:tool.id,connectionId,role:binding.role}});
+      }}><Blocks/>{tool.name} · {binding.label}</button>)}
+    {visible.length>0 && <small>MySQL 专项工具</small>}
     {visible.map(p => {
       const item = tools.find(t => t.id === p.id);
       return <button key={p.id} title={item ? filterLabel(item) : p.description}
@@ -174,7 +182,9 @@ export function usePackageReview() {
 export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
   const { connections, statuses, selectedConnectionId, selectConnection, newConnection, openBinlog,
     localTools, plugins, navigate, protocolPluginId, openProtocol } = useAppStore();
-  const [selectedTool, setSelectedTool] = useState<string>();
+  const initial=useAppStore(s=>s.bindingLaunch);
+  const [selectedTool, setSelectedTool] = useState<string|undefined>(initial?.id);
+  useEffect(()=>{if(initial)setSelectedTool(initial.id);},[initial]);
   const dependency = useAppStore(s => s.dependency);
   const focusPlugin = useAppStore(s => s.focusPlugin);
   const {busy,error,setError,preview,remove,setRemove,pick,installedRevision,toggle,review,previewOfficial,loading} = usePackageReview();
@@ -195,7 +205,7 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
     if (!plugin.available) return;
     if (plugin.kind === 'protocol') return openProtocol(plugin.id);
     if (plugin.kind === 'connector') return newConnection(plugin.id);
-    if (plugin.targets.includes('mysql')) {
+    if (isBinlogTool(plugin)) {
       if (conn && matchingConnections(plugins,plugin,[conn]).length) openBinlog(conn.id, plugin.id);
       else {
         const provider = matchingConnectors(plugins,plugin)[0];
@@ -223,6 +233,7 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
   const scripts = localTools.filter(item => item.extension && plugins.some(p =>
     p.id === item.id && p.kind === 'tool' && p.available && p.runtime === 'extension'));
   const selected = scripts.find(item => item.id === selectedTool) ?? (!available.length ? scripts[0] : undefined);
+  const hasBindings=scripts.some(t=>t.extension && 'bindings' in t.extension.runtime);
   return <div className="cb-scroll">
     <div className="cb-home">
       {page === 'tools' && protocolPluginId ? <ProtocolWorkspace pluginId={protocolPluginId}/>
@@ -249,16 +260,16 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
         </article>)}
         {available.length > 0 && scripts.length > 0 && <div className="cbui-tabs">
           <button className="cbui-tab" aria-pressed={!selected} onClick={() => setSelectedTool(undefined)}>专项工具</button>
-          <button className="cbui-tab" aria-pressed={!!selected} onClick={() => setSelectedTool(selected?.id ?? scripts[0].id)}>独立工具</button>
+          <button className="cbui-tab" aria-pressed={!!selected} onClick={() => setSelectedTool(selected?.id ?? scripts[0].id)}>{hasBindings?'连接与独立工具':'独立工具'}</button>
         </div>}
         {selected ? <>
           <div className="cb-row qs-selector">
-            <label htmlFor="qs-select">选择独立工具</label>
+            <label htmlFor="qs-select">{hasBindings?'选择工具':'选择独立工具'}</label>
             <select id="qs-select" value={selected.id} onChange={e => setSelectedTool(e.target.value)}>
               {scripts.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}
             </select>
           </div>
-          <ExtensionRunner key={[selected.id,selected.version,selected.scriptHash].join('/')} tool={selected}/>
+          <ExtensionRunner key={[selected.id,selected.version,selected.scriptHash].join('/')} tool={selected} initial={initial?.id===selected.id?initial:undefined}/>
         </> : <>
           {available.length > 0 && picker}
           {available.map(plugin => {

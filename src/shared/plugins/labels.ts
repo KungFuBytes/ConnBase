@@ -36,6 +36,9 @@ export function pluginTerms(item?: PackageInfo): string[] {
   if (item.extension) {
     const { runtime } = item.extension;
     const terms: string[] = [runtime.type, extensionLabel[runtime.type]];
+    for (const role of ('bindings' in runtime && runtime.bindings) || []) {
+      terms.push('绑定连接',role.label,role.role,...role.targets,...role.targets.map(driverLabel),...role.capabilities);
+    }
     if (runtime.type === 'protocol') terms.push(runtime.tls ? 'TLS' : 'TCP', ...(runtime.deviceModels ?? []));
     return terms;
   }

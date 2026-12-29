@@ -51,7 +51,7 @@ function scalar(input:unknown) {
 }
 
 export async function executeToolQuery(scope:Scope,query:ReturnType<typeof planToolQuery>,
-    signal:AbortSignal,validate:()=>void) {
+    signal:AbortSignal,validate:()=>void,expectedStamp?:string) {
   const {table,adapter,names,engine}=scope;
   const {database,schema}=table;
   const {statement,fields,aliases,limit}=query;
@@ -78,6 +78,7 @@ export async function executeToolQuery(scope:Scope,query:ReturnType<typeof planT
   const rows:ReturnType<typeof scalar>[][]=[];
   try {
     const before=await stamp();
+    requireValid(!expectedStamp || before===expectedStamp,failed);
     active();
     await stream({sql:statement,database,fields:[...fields],...(engine==='sqlite' && {requireCommitted:true as const})},
       async batch=>{

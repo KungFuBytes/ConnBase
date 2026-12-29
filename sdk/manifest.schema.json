@@ -22,7 +22,7 @@
       "maxLength": 64,
       "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?!0[0-9]+(?:\\.|\\+|$))[A-Za-z0-9-]+(?:\\.(?!0[0-9]+(?:\\.|\\+|$))[A-Za-z0-9-]+)*)?(?:\\+[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)?$"
     },
-    "targets": { "type": "array", "description": "Binlog 工具使用 [\"mysql\"]，其他运行方式必须为空数组。连接器通过 runtime.driver 声明驱动。" },
+    "targets": { "type": "array", "description": "连接工具按绑定角色合并驱动标识并按首次出现顺序去重。Binlog 运行方式使用 [\"mysql\"]。其他类型为空数组。" },
     "permissions": { "type": "array", "description": "只声明当前运行方式和面板、AI 功能允许的权限。设备型号不代表权限。" },
     "extension": {
       "type": "object",
@@ -36,6 +36,20 @@
     }
   },
   "oneOf": [
+    {
+      "title": "需要连接的工具",
+      "properties": {
+        "kind": { "const": "tool" },
+        "targets": { "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true, "items": { "$ref": "#/definitions/driver" } },
+        "permissions": {
+          "enum": [["connections:bind"], ["connections:bind","schema:read"], ["connections:bind","data:read"], ["connections:bind","schema:read","data:read"]]
+        },
+        "extension": { "type": "object", "properties": {
+          "runtime": { "$ref": "#/definitions/boundTool" },
+          "ui": { "const": false }, "ai": { "const": false }
+        } }
+      }
+    },
     {
       "title": "独立签名驱动",
       "properties": {
@@ -158,6 +172,44 @@
     }
   ],
   "definitions": {
+    "boundTool": {
+      "type": "object",
+      "required": ["type", "entry", "bindings"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "enum": ["quickjs", "wasm"] },
+        "entry": { "enum": ["index.mjs", "index.wasm"] },
+        "bindings": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": { "$ref": "#/definitions/role" } }
+      },
+      "if": { "properties": { "type": { "const": "quickjs" } } },
+      "then": { "properties": { "entry": { "const": "index.mjs" } } },
+      "else": { "properties": { "entry": { "const": "index.wasm" } } }
+    },
+    "role": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role","label","targets","capabilities","access"],
+      "properties": {
+        "role": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$" },
+        "label": { "type": "string", "pattern": "^(?! )(?!.* $)[\\p{L}\\p{N}_ .-]{1,32}$" },
+        "targets": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "$ref": "#/definitions/driver" } },
+        "capabilities": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z][a-z0-9.-]{0,63}$" } },
+        "access": { "enum": ["summary", "schema", "rows"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "access": { "enum": ["schema", "rows"] } } },
+          "then": { "properties": {
+            "targets": { "type": "array", "items": { "enum": ["mysql","postgresql","sqlite"] } },
+            "capabilities": { "type": "array", "contains": { "const": "sql.schema-session" } }
+          } }
+        },
+        {
+          "if": { "properties": { "access": { "const": "rows" } } },
+          "then": { "properties": { "capabilities": { "type": "array", "contains": { "const": "sql.stream-rows" } } } }
+        }
+      ]
+    },
     "connector": {
       "type": "object",
       "additionalProperties": false,

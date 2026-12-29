@@ -65,7 +65,31 @@ export type ComputeManifest =
   | Manifest<ComputeRuntime, ['ai:tool'], false, true>
   | Manifest<ComputeRuntime, ['ui:panel', 'ai:tool'], true, true>;
 
-export type PluginManifest = ConnectorManifest | BinlogFilterManifest | MysqlBinlogManifest
+export interface ToolBinding {
+  role:string;
+  label:string;
+  targets:string[];
+  capabilities:string[];
+  access:'summary'|'schema'|'rows';
+}
+type BoundRuntime=Extract<ComputeRuntime,{type:'wasm'|'quickjs'}> & {bindings:[ToolBinding,...ToolBinding[]]};
+type BoundPermissions=['connections:bind']|['connections:bind','schema:read']|
+  ['connections:bind','data:read']|['connections:bind','schema:read','data:read'];
+export type BoundManifest=Omit<Manifest<BoundRuntime,BoundPermissions>,'targets'> & {targets:[string,...string[]]};
+export interface BoundToolInput {
+  kind:'connections';
+  text:string;
+  connections:Array<{
+    role:string;
+    driver:string;
+    capabilities:string[];
+    readOnly:boolean;
+    columns?:Array<{name:string;type:string;nullable:boolean;primaryKey:boolean}>;
+    rows?:(string|number|boolean|null)[][];
+  }>;
+}
+
+export type PluginManifest = ConnectorManifest | BinlogFilterManifest | MysqlBinlogManifest | BoundManifest
   | ProtocolManifest | StdioManifest | ComputeManifest;
 export type PluginExtension = PluginManifest['extension'];
 export type ScriptProfile = 'extension' | 'mysql-binlog';

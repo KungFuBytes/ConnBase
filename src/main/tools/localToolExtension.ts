@@ -1,4 +1,4 @@
-import type { ExtensionRuntime, PluginExtension } from '../../shared/types/localTools';
+import { connectionBindings, type ToolBinding, type ExtensionRuntime, type PluginExtension } from '../../shared/types/localTools';
 import { isToolVersion } from '../../shared/utils/toolVersion';
 import { isRecord, requireValid } from './localToolPackage';
 
@@ -14,17 +14,49 @@ function exact(value: Record<string, unknown>, ...keys: string[]) {
     '扩展配置包含未知字段或缺少必要字段');
 }
 
+function names(items:unknown,max:number,pattern:RegExp,empty=false):string[] {
+  requireValid(Array.isArray(items) && items.length<=max && (empty||items.length>0) &&
+    new Set(items).size===items.length &&
+    Array.from(items).every(value=>typeof value==='string' && pattern.test(value)),
+    '请使用不重复的连接器类型或能力标识');
+  return [...items];
+}
+
+function bindings(input:unknown):ToolBinding[] {
+  requireValid(Array.isArray(input) && input.length>=1 && input.length<=4,'工具需声明 1 至 4 个连接角色');
+  const ids=new Set<string>(),labels=new Set<string>();
+  return Array.from(input,(item:unknown)=>{
+    requireValid(isRecord(item),'无效的工具连接角色');
+    exact(item,'role','label','targets','capabilities','access');
+    const {role,label,access}=item;
+    requireValid(typeof role==='string' && /^[a-z][a-z0-9_-]{0,31}$/.test(role) && !ids.has(role) &&
+      typeof label==='string' && /^[\p{L}\p{N}_ .-]{1,32}$/u.test(label) && label.trim()===label &&
+      !labels.has(label) && (access==='summary'||access==='schema'||access==='rows'),
+      '请核对工具连接角色、显示名和读取范围');
+    ids.add(role);labels.add(label);
+    const targets=names(item.targets,8,/^[a-z][a-z0-9_]{0,31}$/);
+    const capabilities=names(item.capabilities,16,/^[a-z][a-z0-9.-]{0,63}$/,true);
+    if (access!=='summary') {
+      requireValid(targets.every(driver=>['mysql','postgresql','sqlite'].includes(driver)) &&
+        capabilities.includes('sql.schema-session') && (access!=='rows'||capabilities.includes('sql.stream-rows')),
+        '表结构需要 sql.schema-session，读取列值还需要 sql.stream-rows');
+    }
+    return {role,label,targets,capabilities,access};
+  });
+}
+
 function runtimeConfig(runtime: Record<string, unknown>, id: string): ExtensionRuntime {
   const { type, entry, defaultPort, tls, service, steps } = runtime;
+  const bound=Object.hasOwn(runtime,'bindings');
   switch (type) {
     case 'quickjs':
-      exact(runtime, 'type', 'entry');
+      exact(runtime, 'type', 'entry',...(bound?['bindings']:[]));
       requireValid(entry === 'index.mjs', 'QuickJS 入口必须为 index.mjs');
-      return { type, entry };
+      return { type, entry,...(bound && {bindings:bindings(runtime.bindings)}) };
     case 'wasm':
-      exact(runtime, 'type', 'entry');
+      exact(runtime, 'type', 'entry',...(bound?['bindings']:[]));
       requireValid(entry === 'index.wasm', 'Wasm 入口必须为 index.wasm');
-      return { type, entry };
+      return { type, entry,...(bound && {bindings:bindings(runtime.bindings)}) };
     case 'protocol': {
       const {deviceModels} = runtime;
       const hasModels = Object.hasOwn(runtime, 'deviceModels');
@@ -68,6 +100,8 @@ export function validateExtension(input: unknown, id: string): PluginExtension {
   const { ui, ai } = input;
   requireValid(typeof ui === 'boolean' && typeof ai === 'boolean' && isRecord(input.runtime), '扩展配置无效');
   const runtime = runtimeConfig(input.runtime, id);
+  requireValid(!connectionBindings({runtime,ui,ai}).length || (!ui && !ai),
+    '需绑定连接的工具须通过桌面授权运行，不能声明独立面板或 AI 调用');
   requireValid(runtime.type !== 'protocol' || (!ui && !ai), '协议连接器不允许申请面板和 AI 权限');
   requireValid(runtime.type !== 'stdio' || !ai, '本地服务不允许申请 AI 权限');
   return { runtime, ui, ai };

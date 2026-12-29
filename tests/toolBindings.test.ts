@@ -1,0 +1,179 @@
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {expect,it} from 'vitest';
+import {buildToolPackage} from '../src/main/tools/buildPackage';
+import {parsePublishManifest,LocalToolStore} from '../src/main/tools/localTools';
+import {parseCbpBytes} from '../src/main/tools/localToolPackage';
+import {pluginCatalog,matchingConnections,isBinlogTool} from '../src/shared/plugins/catalog';
+import {snapshotTools} from '../src/shared/types/pluginSnapshot';
+import {supportsChannel} from '../src/shared/types/pluginScript';
+import type {LocalTool} from '../src/shared/types/localTools';
+import type {ConnectionConfig} from '../src/shared/types/connection';
+import {code,extensionBase} from './fixtures/toolPackage';
+
+const rows={role:'source',label:'订单',targets:['mysql','postgresql'],capabilities:['sql.schema-session','sql.stream-rows'],access:'rows'};
+const server={role:'server',label:'主机',targets:['ssh'],capabilities:[],access:'summary'};
+const runtime={type:'quickjs',entry:'index.mjs',bindings:[rows,server]};
+const spec={...extensionBase,id:'user.cross-check',kind:'tool',targets:['mysql','postgresql','ssh'],
+  permissions:['connections:bind','data:read'],extension:{runtime,ai:false,ui:false}};
+const pack=(patch:object={})=>buildToolPackage(Buffer.from(JSON.stringify({...spec,...patch})),code);
+const installed=(patch:object={})=>{
+  const pkg=parseCbpBytes(pack(patch));
+  return parsePublishManifest(pkg.manifest,pkg.code,pkg.panel,pkg.archiveHash);
+};
+const driver=(type:string,capabilities:string[]=[],enabled=true)=>({
+  id:'drivers.'+type,name:type,enabled,version:'1.0.0',minAppVersion:'2.0.0-beta.4',
+  connector:{driver:type,defaultPort:22,profile:{kind:type==='ssh'?'ssh':'sql',capabilities}},
+} as LocalTool);
+
+it('retains named targets in the verified package and requires each role, with alternatives within a role',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'cb-bound-'));
+  try {
+    const file=join(dir,'private.cbp');
+    writeFileSync(file,pack());
+    const store=new LocalToolStore(dir);
+    const preview=await store.preview(file);
+    expect(preview.tool.extension?.runtime).toEqual(runtime);
+    store.install(preview.token);
+    const [tool]=new LocalToolStore(dir).list();
+    expect(tool).toEqual(installed());
+    expect(store.extensionFiles(tool).code).toEqual(code);
+    const mysql=driver('mysql'),pg=driver('postgresql',rows.capabilities),ssh=driver('ssh');
+    expect(pluginCatalog([tool])[0].reason).toContain('订单');
+    expect(pluginCatalog([tool,mysql,ssh])[0].reason).toContain('sql.stream-rows');
+    expect(pluginCatalog([tool,pg,{...ssh,enabled:false}])[0].reason).toMatch(/主机.*停用/);
+    const plugins=pluginCatalog([tool,mysql,pg,ssh]);
+    const [item]=plugins;
+    if(item.kind!=='tool') throw Error('expected tool');
+    expect(item.available).toBe(true);
+    expect(item.targets).toEqual(spec.targets);
+    expect(isBinlogTool(item)).toBe(false);
+    const configs=[mysql,pg,ssh].map(d=>({type:d.connector!.driver,connectorId:d.id,connectorSource:'local'} as ConnectionConfig));
+    configs.push({...configs[1],connectorSource:'other'});
+    expect(matchingConnections(plugins,item,configs,'source')).toEqual([configs[1]]);
+    expect(matchingConnections(plugins,item,configs,'server')).toEqual([configs[2]]);
+    expect(matchingConnections(plugins,item,configs)).toEqual([]);
+    expect(matchingConnections(plugins,item,configs,'fake')).toEqual([]);
+    const pipeline:LocalTool={...tool,id:'user.group',extension:{ai:false,ui:false,
+      runtime:{type:'pipeline',steps:[{id:tool.id,version:tool.version}]}}};
+    expect(pluginCatalog([pipeline,tool,pg,ssh])[0].available).toBe(false);
+    expect(snapshotTools([tool,pg,ssh])).toEqual([]);
+    for(const channel of ['ai','cli','mcp'] as const) expect(supportsChannel(tool,channel)).toBe(false);
+  } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
+it('rejects ambiguous, mismatched, hidden or unbounded requirements at package validation',()=>{
+  expect(installed().extension?.runtime).toEqual(runtime);
+  for(const patch of [{targets:[]},{targets:['mysql','ssh']},{targets:[...spec.targets,'redis']},
+      {permissions:['connections:bind']},{permissions:['data:read','connections:bind']},
+      {extension:{...spec.extension,ai:true},permissions:[...spec.permissions,'ai:tool']}]) {
+    expect(()=>installed(patch)).toThrow();
+  }
+  for(const bindings of [[],null,[rows,rows],[rows,{...server,role:rows.role}],
+    [rows,{...server,label:'a\nspoof'}],[{...rows,targets:['mysql','mysql','postgresql']},server],
+    [{...rows,role:'__proto__'},server],[{...rows,capabilities:['sql.stream-rows']},server],
+    [{...rows,access:'write'},server],[{...rows,connectionId:'forged'},server],
+    [{...rows,capabilities:[...rows.capabilities,'sql.stream-rows']},server]]) {
+    expect(()=>installed({extension:{...spec.extension,runtime:{...runtime,bindings}}})).toThrow();
+  }
+});
+
+import {vi} from 'vitest';
+import {ToolBindings} from '../src/main/plugins/toolBindings';
+import type {ConnectionRegistry} from '../src/main/drivers/registry';
+import type {ScriptHost} from '../src/main/plugins/scriptHost';
+
+function fixture(){
+  const tool=installed(),db=driver('postgresql',rows.capabilities),ssh=driver('ssh');
+  const list=[tool,db,ssh];
+  const ref={id:tool.id,version:tool.version,scriptHash:tool.scriptHash!};
+  const config=(p:LocalTool)=>({id:p.id+'-id',type:p.connector!.driver,connectorId:p.id,connectorSource:'local',
+    name:'私有名称',host:'private-host',password:'private-cred',env:'test',readOnly:true});
+  const state={private:false,approve:true,owner:{},revision:'b'.repeat(64)};
+  const inspect=vi.fn(async(_scope:unknown,visit:(s:unknown)=>Promise<void>)=>{
+    await visit({inspect:async()=>({identity:'a'.repeat(64),revision:state.revision,addableColumns:[],addableIndexes:[],
+      structure:{database:'db',schema:'one',table:'orders',indexes:[],foreignKeys:[],
+        columns:['id','price'].map(name=>({name,type:'integer(13) /* private */',nullable:false,primaryKey:name==='id'}))}})});
+  });
+  const read=vi.fn(async(_r:unknown,batch:(r:unknown)=>Promise<void>,_signal:AbortSignal)=>batch([{price:41}]));
+  const session=(p:LocalTool)=>({config:config(p),driver:pluginCatalog([p])[0],
+    adapter:{kind:p.connector!.profile.kind,capabilities:{'sql.stream-rows':read,'sql.schema-session':inspect}}});
+  const first=session(db),second=session(ssh);
+  const sessions=new Map([first,second].map(s=>[s.config.id,s]));
+  const registry={getSession:(id:string)=>{const s=sessions.get(id);if(!s) throw Error('未连接');return s;}} as unknown as ConnectionRegistry;
+  const run=vi.fn(async(request:{text:string},check:()=>void)=>{check();return {result:{type:'text',text:request.text}};});
+  const cancel=vi.fn();
+  const confirm=vi.fn(async(_s:string)=>state.approve);
+  const host=new ToolBindings(registry,{runBound:run,cancel} as unknown as ScriptHost,()=>list,async()=>{},()=>state.owner,confirm,()=>state.private);
+  const source={tool:ref,role:'source',connectionId:first.config.id,selection:{
+    database:'db',schema:'one',table:'orders',columns:['price'],limit:10,
+  }};
+  const serverGrant={tool:ref,role:'server',connectionId:second.config.id};
+  const request=(...tokens:string[])=>({tool:ref,requestId:'task',text:'ok',tokens});
+  return {host,source,serverGrant,run,request,ref,first,second,state,sessions,list,read,confirm,cancel};
+}
+
+it('requires the exact live providers and separate approvals, then sends only the scoped payload',async()=>{
+  const f=fixture();
+  await expect(f.host.grant({...f.source,connectionId:f.second.config.id})).rejects.toThrow();
+  await expect(f.host.grant({...f.serverGrant,selection:f.source.selection})).rejects.toThrow();
+  await expect(f.host.grant({...f.source,selection:{...f.source.selection,columns:['secret']}})).rejects.toThrow();
+  expect(f.confirm).not.toHaveBeenCalled();
+  f.state.approve=false;
+  await expect(f.host.grant(f.source)).rejects.toThrow(/取消/);
+  expect(f.host.list(f.ref)).toEqual([]);
+  f.state.approve=true;
+  const a=await f.host.grant(f.source),b=await f.host.grant(f.serverGrant);
+  expect(f.read).not.toHaveBeenCalled();
+  expect(f.confirm.mock.calls[1][0]).toContain('SELECT "price" FROM "one"."orders" LIMIT 10');
+  for(const tokens of [[a.token],[b.token,a.token],[a.token,a.token]]){
+    await expect(f.host.run(f.request(...tokens))).rejects.toThrow();
+  }
+  const request=f.request(a.token,b.token);
+  await expect(f.host.run({...request,tool:{...f.ref,id:'other'}})).rejects.toThrow();
+  await f.host.run(request);
+  const text=f.run.mock.calls[0][0].text;
+  expect(text).not.toMatch(/private|私有|orders|drivers|session_id|password/);
+  expect(JSON.parse(text)).toMatchObject({kind:'connections',text:'ok',connections:[
+    {role:'source',driver:'postgresql',columns:[{name:'price',type:'integer'}],rows:[[41]]},
+    {role:'server',driver:'ssh',readOnly:true},
+  ]});
+  expect(f.read).toHaveBeenCalledTimes(1);
+  f.host.revoke(a.token);
+  expect(f.host.list(f.ref)).toEqual([b]);
+  await expect(f.host.run(request)).rejects.toThrow();
+  expect(f.run).toHaveBeenCalledTimes(1);
+});
+
+it.each(['privacy','disconnect','update','disable','reconnect','owner','reset','structure'])(
+  'discards stale scoped consent after %s',async change=>{
+    const f=fixture();
+    const a=await f.host.grant(f.source),b=await f.host.grant(f.serverGrant);
+    if(change==='privacy') f.state.private=true;
+    if(change==='disconnect') f.host.clear(f.first.config.id);
+    if(change==='update') f.list[0]={...f.list[0],scriptHash:'c'.repeat(64)};
+    if(change==='disable') f.list[2].enabled=false;
+    if(change==='reconnect') f.sessions.set(f.second.config.id,{...f.second});
+    if(change==='owner') f.state.owner={};
+    if(change==='reset') f.host.clear();
+    if(change==='structure') f.state.revision='f'.repeat(64);
+    await expect(f.host.run(f.request(a.token,b.token))).rejects.toThrow();
+    expect(f.read).not.toHaveBeenCalled();
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+it('revocation during native approval and while reading prevents late delivery',async()=>{
+  const f=fixture();
+  f.confirm.mockImplementationOnce(async()=>{f.host.clear();return true;});
+  await expect(f.host.grant(f.source)).rejects.toThrow();
+  const a=await f.host.grant(f.source),b=await f.host.grant(f.serverGrant);
+  f.read.mockImplementationOnce(async (_req,batch,signal)=>{
+    f.host.revoke(b.token);
+    expect(signal.aborted).toBe(true);
+    await batch([{price:8}]);
+  });
+  await expect(f.host.run(f.request(a.token,b.token))).rejects.toThrow();
+  expect(f.read).toHaveBeenCalled();
+  expect(f.run).not.toHaveBeenCalled();
+});

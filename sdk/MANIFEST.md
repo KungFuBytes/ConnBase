@@ -16,7 +16,7 @@
 | `version` | 插件自己的 SemVer 版本号，最多 64 字符，例如 `1.0.0`。 |
 | `kind` | 签名驱动和自定义协议使用 `connector`，其他运行方式使用 `tool`。 |
 | `name`、`description` | 非空文本，分别最多 64 和 512 字符，无首尾空白或控制字符。 |
-| `targets` | 只有两类 Binlog 工具填写 `["mysql"]`，其余均填 `[]`。 |
+| `targets` | 两类 Binlog 工具填 `["mysql"]`。有连接角色的工具按声明顺序合并各角色的目标，按第一次出现去重。其余填 `[]`。 |
 | `permissions` | 按下表精确填写，未申请权限时为 `[]`。 |
 | `extension` | 仅含 `runtime` 对象、`ui` 和 `ai` 两个布尔值。 |
 
@@ -31,10 +31,29 @@
 | `binlog-filter` | `filter` 至少指定 database、table、operation 之一，无脚本 | `connector:read:mysql` | 同上 |
 | `protocol` | `entry: "index.mjs"`、端口、TLS 开关，可声明设备型号 | `network:connection` | 用户指定单一 TCP 或 TLS 端点 |
 | `quickjs`、`wasm` | `entry` 分别为 `index.mjs`、`index.wasm` | 无 | 独立运行 |
+| `quickjs`、`wasm` 带 `bindings` | 与上行相同，每个角色必须单独授权 | `connections:bind` 和所需的读取权限 | 按驱动、能力和已保存连接的来源匹配 |
 | `pipeline` | `steps` 指定 2 至 8 个标识唯一、版本精确的独立计算插件 | 无 | 检查同来源的组合成员 |
 | `stdio` | `service` 为服务标识 | `process:local` | 用户单独绑定本机程序 |
 
 `connector`、`protocol`、`binlog`、`binlog-filter` 的 `ui` 和 `ai` 必须为 `false`。`stdio` 禁止开启 AI。其余允许设置的功能启用时，按顺序在基础权限之后追加 `ui:panel`、`ai:tool`。面板需要 `panel.html`，AI 调用还需用户授权。
+
+### 需要已有连接的工具
+
+用 `node cli.cjs init field-check --bound-tool` 创建完整示例。在 `extension.runtime.bindings` 声明 1 至 4 个角色。全部角色都要满足，每个角色可在自己列出的驱动中任选其一。独立工具省略此字段。连接工具的 `ui`、`ai` 均为 `false`，不允许作为组合步骤。SDK 的 `check` 和打包校验还会检查跨字段约束，编辑器 Schema 只做结构检查。
+
+| 角色字段 | 约束 |
+| --- | --- |
+| `role` | 唯一标识，匹配 `^[a-z][a-z0-9_-]{0,31}$` |
+| `label` | 不重复的界面名称，1 至 32 个字母、数字、空格、下划线、点或短横线，无首尾空格 |
+| `targets` | 1 至 8 个不重复的驱动标识，使用 `postgresql` 等稳定标识 |
+| `capabilities` | 0 至 16 个不重复的能力标识。选中的连接器必须全部具备。声明能力用于筛选，无法直接调用驱动方法 |
+| `access` | `summary` 只收角色标识、驱动类型、要求的能力和连接的只读标志。`schema` 增加指定列名、基础类型、可空和主键标志。`rows` 同时增加所选列的原值 |
+
+权限列表以 `connections:bind` 开头。存在 `schema` 角色时追加 `schema:read`，存在 `rows` 角色时再追加 `data:read`，每种只写一次。两个读取范围均支持 MySQL、PostgreSQL、SQLite，要求 `sql.schema-session`。`rows` 还需 `sql.stream-rows`。用户在本机确认库、表、字段和行数。结构保护开启后拒绝行值授权与运行。
+
+例如，先声明 `source` 角色允许 MySQL 或 PostgreSQL，要求读行值，再声明 `server` 角色接收 SSH 连接摘要。顶层 `targets` 需为 `["mysql","postgresql","ssh"]`，权限需为 `["connections:bind","data:read"]`。这个工具不能通过摘要在服务器上运行命令。
+
+授权仅在当前窗口的连接会话有效。每个角色最多 32 列，读取原值每次最多 200 行，用户文本和全部结果共用 64 KiB 的 UTF-8 JSON 输入。若申请超限，主进程停止交付。选中行来自整表范围，顺序不保证。多个角色按顺序读取，不保证跨库一致快照。
 
 ### 示例一 · Binlog 分析工具
 

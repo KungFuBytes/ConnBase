@@ -13,7 +13,7 @@
 
 随 SDK 分发的 `MANIFEST.md` 和 `manifest.schema.json` 提供完整字段规范与示例。驱动标识、传输方式和工具目标以包内声明为准。只有协议连接器可在 `extension.runtime.deviceModels` 声明适配的设备型号。可省略，填写时为 1 至 8 个不重复的型号，每个匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$`。型号只用于展示与搜索，不改变网络权限或连接匹配规则。
 
-清单包括 schemaVersion、minAppVersion、kind、id、version、name、description、可选 author、targets、permissions 和 extension。id 使用小写字母、数字、点和短横线，避开保留标识。extension 只含 runtime、布尔字段 ui、ai。connector 和 protocol 的 kind 为 connector，其他类型为 tool。仅 binlog-filter 和 binlog 要求 targets 为 ["mysql"]，其他类型填 []。permissions 按表中顺序列出所有适用项，没有权限时填 []。字段、顺序和入口文件受 SDK 校验。
+清单包括 schemaVersion、minAppVersion、kind、id、version、name、description、可选 author、targets、permissions 和 extension。id 使用小写字母、数字、点和短横线，避开保留标识。extension 只含 runtime、布尔字段 ui、ai。connector 和 protocol 的 kind 为 connector，其他类型为 tool。binlog-filter 和 binlog 要求 targets 为 ["mysql"]。带连接角色的计算工具按声明顺序合并并去重目标驱动，其余填 []。permissions 按表中顺序列出所有适用项，没有权限时填 []。字段、顺序和入口文件受 SDK 校验。
 
 ```json
 {
@@ -34,6 +34,9 @@
 | --- | --- | --- |
 | binlog-filter | connector:read:mysql | 由宿主执行声明式筛选 |
 | binlog | binlog:read:mysql | 读取所选 MySQL 事件页的指定字段 |
+| quickjs、wasm 声明 runtime.bindings | connections:bind | 从桌面授权指定角色的连接摘要 |
+| 包含 schema 角色 | schema:read | 取所选列名与基础结构 |
+| 包含 rows 角色 | data:read | 取所选列的结构和受限行值 |
 | protocol | network:connection | 用户创建和连接的单一 TCP 或 TLS 端点 |
 | stdio | process:local | 手动选择且确认过的本机程序 |
 | ui 为 true | ui:panel | 打开独立的自定义 HTML 面板 |
@@ -109,6 +112,12 @@ ScriptResult 序列化后上限 256 KiB。text 结果只有 type 和字符串 te
 在 body 上设置 `class="cbui-panel cbui-stack"`，布局、标题、输入框和主操作分别使用 `cbui-row`、`cbui-title`、`cbui-input` 和 `class="cbui-button" data-variant="primary"`。自定义布局可使用 `--cb-space-1` 至 `--cb-space-8` 的 4 px 间距刻度。颜色选用 `--cb-text`、`--cb-secondary`、`--cb-panel`、`--cb-border` 和 `--cb-danger` 等语义变量。样例由 `node cli.cjs init panel --panel` 生成。主题样式不计入 panel.html 的 64 KiB 上限，面板仍只允许一个 HTML 文件。
 
 ui 为 true 时必须包含 panel.html。由独立窗口中的隔离 iframe 承载，可使用内联 CSS 和 JavaScript，不加载外部资源。用 `parent.postMessage({type:"connbase.run",id:"run-1",text:"输入"},"*")` 发起本插件运行。id 长度 1 至 80，使用英文字母、数字、短横线和下划线。响应为 {type:"connbase.result",id,result} 或 {type:"connbase.result",id,error}。面板应核对 event.source === parent 和 id，用 textContent 显示结果。窗口关闭时取消任务。面板没有桌面 IPC、凭据或其他插件的接口。stdio 面板每次调用仍需用户确认。
+
+### 工具连接角色
+
+工具使用 `runtime.bindings` 声明 1 至 4 个角色，字段为 `role`、`label`、`targets`、`capabilities` 和 `access`。同角色可在多种驱动中任选一种。各角色都要有匹配的连接器和有效授权，未连接时先在工作台建连。当前通道限桌面工具箱，`ui`、`ai` 均须为 `false`，不允许通过面板、组合、其他快照、MCP、CLI 或 AI 继承授权。下表中关于计算工具的外部调用权限仅适用于无连接角色的工具。
+
+底座只交付按角色授权的文本数据。可在本机 SDK 运行 `node cli.cjs init field-check --bound-tool` 查看示例。授权绑定到当前窗口、插件版本及包摘要、角色和在线会话。每次运行重新核对驱动和读取范围。连接断开、工作台锁定、换包、停用、手动撤销会使相应授权失效。
 
 ### 底座调用权限
 

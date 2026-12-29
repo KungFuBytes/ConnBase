@@ -1,4 +1,5 @@
 import { pluginCatalog } from '../../shared/plugins/catalog';
+import { bindingTargets } from '../../shared/types/localTools';
 import releases from '../../../bundled-plugins.lock.json';
 import { BINLOG_READER } from '../../shared/types/binlog';
 import { createHash, randomUUID } from 'node:crypto';
@@ -142,8 +143,9 @@ export function parsePublishManifest(m: Record<string, unknown>, code?: Buffer, 
   const connector = type === 'connector' || type === 'protocol';
   const mysql = type === 'binlog-filter' || type === 'binlog';
   requireValid(m.kind === (connector ? 'connector' : 'tool'), '插件类型与运行方式不符');
-  requireValid(Array.isArray(m.targets) && (mysql ? m.targets.length === 1 && m.targets[0] === 'mysql' : !m.targets.length),
-    mysql ? '工具仅支持 MySQL 连接' : 'targets 必须为空数组');
+  requireValid(Array.isArray(m.targets),'请提供 targets');
+  if(mysql || connector) requireValid(mysql ? m.targets.length === 1 && m.targets[0] === 'mysql' : !m.targets.length,
+    mysql ? '工具仅支持 MySQL 连接' : '连接器 targets 必须为空数组');
   requireValid(Array.isArray(m.permissions), '请提供 permissions');
   if (type === 'connector' || mysql) {
     onlyKeys(extension, ['runtime', 'ui', 'ai'], 'extension');
@@ -171,6 +173,8 @@ export function parsePublishManifest(m: Record<string, unknown>, code?: Buffer, 
     return validateTool({ ...metadata, filter: {}, script: 'mysql-binlog', scriptHash: digest(code) }, true);
   }
   const config = validateExtension(extension, text(m.id, 100, 'id'));
+  requireValid(JSON.stringify(m.targets)===JSON.stringify(bindingTargets(config)),
+    'targets 需与连接角色的目标类型按首次出现顺序一致');
   requireValid(JSON.stringify(m.permissions) === JSON.stringify(extensionPermissions(config)), '权限清单或顺序与扩展声明不符');
   requireValid(archiveHash && SHA256.test(archiveHash), '扩展必须从完整的 .cbp 工具包安装');
   checkExtensionFiles(config, code, panel);

@@ -1,4 +1,6 @@
-import { extensionPermissions, type DriverDescriptor, type LocalTool, type PluginExtension } from '../../../shared/types/localTools';
+import { connectionBindings, extensionPermissions, type DriverDescriptor, type LocalTool, type PluginExtension } from '../../../shared/types/localTools';
+import {isConnector,missingRoles} from '../../../shared/plugins/catalog';
+import {useAppStore} from '../../store/useAppStore';
 import { BINLOG_READER } from '../../../shared/types/binlog';
 import { binlogRequirement, driverLabel, extensionLabel as runtimeLabel } from '../../../shared/plugins/labels';
 import { supportsChannel } from '../../../shared/types/pluginScript';
@@ -51,7 +53,7 @@ export function capabilityLabel({ driver, profile }: DriverDescriptor) {
 export function extensionLabel({ runtime }: PluginExtension) {
   const label = runtimeLabel[runtime.type];
   switch (runtime.type) {
-    case 'quickjs': case 'wasm': return label;
+    case 'quickjs': case 'wasm': return runtime.bindings ? (runtime.type==='quickjs'?'QuickJS':'WebAssembly')+' 连接工具' : label;
     case 'protocol': return label + ' · ' + (runtime.tls ? 'TLS' : 'TCP 明文') + ' · ' + portLabel(runtime.defaultPort);
     case 'stdio': return label + ' · ' + runtime.service;
     case 'pipeline': return label + ' · ' + runtime.steps.length + ' 步';
@@ -60,7 +62,9 @@ export function extensionLabel({ runtime }: PluginExtension) {
 
 export function extensionScope({ runtime }: PluginExtension) {
   switch (runtime.type) {
-    case 'quickjs': case 'wasm': return '无需连接。在本机处理输入文本，无法直接访问网络和文件。';
+    case 'quickjs': case 'wasm': return runtime.bindings
+      ? '运行前按角色选择并授权连接。工具只接收授权内容，不能获取连接配置。'
+      : '无需连接。在本机处理输入文本，无法直接访问网络和文件。';
     case 'protocol': return '只连接你指定的主机。发送前请核对目标和实际发送内容。';
     case 'stdio': return '需手动绑定可信程序。程序将以你的本机用户权限运行，可访问文件和网络。';
     case 'pipeline': return '按顺序传递运行结果。需启用版本匹配的独立计算工具，不支持嵌套组合。';
@@ -68,11 +72,30 @@ export function extensionScope({ runtime }: PluginExtension) {
 }
 
 const permissionText: Record<string, string> = {
+  'connections:bind':'连接摘要',
+  'schema:read':'字段结构',
+  'data:read':'字段结构和原值',
   'network:connection': '连接指定主机',
   'process:local': '启动本机程序',
   'ui:panel': '独立面板',
   'ai:tool': '可授权 AI 调用',
 };
+
+export const accessLabel={summary:'仅连接摘要',schema:'指定字段结构',rows:'指定字段结构和原值'};
+
+function BindingRequirements({extension}:{extension:PluginExtension}) {
+  const plugins=useAppStore(s=>s.plugins);
+  const roles=connectionBindings(extension);
+  const missing=missingRoles(plugins.filter(isConnector),roles);
+  return <>{roles.map(role=>{
+    const reason=missing.find(m=>m.binding===role)?.reason;
+    return <div key={role.role} className="break-all">
+      {role.label} · {role.targets.map(driverLabel).join(' 或 ')} · {accessLabel[role.access]}
+      {!!role.capabilities.length && <div>{role.capabilities.join('、')}</div>}
+      {reason && <div className="px-warning">{reason}</div>}
+    </div>;
+  })}</>;
+}
 
 export function ExtensionInfo({ extension }: { extension: PluginExtension }) {
   const { runtime } = extension;
@@ -83,6 +106,7 @@ export function ExtensionInfo({ extension }: { extension: PluginExtension }) {
       {permissions.map(p => <span key={p} title={p} className="ex-tag">{permissionText[p] ?? p}</span>)}
       {!permissions.length && <span>未申请额外权限</span>}
     </div>
+    {connectionBindings(extension).length>0 && <BindingRequirements extension={extension}/>}
     {runtime.type === 'protocol' && runtime.deviceModels && <div>声明适配 · {runtime.deviceModels.join('、')}</div>}
     {runtime.type === 'pipeline' && <code>{runtime.steps.map(step => step.id + ' v' + step.version).join(' → ')}</code>}
     <div className={runtime.type === 'stdio' ? 'px-warning' : undefined}>{extensionScope(extension)}</div>

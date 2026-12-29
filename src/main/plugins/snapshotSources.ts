@@ -8,6 +8,10 @@ import { simpleSelection, type QueryTable } from '../ipc/querySelection';
 import { isRecord, requireValid } from '../tools/localToolPackage';
 
 type Session = ReturnType<ConnectionRegistry['getSession']>;
+// ENUM literals, expressions and vendor-specific parameters can contain private data.
+export function pluginColumnType(raw:string) {
+  return /^[a-zA-Z][a-zA-Z0-9_]{0,63}\b/.exec(raw)?.[0] ?? 'OTHER';
+}
 type Cell = string | number | boolean | null | undefined;
 interface Source {
   session: Session;
@@ -114,8 +118,7 @@ export class SnapshotSources {
     const source: Source = { session, target, active, names, expires: Date.now() + 600_000,
       size: names.reduce((n, name) => n + 128 + 2 * name.length, 0),
       schema: schema?.map(c => ({
-        // ENUM literals, expressions and vendor-specific parameters can contain private data.
-        type: /^[a-zA-Z][a-zA-Z0-9_]{0,63}\b/.exec(c.type)?.[0] ?? 'OTHER',
+        type: pluginColumnType(c.type),
         nullable: c.nullable === true, primaryKey: c.primaryKey === true,
       })) };
     // Keep only bounded scalar values from the returned page. Never hold a full response or rerun its query.

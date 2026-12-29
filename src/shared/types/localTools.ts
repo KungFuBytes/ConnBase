@@ -18,9 +18,17 @@ export interface DriverDescriptor extends ConnectorSummary {
   profile: DriverProfile;
 }
 
+export interface ToolBinding {
+  role:string;
+  label:string;
+  targets:DbType[];
+  capabilities:string[];
+  access:'summary'|'schema'|'rows';
+}
+
 export type ExtensionRuntime =
-  | { type: 'quickjs'; entry: 'index.mjs' }
-  | { type: 'wasm'; entry: 'index.wasm' }
+  | { type: 'quickjs'; entry: 'index.mjs'; bindings?:ToolBinding[] }
+  | { type: 'wasm'; entry: 'index.wasm'; bindings?:ToolBinding[] }
   | { type: 'protocol'; entry: 'index.mjs'; defaultPort: number; tls: boolean; deviceModels?: string[] }
   | { type: 'pipeline'; steps: { id: string; version: string }[] }
   | { type: 'stdio'; service: string };
@@ -31,8 +39,21 @@ export interface PluginExtension {
   ai: boolean;
 }
 
+export function connectionBindings(ext?:PluginExtension):ToolBinding[] {
+  const rt=ext?.runtime;
+  return (rt?.type==='quickjs'||rt?.type==='wasm') && rt.bindings ? rt.bindings : [];
+}
+
+export function bindingTargets(ext:PluginExtension):DbType[] {
+  return [...new Set(connectionBindings(ext).flatMap(role=>role.targets))];
+}
+
 export function extensionPermissions(ext: PluginExtension): string[] {
   const permissions: string[] = [];
+  const roles=connectionBindings(ext);
+  if (roles.length) permissions.push('connections:bind');
+  if (roles.some(r=>r.access==='schema')) permissions.push('schema:read');
+  if (roles.some(r=>r.access==='rows')) permissions.push('data:read');
   if (ext.runtime.type === 'protocol') permissions.push('network:connection');
   if (ext.runtime.type === 'stdio') permissions.push('process:local');
   if (ext.ui) permissions.push('ui:panel');

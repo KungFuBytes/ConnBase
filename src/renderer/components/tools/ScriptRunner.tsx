@@ -2,7 +2,8 @@ import { Button } from '../../design-system';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { Braces, FileCode2, Loader2, Play, ShieldCheck, Square } from 'lucide-react';
 import type { BinlogRequest } from '../../../shared/types/binlog';
-import type { LocalTool } from '../../../shared/types/localTools';
+import {connectionBindings,type LocalTool} from '../../../shared/types/localTools';
+import {BindingControls,bindingRef} from './BindingControls';
 import { scriptLimits, type ScriptResponse, type ScriptResult } from '../../../shared/types/pluginScript';
 import { formatError } from '../../../shared/utils/formatters';
 import { getApi } from '../../services/api';
@@ -24,14 +25,15 @@ export function useScriptRun() {
   }, []);
   useLayoutEffect(() => cancel, [cancel]);
 
-  async function run(tool: LocalTool, text: string, binlog?: BinlogRequest): Promise<ScriptResponse | undefined> {
+  async function run(tool: LocalTool, text: string, binlog?: BinlogRequest,tokens?:string[]): Promise<ScriptResponse | undefined> {
     if (active.current) return;
     if (!tool.scriptHash) throw new Error('插件缺少校验摘要，请重新安装。');
     if (textBytes(text) > TEXT_LIMIT) throw new Error('输入文本不能超过 64 KiB。');
     const requestId = crypto.randomUUID();
     active.current = requestId;
     try {
-      const response = await getApi().plugins.run({
+      const response = tokens ? {result:await getApi().plugins.runBound({tool:bindingRef(tool),requestId,text,tokens})}
+        : await getApi().plugins.run({
         id: tool.id, version: tool.version, scriptHash: tool.scriptHash, requestId, text,
         ...(binlog && { binlog }),
       });
@@ -59,7 +61,7 @@ export function ScriptOutput({ value }: { value: ScriptResult }) {
   return content ? <pre className="qs-output">{content}</pre> : <p className="qs-none">本次运行返回了空文本。</p>;
 }
 
-export function ExtensionRunner({ tool }: { tool: LocalTool }) {
+export function ExtensionRunner({tool,initial}: {tool:LocalTool;initial?:{connectionId:string;role:string}}) {
   const runner = useScriptRun();
   const [input, setInput] = useState('');
   const [result, setResult] = useState<ScriptResult>();
@@ -67,14 +69,20 @@ export function ExtensionRunner({ tool }: { tool: LocalTool }) {
   const [status, setStatus] = useState<'idle' | 'running' | 'stopped'>('idle');
   const busy = status === 'running';
   const privileges = useExtensionActions(tool, busy);
+  const count=connectionBindings(tool.extension).length;
+  const [tokens,setTokens]=useState<string[]>([]);
+  const refresh=useCallback((next:string[])=>{
+    runner.cancel();setStatus('idle');setError('');setResult(undefined);setTokens(next);
+  },[runner.cancel]);
+  const ready=privileges.ready && count===tokens.length;
   const bytes = textBytes(input);
   async function run() {
-    if (busy || !privileges.ready || bytes > TEXT_LIMIT) return;
+    if (busy || !ready || bytes > TEXT_LIMIT) return;
     setError('');
     setResult(undefined);
     setStatus('running');
     try {
-      const response = await runner.run(tool, input);
+      const response = await runner.run(tool,input,undefined,count?tokens:undefined);
       if (!response) return;
       setResult(response.result);
     } catch (err) {
@@ -95,12 +103,13 @@ export function ExtensionRunner({ tool }: { tool: LocalTool }) {
         <p>{tool.description}</p>
       </div>
       {busy ? <Button onClick={stop}><Square/>停止</Button>
-        : <Button variant="primary" disabled={!privileges.ready || bytes > TEXT_LIMIT} onClick={run}><Play/>运行</Button>}
+        : <Button variant="primary" disabled={!ready || bytes > TEXT_LIMIT} onClick={run}><Play/>运行</Button>}
     </div>
     {tool.extension && <div className="px-run-access">
       <ExtensionInfo extension={tool.extension}/>
       {privileges.controls}
     </div>}
+    {count>0 && <BindingControls tool={tool} busy={busy} onTokens={refresh} initial={initial}/>}
     <div className="qs-columns">
       <div>
         <div className="cb-row qs-label"><label htmlFor="qs-input">输入文本</label>

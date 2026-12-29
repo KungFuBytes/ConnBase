@@ -72,6 +72,17 @@ try {
   assert.deepEqual(invokeQuery({phase:'result',rows:[[47],[11]]}),
     {type:'table',columns:['抽样原值'],rows:[[47],[11]]});
   console.log('PASS queryData template plan, alias and isolated result handling');
+  cli('init','connected','--bound-tool');
+  cli('pack','connected','connected.cbp');
+  const bound=JSON.parse(cli('check','connected.cbp'));
+  assert.deepEqual(bound.permissions,['connections:bind','schema:read']);
+  assert.deepEqual(bound.bindings[0].targets,bound.targets);
+  writeFileSync(join(tmp,'connection.json'),JSON.stringify({text:JSON.stringify({
+    kind:'connections',text:'',connections:[{role:'source',driver:'sqlite',readOnly:true,
+      capabilities:['sql.schema-session'],columns:[{name:'price',type:'integer',nullable:true,primaryKey:false}]}],
+  })}));
+  assert.deepEqual(JSON.parse(cli('run','connected.cbp','connection.json')).rows,[['price','integer','否']]);
+  console.log('PASS bound tool template, permissions, explicit offline fixture and packaged execution');
   cli('init','reader','--binlog');
   writeFileSync(join(tmp,'rows.json'),JSON.stringify({text:'orders',events:[{
     table:'orders',database:'shop',operation:'INSERT',position:4,serverId:1,endPosition:24,eventType:'Write_rows',

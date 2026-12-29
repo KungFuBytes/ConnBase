@@ -8,7 +8,7 @@ import { extensionExamples } from './fixtures/toolPackage';
 
 const read = (file: string) => readFileSync(resolve(file), 'utf8');
 const examples = ['../plugins/connectors/mysql/manifest.json', 'orders-delete.json', 'sdk/text-stats/manifest.json', 'sdk/event-stats/manifest.json',
-  'orders-insert.json', 'orders-update.json', ...['uppercase','word-panel','protocol','pipeline','stdio'].map(name => 'sdk/' + name + '/manifest.json'),
+  'orders-insert.json', 'orders-update.json', ...['uppercase','word-panel','protocol','pipeline','stdio','query-data','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
 ].map(path => JSON.parse(read('examples/' + path)));
 
 it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱动配置', () => {
@@ -32,6 +32,10 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
     ]) expect(validate({ ...spec, ...patch })).toBe(false);
   }
   expect(validate(runtime(connector, { driver: 'customdb', defaultPort: 0, profile:{...connector.extension.runtime.profile,transport:'file',capabilities:[]} }))).toBe(true);
+  const bound=examples.at(-1);
+  expect(validate({...bound,targets:[]})).toBe(false);
+  expect(validate({...bound,permissions:[]})).toBe(false);
+  expect(validate(runtime(bound,{bindings:[]}))).toBe(false);
   const [panel, wasm, network, pipeline, stdio] = extensionExamples;
   const documented = [...read('sdk/MANIFEST.md').matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map(m => JSON.parse(m[1]));
   expect(documented).toHaveLength(3);

@@ -51,6 +51,13 @@ function run(tool:LocalTool,text:string) {
   return host.run({requestId:randomUUID(),text,id:tool.id,scriptHash:tool.scriptHash!,version:tool.version});
 }
 
+it('requires bound tools to use the main-process grants even for a plausible text envelope',async()=>{
+  const tool=await install('bound-tool');
+  await expect(run(tool,JSON.stringify({kind:'connections',text:'',connections:[
+    {role:'source',columns:[{name:'price',type:'int',primaryKey:false}]},
+  ]}))).rejects.toThrow(/授权匹配的连接/);
+});
+
 it('executes a versioned two-step WebAssembly → QuickJS pipeline and checks dependencies on every invocation',async()=>{
   const pipeline=await install('pipeline');
   await expect(run(pipeline,'test')).rejects.toThrow(/依赖/);

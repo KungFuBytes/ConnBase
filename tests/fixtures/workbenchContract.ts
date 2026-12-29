@@ -7,6 +7,8 @@ import {checkCsvImport} from './csvImportContract';
 import {checkBusinessImport} from './businessImportContract';
 import {SnapshotSources} from '../../src/main/plugins/snapshotSources';
 import {executeToolQuery,planToolQuery} from '../../src/main/plugins/toolQuery';
+import {ToolBindings} from '../../src/main/plugins/toolBindings';
+import type {LocalTool} from '../../src/shared/types/localTools';
 import {expect} from 'vitest';
 import {applyGridMutations, getGridData} from '../../src/main/ipc/tableGrid';
 import type {ConnectionRegistry} from '../../src/main/drivers/registry';
@@ -52,6 +54,32 @@ export async function checkWorkbench(registry:ConnectionRegistry, connectionId:s
     };
     const sample={kind:'queryData',phase:'result',columns:['c2','c1']};
     expect(await readTool()).toEqual({...sample,rows:[['abc',1]]});
+    const provider=registry.getSession(connectionId).driver!;
+    const providerTool:LocalTool={...provider,filter:{},author:'Test',minAppVersion:'2.0.0-beta.4',
+      connector:{driver:provider.driver,defaultPort:provider.defaultPort,profile:provider.profile}};
+    const ref={id:'test.bound-sdk',version:'1.0.0',scriptHash:'e'.repeat(64)};
+    const tool:LocalTool={...ref,name:'工具',description:'Test',author:'Test',minAppVersion:'2.0.0-beta.4',
+      enabled:true,filter:{},script:'extension',extension:{runtime:{type:'quickjs',entry:'index.mjs',bindings:[{
+        role:'db',label:'数据',access:'rows',targets:[dialect],capabilities:['sql.schema-session','sql.stream-rows'],
+      }]},ui:false,ai:false}};
+    const host=new ToolBindings(registry,{
+      runBound:async(req,check)=>{check();return {result:{type:'json',value:JSON.parse(req.text)}};},cancel:()=>{},
+    },()=>[providerTool,tool],()=>{},()=>registry,async()=>true,()=>false);
+    const selectedDatabase=dialect==='sqlite'?(await db.getSchemaTree()).databases[0].name:database;
+    if(dialect==='sqlite'){
+      expect(config.filePath).toBeUndefined();
+      await expect(host.grant({tool:ref,role:'db',connectionId,selection:{
+        database:'wrong-catalog',table:'edit_rows',columns:['note'],limit:2,
+      }})).rejects.toThrow(/核实表结构/);
+    }
+    const grant=await host.grant({tool:ref,role:'db',connectionId,selection:{
+      database:selectedDatabase,
+      ...(dialect==='postgresql'&&{schema:'public'}),table:'edit_rows',columns:['note'],limit:2,
+    }});
+    const run=()=>host.run({tool:ref,requestId:randomUUID(),text:'',tokens:[grant.token]});
+    expect(await run()).toMatchObject({type:'json',value:{connections:[{
+      role:'db',driver:dialect,columns:[{name:'note'}],rows:expect.arrayContaining([['abc'],[null]]),
+    }]}});
     const text='SELECT a,b,note FROM '+(dialect==='postgresql'?'public.':'')+'edit_rows ORDER BY b DESC';
     const prepare=async(row:number)=>{
       const proof=await edits.capture(connectionId,text,database);
@@ -68,6 +96,11 @@ export async function checkWorkbench(registry:ConnectionRegistry, connectionId:s
     await edits.apply(await prepare(0),()=>{});
     expect(await query(text)).toEqual([{a:1,b:2,note:"O'Neil 中文"},{a:1,b:1,note:'ABC'}]);
     expect(await readTool()).toEqual({...sample,rows:[["O'Neil 中文",2],['ABC',1]]});
+    expect(await run()).toMatchObject({type:'json',value:{connections:[{
+      rows:expect.arrayContaining([["O'Neil 中文"],['ABC']]),
+    }]}});
+    host.revoke(grant.token);
+    await expect(run()).rejects.toThrow(/失效/);
 
     const omitted="private-filter-' OR 1=1 --";
     const selectBound=async(id=connectionId)=>{

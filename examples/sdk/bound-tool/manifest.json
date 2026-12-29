@@ -1,0 +1,42 @@
+{
+  "schemaVersion": "1.3",
+  "minAppVersion": "2.0.0-beta.4",
+  "kind": "tool",
+  "id": "example.bound-tool",
+  "version": "1.0.0",
+  "name": "连接字段核对",
+  "author": "ConnBase SDK",
+  "description": "通过宿主授权，列出所选字段的名称和基本类型。",
+  "targets": [
+    "mysql",
+    "postgresql",
+    "sqlite"
+  ],
+  "permissions": [
+    "connections:bind",
+    "schema:read"
+  ],
+  "extension": {
+    "runtime": {
+      "type": "quickjs",
+      "entry": "index.mjs",
+      "bindings": [
+        {
+          "role": "source",
+          "label": "来源",
+          "targets": [
+            "mysql",
+            "postgresql",
+            "sqlite"
+          ],
+          "capabilities": [
+            "sql.schema-session"
+          ],
+          "access": "schema"
+        }
+      ]
+    },
+    "ui": false,
+    "ai": false
+  }
+}

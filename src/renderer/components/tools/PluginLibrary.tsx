@@ -2,7 +2,8 @@ import { appVersionIssue } from '../../../shared/utils/pluginCompatibility';
 import { Button, Input } from '../../design-system';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, Blocks, ChevronDown, FileCode2, Network, Search, Trash2, X } from 'lucide-react';
-import { canCompose, supportsRequirements, toolRequirements, type Plugin } from '../../../shared/plugins/catalog';
+import { isBinlogTool, isConnector, missingRoles, canCompose, supportsRequirements, toolRequirements, type Plugin } from '../../../shared/plugins/catalog';
+import {connectionBindings} from '../../../shared/types/localTools';
 import type { LocalTool } from '../../../shared/types/localTools';
 import { useAppStore } from '../../store/useAppStore';
 import { DbIcon } from '../common/DbIcon';
@@ -26,7 +27,18 @@ export function PluginNeeds({plugin, busy}:{plugin: Plugin; busy: boolean}) {
         ...request, ...step, reason:'组合工具需要指定版本的插件。',
       })}>处理 {step.id} v{step.version} <ArrowRight size={13}/></button>)}
   </div>;
-  if (!plugin.targets.includes('mysql')) return null;
+  const providers=plugins.filter(isConnector);
+  const roles=missingRoles(providers,connectionBindings(plugin.extension));
+  if (roles.length) return <div className="cb-row ex-missing">
+    {roles.map(({binding,reason})=>{
+      const disabled=providers.find(p=>!p.enabled && supportsRequirements(p,binding));
+      const label=binding.targets.map(driverLabel).join(' 或 ');
+      return <button key={binding.role} className="ct-link" disabled={busy} onClick={()=>resolveDependency({
+        ...request,id:disabled?.id ?? 'drivers.'+binding.targets[0],requirements:binding,reason,
+      })}>{disabled?'启用 '+disabled.name:'查找 '+label+' 连接器'} · {binding.label}<ArrowRight size={13}/></button>;
+    })}
+  </div>;
+  if (!isBinlogTool(plugin)) return null;
   const requirements = toolRequirements(plugin);
   const disabled = plugins.find(p => p.kind === 'connector' && supportsRequirements(p,requirements) && !p.enabled);
   return <button className="ct-link ex-missing" disabled={busy} onClick={() => resolveDependency({
@@ -94,7 +106,7 @@ function PluginIcon({ plugin }: { plugin: Plugin }) {
 
 function Launch({ plugin, actions }: { plugin: Plugin; actions: Actions }) {
   if (!plugin.available) return null;
-  const create = plugin.kind !== 'tool' || (plugin.targets.includes('mysql') && !actions.hasMysql);
+  const create = plugin.kind !== 'tool' || (isBinlogTool(plugin) && !actions.hasMysql);
   return <Button size="sm" className="pl-launch" disabled={actions.pending} onClick={() => actions.launch(plugin)}>
     {create ? '新建连接' : '打开'}<ArrowRight size={14}/>
   </Button>;
@@ -171,7 +183,7 @@ export function PluginLibrary({ actions, children, focusId }: { actions: Actions
       <span className="cb-fill"/>
       <PluginSearch label="搜索已安装插件" value={query} onChange={setQuery}/>
     </div>
-    {matches.some(p => p.kind === 'tool' && p.targets.includes('mysql') && p.available) && children}
+    {matches.some(p => p.kind === 'tool' && isBinlogTool(p) && p.available) && children}
     {kinds.map(k => {
       const group = matches.filter(p => groupKind(p) === k.value);
       if (!group.length) return null;

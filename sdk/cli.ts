@@ -13,9 +13,10 @@ import { frame } from '../src/main/plugins/protocolFrame';
 const templates = new Map([
   ['', 'text-stats'], ['--binlog', 'event-stats'], ['--wasm', 'uppercase'], ['--panel', 'word-panel'],
   ['--protocol', 'protocol'], ['--pipeline', 'pipeline'], ['--stdio', 'stdio'], ['--query-data', 'query-data'],
+  ['--bound-tool', 'bound-tool'],
 ]);
 const usage = `ConnBase SDK 1.3
-  node cli.cjs init <目录> [--binlog|--wasm|--panel|--protocol|--pipeline|--stdio|--query-data]
+  node cli.cjs init <目录> [--binlog|--wasm|--panel|--protocol|--pipeline|--stdio|--query-data|--bound-tool]
   node cli.cjs check <目录或 .cbp>
   node cli.cjs pack <目录> <输出.cbp>
   node cli.cjs run <目录或 .cbp> [输入.json]`;
@@ -102,6 +103,7 @@ async function main() {
   const sha256=createHash('sha256').update(archive).digest('hex');
   console.log(JSON.stringify({id:tool.id,version:tool.version,minAppVersion:tool.minAppVersion,profile:tool.script ?? (tool.connector?'connector':'binlog-filter'),
     runtime, targets:manifest.targets, permissions:manifest.permissions,
+    bindings:tool.extension && 'bindings' in tool.extension.runtime?tool.extension.runtime.bindings:undefined,
     driver:tool.connector?.driver, capabilities:tool.connector?.profile.capabilities,
     deviceModels:tool.extension?.runtime.type==='protocol' ? tool.extension.runtime.deviceModels : undefined,
     bytes:archive.byteLength,sha256},null,2));

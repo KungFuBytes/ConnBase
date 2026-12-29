@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowRight, Check, FileClock, FolderInput, Loader2, Network, Plus, Search, Settings2, Upload, X } from 'lucide-react';
-import { connectorFor, enabledConnectors, matchingConnections } from '../../../shared/plugins/catalog';
+import { isBinlogTool, connectorFor, enabledConnectors, matchingConnections } from '../../../shared/plugins/catalog';
 import { ENV_META } from '../../../shared/types/connection';
 import { Alert, Button } from '../../design-system';
 import { useAppStore } from '../../store/useAppStore';
@@ -35,7 +35,7 @@ function SavedConnections() {
     selectConnection, resolveDependency, navigate, selectedConnectionId} = useAppStore();
   const [filter, setFilter] = useState('');
   const engines = enabledConnectors(plugins);
-  const analyzers = plugins.filter(p => p.kind === 'tool' && p.targets.includes('mysql') && p.available);
+  const analyzers = plugins.filter(p => p.kind === 'tool' && isBinlogTool(p) && p.available);
   const binlog = analyzers.length === 1 ? analyzers[0] : undefined;
   const { matches: visible, groupTitle } = filterConnections(connections, groups, filter);
   return <section className="wb-connections">

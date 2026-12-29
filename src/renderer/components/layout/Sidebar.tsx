@@ -1,4 +1,4 @@
-import { connectorFor, enabledConnectors, providesBinlog } from '../../../shared/plugins/catalog';
+import { isBinlogTool, boundToolsFor, connectorFor, enabledConnectors, providesBinlog } from '../../../shared/plugins/catalog';
 import React, { useState } from 'react';
 import {
   Bookmark,
@@ -59,9 +59,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
   const saveGroup = useAppStore((s) => s.saveGroup);
   const openConnectionModal = useAppStore((s) => s.openConnectionModal);
   const plugins = useAppStore(s => s.plugins);
-  const hasBinlog = plugins.some(p => p.kind === 'tool' && p.targets.includes('mysql') && p.available);
-  const inactiveBinlog = plugins.find(p => p.id === 'tools.binlog' && p.kind === 'tool' && p.targets.includes('mysql'))
-    ?? plugins.find(p => p.kind === 'tool' && p.targets.includes('mysql'));
+  const hasBinlog = plugins.some(p => p.kind === 'tool' && isBinlogTool(p) && p.available);
+  const inactiveBinlog = plugins.find(p => p.id === 'tools.binlog' && p.kind === 'tool' && isBinlogTool(p))
+    ?? plugins.find(p => p.kind === 'tool' && isBinlogTool(p));
   const resolveDependency = useAppStore(s => s.resolveDependency);
   const connectors = enabledConnectors(plugins);
   const canCreate = connectors.length > 0 || plugins.some(p => p.kind === 'protocol' && p.available);
@@ -140,7 +140,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
     const status = statuses[conn.id]?.status;
     const plugin = connectorFor(plugins,conn);
     const available = !!plugin?.available;
-    const canUseBinlog = hasBinlog && providesBinlog(plugin);
+    const hasTools = (hasBinlog && providesBinlog(plugin)) || boundToolsFor(plugins,conn).length>0;
     const isConnected = available && status === 'connected';
     const isConnecting = status === 'connecting';
     const isExpanded = isConnected && (expandedConns[conn.id] ?? true);
@@ -150,7 +150,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
       <div key={conn.id} className="select-none">
         <div
           title={available ? [conn.name, plugin?.name, conn.tags?.join('、'), ENV_META[conn.env].label].filter(Boolean).join(' · ') : (plugin?.reason ?? '缺少原连接器') + '，点击管理插件'}
-          onContextMenu={canUseBinlog ? e => {
+          onContextMenu={hasTools ? e => {
             e.preventDefault();
             setMenu({ id: conn.id, x: e.clientX, y: e.clientY });
           } : undefined}
@@ -341,10 +341,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
           </div>
         </div>
 
-        {canUseBinlog && menu?.id === conn.id && (
+        {hasTools && menu?.id === conn.id && (
           <ConnectionTools connectionId={conn.id} menu={menu} close={() => setMenu(null)} />
         )}
-        {canUseBinlog && isExpanded && <ConnectionTools connectionId={conn.id} />}
+        {hasTools && isExpanded && <ConnectionTools connectionId={conn.id} />}
         {isExpanded && providesBinlog(plugin) && !hasBinlog && <div className="ct-tree">
           <button className="ct-link" onClick={() => {
             const toolId = inactiveBinlog?.id ?? 'tools.binlog';

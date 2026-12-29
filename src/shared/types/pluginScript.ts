@@ -1,5 +1,6 @@
 import type { BinlogPage, BinlogRequest, BinlogEvent } from './binlog';
-import type { LocalTool } from './localTools';
+import type { BindingApi } from './toolBindings';
+import {connectionBindings,type LocalTool} from './localTools';
 
 export type ScriptEvent = Pick<BinlogEvent, 'position' | 'endPosition' | 'serverId' | 'eventType' | 'operation' | 'database' | 'table'>;
 export type ScriptInput = { text: string; events?: ScriptEvent[] };
@@ -22,14 +23,14 @@ export type PluginChannel = 'ai' | 'mcp' | 'cli';
 export function supportsChannel(tool:LocalTool, channel:PluginChannel): boolean {
   if (!tool.scriptHash || tool.connector || !['ai','mcp','cli'].includes(channel)) return false;
   if (tool.script==='mysql-binlog') return !tool.extension && channel!=='ai';
-  if (tool.script!=='extension' || !tool.extension) return false;
+  if (tool.script!=='extension' || !tool.extension || connectionBindings(tool.extension).length) return false;
   const runtime=tool.extension.runtime.type;
   return (runtime==='quickjs' || runtime==='wasm' || runtime==='pipeline') &&
     (channel!=='ai' || tool.extension.ai===true);
 }
 
 export interface ExtensionAccess { ai:boolean; mcp:boolean; cli:boolean; name?:string; program?:string }
-export interface ExtensionApi {
+export interface ExtensionApi extends BindingApi {
   getAccess(id:string): Promise<ExtensionAccess>;
   setAccess(id:string,channel:PluginChannel,enabled:boolean): Promise<void>;
   bindProgram(id:string): Promise<void>;

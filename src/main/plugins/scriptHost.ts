@@ -10,7 +10,7 @@ import { runScript } from './scriptRunner';
 import { reportPluginFailure } from '../diagnostics/capture';
 import { scriptInput } from './scriptInput';
 import { scriptLimits as limits, type ScriptRequest, type ScriptResponse } from '../../shared/types/pluginScript';
-import type { LocalTool } from '../../shared/types/localTools';
+import {connectionBindings,type LocalTool} from '../../shared/types/localTools';
 
 interface ActiveJob {
   request: ScriptRequest;
@@ -57,6 +57,16 @@ export class ScriptHost {
   }
 
   async run(request: ScriptRequest, checkAccess?: () => void): Promise<ScriptResponse> {
+    return this.execute(request,false,checkAccess);
+  }
+
+  // Only the main-process binding authority calls this entry after validating all roles.
+  async runBound(request:ScriptRequest,checkAccess:()=>void):Promise<ScriptResponse> {
+    checkAccess();
+    return this.execute(request,true,checkAccess);
+  }
+
+  private async execute(request:ScriptRequest,bound:boolean,checkAccess?:()=>void):Promise<ScriptResponse> {
     requireValid(isRecord(request) && Object.keys(request).every(key => allowed.has(key)) &&
       typeof request.requestId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(request.requestId) &&
       typeof request.scriptHash === 'string' && typeof request.text === 'string' &&
@@ -64,6 +74,7 @@ export class ScriptHost {
     requireValid(!this.jobs.has(request.requestId) && this.jobs.size < limits.maxParallel &&
       ![...this.jobs.values()].some(job=>job.tool.id === request.id),'插件正在运行，请等待或停止当前任务');
     const tool = this.resolve(request);
+    requireValid(!!connectionBindings(tool.extension).length===bound,'请先在工具箱选择并授权匹配的连接');
     const controller = new AbortController();
     const job={request,tool,controller,members:resolveMembers(tool,this.tools.list()),checkAccess};
     this.jobs.set(request.requestId,job);
