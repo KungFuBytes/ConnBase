@@ -149,6 +149,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   }
   const pendingAccess=new Map<string,symbol>();
   function clearAccess(id:string,installedTools:LocalTool[]) {
+    registry.plugins.invalidateFiles(id);
     pendingAccess.delete(id);
     grants.clear(id);
     for (const plugin of installedTools) {

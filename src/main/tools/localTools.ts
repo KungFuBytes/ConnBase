@@ -72,14 +72,21 @@ function isDriver(value: unknown): value is DriverDescriptor {
       !isConnectorSummary({driver:value.driver,defaultPort:value.defaultPort})) return false;
   const p = value.profile;
   if (!isRecord(p) || Object.keys(p).some(k=>!['kind','transport','capabilities','accentColor','defaults','fields','actions','filesystems'].includes(k))) return false;
-  if ((p.kind==='filesystem' || p.filesystems!==undefined) && !validFilesystemDeclarations(p.filesystems)) return false;
+  if(p.kind==='filesystem' || p.filesystems!==undefined){
+    if(!validFilesystemDeclarations(p.filesystems))return false;
+    const bound=p.filesystems.some(f=>f.scope==='connection');
+    if(p.kind==='filesystem' && bound===(p.transport==='standalone'))return false;
+  }
+  if(p.transport==='standalone' && (p.kind!=='filesystem' || value.defaultPort!==0 ||
+    p.fields!==undefined || p.actions!==undefined || p.defaults!==undefined ||
+    !Array.isArray(p.capabilities) || p.capabilities.length))return false;
   if (p.fields!==undefined && !validDriverFields(p.fields)) return false;
   if (p.actions!==undefined && !validDriverActions(p.actions,p.fields)) return false;
   if (p.defaults !== undefined && (!isRecord(p.defaults) || Object.entries(p.defaults).some(([key, val]) =>
     !['username','database'].includes(key) || !text(val,64,'defaults.'+key)))) return false;
   return typeof p.kind === 'string' && ['sql','mongodb','redis','elasticsearch','ssh','filesystem'].includes(p.kind)
-    && (p.transport === 'file' ? value.defaultPort === 0 && p.kind === 'sql'
-      : (p.transport === 'tcp' || p.transport === 'ssh') && value.defaultPort !== 0)
+    && (p.transport === 'standalone' || (p.transport === 'file' ? value.defaultPort === 0 && p.kind === 'sql'
+      : (p.transport === 'tcp' || p.transport === 'ssh') && value.defaultPort !== 0))
     && (p.kind === 'ssh') === (p.transport === 'ssh')
     && typeof p.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(p.accentColor)
     && Array.isArray(p.capabilities) && p.capabilities.length <= 16

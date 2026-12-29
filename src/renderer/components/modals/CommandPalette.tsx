@@ -1,6 +1,6 @@
 import {fileTab} from '../workbench/fileTab';
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { connectorFor, enabledConnectors } from '../../../shared/plugins/catalog';
+import { independentServices, connectorFor, enabledConnectors } from '../../../shared/plugins/catalog';
 import {toolViews} from '../../../shared/types/localTools';
 import './commandPalette.css';
 import {
@@ -142,6 +142,11 @@ function JumpDialog() {
         run:()=>useAppStore.getState().openToolWorkbench(plugin.id,view.id),
       });
     }
+    for(const {plugin,provider} of independentServices(connectorList)){
+      list.push({id:'standalone-files/'+plugin.id+'/'+provider.id,group:'文件服务',label:provider.label,
+        sublabel:plugin.name+' · 独立',keywords:'浏览文件 '+provider.rootUri+' '+plugin.id,icon:<FolderOpen/>,
+        run:()=>useAppStore.getState().openIndependentFiles(plugin.id,provider.id)});
+    }
     for (const plugin of enabledConnectors(connectorList)) {
       list.push({
         id: 'new-' + plugin.id, group: '连接器', label: '新建 ' + plugin.name + ' 连接',
@@ -168,6 +173,7 @@ function JumpDialog() {
 
       if (!isConn) continue;
       if(plugin?.available)for(const provider of plugin.profile.filesystems??[]){
+        if(provider.scope!=='connection')continue;
         list.push({id:'files-'+conn.id+'-'+provider.id,group:'文件服务',label:provider.label,sublabel:conn.name,
           icon:<FolderOpen/>,keywords:'浏览文件 '+provider.rootUri+' '+conn.name,run:()=>{openTab(fileTab(conn,provider));}});
       }

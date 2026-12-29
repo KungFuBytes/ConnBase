@@ -8,7 +8,7 @@ import {VirtualBrowser,verifyProviders} from '../src/main/drivers/virtualBrowser
 import {fileChunkBytes} from '../src/shared/utils/panelFiles';
 
 const root='box://work/',name='remote.bin',uri=root+name;
-const definition:FilesystemDeclaration={id:'work',rootUri:root,label:'文件',capabilities:['read','write','download','upload']};
+const definition:FilesystemDeclaration={scope:'connection',id:'work',rootUri:root,label:'文件',capabilities:['read','write','download','upload']};
 const data=Buffer.alloc(5*1024*1024+37,87);
 data[data.length-1]=255;
 let dir:string,local:string;

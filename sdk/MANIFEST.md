@@ -68,7 +68,7 @@
 | [打开网页](../docs/PLUGIN_API_1_3.md#在系统浏览器打开网页) | `browser:https://github.com` 等 | 最多 8 个 HTTP 或 HTTPS 来源。逐项授权，每次确认后交给系统浏览器。 |
 | [工作台](../docs/PLUGIN_API_1_3.md#工作台联动与浮窗) | `workspace:tabs` | 打开本包已声明的工作台和子面板，读写标题或关闭当前面板。 |
 | 置顶浮窗 | `workspace:floating` | 打开、聚焦、移动、调整与关闭本包的浮窗。每个工作台入口最多一个。 |
-| 选择文件服务 | `workspace:files` | 主窗口让用户选择已连接的文件服务，新标签仍需授权。面板不会得到任何文件权限。 |
+| 选择文件服务 | `workspace:files` | 主窗口让用户选择独立服务或已连接的文件服务，新标签仍需授权。面板不会得到任何文件权限。 |
 | [预填连接编辑](../docs/PLUGIN_API_1_3.md#预填已保存的连接) | `connections:edit` | 用户选择已保存连接后取得字段说明，提供待核对的草稿。不能读取原值、选择其他连接或直接保存。 |
 | [AI 会话与推荐问题](../docs/PLUGIN_API_1_3.md#面板发起-ai-会话) | `ai:conversation` | 提交问题与数据快照供用户核对。只允许当前面板提供推荐，模型调用本插件仍须另行声明和授权 `ai:tool`。 |
 
@@ -198,7 +198,7 @@ QuickJS 在 `run({text, view})` 中用 `view.id` 和 `view.slot` 区分入口。
 
 #### 文件服务声明
 
-需要浏览远端文件时，在签名连接器的 `extension.runtime.profile.filesystems` 中声明 1 至 8 个提供方。专用文件连接器使用 `kind: "filesystem"` 和 `transport: "tcp"`，必须声明该字段。已有适配器可加上该字段，保留原工作台。这里的文件服务由连接器实现，和面板通过文件选择器访问本机文件的 `files:read`、`files:write` 分别授权。
+在签名连接器的 `extension.runtime.profile.filesystems` 中声明 1 至 8 个文件服务。每项都须声明作用范围。使用已有连接的服务填写 `scope: "connection"`，由适配器提供。无需连接的服务填写 `scope: "standalone"`，由驱动模块单独创建。两类服务可共用一个插件，标识在整个插件内唯一。文件服务与面板通过文件选择器申请的 `files:read`、`files:write` 分别授权。
 
 ```json
 {
@@ -216,8 +216,8 @@ QuickJS 在 `run({text, view})` 中用 `view.id` 和 `view.slot` 区分入口。
         "accentColor": "#157F75",
         "capabilities": [],
         "filesystems": [
-          {"id":"work","label":"项目文件","rootUri":"box://work/","capabilities":["read","write","rename","mkdir","delete","download","upload"]},
-          {"id":"reference","label":"参考资料","rootUri":"box://reference/","capabilities":["read","download"]}
+          {"id":"work","scope":"connection","label":"项目文件","rootUri":"box://work/","capabilities":["read","write","rename","mkdir","delete","download","upload"]},
+          {"id":"reference","scope":"connection","label":"参考资料","rootUri":"box://reference/","capabilities":["read","download"]}
         ]
       }
     }
@@ -230,7 +230,47 @@ QuickJS 在 `run({text, view})` 中用 `view.id` 和 `view.slot` 区分入口。
 | `id` | 同一连接器内唯一，最多 64 字符。以小写字母开头，后续为小写字母或数字，段间用单个点或短横线。 |
 | `label` | 名称 1 至 60 个 UTF-16 代码单元，无首尾空白、控制或方向控制字符。 |
 | `rootUri` | 固定的虚拟根目录，最长 512 字符。使用小写协议、主机标识和结尾斜杠，可含固定 ASCII 子目录，如 `box://team/docs/`。拒绝 `file`、`javascript`、`about`、`data`、`blob`、用户信息、端口、转义、查询、片段和上下级路径段。不要嵌入真实凭据或用户配置。 |
+| `scope` | 仅允许 `connection` 或 `standalone`，缺失时拒绝安装。 |
 | `capabilities` | 必含 `read`，可选 `write`、`mkdir`、`rename`、`delete`、`download`、`upload`。`upload` 还需声明 `write`。`download` 可独立用于只读连接。不重复，每个提供方分别核对，不能用顶层能力代替。 |
+
+#### 纯独立文件服务
+
+只提供独立服务时，使用 `kind: "filesystem"`、`transport: "standalone"` 和 `defaultPort: 0`。顶层能力列表为空，不能声明连接字段、默认登录值或连接操作。模块须导出 `createFilesystem`，不能提供 `createAdapter`。模板见[离线资料库](../examples/sdk/file-library/driver.cjs)。
+
+```json
+{
+  "schemaVersion":"1.3",
+  "minAppVersion":"2.0.0-beta.4",
+  "kind":"connector",
+  "id":"example.manual",
+  "version":"1.0.0",
+  "name":"离线资料库",
+  "description":"浏览和下载随插件提供的使用说明，无需创建连接。",
+  "author":"ConnBase",
+  "targets":[],
+  "permissions":[],
+  "extension":{
+    "ui":false,
+    "ai":false,
+    "runtime":{
+      "type":"connector",
+      "driver":"manual",
+      "defaultPort":0,
+      "profile":{
+        "kind":"filesystem",
+        "transport":"standalone",
+        "accentColor":"#157F75",
+        "capabilities":[],
+        "filesystems":[
+          {"scope":"standalone","id":"manual","label":"入门手册","rootUri":"manual://guide/","capabilities":["read","download"]}
+        ]
+      }
+    }
+  }
+}
+```
+
+专用网络文件连接器使用 `kind: "filesystem"` 和 `transport: "tcp"`，至少声明一个跟随连接的服务。其他连接器也可提供两类服务。混合插件须同时导出 `createAdapter` 和 `createFilesystem`，适配器的 `filesystems` 只放跟随连接的服务。
 
 用 `node cli.cjs init filebox --filesystem` 创建[完整示例](../examples/sdk/filesystem/manifest.json)。宿主在测试连接和建连时检查实际方法。分块传输由宿主选择本机文件，驱动只收发字节和虚拟地址。请求和响应见[虚拟文件服务](../docs/PLUGIN_API_1_3.md#虚拟文件服务)。
 

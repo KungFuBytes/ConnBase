@@ -123,6 +123,7 @@ node cli.cjs catalog-check release-1.cbtrust
 | `node cli.cjs init batch --panel-ai` | 批次耗时分析 | 工作台推荐问题、快照预览、同插件计算和追问 |
 | `node cli.cjs init metrics --actions` | 样本指标 | [按动作分别授权 AI、MCP 和 CLI](#试跑计算动作)，校验数组、枚举和嵌套对象 |
 | `node cli.cjs init bound --bound-actions` | 连接数值统计 | [试跑连接动作](#试跑连接动作)，按角色、目标和入口分别授权 |
+| `node cli.cjs init manual --file-library` | 独立文件服务 | [无连接试用](#试用独立文件服务) |
 | `node cli.cjs init filebox --filesystem` | 文件柜 | 启动临时服务，验证两个提供方的分页、内容和版本检查。 |
 | `node cli.cjs init echo --protocol` | RESP 消息编解码 | 使用下文的离线样本 |
 | `node cli.cjs init pipeline --pipeline` | 英文大写转换后统计词频 | 在桌面端安装同来源、指定版本的 upper 和 words，再运行组合 |
@@ -251,6 +252,16 @@ filesButton.onclick = () => send('choose', {op:'openFiles'})
 ```
 
 `viewId` 只接受本包 `slot: "workbench"` 的入口。每个入口分别有一个自定义标签、脚本工作台和浮窗，再次打开保留已输入的内容。`context` 限 4096 UTF-8 字节，不放凭据。选择文件服务和浏览授权都由用户在主窗口完成。查看 [WorkspaceCommand 和 WorkspaceReply](index.d.ts) 及[工作台联动与浮窗](../docs/PLUGIN_API_1_3.md#工作台联动与浮窗)。
+
+## 试用独立文件服务
+
+用 `node cli.cjs init manual --file-library` 创建[离线资料库](../examples/sdk/file-library/driver.cjs)。在包含 `cli.cjs` 的目录执行下列命令，无需数据库、网络服务和签名密钥。
+
+```sh
+node -e "const c=new AbortController(), id={providerId:'manual'}, f=require('./manual/driver.cjs').createFilesystem(id,c.signal); f.list({...id,uri:'manual://guide/',limit:100},c.signal).then(console.log).finally(()=>c.abort())"
+```
+
+应看到 `开始使用.txt`。桌面安装仍需受信任的驱动签名。安装后从工作台「文件服务」打开「入门手册」，确认授权再打开或下载文件。插件的单次授权随标签页结束。见[独立服务声明](MANIFEST.md#纯独立文件服务)。
 
 ## 试用文件服务模板
 

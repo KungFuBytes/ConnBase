@@ -363,7 +363,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
             });
           }}><Plus/>{inactiveBinlog ? '检查 Binlog 工具' : '导入 Binlog 工具'}</button>
         </div>}
-        {isExpanded && plugin?.profile.filesystems?.map(provider=>
+        {isExpanded && plugin?.profile.filesystems?.filter(f=>f.scope==='connection').map(provider=>
           <div className="ct-tree" key={provider.id}>
             <button className="ct-link" title={provider.label+' · '+provider.rootUri}
               onClick={()=>openTab(fileTab(conn,provider))}><Folder size={15}/><span className="truncate">{provider.label}</span></button>

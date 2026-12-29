@@ -43,8 +43,14 @@ try {
         return input.phase==='abort'?{aborted:true}:{success:true};
       },
     };
+    const manual:import('./sdk/driver').StandaloneDriver={
+      createFilesystem({providerId},lifetime){
+        lifetime.throwIfAborted();
+        return storage;
+      },
+    };
     const service: import('./sdk').FilesystemDeclaration = {
-      id:'team.files',rootUri:'demo://team/',label:'Team',capabilities:['read','write','download','upload']
+      scope:'connection',id:'team.files',rootUri:'demo://team/',label:'Team',capabilities:['read','write','download','upload']
     };
     // @ts-expect-error Overwriting by upload requires a version.
     storage.upload!({providerId:service.id,connectionId:'a',uri:'demo://team/notes',transferId:'t',phase:'begin',size:1,create:false,overwrite:true},new AbortController().signal);
@@ -113,6 +119,27 @@ try {
   assert.ok(existsSync(join(sdk,'独立插件开发.md')));
   assert.equal(readdirSync(sdk,{recursive:true}).some(name=>/node_modules|\.pem$|\.key$|\.cbp$/i.test(name)),false);
   console.log('PASS external driver and Binlog capability declarations + runtime helpers');
+  cli('init','manual','--file-library');
+  const library=join(tmp,'manual');
+  assert.deepEqual(readdirSync(library).sort(),['driver.cjs','manifest.json']);
+  execFileSync(process.execPath,['-e',`
+    const assert=require('node:assert/strict');
+    const driver=require('./driver.cjs');
+    assert.equal(driver.createAdapter,undefined);
+    (async()=>{
+      const life=new AbortController(),request=new AbortController();
+      const identity={providerId:'manual'};
+      const service=driver.createFilesystem(identity,life.signal);
+      const root={...identity,uri:'manual://guide/',limit:100};
+      const {entries}=await service.list(root,request.signal);
+      const content=await service.read({...identity,uri:entries[0].uri,maxBytes:512},request.signal);
+      assert.ok(Buffer.from(content.dataBase64,'base64').toString().includes('入门手册'));
+      await assert.rejects(service.list({...root,connectionId:'a'},request.signal));
+      life.abort();
+      await assert.rejects(service.list(root,request.signal));
+    })();
+  `],{cwd:library,timeout:10000,windowsHide:true,stdio:'inherit'});
+  console.log('PASS standalone file-library template, no saved connection, grant expiry');
   cli('init','filebox','--filesystem');
   const filebox=join(tmp,'filebox');
   assert.deepEqual(readdirSync(filebox).sort(),['demo.cjs','driver.cjs','manifest.json']);

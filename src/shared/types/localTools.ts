@@ -10,7 +10,7 @@ export interface ConnectorSummary {
 export interface DriverProfile {
   kind: 'sql' | 'mongodb' | 'redis' | 'elasticsearch' | 'ssh' | 'filesystem';
   filesystems?:import('../../../sdk').FilesystemDeclaration[];
-  transport: 'tcp' | 'file' | 'ssh';
+  transport: 'tcp' | 'file' | 'ssh' | 'standalone';
   accentColor: string;
   capabilities: string[];
   defaults?: { username?: string; database?: string };

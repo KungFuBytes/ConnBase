@@ -33,9 +33,10 @@ const templates = new Map([
   ['--actions','actions'],
   ['--bound-actions','bound-actions'],
   ['--filesystem','filesystem'],
+  ['--file-library','file-library'],
 ]);
 const usage = `ConnBase SDK 1.3
-  node cli.cjs init <目录> [--binlog|--wasm|--panel|--panel-state|--observe|--clipboard|--files|--network|--browser|--workspace|--panel-resources|--connection-draft|--panel-ai|--actions|--bound-actions|--filesystem|--protocol|--pipeline|--stdio|--query-data|--bound-tool|--workbench|--estimated-plan|--routine-info]
+  node cli.cjs init <目录> [--binlog|--wasm|--panel|--panel-state|--observe|--clipboard|--files|--network|--browser|--workspace|--panel-resources|--connection-draft|--panel-ai|--actions|--bound-actions|--filesystem|--file-library|--protocol|--pipeline|--stdio|--query-data|--bound-tool|--workbench|--estimated-plan|--routine-info]
   node cli.cjs publisher-key [新私钥文件.pem]
   node cli.cjs catalog-sign <审核计划.json> <输出.cbtrust>
   node cli.cjs catalog-check <文件.cbtrust>

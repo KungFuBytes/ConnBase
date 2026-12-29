@@ -12,7 +12,7 @@ const parse=(filesystems:unknown,kind='filesystem')=>{
   }});
   return parsePublishManifest(manifest,Buffer.from('x'),undefined,'1'.repeat(64)).connector!.profile;
 };
-const data={id:'demo.data',label:'资料',rootUri:'demo://vault/work-1/',capabilities:['read']};
+const data={scope:'connection',id:'demo.data',label:'资料',rootUri:'demo://vault/work-1/',capabilities:['read']};
 const more={...data,id:'demo.notes',capabilities:['read','write','mkdir','rename','delete']};
 it('allows dedicated storage and extra providers on a connector without database capabilities',()=>{
   expect(parse([data,more]).filesystems).toEqual([data,more]);
@@ -22,6 +22,11 @@ it('allows dedicated storage and extra providers on a connector without database
   expect(terms).toEqual(expect.arrayContaining(['文件服务',data.label,more.id]));
   expect(parse([data],'sql').filesystems).toEqual([data]);
   expect(parse(undefined,'sql').filesystems).toBeUndefined();
+  const independent={...data,id:'docs',scope:'standalone'};
+  expect(parse([independent,more]).filesystems).toHaveLength(2);
+  expect(()=>parse([independent])).toThrow();
+  expect(()=>parse([{...data,scope:undefined}])).toThrow();
+  expect(()=>parse([{...data,scope:'global'}])).toThrow();
 });
 it('requires bounded providers, exact capability names, unique identities and current schema',()=>{
   for(const value of [null,undefined,[],{},[data,data],[data,{...more,id:data.id}],Array.from({length:9},(_,i)=>({...data,id:'test'+i})),

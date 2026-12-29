@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { ArrowRight, Check, FileClock, FolderInput, Loader2, Network, Plus, Search, Settings2, Upload, X } from 'lucide-react';
-import { isBinlogTool, connectorFor, enabledConnectors, matchingConnections } from '../../../shared/plugins/catalog';
+import { ArrowRight, Check, FileClock, FolderOpen, FolderInput, Loader2, Network, Plus, Search, Settings2, Upload, X } from 'lucide-react';
+import { independentServices, offersConnection, isBinlogTool, connectorFor, enabledConnectors, matchingConnections } from '../../../shared/plugins/catalog';
 import { ENV_META } from '../../../shared/types/connection';
 import { Alert, Button } from '../../design-system';
 import { useAppStore } from '../../store/useAppStore';
@@ -90,8 +90,9 @@ export function WelcomeView() {
   const engines = enabledConnectors(plugins);
   const protocols = plugins.filter(p => p.kind === 'protocol' && p.available);
   const count = engines.length + protocols.length;
-  const installed = plugins.some(p => p.kind === 'connector' || p.kind === 'protocol');
-  const first = !connections.length && !count;
+  const installed = plugins.some(offersConnection);
+  const files=independentServices(plugins);
+  const first = !connections.length && !count && !files.length;
   return <div className="cb-scroll wb-home" data-start={first}>
     <div className="wb-content">
       {!first && <header className="wb-title">
@@ -100,6 +101,15 @@ export function WelcomeView() {
         {count>0 && <Button variant="primary" onClick={()=>openConnectionModal()}><Plus/>新建连接</Button>}
       </header>}
       {connections.length>0 && <SavedConnections/>}
+      {!!files.length && <section className="wb-create" aria-label="独立文件服务">
+        <div className="wb-section"><h2>文件服务</h2></div>
+        <div className="cb-engines">
+          {files.map(({plugin,provider})=><button key={plugin.id+'/'+provider.id}
+            title={plugin.name+' · '+provider.rootUri} onClick={()=>useAppStore.getState().openIndependentFiles(plugin.id,provider.id)}>
+            <FolderOpen size={18}/><span>{provider.label} · {plugin.name}</span><ArrowRight/>
+          </button>)}
+        </div>
+      </section>}
       {count ? <section className="wb-create">
         <div className="wb-section">
           <h2>快速新建</h2>

@@ -38,9 +38,10 @@ export class VirtualBrowser {
   private transfer?:VirtualTransfer;
   private readonly lifetime=new AbortController();
 
-  constructor(private connectionId:string,private definition:FilesystemDeclaration,
+  constructor(private connectionId:string|undefined,private definition:FilesystemDeclaration,
     private provider:FilesystemProvider,private readOnly:boolean,private check:()=>void,
     private confirm:(detail:string,signal?:AbortSignal)=>Promise<boolean>,private transferHost?:TransferHost){
+    requireFile(definition.scope===(connectionId===undefined?'standalone':'connection'),'文件服务的授权范围无效。');
     this.directory=definition.rootUri;
   }
 
@@ -61,7 +62,7 @@ export class VirtualBrowser {
     this.transfer?.signal.throwIfAborted();
     this.check();
   }
-  private get identity(){return {connectionId:this.connectionId,providerId:this.definition.id};}
+  private get identity(){return {providerId:this.definition.id,...(this.connectionId!==undefined && {connectionId:this.connectionId})};}
 
   private async invoke<T>(operation:(signal:AbortSignal)=>Promise<T>):Promise<T>{
     this.current();

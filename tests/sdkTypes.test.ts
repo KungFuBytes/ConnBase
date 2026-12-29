@@ -9,7 +9,7 @@ import { extensionExamples } from './fixtures/toolPackage';
 
 const read = (file: string) => readFileSync(resolve(file), 'utf8');
 const examples = ['../plugins/connectors/mysql/manifest.json', 'orders-delete.json', 'sdk/text-stats/manifest.json', 'sdk/event-stats/manifest.json',
-  'orders-insert.json', 'orders-update.json', ...['uppercase','filesystem','word-panel','panel-state','clipboard','files','network','browser','workspace','panel-resources','connection-draft','panel-ai','actions','bound-actions','observe','protocol','pipeline','stdio','query-data','workbench','routine-info','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
+  'orders-insert.json', 'orders-update.json', ...['uppercase','filesystem','file-library','word-panel','panel-state','clipboard','files','network','browser','workspace','panel-resources','connection-draft','panel-ai','actions','bound-actions','observe','protocol','pipeline','stdio','query-data','workbench','routine-info','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
 ].map(path => JSON.parse(read('examples/' + path)));
 
 it.each(['clipboard','files','network','browser','workspace','panel-resources','connection-draft','panel-ai','actions','bound-actions','observe','panel-state','routine-info', 'estimated-plan', 'workbench', 'bound-tool', 'query-data'])('示例包 %s 与公开的源码一致', name => {
@@ -69,10 +69,25 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   const profile=service.extension.runtime.profile;
   const provider=profile.filesystems[0];
   for(const filesystems of [undefined,[],[provider,provider],[{...provider,capabilities:['write']}],
+    [{...provider,scope:'standalone'}],[{...provider,scope:'global'}],[{...provider,scope:undefined}],
     [{...provider,capabilities:['read','upload']}],
     [{...provider,rootUri:'file:///tmp/'}],[{...provider,capabilities:['read','chmod']}]]) {
     const spec=structuredClone(service);
     spec.extension.runtime.profile.filesystems=filesystems;
+    expect(validate(spec)).toBe(false);
+    expect(()=>parsePublishManifest(spec,Buffer.from('x'),undefined,'1'.repeat(64))).toThrow();
+  }
+  const library=structuredClone(service);
+  const rt=library.extension.runtime;
+  rt.defaultPort=0;
+  rt.profile.transport='standalone';
+  rt.profile.filesystems=[{...provider,scope:'standalone'}];
+  expect(validate(library)).toBe(true);
+  expect(parsePublishManifest(library,Buffer.from('x'),undefined,'1'.repeat(64)).connector).toBeDefined();
+  for(const patch of [{filesystems:[provider]},{fields:[{type:'text',key:'opt',label:'Option'}]},{defaults:{}},
+    {capabilities:['test']},{kind:'sql'},{transport:'file'}]){
+    const spec=structuredClone(library);
+    Object.assign(spec.extension.runtime.profile,patch);
     expect(validate(spec)).toBe(false);
     expect(()=>parsePublishManifest(spec,Buffer.from('x'),undefined,'1'.repeat(64))).toThrow();
   }
@@ -206,7 +221,8 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
     expect(validate(runtime(wasm,{views:invalid}))).toBe(false);
   }
   const documented = [...read('sdk/MANIFEST.md').matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map(m => JSON.parse(m[1]));
-  expect(documented).toHaveLength(5);
+  expect(documented).toHaveLength(6);
+  expect(documented.find(sample=>sample.id==='example.manual')).toEqual(examples.find(sample=>sample.id==='example.manual'));
   expect(documented.find(sample=>sample.id==='example.filebox')).toEqual(service);
   const regionFields=documented.find(sample=>sample.id==='example.regional-sql').extension.runtime.profile.fields;
   expect(regionFields).toHaveLength(6);

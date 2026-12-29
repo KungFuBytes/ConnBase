@@ -139,7 +139,10 @@ it('restricts access IPC to the desktop, rechecks confirmation and checks Binlog
   const set=(id:string,channel:PluginChannel,enabled=true)=>ipc('extensions:setAccess',id,channel,enabled);
   vi.useFakeTimers({toFake:['setInterval']});
   try {
-    registerToolHandlers(()=>owner,folder,{plugins:{attach:vi.fn()},requireIdle:vi.fn()} as unknown as ConnectionRegistry,'light',testCrypto(folder));
+    const {PluginHost}=await import('../src/main/plugins/pluginHost');
+    const plugins=new PluginHost(),revoked=vi.fn();
+    plugins.subscribeFileRevocation(revoked);
+    registerToolHandlers(()=>owner,folder,{plugins,requireIdle:vi.fn()} as unknown as ConnectionRegistry,'light',testCrypto(folder));
     expect(handlers.has('extensions:ai')).toBe(false);
     expect(()=>handlers.get('extensions:setAccess')!({...event,senderFrame:{}},jsonId,'mcp',true)).toThrow(/权限/);
     await set(jsonId,'mcp');
@@ -153,6 +156,7 @@ it('restricts access IPC to the desktop, rechecks confirmation and checks Binlog
       return {response:1};
     });
     await expect(set(jsonId,'mcp')).rejects.toThrow(/取消/);
+    expect(revoked.mock.calls).toEqual([[jsonId]]);
     expect(state(jsonId)).toMatchObject({mcp:false,cli:false});
     await expect(set(binlogId,'cli')).rejects.toThrow(/MySQL/);
     const mysqlId=await install('mysql');

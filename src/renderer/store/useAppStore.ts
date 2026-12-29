@@ -1,10 +1,10 @@
-import {fileTab} from '../components/workbench/fileTab';
-import { isBinlogTool, connectorFor, matchingConnectors, matchingConnections, toolRequirements, enabledConnectors, pluginCatalog, type Plugin, type ToolPlugin } from '../../shared/plugins/catalog';
+import {fileTab,defaultFiles} from '../components/workbench/fileTab';
+import { independentServices, offersConnection, isBinlogTool, connectorFor, matchingConnectors, matchingConnections, toolRequirements, enabledConnectors, pluginCatalog, type Plugin, type ToolPlugin } from '../../shared/plugins/catalog';
 import {connectionBindings,toolViews,panelServices,type LocalTool} from '../../shared/types/localTools';
 import type {PanelEntry} from '../../shared/types/pluginScript';
 import {defaultPluginLocale,localizedTool,validPluginLocale} from '../../shared/plugins/localization';
 import {routineKey,routineLabel,type BindingLaunch} from '../../shared/types/toolBindings';
-import type {ToolWorkspaceTab} from '../../shared/types/workspace';
+import type {StandaloneFileTab,ToolWorkspaceTab} from '../../shared/types/workspace';
 import type { BinlogLocation } from '../../shared/types/workspace';
 import type { BinlogTable } from '../components/tools/binlogScope';
 import { create } from 'zustand';
@@ -83,7 +83,7 @@ interface AppStoreState {
   tableStructures: Record<string, TableStructure>;
   loadingSchemas: Record<string, boolean>;
 
-  tabs: (WorkspaceTab|ToolWorkspaceTab)[];
+  tabs: (WorkspaceTab|ToolWorkspaceTab|StandaloneFileTab)[];
   gridCloseRequest?: { id: string; target: 'tab' | 'window' | 'reload' };
   requestGridClose: (id: string, target: 'tab' | 'window' | 'reload') => void;
   cancelGridClose: () => void;
@@ -150,6 +150,7 @@ interface AppStoreState {
     force?: boolean
   ) => Promise<TableStructure | null>;
 
+  openIndependentFiles:(pluginId:string,providerId:string,fresh?:boolean)=>void;
   openTab: (tab: Omit<WorkspaceTab, 'id'>, dedupe?: boolean) => string;
   closeTab: (id: string) => void;
   closeOtherTabs: (id: string) => void;
@@ -189,7 +190,7 @@ function withoutStructures(state: AppStoreState, id:string) {
   return Object.fromEntries(Object.entries(state.tableStructures).filter(([key])=>!key.startsWith(prefix)));
 }
 
-export function pendingSqlDraft(tab: WorkspaceTab|ToolWorkspaceTab) {
+export function pendingSqlDraft(tab: WorkspaceTab|ToolWorkspaceTab|StandaloneFileTab) {
   return (tab.kind === 'sql-table' || tab.kind === 'sql-query') && tab.dirty === true;
 }
 
@@ -279,6 +280,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
   setPanelTitle:(id,title)=>set(s=>({tabs:s.tabs.map(t=>
     t.kind==='plugin' && t.viewId===null && t.id===id?{...t,title}:t)})),
+  openIndependentFiles:(pluginId,providerId,fresh=false)=>{
+    const {tabs,localTools,plugins}=get();
+    const service=independentServices(plugins).find(({plugin,provider})=>plugin.id===pluginId && provider.id===providerId);
+    const item=localTools.find(t=>t.id===pluginId);
+    if(!service || !item)return;
+    const revision=toolRevision(item);
+    const existing=!fresh && tabs.find(t=>t.kind==='standalone-files' && t.toolId===pluginId &&
+      t.providerId===providerId && t.revision===revision);
+    const tab:StandaloneFileTab={kind:'standalone-files',id:existing?existing.id:uuidv4(),toolId:pluginId,
+      revision,providerId,title:service.provider.label+' · '+item.name};
+    set({page:'workbench',bindingLaunch:undefined,agentPanelOpen:false,dependency:undefined,
+      activeTabId:tab.id,selectedConnectionId:null,...(!existing && {tabs:[...tabs,tab]})});
+  },
   openPanelTab:(id,entry)=>{
     const {tabs,localTools,plugins}=get();
     const tool=localTools.find(item=>item.id===id);
@@ -359,8 +373,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const locale=get().settings.pluginLocale??defaultPluginLocale;
     const localTools=toolManifests.map(t=>localizedTool(t,locale));
     const plugins = pluginCatalog(localTools);
+    const independent=independentServices(plugins);
     set(s=>{
       const tabs=s.tabs.filter(t=>{
+        if(t.kind==='standalone-files')return independent.some(({plugin,provider})=>
+          plugin.id===t.toolId && provider.id===t.providerId &&
+          localTools.some(item=>item.id===plugin.id && toolRevision(item)===t.revision));
         if(t.kind!=='plugin')return true;
         const tool=localTools.find(row=>row.id===t.toolId);
         return tool && toolRevision(tool)===t.revision &&
@@ -371,6 +389,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       });
       for(let i=0;i<tabs.length;i++){
         const tab=tabs[i];
+        if(tab.kind==='standalone-files'){
+          const service=independent.find(({plugin,provider})=>plugin.id===tab.toolId && provider.id===tab.providerId)!;
+          const title=service.provider.label+' · '+service.plugin.name;
+          if(tab.title!==title)tabs[i]={...tab,title};
+          continue;
+        }
         if(tab.kind!=='plugin' || tab.viewId===null)continue;
         const tool=localTools.find(row=>row.id===tab.toolId)!;
         const label=toolViews(tool.extension,'workbench').find(v=>v.id===tab.viewId)!.label;
@@ -521,7 +545,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (first) return get().newConnection(first.id);
       const protocol = get().plugins.find(p => p.kind === 'protocol' && p.available);
       if (protocol) return get().openProtocol(protocol.id);
-      if (!get().plugins.some(p => p.kind === 'connector' || p.kind === 'protocol')) {
+      if (!get().plugins.some(offersConnection)) {
         return get().navigate('extensions');
       }
     }
@@ -743,9 +767,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           title: `已连接 ${conn.name}`,
           detail: `${state.serverVersion || conn.type} · ${state.latencyMs ?? 0} ms`,
         });
-        const profile=connectorFor(get().plugins,conn)?.profile;
-        if(profile?.kind==='filesystem' && profile.filesystems?.length){
-          get().openTab(fileTab(conn,profile.filesystems[0]));
+        const files=defaultFiles(conn,get().plugins);
+        if(files){
+          get().openTab(fileTab(conn,files));
           return true;
         }
         await get().refreshSchema(id,true,'automatic');
@@ -931,7 +955,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   requestGridClose: (id, target) => {
     const tab = get().tabs.find(t => t.id === id && pendingSqlDraft(t));
-    if (!tab || tab.kind==='plugin') return;
+    if (!tab || tab.kind==='plugin' || tab.kind==='standalone-files') return;
     set({ page: 'workbench', agentPanelOpen: false, activeTabId: id, selectedConnectionId: tab.connectionId,
       gridCloseRequest: { id, target } });
   },
@@ -991,7 +1015,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   updateTab: (id, patch) => {
     set((s) => ({
-      tabs: s.tabs.map((t) => (t.id === id && t.kind!=='plugin' ? { ...t, ...patch } : t)),
+      tabs: s.tabs.map((t) => (t.id === id && t.kind!=='plugin' && t.kind!=='standalone-files' ? { ...t, ...patch } : t)),
     }));
   },
 

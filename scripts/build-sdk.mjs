@@ -73,6 +73,7 @@ const sources={
   actions:['index.mjs'],
   'bound-actions':['index.mjs'],
   filesystem:['driver.cjs','demo.cjs'],
+  'file-library':['driver.cjs'],
   protocol:['index.mjs'], pipeline:[], stdio:['main.go'],
 };
 for (const [name,files] of Object.entries(sources)) {

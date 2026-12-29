@@ -1,6 +1,6 @@
 // Run after pnpm build. Only a disposable test host trusts the in-memory signing identity.
 import assert from 'node:assert/strict';
-import {generateKeyPairSync,randomBytes,sign} from 'node:crypto';
+import {createHash,generateKeyPairSync,randomBytes,sign} from 'node:crypto';
 import {cp,readdir,mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {once} from 'node:events';
@@ -25,7 +25,7 @@ const temp=process.env.CONNBASE_TEST_EVIDENCE||join(root,'release/qa/virtual-fil
 const demo=join(root,'examples/sdk/filesystem');
 const server=createDemo();
 const errors=[];
-let desktop,page;
+let desktop,page,objects;
 async function host() {
   await mkdir(out,{recursive:true});
   await mkdir(profile);
@@ -39,10 +39,49 @@ async function host() {
       builder.onLoad({filter:/[\\/]driverTrust\.ts$/},()=>({loader:'ts',contents:'export const DRIVER_PUBLIC_KEY = '+JSON.stringify(trust)}));
     }}]});
   const {buildToolPackage}=require(join(out,'pack.cjs'));
-  const manifest=await readFile(join(demo,'manifest.json'));
-  const driver=await readFile(join(demo,'driver.cjs'));
-  const bytes=buildToolPackage(manifest,driver,undefined,sums=>sign(null,sums,privateKey));
+  const manifest=JSON.parse(await readFile(join(demo,'manifest.json'),'utf8'));
+  let driver=await readFile(join(demo,'driver.cjs'));
+  if(objects){
+    manifest.extension.runtime.profile.filesystems.unshift({scope:'standalone',id:'objects',label:'对象文件',
+      rootUri:'s3://private-test/one/',capabilities:['read','write','download','upload']});
+    driver=Buffer.concat([driver,Buffer.from('\n'),await readFile(join(root,'scripts/fixtures/minioProvider.cjs'))]);
+  }
+  const bytes=buildToolPackage(Buffer.from(JSON.stringify(manifest)),driver,undefined,sums=>sign(null,sums,privateKey));
   await writeFile(join(dir,'filebox.cbp'),bytes);
+  const manual=join(root,'examples/sdk/file-library');
+  const help=buildToolPackage(await readFile(join(manual,'manifest.json')),await readFile(join(manual,'driver.cjs')),
+    undefined,sums=>sign(null,sums,privateKey));
+  await writeFile(join(dir,'manual.cbp'),help);
+}
+async function rejectTemporarySigner(executablePath){
+  const stock=join(dir,'stock');
+  await mkdir(stock);
+  desktop=await _electron.launch({executablePath:await realpath(executablePath),env,cwd:stock,timeout:45000,chromiumSandbox:true,
+    args:['--user-data-dir='+stock,'--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
+  try{
+    page=await desktop.firstWindow({timeout:30000});
+    await page.context().setOffline(true);
+    await page.getByText('连接工作台',{exact:true}).waitFor({timeout:30000});
+    assert.equal(await realpath(await desktop.evaluate(({app})=>app.getPath('userData'))),stock);
+    assert.ok(await desktop.evaluate(({app})=>app.isPackaged));
+    const list=()=>page.evaluate(async()=>(await window.nexusApi.tools.list()).map(t=>t.id).sort());
+    const initial=await list();
+    assert.ok(!initial.includes('example.manual')&&!initial.includes('example.filebox'));
+    for(const id of ['manual','filebox']){
+      await selectPackage(id);
+      const rejected=await page.evaluate(async()=>{
+        try{await window.nexusApi.tools.preview();return false;}
+        catch(e){return String(e).includes('连接器签名无效');}
+      });
+      assert.equal(rejected,true,'Packaged application did not reject the unknown signing key for '+id);
+    }
+    assert.deepEqual(await list(),initial);
+    console.log('PASS packaged application rejects both CBPs signed by the disposable test authority, installed plugins unchanged');
+  }finally{
+    await desktop.close();
+    desktop=undefined;
+    page=undefined;
+  }
 }
 async function start(){
   desktop=await _electron.launch({executablePath:require('electron'),env,cwd:appDir,timeout:45000,
@@ -66,17 +105,18 @@ const modal=()=>page.getByRole('dialog');
 const tab=()=>page.getByRole('region',{name:'文件浏览器',exact:true});
 const click=async name=>btn(name,tab()).click();
 const file=()=>btn('notes.txt',tab());
-async function consent(yes=true){
-  await desktop.evaluate(({dialog},response)=>{
+async function consent(yes=true,pluginId='example.filebox'){
+  await desktop.evaluate(({dialog},{response,pluginId})=>{
     const real=dialog.showMessageBox;
     dialog.showMessageBox=async(...args)=>{
       dialog.showMessageBox=real;
       const opts=args.at(-1);
-      if(!opts.title.includes('文件服务')||opts.defaultId!==0||opts.cancelId!==0||!opts.detail.includes('example.filebox'))
+      if(!opts.title.includes('文件服务')||opts.defaultId!==0||opts.cancelId!==0||!opts.detail.includes(pluginId) ||
+         pluginId==='example.manual'&&!opts.detail.includes('独立文件服务'))
         throw Error('Unexpected approval');
       return {response};
     };
-  },yes?1:0);
+  },{response:yes?1:0,pluginId});
 }
 async function action(name){
   await consent();
@@ -114,6 +154,114 @@ async function choosePath(path,saving=false){
       return saving?{canceled:false,filePath:path}:{canceled:false,filePaths:[path]};
     };
   },{path,saving});
+}
+
+async function verifyObjectFiles(){
+  const name='test.bin',source=join(dir,name),dest=join(dir,'minio-download.bin');
+  const bytes=randomBytes(6*1024*1024+127);
+  const digest=b=>createHash('sha256').update(b).digest('hex');
+  await writeFile(source,bytes);
+  await desktop.evaluate((_,session)=>{process.env.CONNBASE_QA_PRESIGNED=session;},objects.session);
+  await btn('对象文件 · 文件柜',page.getByRole('region',{name:'独立文件服务'})).click();
+  await consent();
+  await click('授权浏览');
+  await btn('上传文件',tab()).waitFor();
+  await desktop.evaluate(()=>{delete process.env.CONNBASE_QA_PRESIGNED;});
+  await consent();
+  await choosePath(source);
+  await click('上传文件');
+  await btn('下载 '+name,tab()).waitFor();
+  assert.equal(objects.inspect('digest'),digest(bytes));
+  await choosePath(dest,true);
+  await click('下载 '+name);
+  await tab().getByText(/已下载 test\.bin/).waitFor();
+  assert.ok((await readFile(dest)).equals(bytes));
+  await tab().screenshot({path:join(temp,'objects.png'),animations:'disabled',scale:'css'});
+  // Pause at confirmation after the host has read the original version. Never expose URLs to the renderer.
+  await desktop.evaluate(({dialog})=>{
+    const original=dialog.showMessageBox;
+    globalThis.overwriteReady=new Promise(ready=>{
+      dialog.showMessageBox=async(...args)=>{
+        dialog.showMessageBox=original;
+        const opts=args.at(-1);
+        if(!opts.detail.includes('上传并覆盖')||!opts.detail.includes('s3://private-test/one/test.bin')||
+          opts.defaultId!==0||opts.cancelId!==0)throw Error('overwrite confirmation missing');
+        return new Promise(answer=>{globalThis.finishConfirm=answer;ready();});
+      };
+    });
+  });
+  await choosePath(source);
+  await click('上传文件');
+  await waitFor(desktop.evaluate(()=>globalThis.overwriteReady));
+  objects.inspect('replace');
+  await desktop.evaluate(()=>{
+    globalThis.finishConfirm({response:1});
+    delete globalThis.finishConfirm;
+    delete globalThis.overwriteReady;
+  });
+  await tab().getByText(/未能确认上传结果|文件可能已变化/).waitFor();
+  assert.equal(objects.inspect('digest'),digest('other-client'));
+  await click('刷新');
+  await btn('下载 '+name,tab()).waitFor();
+  await choosePath(dest,true);
+  await click('下载 '+name);
+  await tab().getByText(/已下载 test\.bin/).waitFor();
+  assert.equal(await readFile(dest,'utf8'),'other-client');
+  await btn('关闭标签页 对象文件 · 文件柜').click();
+  console.log('PASS mixed signed driver, unbound MinIO HTTPS, 6 MiB + 127 bytes in both directions, boto3 hash and concurrent PUT protected');
+}
+
+const manualTab='入门手册 · 离线资料库';
+async function openManual(){
+  await selectPackage('manual');
+  await page.evaluate(async()=>{
+    const api=window.nexusApi.tools;
+    const {tool,token}=await api.preview();
+    if(tool.connector.profile.transport!=='standalone')throw Error('wrong mode');
+    await api.install(token);
+    if(!(await api.verifyPackage(tool.id,tool.version)).signed)throw Error('manual signature');
+  });
+  await page.reload();
+  const home=page.getByRole('region',{name:'独立文件服务'});
+  await btn(manualTab,home).waitFor();
+  assert.equal(await page.locator('[data-connector="example.manual"]').count(),0);
+  await btn(manualTab,home).press('Enter');
+  await consent(false,'example.manual');
+  await click('授权浏览');
+  await tab().getByText('已取消浏览。').waitFor();
+  assert.equal(await btn('开始使用.txt',tab()).count(),0);
+  await consent(true,'example.manual');
+  await click('授权浏览');
+  await btn('开始使用.txt',tab()).waitFor();
+  assert.equal(await btn('上传文件',tab()).count(),0);
+  await page.screenshot({path:join(temp,'standalone.png'),animations:'disabled',scale:'css'});
+  await click('开始使用.txt');
+  const content=await modal().getByLabel('文本预览',{exact:true}).inputValue();
+  assert.match(content,/入门手册/);
+  await page.keyboard.press('Escape');
+  const dest=join(dir,'guide.txt');
+  await choosePath(dest,true);
+  await click('下载 开始使用.txt');
+  await tab().getByText(/已下载 开始使用/).waitFor();
+  assert.equal(await readFile(dest,'utf8'),content);
+  await btn('扩展中心').click();
+  await page.getByRole('button',{name:/^已安装/}).click();
+  const card=page.locator('[data-plugin="example.manual"]');
+  assert.equal(await btn('新建连接',card).count(),0);
+  await btn('停用',card).click();
+  await btn('启用',card).waitFor();
+  assert.equal(await btn('打开 入门手册',card).count(),0);
+  await btn('启用',card).click();
+  await btn('打开 入门手册',card).click();
+  await btn('授权浏览',tab()).waitFor();
+  assert.equal(await btn('开始使用.txt',tab()).count(),0);
+  await btn('关闭标签页 '+manualTab).click();
+  await page.keyboard.press('Control+k');
+  await page.getByPlaceholder('搜索连接、对象或命令').fill('example.manual');
+  await page.getByRole('option').filter({hasText:'入门手册'}).click();
+  await btn('授权浏览',tab()).waitFor();
+  await btn('关闭标签页 '+manualTab).click();
+  console.log('PASS signed standalone provider without any connection, denial, preview, download, disable, clean reopen and command palette');
 }
 
 async function transferFiles(){
@@ -197,16 +345,22 @@ try{
   await mkdir(temp,{recursive:true});
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
+  if(process.env.CONNBASE_TEST_MINIO||process.env.CONNBASE_TEST_BOTO){
+    const {startObjectStore}=await import('./fixtures/minioFiles.mjs');
+    objects=await startObjectStore(dir);
+  }
   await host();
+  if(process.env.CONNBASE_TEST_EXE)await rejectTemporarySigner(process.env.CONNBASE_TEST_EXE);
   await start();
+  await openManual();
   await selectPackage('filebox');
-  await page.evaluate(async()=>{
+  await page.evaluate(async count=>{
     const api=window.nexusApi.tools;
     const {tool,token}=await api.preview();
-    if(tool.connector.profile.filesystems.length!==2)throw Error('Profile mismatch');
+    if(tool.connector.profile.filesystems.length!==count)throw Error('Profile mismatch');
     await api.install(token);
     if(!(await api.verifyPackage(tool.id,tool.version)).signed)throw Error('Signature mismatch');
-  });
+  },objects?3:2);
   await cp(join(root,'examples/sdk/workspace.cbp'),join(dir,'workspace.cbp'));
   await selectPackage('workspace');
   await desktop.evaluate(({dialog})=>{
@@ -227,6 +381,7 @@ try{
     await api.plugins.setAccess(tool.id,'workspace:files',true);
   });
   await page.reload();
+  if(objects)await verifyObjectFiles();
   await page.locator('.cb-engines [data-connector="example.filebox"]').click();
   const field=name=>modal().getByLabel(name,{exact:true});
   await field('连接名称').fill('临时资料库');
@@ -416,6 +571,16 @@ try{
   });
   await btn('文件服务',frame).click();
   const pick=modal().getByRole('combobox',{name:'连接与文件服务'});
+  await pick.selectOption({label:'离线资料库 · 入门手册（独立）'});
+  await btn('打开新标签',modal()).click();
+  await btn('授权浏览',tab()).waitFor();
+  await consent(true,'example.manual');
+  await click('授权浏览');
+  await btn('开始使用.txt',tab()).waitFor();
+  await btn('切换标签页 工作便笺 · 面板').click();
+  await btn('进入面板').click();
+  await new Promise(resolve=>setTimeout(resolve,350));
+  await btn('文件服务',frame).click();
   await pick.selectOption({label:'临时资料库 · 项目文件'});
   await btn('打开新标签',modal()).click();
   await btn('授权浏览',tab()).waitFor();
@@ -431,7 +596,7 @@ try{
   await btn('进入面板').click();
   const messages=await frame.locator('body').evaluate(()=>window.replies);
   assert.ok(messages.some(m=>m.type==='connbase.workspaceResult' && m.value===null));
-  assert.doesNotMatch(JSON.stringify(messages),/临时资料库|notes\.txt|example\.filebox|127\.0\.0\.1|项目文件/);
+  assert.doesNotMatch(JSON.stringify(messages),/离线资料库|入门手册|开始使用|example\.manual|临时资料库|notes\.txt|example\.filebox|127\.0\.0\.1|项目文件/);
   await new Promise(resolve=>setTimeout(resolve,350));
   await btn('文件服务',frame).click();
   await pick.waitFor();
@@ -450,7 +615,7 @@ try{
   throw error;
 }finally{
   server.close();
-  await desktop?.close();
+  try{await desktop?.close();}finally{await objects?.close();}
   assert.equal(await realpath(dir),dir);
   assert.equal(dirname(dir),base);
   assert.ok(/^connbase-files-[a-zA-Z0-9]+$/.test(basename(dir)));

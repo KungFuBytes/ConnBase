@@ -20,7 +20,7 @@ import { isSqlDb } from '../../../shared/utils/sqlUtils';
 import { continueWorkspaceClose, pendingSqlDraft, useAppStore } from '../../store/useAppStore';
 import { DbIcon } from '../common/DbIcon';
 
-function TabKindIcon({ kind }: { kind: TabKind|'plugin' }) {
+function TabKindIcon({ kind }: { kind: TabKind|'plugin'|'standalone-files' }) {
   switch (kind) {
     case 'plugin':
       return <Blocks className="w-4 h-4 text-[var(--cb-accent)] shrink-0"/>;
@@ -43,6 +43,7 @@ function TabKindIcon({ kind }: { kind: TabKind|'plugin' }) {
     case 'ssh-terminal':
       return <Terminal className="w-3.5 h-3.5 text-purple-400 shrink-0" />;
     case 'virtual-files':
+    case 'standalone-files':
     case 'sftp-browser':
       return <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />;
     case 'ssh-sftp':

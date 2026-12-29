@@ -1,7 +1,7 @@
 import { appVersionIssue } from '../../../shared/utils/pluginCompatibility';
 import { Button, Input } from '../../design-system';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowRight, Blocks, ChevronDown, FileCode2, Network, Search, Trash2, X } from 'lucide-react';
+import { ArrowRight, Blocks, FolderOpen, ChevronDown, FileCode2, Network, Search, Trash2, X } from 'lucide-react';
 import { isBinlogTool, isConnector, missingRoles, canCompose, supportsRequirements, toolRequirements, type Plugin } from '../../../shared/plugins/catalog';
 import {connectionBindings} from '../../../shared/types/localTools';
 import type { LocalTool } from '../../../shared/types/localTools';
@@ -105,6 +105,7 @@ function PluginIcon({ plugin }: { plugin: Plugin }) {
 }
 
 function Launch({ plugin, actions }: { plugin: Plugin; actions: Actions }) {
+  if(plugin.kind==='connector' && plugin.profile.transport==='standalone')return null;
   if (!plugin.available) return null;
   const create = plugin.kind !== 'tool' || (isBinlogTool(plugin) && !actions.hasMysql);
   return <Button size="sm" className="pl-launch" disabled={actions.pending} onClick={() => actions.launch(plugin)}>
@@ -145,6 +146,11 @@ function InstalledPlugin({ plugin, item, actions }: {
           : <><span>{binlogRequirement}</span><code>{filterLabel(item)}</code>
               {item.script === 'mysql-binlog' && <span>{binlogScope}，禁止联网和文件访问</span>}</>}
       </div>}
+      {plugin.kind==='connector' && plugin.available && !item.publisherBlock && plugin.profile.filesystems?.filter(f=>f.scope==='standalone').map(f=>
+        <Button key={f.id} size="sm" className="max-w-full" disabled={actions.pending} title={f.label+' · '+f.rootUri}
+          onClick={()=>useAppStore.getState().openIndependentFiles(plugin.id,f.id)}>
+          <FolderOpen size={14}/><span className="truncate">打开 {f.label}</span>
+        </Button>)}
       {privileges.controls}
       {!item.publisherBlock && (item.connector || item.script || item.publisher) && <PackageCheck item={item} key={item.id+'/'+item.version}/>}
     </div>

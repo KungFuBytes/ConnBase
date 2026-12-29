@@ -181,7 +181,8 @@ describe('host-only MySQL ROW file preview', () => {
       const {registerToolHandlers} = await import('../src/main/ipc/toolHandlers');
       const owner = {isDestroyed:()=>false,webContents:{mainFrame:{}}} as unknown as BrowserWindow;
       const event = {sender:owner.webContents,senderFrame:owner.webContents.mainFrame};
-      const registry = {plugins:{attach:vi.fn()},requireIdle:vi.fn()} as unknown as ConnectionRegistry;
+      const {PluginHost}=await import('../src/main/plugins/pluginHost');
+      const registry = {plugins:new PluginHost(),requireIdle:vi.fn()} as unknown as ConnectionRegistry;
       const {shutdown} = registerToolHandlers(()=>owner,dir,registry,'light',testCrypto(dir));
       const open = callbacks.get('binlog:local')!;
       expect(() => open({...event,senderFrame:{}},'id')).toThrow(/权限/);

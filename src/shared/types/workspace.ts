@@ -42,6 +42,15 @@ export interface WorkspaceTab {
   transactionOpen?: boolean;
 }
 
+export type StandaloneFileTab = Omit<WorkspaceTab,'kind'|'connectionId'|'dbType'> & {
+  kind:'standalone-files';
+  toolId:string;
+  revision:string;
+  providerId:string;
+  connectionId?:never;
+  dbType?:never;
+};
+
 /** A standalone workbench has no implicit database or selected connection. */
 export type ToolWorkspaceTab = Omit<WorkspaceTab,'kind'|'connectionId'|'dbType'> & {
   kind:'plugin';

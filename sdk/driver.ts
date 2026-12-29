@@ -29,7 +29,14 @@ export interface SshHub {
 }
 export type CreateSshHub = (ssh: SSHConfig, timeoutMs: number, signal: AbortSignal) => Promise<SshHub>;
 
+/** Created once per approved tab. Use the lifetime signal to release provider resources. */
+export type FilesystemFactory = (identity:{providerId:string}, lifetime:AbortSignal) => import('./adapter').FilesystemProvider;
+export interface StandaloneDriver {
+  createFilesystem:FilesystemFactory;
+}
+
 export interface DriverModule {
+  createFilesystem?:FilesystemFactory;
   /** Called only for a declared form action. This must not reuse a live workbench session. */
   runFormAction?(request:{
     id:string;mode:'create'|'edit';config:DriverLogin;host:string;port:number;tunneled:boolean;

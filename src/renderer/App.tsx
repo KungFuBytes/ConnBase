@@ -247,7 +247,7 @@ function Workspace() {
                     {tab.kind === 'es-index' && <ElasticsearchIndexTab tab={tab} />}
                     {tab.kind === 'ssh-terminal' && <SshTerminalTab tab={tab} />}
                     {tab.kind === 'sftp-browser' && <SftpBrowserTab tab={tab} />}
-                    {tab.kind === 'virtual-files' && <VirtualFilesTab tab={tab}/>}
+                    {(tab.kind === 'virtual-files' || tab.kind === 'standalone-files') && <VirtualFilesTab tab={tab}/>}
                     {tab.kind === 'ssh-sftp' && <SshSftpSplitTab tab={tab} />}
                     {tab.kind === 'terminal' && <TerminalTab tab={tab} />}
                   </div>

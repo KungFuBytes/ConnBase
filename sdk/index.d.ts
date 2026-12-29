@@ -2,6 +2,7 @@
 export type Driver = string;
 export type FilesystemCapability='read'|'write'|'mkdir'|'rename'|'delete'|'download'|'upload';
 export interface FilesystemDeclaration {
+  scope:'connection'|'standalone';
   id:string;
   label:string;
   rootUri:string;
@@ -80,7 +81,7 @@ interface Identity {
 export type BinlogFilter = { database?: string; table?: string; operation?: Operation } &
   ({ database: string } | { table: string } | { operation: Operation });
 
-/** 仅受信任的驱动包可附带 driver.cjs。文件类端口为 0，网络端口为 1 至 65535。 */
+/** 仅受信任的驱动包可附带 driver.cjs。本机文件与独立文件服务端口为 0，网络端口为 1 至 65535。 */
 export interface ConnectorRuntime {
   type: 'connector';
   driver: Driver;
@@ -88,7 +89,7 @@ export interface ConnectorRuntime {
   profile: {
     kind: 'sql' | 'mongodb' | 'redis' | 'elasticsearch' | 'ssh' | 'filesystem';
     filesystems?:FilesystemDeclaration[];
-    transport: 'tcp' | 'file' | 'ssh';
+    transport: 'tcp' | 'file' | 'ssh' | 'standalone';
     accentColor: string;
     capabilities: string[];
     defaults?: {username?:string; database?:string};

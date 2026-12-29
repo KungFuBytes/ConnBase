@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {ArrowUp,Download,Upload,File,FilePlus2,Folder,FolderPlus,Home,Pencil,RefreshCw,Trash2} from 'lucide-react';
 import type {VirtualEntry} from '../../../../sdk';
-import type {WorkspaceTab} from '../../../shared/types/workspace';
+import type {WorkspaceTab,StandaloneFileTab} from '../../../shared/types/workspace';
 import type {FileViewAccess,FileTransferProgress,FileViewCommand,FileViewResponse} from '../../../shared/utils/virtualFiles';
 import {formatBytes,formatError} from '../../../shared/utils/formatters';
 import {getApi} from '../../services/api';
@@ -12,8 +12,9 @@ import {FileEditor,type FileAction} from './FileEditor';
 const kinds={file:'文件',directory:'目录',symlink:'链接',other:'其他'};
 type Listing=Extract<FileViewResponse,{type:'directory'}>;
 
-export function VirtualFilesTab({tab}:{tab:WorkspaceTab}){
-  const status=useAppStore(s=>s.statuses[tab.connectionId]);
+export function VirtualFilesTab({tab}:{tab:WorkspaceTab|StandaloneFileTab}){
+  const independent=tab.kind==='standalone-files';
+  const status=useAppStore(s=>tab.connectionId?s.statuses[tab.connectionId]:undefined);
   const connectedAt=status?.status==='connected'?status.connectedAt:undefined;
   const [access,setAccess]=useState<FileViewAccess>();
   const [page,setPage]=useState<Listing>();
@@ -81,12 +82,15 @@ export function VirtualFilesTab({tab}:{tab:WorkspaceTab}){
     }
   }
   async function open(){
-    if(!connectedAt || !tab.providerId || current.current)return;
+    if(!tab.providerId || current.current)return;
+    const target=independent?{pluginId:tab.toolId,revision:tab.revision}
+      :connectedAt?{connectionId:tab.connectionId,connectedAt}:undefined;
+    if(!target)return;
     const requestId=crypto.randomUUID();
     current.current=requestId;
     setBusy(true);setError('');setNotice('');
     try{
-      const grant=await api.open({connectionId:tab.connectionId,providerId:tab.providerId,connectedAt,requestId});
+      const grant=await api.open({...target,providerId:tab.providerId,requestId});
       if(current.current!==requestId)return;
       if(!grant){revoke();setNotice('已取消浏览。');return;}
       setAccess(grant);
@@ -106,7 +110,8 @@ export function VirtualFilesTab({tab}:{tab:WorkspaceTab}){
       {access && <Button size="sm" onClick={revoke}>撤销访问</Button>}
     </header>
     {!access && <div className="cbui-row">
-      {connectedAt?<Button variant="primary" disabled={busy} onClick={open}>{busy?'等待确认…':'授权浏览'}</Button>:<Alert>请先连接。</Alert>}
+      {independent && <span className="text-[var(--cb-secondary)]">独立文件服务 · {tab.toolId}</span>}
+      {independent || connectedAt?<Button variant="primary" disabled={busy} onClick={open}>{busy?'等待确认…':'授权浏览'}</Button>:<Alert>请先连接。</Alert>}
       {busy && <Button onClick={revoke}>取消</Button>}
     </div>}
     {access && <>

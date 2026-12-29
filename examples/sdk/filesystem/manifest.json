@@ -24,6 +24,7 @@
         "filesystems": [
           {
             "id": "work",
+            "scope": "connection",
             "label": "项目文件",
             "rootUri": "box://work/",
             "capabilities": [
@@ -38,6 +39,7 @@
           },
           {
             "id": "reference",
+            "scope": "connection",
             "label": "参考资料",
             "rootUri": "box://reference/",
             "capabilities": [

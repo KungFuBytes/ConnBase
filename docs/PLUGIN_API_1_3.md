@@ -85,14 +85,14 @@ CBP 是 ZIP 文件。根目录包含 `manifest.json`、声明的固定入口、�
 
 | 字段 | 约束 |
 | --- | --- |
-| kind | `sql`、`mongodb`、`redis`、`elasticsearch`、`ssh` 或 `filesystem`，与适配器返回的 kind 一致 |
-| transport | 文件型 SQL 使用 `file` 和端口 0。SSH 使用 `ssh`，其余网络连接使用 `tcp`，端口为 1 至 65535 |
+| kind | `sql`、`mongodb`、`redis`、`elasticsearch`、`ssh` 或 `filesystem`，提供连接时须与适配器返回的 kind 一致 |
+| transport | 文件型 SQL 使用 `file` 和端口 0。纯独立文件服务使用 `standalone` 和端口 0。SSH 使用 `ssh`，其余网络连接使用 `tcp`，端口为 1 至 65535 |
 | accentColor | `#` 后跟 6 位十六进制颜色 |
 | capabilities | 最多 16 个不重复的能力名，每个以小写字母开头，后续可用小写字母、数字、点和短横线，最长 64 字符 |
 | defaults | 可选，允许 `username`、`database`，各为 1 至 64 字符的默认文本 |
 | filesystems | 最多 8 个[虚拟文件服务](#虚拟文件服务)。`filesystem` 类型必填，其他类型可选。 |
 
-连接器将协议实现、第三方库和所需资源构建成单文件 CommonJS 入口，只允许外部引用 Node.js 内建模块。驱动导出 `createAdapter(config,host,port,tunneled)`。返回对象实现 SDK `driver.d.ts` 中的适配器契约。SSH 隧道服务额外声明 `ssh.tunnel` 并导出 `createSshTunnel`。
+连接器将协议实现、第三方库和所需资源构建成单文件 CommonJS 入口，只允许外部引用 Node.js 内建模块。提供连接时导出 `createAdapter(config,host,port,tunneled)`。仅提供独立文件服务时导出 `createFilesystem`。连接适配器实现 SDK `driver.d.ts` 中的适配器契约。SSH 隧道服务额外声明 `ssh.tunnel` 并导出 `createSshTunnel`。
 
 需要复用 SSH 认证时，额外声明 `ssh.shared-tunnel` 和 `createSshHub`。主进程核对共享来源、指纹、环境和签名能力。连接器通过 `forward` 独立建立到每个目标的转发，关闭单条转发不得影响其他连接。[共享跳板机](共享跳板机.md)说明了用户授权和断线行为。隔离工具接收查询数据时，主进程提供[一次性数据快照](插件数据快照.md)，不开放连接句柄。
 
@@ -100,9 +100,12 @@ CBP 是 ZIP 文件。根目录包含 `manifest.json`、声明的固定入口、�
 
 ### 虚拟文件服务
 
-签名连接器可在 [profile.filesystems](../sdk/MANIFEST.md#文件服务声明) 列出文件服务。`createAdapter` 返回的 `filesystems` 按服务标识映射到 [FilesystemProvider](../sdk/adapter.ts)。每个提供方须实现 `list` 和 `read`，其他方法须和各自的能力一致。宿主在测试连接和建连时核对服务标识与方法，连接器负责登录、保存远端状态和检查权限。普通工具和网页面板无法访问这些方法。
+签名连接器在 [profile.filesystems](../sdk/MANIFEST.md#文件服务声明) 按标识和 `scope` 列出文件服务。缺少作用范围、范围与连接方式冲突、方法与签名能力不一致时拒绝使用。两种入口都返回 [FilesystemProvider](../sdk/adapter.ts)，须实现 `list` 和 `read`。连接器负责认证、远端状态和权限检查。普通工具和网页面板无法访问这些方法。
 
-每个方法接收请求对象和 `AbortSignal`，返回 Promise。请求均含 `providerId` 和 `connectionId`。只有在指定连接、文件服务和工作台标签页获准后才发出请求。方法超过 30 秒未完成时，宿主中止等待。断开、重连、锁定、撤销或关页使当前授权失效。服务应及时响应取消。已经生效的远端操作无法通过关闭窗口撤回。
+- **跟随连接**。使用 `scope: "connection"`。`createAdapter` 返回对象的 `filesystems` 按服务标识列出此类提供方。宿主在测试和建连时核对。每次操作带 `providerId` 和 `connectionId`，断开或重连后重新授权。
+- **独立打开**。使用 `scope: "standalone"`。用户同意后，宿主为每个标签页调用一次同步工厂 `createFilesystem({providerId}, lifetime)`。仅传服务标识与本次授权的 `AbortSignal`。请求省略 `connectionId`，不会传入已保存的登录信息。可在首次列目录时异步初始化。工厂返回的实例须在 `lifetime` 中止时释放资源。参见[独立文件服务示例](../examples/sdk/file-library/driver.cjs)。
+
+文件方法接收请求对象和该次调用的 `AbortSignal`，返回 Promise。只有在用户授权指定服务和标签页后才发出请求。方法超过 30 秒未完成时，宿主中止等待。锁定工作台、撤销、关页或停用对应插件会结束授权。服务应及时响应取消。已经生效的远端操作无法通过关闭窗口撤回。
 
 | 方法 | 除身份外的输入 | 返回及限制 |
 | --- | --- | --- |
@@ -127,7 +130,7 @@ CBP 是 ZIP 文件。根目录包含 `manifest.json`、声明的固定入口、�
 
 下载从 `offset: 0` 开始，`maxBytes` 为 256 KiB。首次返回 `{offset,size,etag,bytes}`，后续请求携带首块的 `etag`。每块都须返回相同的完整文件长度和非空版本号，偏移必须与请求一致，字节数必须等于 `min(maxBytes, size - offset)`。空文件返回一个空块。版本不匹配时拒绝读取。宿主写入临时文件，完成后再次检查授权和目标再替换。
 
-上传按同一连接、服务、目标和 `transferId` 隔离暂存内容。各阶段使用同一个标识。
+上传按服务实例、连接（若有）、目标和 `transferId` 隔离暂存内容。各阶段使用同一个标识。
 
 | `phase` | 处理方式 | 成功响应 |
 | --- | --- | --- |
@@ -285,7 +288,7 @@ pinButton.onclick = () => parent.postMessage({
 | `workspace:tabs` | `openPanel`，`viewId`、可选 `context` | 打开本包同一份 `panel.html` 的独立标签。传 `null` 回到默认面板，回到默认面板时不能附带文本。 |
 | `workspace:tabs` | `openWorkbench`，`viewId` | 走桌面的脚本工作台入口。用户手动输入和执行，不自动调用脚本。 |
 | `workspace:tabs` | `setTitle`，`title` 为短文本或 `null`。`getTitle`、`close` 无参数 | 标题最多 48 个 UTF-16 单元，禁止首尾空格、控制字符、格式字符和换行。保留工具名，传 `null` 恢复默认。读取返回完整标题。只能关闭当前面板。 |
-| `workspace:files` | `openFiles`，无参数 | 主窗口列出已连接的文件服务，由用户自行选择。新标签单独授权，面板永远收不到选项、授权、路径或文件数据。 |
+| `workspace:files` | `openFiles`，无参数 | 主窗口列出已启用的独立服务及已连接的文件服务，由用户自行选择。新标签单独授权，面板永远收不到选项、授权、路径或文件数据。 |
 | `workspace:floating` | `openFloating`，`viewId`、`width`、`height`、可选 `context` | 每个入口一个置顶窗口，`value.reused` 表示是否聚焦了原窗口。尺寸用逻辑像素，优先恢复已保存的位置和大小。 |
 | `workspace:floating` | `closeFloating`，可选 `viewId` | 只关闭本包指定入口的浮窗。不指定时，在浮窗内只关闭自己，其他面板关闭本包所有浮窗。 |
 | `workspace:floating` | `setSize`，`width` 和 `height`。`beginDrag` 无参数。`endDrag` 可带布尔值 `snap` | 仅当前浮窗可用。尺寸为 1 至 16384 的整数，宿主限制到 240 × 120 至 960 × 720 和可用工作区。拖动把手按下后捕获指针，移动后请求开始，松手请求结束。宿主跟随系统指针，失焦或指针停止移动时自动结束。默认吸附触及的边缘，传 `false` 可取消吸附。 |

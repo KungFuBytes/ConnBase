@@ -73,7 +73,7 @@ export function toolRequirements({targets, capabilities}: ToolPlugin): ToolRequi
 
 /** Pure compatibility check. It can also describe disabled providers before activation. */
 export function supportsRequirements(connector: DriverDescriptor, requirements: ToolRequirements): boolean {
-  return requirements.targets.includes(connector.driver)
+  return connector.profile.transport!=='standalone' && requirements.targets.includes(connector.driver)
     && requirements.capabilities.every(capability => connector.profile.capabilities.includes(capability));
 }
 
@@ -117,7 +117,7 @@ export function matchingConnections(plugins: Plugin[], tool: ToolPlugin, connect
 }
 
 export function missingProvider(connectors: ConnectorPlugin[], requirements: ToolRequirements): string | undefined {
-  const candidates = connectors.filter(c => requirements.targets.includes(c.driver));
+  const candidates = connectors.filter(c => c.profile.transport!=='standalone' && requirements.targets.includes(c.driver));
   const compatible = candidates.filter(c => supportsRequirements(c, requirements));
   if (compatible.some(c => c.available)) return;
   const label = requirements.targets.map(driverLabel).join(' 或 ');
@@ -174,8 +174,17 @@ export function isConnector(p: Plugin): p is ConnectorPlugin {
   return p.kind === 'connector';
 }
 
+export function offersConnection(p:Plugin){
+  return p.kind==='protocol' || (p.kind==='connector' && p.profile.transport!=='standalone');
+}
+
+export function independentServices(plugins:Plugin[]){
+  return plugins.flatMap(plugin=>plugin.kind==='connector' && plugin.available
+    ?(plugin.profile.filesystems??[]).filter(f=>f.scope==='standalone').map(provider=>({plugin,provider})):[]);
+}
+
 export function enabledConnectors(plugins: Plugin[]): ConnectorPlugin[] {
-  return plugins.filter(isConnector).filter(p=>p.available);
+  return plugins.filter(isConnector).filter(p=>p.available && p.profile.transport!=='standalone');
 }
 
 export function connectorFields(plugin: ConnectorPlugin) {
@@ -187,7 +196,7 @@ export function connectorFields(plugin: ConnectorPlugin) {
 /** An unavailable connector must not silently fall back to another plugin with the same driver. */
 export function connectorFor(plugins: Plugin[], config: ConnectionConfig): ConnectorPlugin | undefined {
   const plugin = plugins.find(p=>p.id===config.connectorId);
-  if (plugin?.kind !== 'connector' || plugin.driver !== config.type) return;
+  if (plugin?.kind !== 'connector' || plugin.profile.transport==='standalone' || plugin.driver !== config.type) return;
   if (plugin.source !== config.connectorSource) return;
   return plugin;
 }

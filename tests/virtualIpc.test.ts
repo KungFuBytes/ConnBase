@@ -8,7 +8,7 @@ vi.mock('electron',()=>({dialog:{showMessageBox:ask}}));
 function setup(){
   ask.mockReset().mockResolvedValue({response:1});
   const rootUri='notes://home/';
-  const def={id:'notes',rootUri,label:'笔记',capabilities:['read','mkdir']};
+  const def={scope:'connection',id:'notes',rootUri,label:'笔记',capabilities:['read','mkdir']};
   const scope:FileViewScope={connectionId:'a',connectedAt:'now',requestId:'test-a',providerId:def.id};
   const config={id:'a',name:'工作区',readOnly:false,env:'prod',updatedAt:'a1'};
   const list=vi.fn(async()=>({entries:[]}));

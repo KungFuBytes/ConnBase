@@ -706,8 +706,9 @@
           "properties": {
             "kind": { "enum": ["sql","mongodb","redis","elasticsearch","ssh","filesystem"] },
             "filesystems":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{
-              "type":"object","additionalProperties":false,"required":["id","label","rootUri","capabilities"],
+              "type":"object","additionalProperties":false,"required":["scope","id","label","rootUri","capabilities"],
               "properties":{
+                "scope":{"enum":["connection","standalone"]},
                 "id":{"type":"string","maxLength":64,"pattern":"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$"},
                 "label":{"type":"string","minLength":1,"maxLength":60},
                 "rootUri":{"type":"string","maxLength":512,"pattern":"^(?!(?:file|data|javascript|blob|about):)[a-z][a-z0-9+.-]{0,31}://[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*/(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*/)*$"},
@@ -716,7 +717,7 @@
                   "items":{"enum":["read","write","mkdir","rename","delete","download","upload"]}}
               }
             }},
-            "transport": { "enum": ["tcp","file","ssh"] },
+            "transport": { "enum": ["tcp","file","ssh","standalone"] },
             "accentColor": { "type": "string", "pattern": "^#[a-fA-F0-9]{6}$" },
             "fields": { "type":"array", "minItems":1, "maxItems":24,"items":{"$ref":"#/definitions/driverField"} },
             "actions":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"$ref":"#/definitions/driverAction"}},
@@ -728,16 +729,24 @@
               "items": { "type": "string", "pattern": "^[a-z][a-z0-9.-]{0,63}$" } }
           },
           "if":{"properties":{"kind":{"const":"filesystem"}}},
-          "then":{"properties":{"filesystems":{}},"required":["filesystems"]},
+          "then":{"properties":{"filesystems":{}},"required":["filesystems"],
+            "if":{"properties":{"transport":{"const":"standalone"}}},
+            "then":{"properties":{
+              "fields":false,"actions":false,"defaults":false,"capabilities":{"type":"array","maxItems":0},
+              "filesystems":{"type":"array","items":{"type":"object","properties":{"scope":{"const":"standalone"}}}}
+            }},
+            "else":{"properties":{"filesystems":{"type":"array","contains":{"type":"object","properties":{"scope":{"const":"connection"}}}}}}
+          },
           "oneOf": [
             {"properties":{"kind":{"const":"sql"},"transport":{"const":"file"}}},
+            {"properties":{"kind":{"const":"filesystem"},"transport":{"const":"standalone"}}},
             {"properties":{"kind":{"const":"ssh"},"transport":{"const":"ssh"}}},
             {"properties":{"kind":{"not":{"const":"ssh"}},"transport":{"const":"tcp"}}}
           ]
         },
         "defaultPort": { "type": "integer", "maximum": 65535 }
       },
-      "if": { "properties": { "profile": { "type":"object", "properties":{"transport":{"const":"file"}} } } },
+      "if": { "properties": { "profile": { "type":"object", "properties":{"transport":{"enum":["file","standalone"]}} } } },
       "then": { "properties": { "defaultPort": { "const": 0 } } },
       "else": { "properties": { "defaultPort": { "type": "integer", "minimum": 1 } } }
     },

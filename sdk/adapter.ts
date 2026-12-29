@@ -35,7 +35,7 @@ import type {
 } from '../src/shared/types/nosql';
 
 import type {VirtualContent, VirtualEntry, VirtualMutation} from './index';
-export type FilesystemIdentity={providerId:string;connectionId:string};
+export type FilesystemIdentity={providerId:string;connectionId?:string};
 type FileTarget=FilesystemIdentity & {uri:string};
 export type FileUpload=FileTarget & {transferId:string} & (
   | {phase:'begin';size:number;create:true;overwrite:false}

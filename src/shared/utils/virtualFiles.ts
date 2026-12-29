@@ -12,8 +12,9 @@ export function validFilesystemDeclarations(value:unknown):value is FilesystemDe
   if(!Array.isArray(value) || !value.length || value.length>8)return false;
   const ids=new Set<string>();
   for(const item of value){
-    if(!item || typeof item!=='object' || Array.isArray(item) || Object.keys(item).length!==4)return false;
+    if(!item || typeof item!=='object' || Array.isArray(item) || Object.keys(item).length!==5)return false;
     const {id,label,rootUri,capabilities:caps}=item;
+    if(item.scope!=='connection' && item.scope!=='standalone')return false;
     if(!visibleText(id,64) || !providerId.test(id) || ids.has(id) ||
       !visibleText(label,60) || !visibleText(rootUri,512) || !rootPattern.test(rootUri) ||
       !Array.isArray(caps) || caps.length>fileCapabilities.length || !caps.includes('read') || new Set(caps).size!==caps.length ||
@@ -59,12 +60,10 @@ export type FileViewResponse=
   | {type:'directory';uri:string;entries:VirtualEntry[];more:boolean}
   | {type:'preview';name:string;content:Omit<VirtualContent,'etag'>}
   | {type:'cancelled'|'changed'};
-export interface FileViewScope {
-  connectionId:string;
-  connectedAt:string;
-  providerId:string;
-  requestId:string;
-}
+export type FileViewScope = {providerId:string;requestId:string} & (
+  | {connectionId:string;connectedAt:string}
+  | {pluginId:string;revision:string}
+);
 export interface FileViewAccess {
   token:string;
   definition:FilesystemDeclaration;

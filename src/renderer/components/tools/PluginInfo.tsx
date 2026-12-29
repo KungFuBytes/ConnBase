@@ -25,6 +25,7 @@ export function portLabel(port?: number) {
 }
 
 export function transportLabel({ profile, defaultPort }: DriverDescriptor) {
+  if(profile.transport==='standalone')return '独立文件服务';
   return profile.transport === 'file' ? '本地文件' : profile.transport.toUpperCase() + ' · ' + portLabel(defaultPort);
 }
 
@@ -184,7 +185,7 @@ function PluginDetails({item}:{item:LocalTool}){
     <span>连接方式</span><code>{transportLabel(connector)}</code>
     <span>扩展能力</span><b>{capabilityLabel(connector) || '未声明'}</b>
     {connector.profile.filesystems?.map(f=><Fragment key={'files-'+f.id}>
-      <span>文件服务</span>
+      <span>{f.scope==='standalone'?'独立文件服务':'连接文件服务'}</span>
       <span className="break-all"><b>{f.label}</b> · {f.capabilities.map(k=>({
         read:'浏览',write:'写入',rename:'重命名',mkdir:'建目录',delete:'删除',download:'下载',upload:'上传'
       })[k]).join('、')}<br/><code>{f.rootUri}</code></span>

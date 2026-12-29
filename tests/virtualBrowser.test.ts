@@ -5,7 +5,7 @@ import {VirtualBrowser,verifyProviders} from '../src/main/drivers/virtualBrowser
 import {virtualFileLimit as max,childUri} from '../src/shared/utils/virtualFiles';
 
 const root='vault://work/team/',definition:FilesystemDeclaration={
-  id:'demo.files',label:'项目',rootUri:root,capabilities:['read','mkdir','write','rename','delete']};
+  scope:'connection',id:'demo.files',label:'项目',rootUri:root,capabilities:['read','mkdir','write','rename','delete']};
 const identity={providerId:definition.id,connectionId:'team'};
 const entry=(name:string,directory=false,base=root):VirtualEntry=>({
   name,uri:childUri(base,name,directory),kind:directory?'directory':'file'

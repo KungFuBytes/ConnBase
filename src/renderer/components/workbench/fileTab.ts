@@ -6,7 +6,7 @@ import type {WorkspaceTab} from '../../../shared/types/workspace';
 
 export function defaultFiles(connection:ConnectionConfig,plugins:Plugin[]){
   const plugin=connectorFor(plugins,connection);
-  if(plugin?.available && plugin.profile.kind==='filesystem')return plugin.profile.filesystems?.[0];
+  if(plugin?.available && plugin.profile.kind==='filesystem')return plugin.profile.filesystems?.find(f=>f.scope==='connection');
 }
 
 export function fileTab(connection:ConnectionConfig,provider:FilesystemDeclaration):Omit<WorkspaceTab,'id'>{

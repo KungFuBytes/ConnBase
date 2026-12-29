@@ -1,4 +1,5 @@
 import {fileTab,defaultFiles} from '../workbench/fileTab';
+import {offersConnection} from '../../../shared/plugins/catalog';
 import { UpdateCenter } from './UpdateCenter';
 import {WorkspaceSyncDialog} from '../modals/WorkspaceSyncDialog';
 import {useSyncSchedule} from '../modals/SyncSchedule';
@@ -65,7 +66,7 @@ export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityO
   const openTab = useAppStore((s) => s.openTab);
   const sqlTrees = useAppStore((s) => s.sqlTrees);
 
-  const canCreate = useAppStore(s => s.plugins.some(p => p.available && (p.kind === 'connector' || p.kind === 'protocol')));
+  const canCreate = useAppStore(s => s.plugins.some(p => p.available && offersConnection(p)));
   const activeConn = connections.find((c) => c.id === selectedConnectionId);
   const files=activeConn && defaultFiles(activeConn,plugins);
   const activeStatus = activeConn ? statuses[activeConn.id] : undefined;
