@@ -1,0 +1,304 @@
+// Two disposable workspaces and a WebDAV fixture. No cloud accounts or changes to the system trust store.
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {once} from 'node:events';
+import {mkdtemp,mkdir,readFile,rm,writeFile} from 'node:fs/promises';
+import {createServer} from 'node:https';
+import {createRequire} from 'node:module';
+import {tmpdir} from 'node:os';
+import {dirname,join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {_electron} from 'playwright';
+import offlineProfile from '../dist-fixtures/offline-profile.cjs';
+
+const project=resolve(dirname(fileURLToPath(import.meta.url)),'..');
+const exe=process.env.CONNBASE_TEST_EXE;
+const env={...process.env};
+for(const key of Object.keys(env)){
+  if(/^(CONNBASE_|ELECTRON_RUN_AS_NODE|VITE_DEV_SERVER_URL|NEXUS_|DEEPSEEK_|NODE_TLS_REJECT_UNAUTHORIZED)/i.test(key))delete env[key];
+}
+const work=await mkdtemp(join(tmpdir(),'cb-sync-qa-'));
+const evidence=join(project,'release','qa','sync');
+const file=join(work,'workspace.cbsync');
+const user='local-tester',secret=randomUUID(),phrase=randomUUID(),dbSecret=randomUUID();
+const auth='Basic '+Buffer.from(user+':'+secret).toString('base64');
+const id=randomUUID();
+const connection={id,name:'库存工作台',host:'inventory.example.test',type:'mysql',env:'dev',
+  password:dbSecret,port:3306,readOnly:true,tags:['库存'],groupId:'grp-local',
+  ssh:{enabled:false,host:'',port:22,username:'',authMethod:'password'},
+  ssl:{enabled:false,rejectUnauthorized:true},createdAt:'',updatedAt:''};
+const errors=[];
+let stopped=0;
+let app,page,server,url,mode='normal',remote='',rev=0,creates=0,updates=0,requests=0;
+
+async function serve(){
+  execFileSync(process.env.CONNBASE_TEST_OPENSSL||'openssl',[
+    'req','-new','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1',
+    '-addext','subjectAltName=IP:127.0.0.1','-keyout','fixture.key','-out','fixture.pem'
+  ],{cwd:work,windowsHide:true,stdio:'pipe',timeout:15000});
+  env.NODE_EXTRA_CA_CERTS=join(work,'fixture.pem');
+  const cert=await readFile(env.NODE_EXTRA_CA_CERTS);
+  server=createServer({cert,key:await readFile(join(work,'fixture.key'))},(req,res)=>{
+    requests++;
+    if(req.url!=='/workspace.cbsync'||req.headers.authorization!==auth||req.headers.cookie){
+      errors.push('unexpected HTTP request');res.writeHead(403).end();return;
+    }
+    if(mode==='redirect'){res.writeHead(302,{Location:'/unwanted'}).end();return;}
+    if(mode==='oversize'){res.writeHead(200,{'Content-Length':15*1024*1024}).end();return;}
+    if(mode==='wait'){
+      res.on('close',()=>{if(!res.writableEnded)stopped++;});
+      res.writeHead(200);res.write('pending');return;
+    }
+    if(req.method==='GET'){
+      if(!remote){res.writeHead(404).end();return;}
+      res.writeHead(200,{ETag:'"'+rev+'"','Set-Cookie':'unused=123; Secure'}).end(remote);return;
+    }
+    if(req.method!=='PUT'){errors.push('unexpected verb');res.writeHead(405).end();return;}
+    if(remote ? req.headers['if-match']!=='"'+rev+'"' : req.headers['if-none-match']!=='*'){
+      errors.push('missing conditional write');res.writeHead(412).end();return;
+    }
+    if(mode==='conflict'){res.writeHead(412).end();return;}
+    let body='';
+    req.setEncoding('utf8').on('data',s=>{body+=s;}).on('end',()=>{
+      if(remote)updates++;else creates++;
+      remote=body;rev++;res.writeHead(201).end();
+    });
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  url='https://127.0.0.1:'+server.address().port+'/workspace.cbsync';
+}
+const dialog=()=>page.getByRole('dialog');
+const button=name=>page.getByRole('button',{name,exact:true});
+const click=name=>button(name).click();
+const field=name=>dialog().getByLabel(name,{exact:true});
+async function boot(name){
+  const home=join(work,name);
+  app=await _electron.launch({executablePath:exe?resolve(exe):createRequire(import.meta.url)('electron'),
+    cwd:project,env,timeout:35000,args:['--user-data-dir='+home,...(exe?[]:[project])]});
+  assert.equal(resolve(await app.evaluate(({app})=>app.getPath('userData'))),resolve(home));
+  await app.evaluate(({BrowserWindow,dialog},file)=>{
+    globalThis.fetch=async()=>{throw Error('offline');};
+    BrowserWindow.getAllWindows()[0].setSize(960,600);
+    dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+    dialog.showSaveDialog=async()=>({canceled:false,filePath:file});
+  },file);
+  page=await app.firstWindow({timeout:25000});
+  page.setDefaultTimeout(10000);
+  page.on('pageerror',e=>errors.push(e.name));
+  await page.context().setOffline(true);
+  await button('同步工作台').waitFor();
+}
+async function ready(send,web){
+  await click('同步工作台');
+  assert.ok(await field('操作').evaluate(el=>el===document.activeElement));
+  if(!send)await field('操作').selectOption('receive');
+  if(web){
+    await field('位置').selectOption('webdav');
+    await field('WebDAV 文件地址').fill(url);
+    await field('WebDAV 用户名').fill(user);
+    await field('应用密码').fill(secret);
+  }
+  await field('同步口令').fill(phrase);
+  if(send){
+    assert.ok(!(await field('包含收藏的 SQL').isChecked()));
+    await field('再次输入同步口令').fill('mismatch');
+    assert.ok(await button(web?'预览上传':'选择文件并预览').isDisabled());
+    await field('再次输入同步口令').fill(phrase);
+    await field('包含收藏的 SQL').check();
+  }
+  assert.equal(await field('同步口令').getAttribute('type'),'password');
+}
+async function preview(label){
+  await click(label);
+  await dialog().getByRole('button',{name:'返回修改'}).or(dialog().getByRole('alert')).first().waitFor();
+  const err=dialog().getByRole('alert');
+  if(await err.count())throw Error(await err.innerText());
+  assert.ok(await button('返回修改').evaluate(el=>el===document.activeElement));
+}
+async function apply(label){
+  await click(label);
+  await dialog().waitFor({state:'hidden'});
+}
+async function shot(name){
+  assert.ok(await dialog().evaluate(el=>el.scrollWidth<=el.clientWidth+2 && el.getBoundingClientRect().bottom<=innerHeight));
+  const text=await dialog().innerText();
+  for(const s of [secret,phrase,dbSecret,auth,'SELECT 37'])assert.ok(!text.includes(s));
+  await dialog().screenshot({path:join(evidence,name+'.png'),animations:'disabled',scale:'css'});
+}
+async function saveQuery(title,query){
+  await page.evaluate(async({title,query})=>{
+    const {connections,workspace}=window.nexusApi;
+    const conn=(await connections.list()).connections[0];
+    await workspace.saveSnippet({id:crypto.randomUUID(),title,content:query,connectionId:conn?.id,
+      dbType:'mysql',createdAt:'',updatedAt:'',tags:[]});
+  },{title,query});
+}
+async function state(){
+  return page.evaluate(async()=>{
+    const {connections,workspace}=window.nexusApi;
+    const list=(await connections.list()).connections,snippets=await workspace.getSnippets();
+    return {names:list.map(c=>c.name),protected:list.map(c=>!!c.savedSecrets?.length),
+      settings:await workspace.getSettings(),queries:snippets.map(s=>s.content).sort()};
+  });
+}
+
+try{
+  await mkdir(evidence,{recursive:true});
+  await serve();
+  for(const name of ['a','b']){
+    const home=join(work,name);
+    await mkdir(home);
+    offlineProfile.createOfflineProfile(home,{},[name==='a'?connection:{...connection,id:randomUUID(),host:'other.example.test'}]);
+  }
+  await boot('a');
+  await saveQuery('按月统计','SELECT 37');
+  const split=page.getByRole('separator',{name:'调整侧栏宽度'});
+  await split.press('ArrowRight');
+  await ready(true,false);
+  await preview('选择文件并预览');
+  await apply('确认保存');
+  const archive=await readFile(file,'utf8');
+  for(const s of [dbSecret,phrase,connection.host,'SELECT 37'])assert.ok(!archive.includes(s));
+  await ready(true,true);
+  await preview('预览上传');
+  await shot('light');
+  await apply('确认上传');
+  assert.equal(creates,1);
+  for(const s of [dbSecret,secret,phrase,connection.host,'SELECT 37'])assert.ok(!remote.includes(s));
+  console.log('PASS new archive and HTTPS conditional creation, no plaintext credentials, query or endpoint');
+  await app.close();
+  await boot('b');
+  await saveQuery('按月统计','SELECT 41');
+  await page.locator('button[title="切换深色主题"]').click();
+  await ready(true,true);
+  await click('预览上传');
+  await dialog().getByText(/另一台设备/).waitFor();
+  await click('取消');
+  await ready(false,true);
+  await preview('预览恢复');
+  await dialog().getByText(/另存 2 份副本/).waitFor();
+  await dialog().getByText('查看快照中的连接和 SQL 标题').click();
+  await dialog().getByText(/inventory\.example\.test/).waitFor();
+  await shot('dark');
+  await page.keyboard.press('Escape');
+  await dialog().waitFor({state:'hidden'});
+  assert.equal((await state()).names.length,1);
+  await ready(false,true);
+  await preview('预览恢复');
+  await apply('确认恢复');
+  const restored=await state();
+  assert.deepEqual(restored.queries,['SELECT 37','SELECT 41']);
+  assert.deepEqual(restored.protected,[true,false]);
+  assert.equal(restored.settings.sidebarWidth,256);
+  assert.equal(restored.settings.theme,'light');
+  assert.ok(restored.names[1].includes('同步副本'));
+  await page.getByText(restored.names[1],{exact:true}).first().waitFor();
+  console.log('PASS two conflicting records, cancel, preserve local passwords, restore without grants and apply layout');
+  await ready(false,false);
+  await preview('选择文件并预览');
+  await apply('确认恢复');
+  assert.deepEqual(await state(),restored);
+  await app.close();
+  await boot('b');
+  assert.deepEqual(await state(),restored);
+  await ready(true,true);
+  await preview('预览上传');
+  mode='conflict';
+  await click('确认上传');
+  await dialog().getByText(/远端快照已变化/).waitFor();
+  assert.equal(updates,0);
+  mode='normal';
+  await preview('预览上传');
+  await apply('确认上传');
+  assert.equal(updates,1);
+  console.log('PASS duplicate restore, restart, concurrent PUT rejected and subsequent matching ETag update verified');
+  await app.close();
+  await boot('a');
+  await ready(true,true);
+  await click('预览上传');
+  await dialog().getByText(/另一台设备/).waitFor();
+  assert.equal(updates,1);
+  await click('取消');
+  const kept=await state();
+  await ready(false,true);
+  for(const [kind,pattern] of [['redirect',/跳转/],['oversize',/超过大小/]]){
+    mode=kind;
+    await click('预览恢复');
+    await dialog().getByText(pattern).waitFor();
+  }
+  mode='wait';
+  const before=requests;
+  await click('预览恢复');
+  for(let i=0;i<80&&requests===before;i++)await new Promise(done=>setTimeout(done,30));
+  assert.ok(requests>before);
+  await click('停止');
+  await dialog().getByText(/已取消/).waitFor();
+  await click('取消');
+  await writeFile(file,'incomplete');
+  await ready(false,false);
+  await click('选择文件并预览');
+  await dialog().getByText(/无法读取快照/).waitFor();
+  assert.equal(await readFile(file,'utf8'),'incomplete');
+  assert.deepEqual(await state(),kept);
+  assert.deepEqual(errors,[]);
+  console.log('PASS stale workstation, redirect, response size, interrupted GET and damaged offline snapshot');
+  await click('取消');
+  const master=randomUUID();
+  await page.evaluate(pass=>window.nexusApi.security.configure('',pass,5,true),master);
+  mode='normal';
+  const old=await page.evaluate(async ({url,user,secret,phrase})=>{
+    const req={direction:'receive',destination:{kind:'webdav',url,username:user,secret},password:phrase,
+      includeSql:false,applySettings:true};
+    return (await window.nexusApi.workspace.syncPreview(req)).id;
+  },{url,user,secret,phrase});
+  async function lockAndUnlock(){
+    await page.evaluate(()=>window.nexusApi.security.lock());
+    const input=page.getByLabel('主密码 *',{exact:true});
+    await input.waitFor();
+    await input.fill(master);
+    await input.press('Enter');
+    await button('同步工作台').waitFor();
+  }
+  await lockAndUnlock();
+  mode='normal';
+  await assert.rejects(page.evaluate(({url,user,secret,phrase,old})=>window.nexusApi.workspace.syncApply({
+    direction:'receive',destination:{kind:'webdav',url,username:user,secret},password:phrase,includeSql:false,applySettings:true,
+  },old),{url,user,secret,phrase,old}),/预览已失效/);
+  assert.deepEqual(await state(),kept);
+  const cut=stopped;
+  mode='wait';
+  const start=requests;
+  await ready(false,true);
+  await click('预览恢复');
+  for(let n=0;n<100 && requests===start;n++)await new Promise(done=>setTimeout(done,20));
+  assert.ok(requests>start);
+  await lockAndUnlock();
+  assert.ok(stopped>cut);
+  assert.deepEqual(await state(),kept);
+  mode='normal';
+  await app.close();
+  delete env.NODE_EXTRA_CA_CERTS;
+  await boot('b');
+  await ready(false,true);
+  const trusted=requests;
+  await click('预览恢复');
+  await dialog().getByText(/WebDAV 请求失败/).waitFor();
+  assert.equal(requests,trusted);
+  assert.deepEqual(await state(),restored);
+  assert.deepEqual(errors,[]);
+  console.log('PASS lock aborts pending HTTPS, no restore after unlock, untrusted TLS rejected before sending credentials');
+}catch(e){
+  console.error([dbSecret,secret,phrase,auth,work].reduce((s,key)=>s.replaceAll(key,'[redacted]'),String(e.stack||e)).slice(0,1100));
+  if(page&&!page.isClosed()){
+    const alerts=await dialog().getByRole('alert').allTextContents();
+    console.error([dbSecret,secret,phrase,auth,work].reduce((s,key)=>s.replaceAll(key,'[redacted]'),alerts.join(' ')).slice(0,240));
+  }
+  process.exitCode=1;
+}finally{
+  await app?.close().catch(()=>{});
+  server?.closeAllConnections();
+  server?.close();
+  await rm(work,{recursive:true,force:true,maxRetries:6,retryDelay:300});
+}

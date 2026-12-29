@@ -1,8 +1,9 @@
 import {fileTab,defaultFiles} from '../workbench/fileTab';
 import { UpdateCenter } from './UpdateCenter';
+import {WorkspaceSyncDialog} from '../modals/WorkspaceSyncDialog';
 import React, { useState } from 'react';
 import {
-  History, LayoutGrid, Blocks, PanelsTopLeft, MessagesSquare,
+  History, LayoutGrid, Blocks, PanelsTopLeft, MessagesSquare, Cloud,
   Maximize2,
   Minimize2,
   Minus,
@@ -37,6 +38,7 @@ export function WindowControls() {
 }
 
 export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityOpen }) => {
+  const [sync,setSync]=useState(false);
   const page = useAppStore(s => s.page);
   const navigate = useAppStore(s => s.navigate);
   const sidebarTab = useAppStore(s => s.sidebarTab);
@@ -128,6 +130,7 @@ export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityO
   };
 
   return (
+    <>
     <header className="app-drag cb-header">
       <UpdateCenter />
       <nav className="app-no-drag cb-navigation" aria-label="工作空间">
@@ -148,6 +151,9 @@ export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityO
           {activeStatus?.status === 'connected' && <button onClick={handleNewQuery} title={files?'浏览文件 (Ctrl+T)':'新建查询 (Ctrl+T)'}><Terminal /></button>}
         </>}
         <button className="cb-find" title="快速跳转 (Ctrl+K)" onClick={() => setCommandPaletteOpen(true)}><Search /><span>快速跳转</span><kbd>Ctrl K</kbd></button>
+        {isElectronAvailable() && <button type="button" title="同步工作台" aria-label="同步工作台" onClick={()=>setSync(true)}>
+          <Cloud/>
+        </button>}
         {isElectronAvailable() && <button type="button" title="安全与隐私" aria-label="安全与隐私" onClick={onSecurityOpen}>
           <Shield />
         </button>}
@@ -170,5 +176,7 @@ export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityO
         {isElectronAvailable() && <WindowControls />}
       </div>
     </header>
+    {sync && <WorkspaceSyncDialog close={()=>setSync(false)}/>}
+    </>
   );
 };

@@ -111,6 +111,7 @@ interface AppStoreState {
 
   // Actions
   bootstrap: () => Promise<void>;
+  refreshSyncedWorkspace:()=>Promise<void>;
   setSidebarTab: (tab: 'explorer' | 'history' | 'snippets') => void;
   toggleSidebar: () => void;
   openConnectionModal: (conn?: ConnectionConfig | null, tool?: ToolPlugin, draft?: import('../../shared/types/pluginScript').PanelDraft) => void;
@@ -435,6 +436,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
   agentPendingPrompt: null,
   toasts: [],
+
+  refreshSyncedWorkspace:async()=>{
+    const api=getApi();
+    const [catalog,snippets,settings]=await Promise.all([
+      api.connections.list(),api.workspace.getSnippets(),api.workspace.getSettings(),
+    ]);
+    applyTheme(settings.theme);
+    set(s=>({...catalog,snippets,settings,sidebarVisible:s.sidebarVisible || (!s.connections.length && !!catalog.connections.length)}));
+    get().setLocalTools(get().toolManifests);
+  },
 
   bootstrap: async () => {
     const isElectron = isElectronAvailable();

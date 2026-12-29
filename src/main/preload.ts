@@ -343,6 +343,9 @@ const api: NexusApi = {
     },
   },
   workspace: {
+    syncPreview: request => ipcRenderer.invoke('workspace:syncPreview', request),
+    syncApply: (request,id) => ipcRenderer.invoke('workspace:syncApply', request,id),
+    syncCancel: () => ipcRenderer.invoke('workspace:syncCancel'),
     getHistory: () => ipcRenderer.invoke('workspace:getHistory'),
     addHistory: (entry) => ipcRenderer.invoke('workspace:addHistory', entry),
     clearHistory: () => ipcRenderer.invoke('workspace:clearHistory'),

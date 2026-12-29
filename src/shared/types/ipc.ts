@@ -336,6 +336,9 @@ export interface NexusApi {
 
   // History, Snippets, Settings
   workspace: {
+    syncPreview: (request:import('./sync').SyncRequest)=>Promise<import('./sync').SyncPreview|null>;
+    syncApply: (request:import('./sync').SyncRequest,id:string)=>Promise<void>;
+    syncCancel: ()=>Promise<void>;
     getHistory: () => Promise<HistoryEntry[]>;
     addHistory: (entry: Omit<HistoryEntry, 'id' | 'executedAt'>) => Promise<HistoryEntry>;
     clearHistory: () => Promise<void>;

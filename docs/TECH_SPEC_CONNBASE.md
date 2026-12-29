@@ -24,6 +24,7 @@ ConnBase 在桌面端建立数据库连接、读取日志并运行插件。Windo
 | 打开查询、对象或终端 | [工作区标签页](../src/renderer/components/workbench) | [IPC 处理](../src/main/ipc/registerHandlers.ts)、驱动和 [I/O](../src/main/io) |
 | 安装、启停和运行插件 | [工具箱和扩展中心](../src/renderer/components/tools) | [工具 IPC](../src/main/ipc/toolHandlers.ts)、[插件宿主](../src/main/plugins/pluginHost.ts) |
 | [代理与多跳](代理与多跳.md) | 同一环境内复用代理和 SSH，逐跳验证 | [网络配置与凭据](../src/main/storage/networkProfiles.ts)、[路由建立与回收](../src/main/drivers/networkPath.ts)、[代理传输](../src/main/drivers/proxyTransport.ts) |
+| [同步工作台](同步工作台.md) | 加密文件和 WebDAV，预览后追加恢复，条件上传 | [快照与合并](../src/main/sync/snapshot.ts)、[预览与确认](../src/main/sync/service.ts)、[传输](../src/main/sync/transport.ts) |
 | 使用模型或本机桥接 | ConnBase AI、MCP 与 CLI 设置 | [模型编排与工具](../src/main/agent)、[本机桥接服务](../src/main/mcp/localBridgeServer.ts) |
 | 分配 MCP 客户端权限 | [签发令牌与发现工具](MCP客户端.md) | [客户端权限](../src/main/mcp/clientPolicy.ts)、[发现与调用](../src/main/mcp/discovery.ts)、[Windows 验收](../scripts/verify-mcp-clients-ui.mjs) |
 | 停止 MCP 任务 | [取消通知与会话管理](PLUGIN_API_1_3.md#取消-mcp-工具调用) | [会话及在途请求](../src/main/mcp/mcpSessions.ts)、[stdio 排队和取消](../src/cli/index.ts)、[实库回归](../tests/mysqlAccessPaths.test.ts) |

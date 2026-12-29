@@ -56,7 +56,15 @@ function Workspace() {
   const selectedConnectionId = useAppStore((s) => s.selectedConnectionId);
   const sqlTrees = useAppStore((s) => s.sqlTrees);
 
-  const [sidebarWidth, setSidebarWidth] = useState(244);
+  const savedWidth=useAppStore(s=>s.settings.sidebarWidth??244);
+  const [dragWidth,setDragWidth]=useState<number>();
+  const sidebarWidth=dragWidth??savedWidth;
+  const saveWidth=(width:number)=>{
+    setDragWidth(undefined);
+    const state=useAppStore.getState();
+    if(width!==savedWidth)void state.updateSettings({sidebarWidth:width}).catch(()=>
+      state.pushToast({level:'error',title:'未能保存侧栏宽度'}));
+  };
   const [securityOpen, setSecurityOpen] = useState(false);
   const page = useAppStore(s => s.page);
   const working = !agentPanelOpen && page === 'workbench';
@@ -160,10 +168,13 @@ function Workspace() {
     e.preventDefault();
     const startX = e.clientX;
     const startW = sidebarWidth;
+    let width=startW;
     const onMove = (ev: MouseEvent) => {
-      setSidebarWidth(Math.max(210, Math.min(480, window.innerWidth * .4, startW + (ev.clientX - startX))));
+      width=Math.max(210,Math.min(480,Math.round(window.innerWidth*.4),startW+ev.clientX-startX));
+      setDragWidth(width);
     };
     const onUp = () => {
+      saveWidth(width);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
@@ -182,11 +193,11 @@ function Workspace() {
             <div
               role="separator" aria-orientation="vertical" aria-label="调整侧栏宽度"
               aria-valuenow={sidebarWidth} aria-valuemin={210} aria-valuemax={480} tabIndex={0}
-              onMouseDown={startSidebarResize} onDoubleClick={() => setSidebarWidth(244)}
+              onMouseDown={startSidebarResize} onDoubleClick={() => saveWidth(244)}
               onKeyDown={event => {
                 if (!['ArrowLeft','ArrowRight','Home'].includes(event.key)) return;
                 event.preventDefault();
-                setSidebarWidth(w => event.key === 'Home' ? 244 : Math.max(210, Math.min(480, window.innerWidth * .4, w + (event.key === 'ArrowRight' ? 12 : -12))));
+                saveWidth( event.key === 'Home' ? 244 : Math.max(210, Math.min(480, Math.round(window.innerWidth * .4), sidebarWidth + (event.key === 'ArrowRight' ? 12 : -12))));
               }}
               className="cb-splitter"
             />

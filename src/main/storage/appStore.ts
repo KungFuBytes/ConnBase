@@ -1,3 +1,4 @@
+import {snapshot,merge,validReceipts,type SyncReceipt,type Snapshot} from '../sync/snapshot';
 import {validPluginLocale} from '../../shared/plugins/localization';
 import {isNetworkRef,openProfile,routeProfiles,sealProfile,validProfiles,type StoredProfile} from './networkProfiles';
 import type {NetworkDraft,NetworkProfile} from '../../shared/types/network';
@@ -25,6 +26,7 @@ import {
 } from './connectionVault';
 
 interface PersistedState {
+  syncReceipts?:SyncReceipt[];
   networkProfiles?:StoredProfile[];
   csvTasks?: StoredCsvTask[];
   objectPins?: StoredObjectPin[];
@@ -50,7 +52,8 @@ const STORE_VERSION = 2;
 const MAX_HISTORY_ENTRIES = 300;
 
 function validSettings(settings: AppSettings): boolean {
-  return !!settings && Object.keys(settings).every(key => key === 'pluginLocale' || Object.hasOwn(DEFAULT_SETTINGS, key)) &&
+  return !!settings && Object.keys(settings).every(key => key === 'sidebarWidth' || key === 'pluginLocale' || Object.hasOwn(DEFAULT_SETTINGS, key)) &&
+    (settings.sidebarWidth===undefined || (Number.isInteger(settings.sidebarWidth) && settings.sidebarWidth>=210 && settings.sidebarWidth<=480)) &&
     (!Object.hasOwn(settings,'pluginLocale') || validPluginLocale(settings.pluginLocale)) &&
     ['light', 'dark'].includes(settings.theme) && Number.isFinite(settings.fontSize) &&
     Number.isFinite(settings.defaultPageSize) && typeof settings.confirmBeforeDestructive === 'boolean';
@@ -81,8 +84,10 @@ export class AppStore {
   private readonly filePath: string;
   private readonly crypto: CryptoStore;
   private current?: PersistedState;
+  private changeCount=0;
+  get syncRevision(){return this.changeCount;}
 
-  suspend(): void { this.current = undefined; }
+  suspend(): void { this.changeCount++; this.current = undefined; }
 
   resume(): void {
     if (this.crypto.status().locked) throw new Error('应用已锁定。');
@@ -126,7 +131,8 @@ export class AppStore {
       const parsed = JSON.parse(this.crypto.openWorkspace(raw)) as PersistedState;
       if (parsed?.version !== STORE_VERSION ||
           !Object.keys(parsed).every(key => ['version', 'connections', 'groups', 'tagNames', 'history', 'snippets',
-            'networkProfiles', 'settings', 'objectPins', 'transferRecoveries', 'activityArchives', 'csvTasks'].includes(key)) ||
+            'syncReceipts', 'networkProfiles', 'settings', 'objectPins', 'transferRecoveries', 'activityArchives', 'csvTasks'].includes(key)) ||
+          !validReceipts(parsed.syncReceipts) ||
           !validProfiles(parsed.networkProfiles) ||
           !Array.isArray(parsed.connections) ||
           !parsed.connections.every(isStoredConnection) ||
@@ -238,6 +244,30 @@ export class AppStore {
   private commit(next: PersistedState): void {
     this.persist(next);
     this.current = next;
+    this.changeCount++;
+  }
+
+  syncSnapshot(includeSql:boolean){return snapshot(this.state,includeSql);}
+
+  lastSync(target:string){return this.state.syncReceipts?.find(r=>r.target===target)?.digest;}
+
+  private receipts(receipt:SyncReceipt){
+    const rows=[receipt,...(this.state.syncReceipts??[]).filter(r=>r.target!==receipt.target)].slice(0,128);
+    if(!validReceipts(rows))throw Error('同步记录无效。');
+    return rows;
+  }
+
+  recordSync(receipt:SyncReceipt){
+    this.commit({...this.state,syncReceipts:this.receipts(receipt)});
+  }
+
+  previewSnapshot(data:Snapshot){return merge(this.state,data,false).plan;}
+
+  mergeSnapshot(data:Snapshot,applySettings:boolean,receipt?:SyncReceipt){
+    const {plan,patch}=merge(this.state,data,applySettings);
+    const syncReceipts=receipt?this.receipts(receipt):this.state.syncReceipts;
+    this.commit({...this.state,...patch,syncReceipts});
+    return plan;
   }
 
   saveConnection(config: ConnectionConfig, groupName?: string, fields?:DriverField[]): ConnectionConfig {

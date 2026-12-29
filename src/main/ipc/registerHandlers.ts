@@ -80,6 +80,8 @@ import type { DmlPreviewRequest } from '../../shared/types/dmlPreview';
 import { buildExplainStatement } from '../../shared/utils/sqlFormatter';
 import { isSqlDb } from '../../shared/utils/sqlUtils';
 import type { LocalBridgeServer } from '../mcp/localBridgeServer';
+import {SyncService} from '../sync/service';
+import type {SyncRequest} from '../../shared/types/sync';
 import { exportConnections } from '../storage/exportConnection';
 import { AppStore } from '../storage/appStore';
 import { manageObjectPins } from './objectPins';
@@ -936,6 +938,25 @@ export function registerIpcHandlers(params: {
     store.addHistory(entry)
   );
   handle('workspace:clearHistory', () => store.clearHistory());
+
+  const sync=new SyncService(store,async send=>{
+    const owner=getMainWindow();
+    if(!owner || owner.isDestroyed())throw Error('当前窗口不可用。');
+    const filters=[{name:'ConnBase 加密快照',extensions:['cbsync']}];
+    if(send){
+      const defaultPath='ConnBase-'+new Date().toISOString().slice(0,19).replaceAll(':','-')+'.cbsync';
+      const result=await dialog.showSaveDialog(owner,{title:'另存加密快照',filters,defaultPath});
+      return result.canceled?null:result.filePath??null;
+    }
+    const result=await dialog.showOpenDialog(owner,{title:'读取加密快照',properties:['openFile'],filters});
+    return result.canceled?null:result.filePaths[0]??null;
+  });
+  handle('workspace:syncPreview',(_e,req:SyncRequest)=>sync.preview(req,params.access.session));
+  handle('workspace:syncCancel',()=>sync.cancel());
+  handle('workspace:syncApply',async (_e,req:SyncRequest,id:string)=>{
+    await sync.apply(req,id,params.access.session);
+    if(req.direction==='receive' && req.applySettings)params.onPanelSettingsChanged(store.getSettings());
+  });
 
   handle('workspace:getSnippets', () => store.getSnippets());
   handle('workspace:saveSnippet', (_e, snippet: SavedSnippet) =>

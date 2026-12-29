@@ -255,6 +255,7 @@ export interface ImportResult {
 }
 
 export interface AppSettings {
+  sidebarWidth?:number;
   pluginLocale?:string;
   theme: 'dark' | 'light';
   defaultPageSize: number;

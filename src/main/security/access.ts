@@ -5,12 +5,19 @@ import type { CryptoStore } from './cryptoStore';
 export class WorkspaceAccess {
   private paused = true;
   private revision = 0;
+  private controller=new AbortController();
+  get session(){return this.controller.signal;}
   constructor(readonly vault: CryptoStore, readonly window: () => BrowserWindow | null) {}
 
   get ready() { return !this.paused && !this.vault.status().locked; }
   get epoch() { return this.revision; }
 
-  pause() { this.paused = true; this.revision++; }
+  pause() {
+    this.paused=true;
+    this.revision++;
+    this.controller.abort();
+    this.controller=new AbortController();
+  }
   resume() { this.paused = false; }
 
   requireOpen(revision = this.revision) {
