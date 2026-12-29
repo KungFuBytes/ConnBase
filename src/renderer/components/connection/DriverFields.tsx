@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import type { ConnectionSecret, DriverValue } from '../../../shared/types/connection';
-import { driverForm, driverHint, driverSecret } from '../../../shared/utils/driverFields';
+import type { DriverField, DriverValue } from '../../../shared/types/connection';
+import { driverForm, driverHint } from '../../../shared/utils/driverFields';
 import { Field, Input, Select, Textarea } from '../../design-system';
 
 type Options=Record<string,DriverValue>;
@@ -8,7 +8,7 @@ interface Props {
   plan:ReturnType<typeof driverForm>;
   options?:Options;
   onChange:(options?:Options)=>void;
-  credential:(name:ConnectionSecret,placeholder?:string)=>ReactNode;
+  credential:(field:Extract<DriverField,{type:'file'|'password'}>)=>ReactNode;
 }
 
 export function DriverFields({plan,options,onChange,credential}:Props) {
@@ -39,9 +39,9 @@ export function DriverFields({plan,options,onChange,credential}:Props) {
         {f.description && <small className="block break-all text-[var(--cb-muted)]">{f.description}</small>}
         {error && <small role="alert" className="text-[var(--cb-danger)]">{error}</small>}
       </fieldset>;
-      return <Field key={f.key} className={'min-w-0 break-all'+(f.type==='textarea'?' sm:col-span-2':'')}
+      return <Field key={f.key} className={'min-w-0 break-all'+(f.type==='textarea'||f.type==='file'?' sm:col-span-2':'')}
         label={label} hint={hint} error={error && (error.includes(driverHint(f)) ? error : error+'。'+hint)}>
-        {f.type==='password'?credential(driverSecret(f.key),f.placeholder):
+        {f.type==='password'||f.type==='file'?credential(f):
           f.type==='select'||f.type==='boolean'?
             <Select value={String(value??'')} onChange={e=>{
               const v=e.target.value;

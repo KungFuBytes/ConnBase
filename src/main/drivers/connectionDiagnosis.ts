@@ -38,6 +38,7 @@ export function connectionFailure(error:unknown, step:ConnectionStep, config:Con
     message,diagnostic:{stage,code:safeCode,hint},
   });
   if(step==='plugin'){
+    if(err.code==='DRIVER_FILE')return fail(step,'连接器所需的本机文件不可用。','请检查文件是否已移动或无读取权限，编辑连接后重新选择。','DRIVER_FILE');
     if (/SSH 隧道/.test(detail)) return fail(step,'SSH 隧道连接器不可用。','请在扩展中心安装并启用一个支持 SSH 隧道的连接器。','PLUGIN_UNAVAILABLE');
     if (/快照缺失|签名无效/.test(detail)) return fail(step,'连接器文件缺失或签名无效。','请从扩展中心重新安装受信任的连接器。','PLUGIN_UNAVAILABLE');
     if(/安全停用|已停用|停用此/.test(detail)) return fail(step,'该插件版本已停用。','请到扩展中心检查版本状态或安装可用版本。','PLUGIN_DISABLED');

@@ -15,7 +15,7 @@
 
 清单包括 schemaVersion、minAppVersion、kind、id、version、name、description、可选 author、targets、permissions 和 extension。id 使用小写字母、数字、点和短横线，避开保留标识。extension 只含 runtime、布尔字段 ui、ai。connector 和 protocol 的 kind 为 connector，其他类型为 tool。binlog-filter 和 binlog 要求 targets 为 ["mysql"]。带连接角色的计算工具按声明顺序合并并去重目标驱动，其余填 []。permissions 按表中顺序列出所有适用项，没有权限时填 []。字段、顺序和入口文件受 SDK 校验。
 
-签名驱动可用 `extension.runtime.profile.fields` 声明连接器表单。字段的类型、条件、可选值和示例见 SDK 的 `MANIFEST.md`。宿主在测试、保存与建连时校验参数，分别通过 `driverOptions` 和 `driverSecrets` 向签名驱动提供普通值和凭据。工具、事件及连接导出不包含这些字段。
+签名驱动可用 `extension.runtime.profile.fields` 声明连接器表单。字段的类型、条件、可选值和示例见 SDK 的 `MANIFEST.md`。宿主在测试、保存与建连时校验参数，分别通过 `driverOptions` 和 `driverSecrets` 向签名驱动提供普通值和凭据。工具、事件及连接导出不包含这些字段。 `file` 字段通过系统对话框选择本机文件，路径按凭据管理。签名驱动从 `driverSecrets` 取得路径，自行验证文件内容。
 
 ```json
 {

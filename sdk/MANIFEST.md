@@ -157,6 +157,7 @@
           {"key":"region","type":"select","label":"接入区域","default":"east",
            "options":[{"label":"华东","value":"east"},{"label":"华西","value":"west"}]},
           {"key":"batch","type":"number","label":"批量上限","min":1,"max":200,"default":20},
+          {"key":"clientCert","type":"file","label":"客户端证书","accept":[".pem",".crt"]},
           {"key":"auth","type":"boolean","label":"令牌认证","default":false},
           {"key":"token","type":"password","label":"访问令牌","required":true,
            "visibleWhen":{"field":"auth","oneOf":[true]}}
@@ -173,6 +174,7 @@
 | --- | --- |
 | `text`、`textarea` | 单行最多 256 个字符，多行最多 4096 个字符。可设 `placeholder`，最多 80 个字符 |
 | `password` | 单行凭据，最多 4096 个字符。只允许提示文字，不允许 `default`。密码、令牌、密钥等敏感输入必须用此类型 |
+| `file` | 由用户选择一个本机文件。可选 `accept` 列出 1 至 12 个不重复的扩展名，每项为一个点和 1 至 12 个小写英文字母或数字。匹配文件名时忽略大小写。省略时可选无扩展名的文件。禁止 `default` 和 `placeholder` |
 | `number` | 有符号 32 位整数。可用 `min` 和 `max` 设定闭区间 |
 | `boolean` | JSON 布尔值。选择否也是有效输入 |
 | `select`、`radio` | 提供 1 至 32 项 `options`。每项只有显示名 `label` 和字符串 `value`，分别最多 48 和 64 个字符，各自不得重复 |
@@ -180,6 +182,10 @@
 普通字段的 `default` 只用于初始化表单，必须符合该字段的类型、选项和范围。`required: true` 表示该项显示时必填。`visibleWhen` 和 `requiredWhen` 只能引用前面的非凭据字段。条件 `{"field":"auth","oneOf":[true]}` 严格区分布尔值、整数与字符串。`oneOf` 接受 1 至 16 个不重复的合法值。可用 `{"not":条件}`、`{"allOf":[条件]}` 和 `{"anyOf":[条件]}` 组合，最多嵌套 3 层，每组 1 至 8 项。缺失或隐藏的选项不会匹配条件，对它取反也不会让下级字段出现。隐藏项不会随测试、保存或连接交给驱动。升级不能删除或更改已有字段的类型。
 
 `createAdapter` 的首个参数是 `DriverLogin`。从 `config.driverOptions?.region` 等位置读取普通值，从 `config.driverSecrets?.token` 读取本次获准使用的凭据。未提供的字段不存在。驱动不得把这些值写入日志、诊断信息或错误消息。保存的凭据由宿主加密，编辑时只显示保存状态。改动普通参数可能改变连接目标，需重新确认并填写相关凭据。导出连接时不包含连接器专属参数及其凭据。
+
+**文件路径按凭据管理。** 上例通过 `config.driverSecrets?.clientCert` 取得用户选择的绝对路径。选择时只显示文件名。保存后加密存放路径，再编辑时只显示保存状态。路径最多 4096 个字符，不接受相对路径、UNC 路径或带 `..` 的路径段。条件不能读取文件字段，清单也不能指定初始目录。用户取消选择时保留原值。
+
+宿主在测试和建连前检查文件是否存在、可读且类型为普通文件。签名驱动按需读取。扩展名只用于筛选，驱动仍须检查文件内容。文件本身不会被复制进连接配置、上传或随导出迁移。移动或更换文件后应重新选择并测试。使用文件需要信任对应的签名驱动。
 
 #### SQL 工作台能力（开发版）
 

@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { Eye, EyeOff, Trash2, Undo2 } from 'lucide-react';
+import { Eye, EyeOff, FolderOpen, Trash2, Undo2 } from 'lucide-react';
 import type { ConnectionConfig, ConnectionSecret } from '../../../shared/types/connection';
 import { blockedSecrets, retainedKeyFiles } from '../../../shared/utils/connectionSecrets';
 import { isDriverSecret } from '../../../shared/utils/driverFields';
-import { Input } from '../../design-system';
+import { Button, Input } from '../../design-system';
 
 export const secretNames: Record<ConnectionSecret, string> = {
   password: '密码',
@@ -82,12 +82,35 @@ interface CredentialProps {
   onChange: (value: string) => void;
   onRestore: () => void;
   placeholder?: string;
+  chooseFile?: () => Promise<void>;
+}
+
+function FileCredential({value,original,kept,blocked,onChange,onRestore,label,chooseFile}:CredentialProps) {
+  const [busy,setBusy]=useState(false);
+  const choose=async()=>{
+    setBusy(true);
+    try {await chooseFile!();}
+    finally {setBusy(false);}
+  };
+  const clear=!!value || kept;
+  return <div className="flex flex-wrap items-center gap-2">
+    <Input readOnly value={value?.split(/[\\/]/).pop()??''} className="min-w-0 flex-1"
+      placeholder={blocked?'请重新选择':kept?'已保存，选择可替换':original?'保存后清除':'尚未选择'}/>
+    <Button busy={busy} aria-label={'选择'+label+'文件'} onClick={choose}>
+      <FolderOpen size={14} aria-hidden="true"/>选择文件
+    </Button>
+    {(clear || original) && <Button disabled={busy} variant="ghost"
+      aria-label={(clear?'清除':'恢复')+label+'文件'} onClick={()=>clear?onChange(''):onRestore()}>
+      {clear?'清除':'恢复'}
+    </Button>}
+  </div>;
 }
 
 export function CredentialInput({
-  field, value, original, kept, blocked, onChange, onRestore, placeholder, label=secretNames[field],
+  field, value, original, kept, blocked, onChange, onRestore, placeholder, label=secretNames[field], chooseFile,
 }: CredentialProps) {
   const [visible, setVisible] = useState(false);
+  if(chooseFile)return <FileCredential {...{field,value,original,kept,blocked,onChange,onRestore,label,chooseFile}}/>;
   const file = field === 'sshPrivateKey' || field === 'ssh.privateKey';
   const action = (kept ? '清除已保存的' : '恢复已保存的') + label;
   const hint = blocked ? '请重新填写或清除' : kept ? '已保存，输入可替换' : original ? '保存后清除' : placeholder;

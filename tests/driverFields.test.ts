@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs';
 import {expect,it} from 'vitest';
 import {parsePublishManifest} from '../src/main/tools/localTools';
 import type {DriverField} from '../src/shared/types/connection';
-import {driverDefaults,driverForm} from '../src/shared/utils/driverFields';
+import {driverDefaults,driverForm,requireDriverValues} from '../src/shared/utils/driverFields';
 
 const manifest=JSON.parse(readFileSync('plugins/connectors/mysql/manifest.json','utf8'));
 const parse=(fields:unknown)=>{
@@ -31,6 +31,32 @@ it('checks the connector form in the actual package parser, including conditions
     expect(()=>parse(invalid)).toThrow();
   }
 });
+it('keeps file paths in the vault, never in ordinary fields, manifest defaults or conditions',()=>{
+  const file={type:'file' as const,key:'privateKeyPath',label:'证书',required:true,accept:['.pem','.crt']};
+  expect(parse([file]).fields).toEqual([file]);
+  expect(parse([{type:'file',key:'identity',label:'密钥'}]).fields).toHaveLength(1);
+  for(const accept of [[],['.pem','.pem'],['PEM'],['.PEM'],['.*'],['.foo/bar'],['.a.b'],null,
+    ['.pem\n'],Array.from({length:13},(_,i)=>'.x'+i)])expect(()=>parse([{...file,accept}])).toThrow();
+  for(const bad of [[{...file,default:'/etc/default.pem'}],[{...file,placeholder:'auto'}],
+    [{...file,type:'password'}],[{...file,type:'text',key:'path'}],
+    [file,{type:'boolean',key:'check',label:'检查',visibleWhen:{field:file.key,oneOf:['/test.pem']}}]]){
+    expect(()=>parse(bad)).toThrow();
+  }
+  expect(driverForm([file],{}).problem).toContain('证书');
+  const selected={driverSecrets:{privateKeyPath:'D:\\测试 文档\\local.PEM'}};
+  expect(driverForm([file],selected).values).toEqual(selected);
+  expect(driverForm([file],{savedSecrets:['driver.privateKeyPath']}).problem).toBe('');
+  expect(()=>requireDriverValues([file],{driverOptions:{privateKeyPath:'/tmp/identity.pem'}})).toThrow();
+  for(const path of ['../local.pem','https://server/input.pem','\\\\server\\doc.pem','C:partial.pem','/path/../key.pem',
+    '/test.txt','D:\\test.pem:hidden.pem','/tmp/key.pem\n','//network/path.pem','C:\\con.pem']){
+    expect(()=>requireDriverValues([file],{driverSecrets:{privateKeyPath:path}})).toThrow();
+  }
+  const hidden=[fields[1],{...file,visibleWhen:{field:'proxy',oneOf:[true]}}];
+  expect(driverForm(hidden,{...selected,driverOptions:{proxy:false},savedSecrets:['driver.privateKeyPath']}).values)
+    .toEqual({driverOptions:{proxy:false},savedSecrets:[]});
+  expect(()=>requireDriverValues(hidden,selected)).toThrow();
+});
+
 it('does not reveal a dependent secret by negating a hidden or unfilled choice',()=>{
   const chain:DriverField[]=[
     {key:'enabled',type:'boolean',label:'配置代理'},

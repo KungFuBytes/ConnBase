@@ -7,7 +7,7 @@ import { ConnectionImportDialog } from './ConnectionImportDialog';
 import { ConnectionLabels, labelError, selectedTags, type LabelDraft } from './ConnectionLabels';
 import { CredentialInput, credentialPlan, credentialValue, replaceCredential, secretNames } from './ConnectionCredentials';
 import { DriverFields } from './DriverFields';
-import { driverDefaults, driverForm, isDriverSecret } from '../../../shared/utils/driverFields';
+import { credentialField, driverDefaults, driverForm, driverSecret, isDriverSecret } from '../../../shared/utils/driverFields';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   FolderOpen,
@@ -19,6 +19,7 @@ import {
   ENV_META,
   type ConnectionConfig,
   type ConnectionSecret,
+  type DriverField,
   type ConnectionTestResult,
   type ConnectionStep,
   type DbType,
@@ -202,9 +203,9 @@ function ConnectionForm() {
   const plan=driverForm(fields,form);
   const fieldName=(key:ConnectionSecret)=>isDriverSecret(key)?
     fields.find(f=>f.key===key.slice(7))?.label??key.slice(7):secretNames[key];
-  const unrecognized=Object.keys(form.driverOptions??{}).some(k=>!fields.some(f=>f.key===k && f.type!=='password')) ||
+  const unrecognized=Object.keys(form.driverOptions??{}).some(k=>!fields.some(f=>f.key===k && !credentialField(f))) ||
     [...Object.keys(form.driverSecrets??{}),...(form.savedSecrets??[]).filter(isDriverSecret).map(k=>k.slice(7))]
-      .some(k=>!fields.some(f=>f.key===k && f.type==='password'));
+      .some(k=>!fields.some(f=>f.key===k && credentialField(f)));
   const issue=unrecognized?'已有参数与当前连接器不匹配。请恢复匹配的连接器，或另建连接。':plan.problem;
   const { draft, retained, blocked, removed, files, discard } = credentialPlan({
     ...form,driverOptions:plan.values.driverOptions,driverSecrets:plan.values.driverSecrets,
@@ -214,10 +215,22 @@ function ConnectionForm() {
   const invalidProtection = form.productionDatabases!==undefined && !validProductionList(form.productionDatabases);
   const updateCredential = (field: ConnectionSecret, value: string) =>
     setForm(prev => replaceCredential(prev, field, value));
-  const credential = (field: ConnectionSecret, placeholder?: string) => (
+  const chooseDriverFile=async(f:Extract<DriverField,{type:'file'}>)=>{
+    const extensions=f.accept?.map(suffix=>suffix.slice(1))??['*'];
+    try {
+      if(!isElectronAvailable())throw Error();
+      await pickLocalFile('选择连接器文件 · '+label+' · '+f.label,[{name:f.label,extensions}],path=>{
+        // A late response must never change a different connector or a newly opened draft.
+        setForm(prev=>prev===form?replaceCredential(prev,driverSecret(f.key),path):prev);
+      });
+    } catch {
+      setNotice({tone:'danger',text:'无法打开文件选择器，请在桌面客户端重试。'});
+    }
+  };
+  const credential = (field: ConnectionSecret, placeholder?: string,chooseFile?:()=>Promise<void>) => (
     <CredentialInput key={field} field={field} label={fieldName(field)} value={credentialValue(form, field)}
       original={!!editing?.savedSecrets?.includes(field)} kept={retained(field)}
-      blocked={blocked.includes(field)} placeholder={placeholder}
+      blocked={blocked.includes(field)} placeholder={placeholder} chooseFile={chooseFile}
       onChange={value => updateCredential(field, value)}
       onRestore={() => setForm(prev => ({ ...prev, savedSecrets: [...(prev.savedSecrets ?? []), field] }))} />
   );
@@ -604,7 +617,9 @@ function ConnectionForm() {
                 </>
               )}
 
-              <DriverFields plan={plan} options={form.driverOptions} credential={credential}
+              <DriverFields plan={plan} options={form.driverOptions} credential={f=>f.type==='file'
+                ?credential(driverSecret(f.key),undefined,()=>chooseDriverFile(f))
+                :credential(driverSecret(f.key),f.placeholder)}
                 onChange={driverOptions=>setForm({...form,driverOptions})}/>
               <label className="flex items-center gap-2 pt-1 cursor-pointer select-none">
                 <input

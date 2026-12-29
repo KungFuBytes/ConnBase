@@ -13,6 +13,7 @@ export type DriverField = {
 } & (
   | {type:'text'|'textarea';placeholder?:string;default?:string}
   | {type:'password';placeholder?:string;default?:never}
+  | {type:'file';accept?:string[];default?:never}
   | {type:'number';min?:number;max?:number;default?:number}
   | {type:'boolean';default?:boolean}
   | {type:'select'|'radio';options:{label:string;value:string}[];default?:string}

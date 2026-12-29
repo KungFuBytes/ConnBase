@@ -24,8 +24,26 @@ export function validDriverMap(input:unknown,secret:boolean) {
     (secret ? text(v,4096) : !sensitive(k) && (integer(v) || typeof v==='boolean' || text(v,4096,true))));
 }
 
+export function credentialField(f:DriverField) {
+  return f.type==='password' || f.type==='file';
+}
+
+// Keep the same lexical checks in the renderer and the main process. The host
+// also verifies the actual platform and file before passing a path to a driver.
+function filePath(v:unknown,accept?:string[]) {
+  if(!text(v,4096) || v!==v.trim())return false;
+  const windows=/^[a-zA-Z]:[\\/]/.test(v);
+  if(!windows && (!v.startsWith('/') || v.includes('\\')))return false;
+  const parts=v.slice(windows?3:1).split(/[\\/]/);
+  if(parts.some(p=>!p || p==='.' || p==='..' || (windows &&
+    (/[<>:"|?*]|[. ]$/.test(p) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p)))))return false;
+  const file=parts[parts.length-1].toLowerCase();
+  return !accept || accept.some(ext=>file.length>ext.length && file.endsWith(ext));
+}
+
 function accepts(f:DriverField,v:unknown) {
   switch(f.type) {
+    case 'file': return filePath(v,f.accept);
     case 'boolean': return typeof v==='boolean';
     case 'number': return integer(v) && v>=(f.min??-2147483648) && v<=(f.max??2147483647);
     case 'radio': case 'select': return f.options.some(item=>item.value===v);
@@ -46,7 +64,7 @@ function validCondition(node:unknown,prior:Map<string,DriverField>,depth=0):bool
   }
   if(keys.length!==2 || typeof node.field!=='string' || !Array.isArray(node.oneOf))return false;
   const field=prior.get(node.field);
-  return !!field && field.type!=='password' && node.oneOf.length>0 && node.oneOf.length<=16 &&
+  return !!field && !credentialField(field) && node.oneOf.length>0 && node.oneOf.length<=16 &&
     node.oneOf.length===new Set(node.oneOf).size && node.oneOf.every(v=>accepts(field,v));
 }
 
@@ -62,9 +80,15 @@ export function validDriverFields(value:unknown):value is DriverField[] {
       (f.required!==undefined && typeof f.required!=='boolean') ||
       (f.visibleWhen!==undefined && !validCondition(f.visibleWhen,prior)) ||
       (f.requiredWhen!==undefined && !validCondition(f.requiredWhen,prior)) ||
-      (sensitive(f.key) && f.type!=='password'))return false;
+      (sensitive(f.key) && !credentialField(f)))return false;
     const allowed=['key','type','label','required','description','visibleWhen','requiredWhen'];
     switch(f.type) {
+      case 'file':
+        if(f.accept!==undefined && (!Array.isArray(f.accept) || !f.accept.length || f.accept.length>12 ||
+          !f.accept.every(ext=>typeof ext==='string' && /^\.[a-z0-9]{1,12}$/.test(ext)) ||
+          new Set(f.accept).size!==f.accept.length))return false;
+        allowed.push('accept');
+        break;
       case 'password': case 'text': case 'textarea':
         if(f.placeholder!==undefined && !label(f.placeholder,80))return false;
         allowed.push('placeholder');
@@ -85,7 +109,7 @@ export function validDriverFields(value:unknown):value is DriverField[] {
       case 'boolean': break;
       default: return false;
     }
-    if(f.type!=='password')allowed.push('default');
+    if(!credentialField(f))allowed.push('default');
     if(Object.keys(item).some(k=>!allowed.includes(k)) || (f.default!==undefined && !accepts(f,f.default)))return false;
     prior.set(f.key,f);
     labels.add(f.label);
@@ -118,6 +142,7 @@ export function driverDefaults(fields:DriverField[]=[]) {
 
 export function driverHint(f:DriverField) {
   switch(f.type) {
+    case 'file': return (f.accept?.join('、')??'本机文件')+'。路径加密保存，连接器可读取该文件';
     case 'number': return '请输入 '+(f.min??-2147483648)+' 至 '+(f.max??2147483647)+' 的整数';
     case 'text': return '单行，最多 256 个字符';
     case 'textarea': return '最多 4096 个字符';
@@ -134,11 +159,11 @@ export function driverForm(fields:DriverField[]=[],input:Values) {
     if(f.visibleWhen && !matches(f.visibleWhen,options))continue;
     visible.push(f);
     if(f.required || (f.requiredWhen && matches(f.requiredWhen,options)))required.add(f.key);
-    const secret=f.type==='password';
+    const secret=credentialField(f);
     const v=secret ? input.driverSecrets?.[f.key] : input.driverOptions?.[f.key];
     if(v===undefined) {
       if(required.has(f.key) && !(secret && input.savedSecrets?.includes(driverSecret(f.key))))
-        errors[f.key]='请填写'+f.label;
+        errors[f.key]=(f.type==='file'?'请选择':'请填写')+f.label;
     } else if(!accepts(f,v))errors[f.key]='请核对'+f.label+'。'+driverHint(f);
     else if(secret)secrets[f.key]=v as string;
     else options[f.key]=v;
@@ -146,7 +171,7 @@ export function driverForm(fields:DriverField[]=[],input:Values) {
   if(Object.keys(options).length)values.driverOptions=options;
   if(Object.keys(secrets).length)values.driverSecrets=secrets;
   if(input.savedSecrets)values.savedSecrets=input.savedSecrets.filter(name=>!isDriverSecret(name) ||
-    visible.some(f=>f.type==='password' && driverSecret(f.key)===name));
+    visible.some(f=>credentialField(f) && driverSecret(f.key)===name));
   return {visible,required,errors,values,problem:Object.values(errors)[0]??''};
 }
 

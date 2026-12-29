@@ -6,8 +6,8 @@ import { AppStore } from '../src/main/storage/appStore';
 import { exportConnections } from '../src/main/storage/exportConnection';
 import { CONNECTION_SECRETS, type ConnectionConfig } from '../src/shared/types/connection';
 import { testCrypto } from './fixtures/testCrypto';
-import { driverConfig, sessionConfig } from '../src/main/drivers/driverCredentials';
-import { safeServerVersion } from '../src/main/drivers/connectionDiagnosis';
+import { driverConfig, sessionConfig, verifyDriverFiles } from '../src/main/drivers/driverCredentials';
+import { connectionFailure, safeServerVersion } from '../src/main/drivers/connectionDiagnosis';
 import type { DriverProfile } from '../src/shared/types/localTools';
 
 let directory: string;
@@ -41,6 +41,32 @@ const profile:DriverProfile={kind:'sql',transport:'tcp',accentColor:'#123456',ca
   {key:'tenant',type:'text',label:'租户',required:true},
   {key:'token',type:'password',label:'访问令牌'},
 ]};
+it('stores only encrypted paths and rechecks actual files before giving them to the connector',async()=>{
+  const name='local-only-data.crt',path=join(directory,name);
+  const files:DriverProfile={...profile,fields:[{key:'cert',type:'file',label:'证书',required:true,accept:['.crt']}]};
+  const key='driver.cert';
+  writeFileSync(path,'fixture-file-contents');
+  const saved=store.saveConnection({...sample,driverSecrets:{cert:path}},undefined,files.fields);
+  expect(saved.savedSecrets).toContain(key);
+  const workspace=crypto.openWorkspace(disk());
+  expect(workspace).not.toMatch(/local-only-data|fixture-file-contents/);
+  expect(JSON.parse(workspace).connections[0].credentials[key]).toMatch(/^enc:safe:/);
+  expect(JSON.stringify(exportConnections([saved],[]))).not.toMatch(/local-only-data|driver\.cert/);
+  const reopened=new AppStore(directory,crypto);
+  const opened=reopened.resolveConnection(reopened.getConnectionById(saved.id)!);
+  await verifyDriverFiles(opened,files);
+  expect(driverConfig(opened,files,false).driverSecrets).toEqual({cert:path});
+  expect(JSON.stringify(sessionConfig(opened))).not.toContain(name);
+  expect(()=>reopened.saveConnection({...saved,host:'different.invalid'},undefined,files.fields)).toThrow();
+  rmSync(path);
+  const error=await verifyDriverFiles(opened,files).then(()=>null,(e:unknown)=>e);
+  expect(error).toBeInstanceOf(Error);
+  expect(String(error)).not.toContain(name);
+  expect(connectionFailure(error,'plugin',opened).diagnostic.code).toBe('DRIVER_FILE');
+  await expect(verifyDriverFiles({...opened,driverSecrets:{cert:directory}},files)).rejects.toThrow();
+  expect(crypto.openWorkspace(disk())).toEqual(workspace);
+});
+
 it('keeps custom credentials out of disk, views, exports, session metadata and server banners',()=>{
   const cfg={...sample,driverOptions:{tenant:'demo'},driverSecrets:{token:'sensitiveValue'}};
   const saved=store.saveConnection(cfg,undefined,profile.fields);

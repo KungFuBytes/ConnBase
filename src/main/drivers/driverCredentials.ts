@@ -1,6 +1,25 @@
+import { constants } from 'node:fs';
+import { access, stat } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
 import type { ConnectionConfig, DriverLogin, SSHConfig } from '../../shared/types/connection';
 import type { DriverProfile } from '../../shared/types/localTools';
 import { requireDriverValues } from '../../shared/utils/driverFields';
+
+/** Check after credential resolution, before any network access or driver load. Never echo the path. */
+export async function verifyDriverFiles(config:ConnectionConfig,profile:DriverProfile) {
+  for(const field of profile.fields??[]) {
+    if(field.type!=='file')continue;
+    const path=config.driverSecrets?.[field.key];
+    if(path===undefined)continue;
+    try {
+      if(!isAbsolute(path) || (process.platform==='win32' && !/^[a-zA-Z]:[\\/]/.test(path)) ||
+        !(await stat(path)).isFile())throw Error();
+      await access(path,constants.R_OK);
+    } catch {
+      throw Object.assign(Error('连接器所需的本机文件不可用。'),{code:'DRIVER_FILE'});
+    }
+  }
+}
 
 /** Authorization, cancellation and live session metadata must never retain the login object. */
 export function sessionConfig(config: ConnectionConfig): ConnectionConfig {

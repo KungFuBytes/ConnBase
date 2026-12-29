@@ -26,11 +26,15 @@ try {
     const fields: ConnectorManifest['extension']['runtime']['profile']['fields'] = [
       {key:'tenant',label:'Tenant',type:'text',required:true},
       {key:'token',label:'Token',type:'password'},
+      {key:'cert',label:'Certificate',type:'file',accept:['.crt','.pem']},
+      // @ts-expect-error Local paths must be chosen by the user.
+      {key:'file',label:'Identity',type:'file',default:'/tmp/identity'},
       // @ts-expect-error Credentials never have defaults.
       {key:'other',label:'Secret',type:'password',default:'example'},
     ];
     declare const config: Parameters<typeof factory>[0];
     const token:string|undefined = config.driverSecrets?.token;
+    const cert:string|undefined = config.driverSecrets?.cert;
     // @ts-expect-error Stored credential handles belong to the host.
     const flags = config.savedSecrets;
     assertReadOnlySql('SELECT 1');

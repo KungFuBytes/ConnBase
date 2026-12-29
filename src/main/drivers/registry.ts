@@ -6,7 +6,7 @@ import type {
   ConnectionStep,
 } from '../../shared/types/connection';
 import { connectionFailure, safeServerVersion } from './connectionDiagnosis';
-import { driverConfig, jumpConfig, sessionConfig } from './driverCredentials';
+import { driverConfig, jumpConfig, sessionConfig, verifyDriverFiles } from './driverCredentials';
 import { isDeepStrictEqual } from 'node:util';
 import { PluginHost } from '../plugins/pluginHost';
 import { SshPool } from './sshPool';
@@ -148,6 +148,10 @@ export class ConnectionRegistry {
     progress('plugin');
     const plugin = task.driver = await this.plugins.authorize(task.config);
     requireDriverValues(plugin.profile.fields,config);
+    if(plugin.profile.fields?.some(f=>f.type==='file')) {
+      this.assertActive(task);
+      await verifyDriverFiles(config,plugin.profile);
+    }
     this.assertActive(task);
     let effectiveHost = config.host || '127.0.0.1';
     let effectivePort = config.port || plugin.defaultPort;

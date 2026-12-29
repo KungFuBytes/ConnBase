@@ -16,6 +16,7 @@ const root=resolve(fileURLToPath(new URL('../',import.meta.url)));
 const base=await realpath(tmpdir());
 const dir=await mkdtemp(join(base,'connbase-forms-'));
 const profile=join(dir,'profile');
+const cert=join(dir,'本机专用 测试.CRT');
 const appDir=join(dir,'app'),out=join(appDir,'dist-electron');
 const require=createRequire(import.meta.url);
 const env={...process.env};
@@ -58,7 +59,8 @@ const source=String.raw`
       } else assert.equal(config.driverSecrets,undefined);
     } else {
       assert.deepEqual(config.driverOptions,{mode:'trim',note:'one\ntwo'});
-      assert.equal(config.driverSecrets,undefined);
+      assert.deepEqual(Object.keys(config.driverSecrets),['cert']);
+      assert.equal(require('node:fs').readFileSync(config.driverSecrets.cert,'utf8'),'connector-file-fixture');
     }
     return {kind:'sql',async connect(){
       if(config.type!=='formcloud')return;
@@ -90,6 +92,7 @@ const forms=[
   {driver:'formfile',name:'本地样例',fields:[
     {type:'radio',key:'mode',label:'处理模式',required:true,options:[{label:'保留',value:'keep'},{label:'去空格',value:'trim'}]},
     {type:'textarea',key:'note',label:'多行说明',description:'仅用于当前连接'},
+    {type:'file',key:'cert',label:'身份凭证',accept:['.pem','.crt'],required:true,visibleWhen:{field:'mode',oneOf:['trim']}},
   ]},
 ];
 
@@ -132,7 +135,8 @@ async function start(){
   assert.equal(await realpath(await desktop.evaluate(({app})=>app.getPath('userData'))),profile);
   page=await desktop.firstWindow({timeout:30000});
   page.on('console',line=>{
-    if(line.text().includes(marker)||line.text().includes(replacement))errors.push('unexpected credential in renderer log');
+    if(line.text().includes(marker)||line.text().includes(replacement)||line.text().includes(basename(cert)))
+      errors.push('unexpected credential in renderer log');
   });
   page.on('pageerror',e=>errors.push(e.message));
   await page.context().setOffline(true);
@@ -160,6 +164,7 @@ async function install(driver){
   const signed=await page.evaluate(async()=>{
     const api=window.nexusApi.tools;
     const {tool,token}=await api.preview();
+    if(!tool.connector.profile.fields.some(f=>f.type==='file' && f.key==='cert'))throw Error('missing file field');
     await api.install(token);
     return (await api.verifyPackage(tool.id,tool.version)).signed;
   });
@@ -201,6 +206,22 @@ const button=name=>dialog().getByRole('button',{name,exact:true});
 const create=driver=>page.locator('.cb-engines [data-connector="drivers.'+driver+'"]').click();
 const edit=()=>page.locator('.cb-saved').getByRole('button',{name:'编辑连接 云端测试',exact:true}).click();
 const saved=()=>page.evaluate(async()=>(await window.nexusApi.connections.list()).connections);
+async function chooseCert(path){
+  await desktop.evaluate(({dialog},file)=>{
+    const open=dialog.showOpenDialog;
+    dialog.showOpenDialog=async(...args)=>{
+      dialog.showOpenDialog=open;
+      const options=args.at(-1);
+      if(options.properties.join(',')!=='openFile'||options.filters[0].extensions.join(',')!=='pem,crt'||
+        options.defaultPath!==undefined||!options.title.includes('身份凭证'))throw Error('incorrect file dialog');
+      return {canceled:!file,filePaths:file?[file]:[]};
+    };
+  },path);
+  const browse=button('选择身份凭证文件');
+  await browse.focus();
+  await browse.press('Enter');
+  await page.waitForFunction(()=>!document.querySelector('[aria-label="选择身份凭证文件"]').disabled);
+}
 async function save() {
   await button('仅保存').click();
   await dialog().waitFor({state:'hidden'});
@@ -321,13 +342,47 @@ try{
   await get('连接名称').fill('本地测试');
   await dialog().getByPlaceholder(/:memory:/).fill(':memory:');
   assert.equal(await get('接入区域').count(),0);
+  assert.equal(await button('选择身份凭证文件').count(),0);
   await dialog().getByRole('radio',{name:'去空格'}).check();
   await get('多行说明').fill('one\ntwo');
+  const fileInput=()=>get('身份凭证（必填）');
+  assert.ok(await button('仅保存').isDisabled());
+  assert.ok(await fileInput().evaluate(input=>input.readOnly));
+  await chooseCert(join(dir,'wrong.txt'));
+  assert.ok(await button('测试连接').isDisabled());
+  await writeFile(cert,'connector-file-fixture');
+  await chooseCert(cert);
+  assert.equal(await fileInput().inputValue(),basename(cert));
+  await chooseCert(null);
+  assert.equal(await fileInput().inputValue(),basename(cert));
+  await button('清除身份凭证文件').click();
+  assert.ok(await button('仅保存').isDisabled());
+  await chooseCert(cert);
   await test();
   await save();
   const both=await saved();
   assert.equal(both.length,2);
   assert.deepEqual(both[1].driverOptions,{mode:'trim',note:'one\ntwo'});
+  assert.deepEqual(both[1].savedSecrets,['driver.cert']);
+  assert.ok(!JSON.stringify(both).includes(basename(cert)));
+  console.log('PASS file selection via keyboard, extension filter, cancel, clear, encrypted path and signed connector read');
+  await desktop.close();desktop=undefined;
+  await start();
+  await page.locator('.cb-saved').getByRole('button',{name:'编辑连接 本地测试',exact:true}).click();
+  assert.equal(await fileInput().inputValue(),'');
+  await test();
+  await button('清除身份凭证文件').click();
+  assert.ok(await button('仅保存').isDisabled());
+  await button('恢复身份凭证文件').click();
+  await rm(cert);
+  await button('测试连接').click();
+  await dialog().getByText(/所需的本机文件不可用/).first().waitFor();
+  assert.ok(!(await dialog().innerText()).includes(basename(cert)));
+  await writeFile(cert,'connector-file-fixture');
+  await chooseCert(cert);
+  await test();
+  await save();
+  console.log('PASS saved path hidden on restart, clear and restore, missing file diagnosed without its name, replacement');
   assert.deepEqual(errors,[]);
   console.log('PASS credential removal, second provider radio and multiline values, narrow dialog, no cross-provider settings');
 } catch(error){

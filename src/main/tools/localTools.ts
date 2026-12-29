@@ -364,7 +364,8 @@ export class LocalToolStore {
       const added = tool.connector?.profile.capabilities.filter(cap => !installed.connector?.profile.capabilities.includes(cap));
       if (added?.length) notices.push('新增连接器能力：' + added.join('、') + '。');
       const extra=tool.connector?.profile.fields?.filter(f=>!installed.connector?.profile.fields?.some(old=>old.key===f.key));
-      if(extra?.length)notices.push('新增连接器字段 '+extra.map(f=>f.label+(f.type==='password'?'（凭据）':'')).join('、')+'。');
+      if(extra?.length)notices.push('新增连接器字段 '+extra.map(f=>f.label+(f.type==='file'?'（本机文件，路径加密）':
+        f.type==='password'?'（凭据）':'')).join('、')+'。');
       const [candidate] = pluginCatalog([{ ...tool, enabled: true }, ...rows.filter(item => item.id !== tool.id)]);
       if (!candidate.available) notices.push('更新后暂时无法运行。' + candidate.reason);
       const affected = rows.filter(parent => parent.extension?.runtime.type === 'pipeline' &&

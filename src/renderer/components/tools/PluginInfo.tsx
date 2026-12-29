@@ -156,8 +156,9 @@ export function PluginSpec({ item }: { item: LocalTool }) {
     <span>连接方式</span><code>{transportLabel(connector)}</code>
     <span>扩展能力</span><b>{capabilityLabel(connector) || '未声明'}</b>
     {connector.profile.fields?.map(f=><Fragment key={f.key}>
-      <span>{f.type==='password'?'加密凭据':'连接器参数'}</span>
-      <b className="break-all">{f.label} · {f.key}{f.required?'（必填）':f.requiredWhen?'（按条件必填）':''}</b>
+      <span>{f.type==='file'?'本机文件':f.type==='password'?'加密凭据':'连接器参数'}</span>
+      <b className="break-all">{f.label} · {f.key}{f.required?'（必填）':f.requiredWhen?'（按条件必填）':''}
+        {f.type==='file' && ' · '+(f.accept?.join('、')??'任意文件')+'，路径加密，驱动可读取文件'}</b>
     </Fragment>)}
   </>;
   return <>
