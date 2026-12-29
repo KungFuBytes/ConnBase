@@ -69,6 +69,7 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 | `node cli.cjs init chart --panel-resources` | 行长分析 | 中英文切换、包内资源、按需加载和面板全屏 |
 | `node cli.cjs init draft --connection-draft` | 连接调整助手 | 主窗口选择连接，按字段说明预填编辑草稿 |
 | `node cli.cjs init batch --panel-ai` | 批次耗时分析 | 工作台推荐问题、快照预览、同插件计算和追问 |
+| `node cli.cjs init metrics --actions` | 样本指标 | [按动作分别授权 AI、MCP 和 CLI](#试跑计算动作)，校验数组、枚举和嵌套对象 |
 | `node cli.cjs init filebox --filesystem` | 文件柜 | 启动临时服务，验证两个提供方的分页、内容和版本检查。 |
 | `node cli.cjs init echo --protocol` | RESP 消息编解码 | 使用下文的离线样本 |
 | `node cli.cjs init pipeline --pipeline` | 英文大写转换后统计词频 | 在桌面端安装同来源、指定版本的 upper 和 words，再运行组合 |
@@ -111,10 +112,10 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 
 ## 从桌面端调用已安装的插件
 
-SDK 的 `node cli.cjs run` 用于离线样本试跑。实际调用由 ConnBase 底座统一管理，清单无需添加 MCP 或 CLI 字段。将打包好的插件导入桌面端，在「扩展中心 → 已安装 → 调用权限」分别授权。
+SDK 的 `node cli.cjs run` 用于离线样本试跑。实际调用由 ConnBase 底座统一管理，插件无需安装额外服务或命令。将打包好的插件导入桌面端，在「扩展中心 → 已安装 → 调用权限」分别授权。
 
-- QuickJS、WASM 和组合工具只接收 `text`。内置 AI 还需 `extension.ai: true` 和 `ai:tool`。它无需开启桥接。
-- MCP 与 CLI 需要桌面端持续运行并开启本机桥接。两者共用令牌，持有令牌即可访问两个入口。MCP 用 `tools/list` 查询当前工具名和输入定义，CLI 用插件 ID。
+- 未声明计算动作的独立 QuickJS、Wasm 工具和组合工具只接收 `text`。内置 AI 还需 `extension.ai: true` 和 `ai:tool`。它无需开启桥接。
+- MCP 与 CLI 需要桌面端持续运行并开启本机桥接。两者共用令牌，持有令牌即可访问两个入口。MCP 用 `tools/list` 查询当前工具名和输入定义，CLI 用插件 ID。声明多个动作时，CLI 还需指定动作 ID。
 
 例如使用上表 `--wasm` 模板的默认标识，安装并授权 CLI 后运行以下命令。`run --json` 输出带 `type` 的结果对象。
 
@@ -124,6 +125,27 @@ connbase plugin run example.uppercase --text "hello" --json
 ```
 
 Binlog 分析脚本可通过 MCP 或 CLI 分析已连接 MySQL 的一页事件元数据。参数和权限限制见[底座调用权限](../docs/PLUGIN_API_1_3.md#底座调用权限)。
+
+## 试跑计算动作
+
+在解压后的 SDK 中用 PowerShell 运行以下命令。示例[样本指标](../examples/sdk/actions/manifest.json)提供 `summary` 和 `exceed` 两个动作。检查结果里的 `toolActions` 会逐个列出它们的参数和入口。离线试跑用文件指定动作和参数，文件请用 UTF-8 无 BOM 或以下纯 ASCII 内容。
+
+```powershell
+node cli.cjs init metrics --actions
+node cli.cjs check metrics
+'{"action":"summary","arguments":{"samples":[10,15,20,35],"unit":"ms"}}' | Set-Content -Encoding ascii call.json
+node cli.cjs run metrics call.json
+node cli.cjs pack metrics actions.cbp
+```
+
+预期得到 4 个样本、均值 20、最大值 35，单位 ms。导入 `actions.cbp`，在「调用权限」单独允许 CLI 的「汇总样本」。启用桌面端本机桥接后运行以下命令。桌面 CLI 用 `--action` 选择动作，标准输入只放参数对象。
+
+```powershell
+connbase plugin list --json
+'{"samples":[10,15,20,35],"unit":"ms"}' | connbase plugin run example.batch-stat --action summary --stdin --json
+```
+
+此时列表只应列出该插件的 `summary`。再为 CLI 授权「筛选超限值」，把动作改为 `exceed`，传入 `{"samples":[1,2,3,4],"rule":{"operator":"gte","threshold":3}}`，预期得到 `[3,4]`。声明与限额见[计算动作](MANIFEST.md#计算动作)。
 
 ## 让面板记住设置
 

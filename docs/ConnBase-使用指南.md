@@ -133,6 +133,7 @@ pnpm dev
 | --- | --- |
 | `text-stats.cbp` 词频统计 | 在工具箱选择词频统计，输入 `one two one` 并点击「运行」，应显示 `one` 2 次、`two` 1 次。 |
 | `uppercase.cbp` 与 `pipeline.cbp` | 安装版本匹配的英文大写、词频统计和组合工具。运行组合，输入 `One one Two`，应显示 `ONE` 2 次、`TWO` 1 次。 |
+| [actions.cbp](../examples/sdk/actions.cbp) | [分别授权汇总和筛选](本地工具.md#分别授权同一插件的多个动作)。同一插件的 AI、MCP、CLI 权限互相独立。 |
 | `word-panel.cbp` | 在插件卡片点击「在工作台打开面板」，输入 `one two`，点击「开始统计」。结果应为 2 个词、7 个字符和 1 个非空行。 |
 | [panel-state.cbp](../examples/sdk/panel-state.cbp) | 在「JSON 缩进 → 调用权限」授权面板存储，保存 4 个空格的缩进宽度。[重启并验证恢复](本地工具.md#让面板记住设置)。 |
 | [observe.cbp](../examples/sdk/observe.cbp) | 在「工作区动态 → 调用权限」分别授权连接和查询事件。打开面板订阅后，执行 `SELECT 1` 并[查看耗时、停止与撤销订阅](本地工具.md#查看工作区动态)。 |

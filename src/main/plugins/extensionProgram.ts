@@ -20,7 +20,7 @@ export function resolveMembers(root:LocalTool,installed:LocalTool[]) {
 
 export async function compute(tool:LocalTool,text:string,store:LocalToolStore,
   worker:string,signal:AbortSignal,grants?:ExtensionGrants,
-  view?:import('../../shared/types/localTools').ViewContext):Promise<ScriptResult> {
+  view?:import('../../shared/types/localTools').ViewContext,call?:import('../../../sdk').ActionCall):Promise<ScriptResult> {
   const runtime=tool.extension?.runtime;
   requireValid(runtime,'无效的计算工具');
   const {code}=store.extensionFiles(tool);
@@ -33,7 +33,7 @@ export async function compute(tool:LocalTool,text:string,store:LocalToolStore,
     });
   }
   requireValid(code && (runtime.type==='quickjs'||runtime.type==='wasm'),'此类型不支持直接执行');
-  return runScript(worker,runtime.type==='wasm'?code:code.toString('utf8'),{text,...(view && {view})},signal,
+  return runScript(worker,runtime.type==='wasm'?code:code.toString('utf8'),{text,...(view && {view}),...call},signal,
     () => reportPluginFailure('execution_failed',tool));
 }
 export function asText(output:ScriptResult) {

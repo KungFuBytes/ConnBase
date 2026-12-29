@@ -462,6 +462,31 @@ async function connect(signal, host) {
 
 每项只包含 `id`、`label`、`prompt` 及可选的 `order`。标识以小写字母开头，只含小写字母、数字、短横线或下划线，最长 32 位，同一入口内不得重复。标签限单行 200 个字符，问题最多 32000 个字符。顺序为 -1000000 至 1000000 的整数，省略时为 0。占位符如 `{{resource.name}}` 和 `{{items.0.status}}` 从[面板当前快照](../docs/PLUGIN_API_1_3.md#面板发起-ai-会话)取值。
 
+## 计算动作
+
+要为同一个工具提供多种计算，在 `extension.runtime.actions` 中声明 1 至 16 个动作。参见[样本指标清单](../examples/sdk/actions/manifest.json)和[实现](../examples/sdk/actions/index.mjs)。仅支持不带 `bindings` 的 QuickJS 和 Wasm 工具。连接器表单里的 `profile.actions` 用于刷新配置参数，不能用作计算动作。
+
+每项只含以下五个字段。插件声明哪些入口可以申请权限，用户再按动作和入口逐一授权。声明动作后，AI、MCP 和 CLI 不再提供该插件的通用文本调用。
+
+| 字段 | 约束 |
+| --- | --- |
+| `id` | 同一工具内唯一，匹配 `^[a-z][a-z0-9_]{0,23}$` |
+| `label`、`description` | 非空单行，分别最多 48 和 256 个 UTF-16 代码单元。请写明操作和结果的含义 |
+| `channels` | 从 `ai`、`mcp`、`cli` 中选一项或多项，不得重复。至少一个动作含 `ai` 时必须设 `extension.ai: true` 并声明 `ai:tool`，否则设为 `false` 并省略该权限 |
+| `inputSchema` | 下表中的 JSON Schema 子集，根节点为对象。每个节点可有单行 `description`，最多 256 个 UTF-16 代码单元 |
+
+| `type` | 允许的约束 |
+| --- | --- |
+| `object` | 必填 `properties` 和 `additionalProperties: false`。最多 32 个字段，字段名匹配 `^[A-Za-z][A-Za-z0-9_]{0,47}$`。可选 `required` 只能列出已声明字段且不得重复 |
+| `array` | 必填 `items`。可选 `minItems`、`maxItems` 均在 0 到 1024 之间，最多 1024 项 |
+| `string` | 可选 `minLength`、`maxLength` 按 Unicode 码点计算，取值 0 到 65536。可选 `enum` 含 1 至 64 个符合长度限制的不同非空单行字符串，每项最多 128 个 UTF-16 代码单元 |
+| `number`、`integer` | 可选 `minimum`、`maximum` 均含边界。数值须有限，整数及其边界须在 JavaScript 安全整数范围内 |
+| `boolean` | 只接受布尔值 |
+
+根节点深度为 0，最大深度 5，最多 128 个模式节点。动作标识和各层字段禁用 `__proto__`、`prototype`、`constructor`、`connectionId`、`connectionName`、`lifecycle`。不支持未列出的关键字、默认值和类型转换。调用须显式传入 JSON 对象，参数最多 65536 个节点，序列化后最多 64 KiB。即使所有参数均为可选项，空参数也应传 `{}`。
+
+宿主先核对授权并校验参数，再向 `run` 传入 `action`、`arguments` 和空字符串 `text`。Wasm 入口读取同样的 JSON。桌面工具箱仍可独立传入 `text`，此时没有动作字段。返回值见[执行接口](../docs/PLUGIN_API_1_3.md#执行接口)。
+
 ## 打包前验证
 
 在解压后的 SDK 目录运行以下命令。源码开发者先在仓库根目录执行 `pnpm build:sdk`，再进入 `dist-sdk`。

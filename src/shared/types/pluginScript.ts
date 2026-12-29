@@ -1,9 +1,11 @@
+import {actionGrant,actionGrants,toolActions,type ActionGrant} from '../utils/pluginActions';
 import type { BinlogPage, BinlogRequest, BinlogEvent } from './binlog';
 import type { BindingApi } from './toolBindings';
 import {connectionBindings,panelServices,isPanelService,type PanelService,type LocalTool} from './localTools';
 
 export type ScriptEvent = Pick<BinlogEvent, 'position' | 'endPosition' | 'serverId' | 'eventType' | 'operation' | 'database' | 'table'>;
-export type ScriptInput = { text: string; events?: ScriptEvent[]; view?: import('./localTools').ViewContext };
+export type ScriptInput = { text: string; events?: ScriptEvent[]; view?: import('./localTools').ViewContext }
+  | ({text:string;events?:never;view?:never} & import('../../../sdk').ActionCall);
 export type ScriptResult =
   | { type: 'text'; text: string }
   | { type: 'json'; value: unknown }
@@ -18,12 +20,14 @@ export interface ProtocolProfile {
   connected:boolean;
 }
 export type PluginChannel = 'ai' | 'mcp' | 'cli';
-export type PluginGrant = PluginChannel | PanelService;
+export type PluginGrant = PluginChannel | ActionGrant | PanelService;
 
 export function supportsGrant(tool:LocalTool,grant:PluginGrant){
   if(isPanelService(grant))return tool.script==='extension' && !!tool.scriptHash && !tool.connector &&
     panelServices(tool.extension).includes(grant);
-  return supportsChannel(tool,grant);
+  if(actionGrant(grant))return tool.script==='extension' && !!tool.scriptHash && !tool.connector &&
+    actionGrants(tool.extension).includes(grant);
+  return !toolActions(tool.extension).length && supportsChannel(tool,grant);
 }
 
 /** Eligibility is determined by the host. It does not confer permission to run. */
@@ -32,12 +36,13 @@ export function supportsChannel(tool:LocalTool, channel:PluginChannel): boolean 
   if (tool.script==='mysql-binlog') return !tool.extension && channel!=='ai';
   if (tool.script!=='extension' || !tool.extension || connectionBindings(tool.extension).length) return false;
   const runtime=tool.extension.runtime.type;
+  if(toolActions(tool.extension).length)return actionGrants(tool.extension,channel).length>0;
   return (runtime==='quickjs' || runtime==='wasm' || runtime==='pipeline') &&
     (channel!=='ai' || tool.extension.ai===true);
 }
 
 export type ExtensionAccess = {ai:boolean; mcp:boolean; cli:boolean; name?:string; program?:string} &
-  Partial<Record<PanelService,boolean>>;
+  Partial<Record<PanelService | ActionGrant,boolean>>;
 export type PanelBounds={x:number;y:number;width:number;height:number};
 export type PanelEntry={viewId:string;context?:string};
 export type EditRoute={request:string} & (
@@ -53,6 +58,7 @@ export type PanelRoute={toolId:string;revision:string} & (
 );
 export type PanelAction='palette'|'agent'|'return'|'closed'|'dismiss'|{title:string};
 export interface PanelAiDraft {
+  actions?:Array<{id:string;label:string}>;
   id:string;
   toolId:string;
   name:string;

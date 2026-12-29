@@ -35,7 +35,7 @@ function executeWasm(encoded:string, input:string): Reply {
     if (typeof run!=='function') return {error:'entry'};
     const start=1048576;
     const data=JSON.parse(input);
-    const payload=new TextEncoder().encode(data.view?input:data.text);
+    const payload=new TextEncoder().encode(data.view || data.action?input:data.text);
     new Uint8Array(memory.buffer,start,payload.length).set(payload);
     const value=run(start,payload.length);
     if (typeof value!=='bigint') return {error:'result'};

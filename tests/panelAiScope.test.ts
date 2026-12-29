@@ -10,7 +10,7 @@ const model=vi.mocked(streamChatCompletion);
 const answer={content:'完成',reasoning:'',toolCalls:[]};
 const call=(name:string)=>({...answer,content:'',toolCalls:[{id:'call',name,arguments:'{"text":"queue"}'}]});
 
-function setup(mode:'ask'|'agent'='ask'){
+function setup(mode:'ask'|'agent'='ask',pluginAction?:string){
   const panels=new PanelAi();
   panels.attach('tab',{toolId:'plugin.a',name:'A',viewId:null,live:()=>true,
     pin:()=>()=>true,compute:()=>()=>true,expired:()=>{}});
@@ -20,7 +20,7 @@ function setup(mode:'ask'|'agent'='ask'){
   const recipient={id:'local',kind:'openai-compatible' as const,baseUrl:'http://localhost',model:'fixture'};
   const cfg={activeProfileId:'local',profiles:[{...recipient}],schemaOnlyPrivacy:false,offlineMode:true,permissionMode:'auto'};
   const query=vi.fn(),execute=vi.fn(async()=>({data:{total:10},summary:'计算完成'}));
-  const plugins=vi.fn(()=>['a','b'].map(name=>({name,pluginId:'plugin.'+name,label:name,risk:'read',
+  const plugins=vi.fn(()=>['a','b'].map(name=>({name,pluginAction,pluginId:'plugin.'+name,label:name,risk:'read',
     definition:{type:'function',function:{name}},authorized:()=>true,execute})));
   const ai=new AgentOrchestrator({getConnections:query,getConnectionById:query} as never,{} as never,
     {getConfig:()=>cfg,addAuditLog:vi.fn()} as never,plugins as never,panels);
@@ -52,6 +52,20 @@ it('keeps the same published plugin as the only tool across steps',async()=>{
   for(const [request] of model.mock.calls)expect(request.tools.map(t=>t.function.name)).toEqual(['a']);
   model.mockResolvedValueOnce(call('b'));
   expect(await run()).toMatchObject({type:'error'});
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+it('requires explicit JSON arguments for a structured action even when every property is optional',async()=>{
+  const {run,execute}=setup('agent','stats');
+  for(const input of ['{"private":"partial', '', 'null', '[]', '"text"']){
+    model.mockResolvedValueOnce({...answer,toolCalls:[{id:'call',name:'a',arguments:input}]}).mockResolvedValueOnce(answer);
+    const result=await run();
+    expect(result).toMatchObject({type:'error'});
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(execute).not.toHaveBeenCalled();
+    model.mockReset();
+  }
+  model.mockResolvedValueOnce({...answer,toolCalls:[{id:'call',name:'a',arguments:'{}'}]}).mockResolvedValueOnce(answer);
+  expect(await run()).toMatchObject({type:'done'});
   expect(execute).toHaveBeenCalledTimes(1);
 });
 it('rejects mixed scopes, forged message roles, a changed recipient, and structure-only policy',async()=>{

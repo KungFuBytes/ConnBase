@@ -270,6 +270,7 @@ export class LocalBridgeServer {
     const controller = new AbortController();
     const cancel = () => controller.abort();
     const {id, version} = plugin.info;
+    const auditName=plugin.info.action?id+'/'+plugin.info.action:id;
     let target: ConnectionConfig | undefined;
     let success = false;
     const checkAccess = () => {
@@ -301,8 +302,8 @@ export class LocalBridgeServer {
       res.off('close',cancel);
       // Do not persist arguments, plugin output or exception text in the audit log.
       this.agentStore.addAuditLog({
-        toolName:'['+channel.toUpperCase()+'] '+id, risk:'read', connectionName:target?.name,
-        summary:'插件 '+id+' v'+version+(success?' 调用完成':' 调用失败或已阻止'),
+        toolName:'['+channel.toUpperCase()+'] '+auditName, risk:'read', connectionName:target?.name,
+        summary:'插件 '+auditName+' v'+version+(success?' 调用完成':' 调用失败或已阻止'),
         decision:success?'auto':'blocked', success, durationMs:Math.round(performance.now()-start),
       });
     }
@@ -368,8 +369,10 @@ export class LocalBridgeServer {
       if (method === 'POST' && pathname === '/api/v1/plugins/run') {
         const body = await this.readJsonBody<unknown>(req);
         requireValid(isRecord(body) && typeof body.id==='string' && isRecord(body.arguments)
-          && Object.keys(body).length===2, '请提供插件 id 和 arguments');
-        const plugin = this.plugins.list('cli').find(p=>p.info.id===body.id);
+          && Object.keys(body).every(k=>k==='id'||k==='arguments'||k==='action') &&
+          (!Object.hasOwn(body,'action') || (typeof body.action==='string' && /^[a-z][a-z0-9_]{0,23}$/.test(body.action))),
+          '请提供插件 id、arguments 和已声明的动作');
+        const plugin = this.plugins.list('cli').find(p=>p.info.id===body.id && p.info.action===body.action);
         if (!plugin) {
           this.sendJson(res,404,{error:'插件未安装、已停用或未授权 CLI 调用'});
           return;

@@ -97,8 +97,8 @@ export function panelServices(ext?:PluginExtension):PanelService[]{
 }
 
 export type ExtensionRuntime =
-  | { type: 'quickjs'; entry: 'index.mjs'; bindings?:ToolBinding[]; views?:ToolViews; services?:PanelService[] }
-  | { type: 'wasm'; entry: 'index.wasm'; bindings?:ToolBinding[]; views?:ToolViews; services?:PanelService[] }
+  | { type: 'quickjs'; entry: 'index.mjs'; bindings?:ToolBinding[]; views?:ToolViews; services?:PanelService[]; actions?:import('../../../sdk').ToolAction[] }
+  | { type: 'wasm'; entry: 'index.wasm'; bindings?:ToolBinding[]; views?:ToolViews; services?:PanelService[]; actions?:import('../../../sdk').ToolAction[] }
   | { type: 'protocol'; entry: 'index.mjs'; defaultPort: number; tls: boolean; deviceModels?: string[] }
   | { type: 'pipeline'; steps: { id: string; version: string }[] }
   | { type: 'stdio'; service: string };

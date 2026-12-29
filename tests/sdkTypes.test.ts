@@ -9,10 +9,10 @@ import { extensionExamples } from './fixtures/toolPackage';
 
 const read = (file: string) => readFileSync(resolve(file), 'utf8');
 const examples = ['../plugins/connectors/mysql/manifest.json', 'orders-delete.json', 'sdk/text-stats/manifest.json', 'sdk/event-stats/manifest.json',
-  'orders-insert.json', 'orders-update.json', ...['uppercase','filesystem','word-panel','panel-state','clipboard','files','network','browser','workspace','panel-resources','connection-draft','panel-ai','observe','protocol','pipeline','stdio','query-data','workbench','routine-info','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
+  'orders-insert.json', 'orders-update.json', ...['uppercase','filesystem','word-panel','panel-state','clipboard','files','network','browser','workspace','panel-resources','connection-draft','panel-ai','actions','observe','protocol','pipeline','stdio','query-data','workbench','routine-info','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
 ].map(path => JSON.parse(read('examples/' + path)));
 
-it.each(['clipboard','files','network','browser','workspace','panel-resources','connection-draft','panel-ai','observe','panel-state','routine-info', 'estimated-plan', 'workbench', 'bound-tool', 'query-data'])('示例包 %s 与公开的源码一致', name => {
+it.each(['clipboard','files','network','browser','workspace','panel-resources','connection-draft','panel-ai','actions','observe','panel-state','routine-info', 'estimated-plan', 'workbench', 'bound-tool', 'query-data'])('示例包 %s 与公开的源码一致', name => {
   const base = 'examples/sdk/' + name;
   const pkg = parseCbpBytes(readFileSync(resolve(base + '.cbp')));
   expect(pkg.manifest).toEqual(JSON.parse(read(base + '/manifest.json')));
@@ -33,6 +33,18 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   const Ajv = createRequire(builder.resolve('app-builder-lib'))('ajv');
   const validate = new Ajv({ strict: true }).compile(JSON.parse(read('sdk/manifest.schema.json')));
   const [connector, filter, text, mysql] = examples;
+  const stats=examples.find(x=>x.id==='example.batch-stat');
+  expect(validate(stats)).toBe(true);
+  for(const patch of [{channels:[]},{channels:['mcp','mcp']},{channels:['unknown']},
+    {id:'constructor'},{inputSchema:{type:'object',properties:{},additionalProperties:true}}]){
+    const broken=structuredClone(stats);
+    Object.assign(broken.extension.runtime.actions[0],patch);
+    expect(validate(broken)).toBe(false);
+  }
+  const aiMismatch=structuredClone(stats);
+  aiMismatch.extension.ai=false;
+  aiMismatch.permissions=[];
+  expect(validate(aiMismatch)).toBe(false);
   const service=examples.find(item=>item.id==='example.filebox')!;
   const profile=service.extension.runtime.profile;
   const provider=profile.filesystems[0];

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import {actionGrants,actionName,parseGrant} from '../../shared/utils/pluginActions';
 import { pluginCatalog } from '../../shared/plugins/catalog';
 import type { LocalTool } from '../../shared/types/localTools';
 import type { PluginCapabilityInfo } from '../../shared/types/pluginCapability';
@@ -58,7 +59,7 @@ function input(kind: PluginCapabilityInfo['kind'], args: unknown, context: Invoc
 /** Discovery is a snapshot. A call keeps its original grant, package and dependencies for the entire job. */
 export class PluginCapabilities {
   constructor(
-    private readonly host: Pick<ScriptHost,'run'|'cancel'>,
+    private readonly host: Pick<ScriptHost,'run'|'runAction'|'cancel'>,
     private readonly installed: () => LocalTool[],
     private readonly grants?: ExtensionGrants,
   ) {}
@@ -73,52 +74,60 @@ export class PluginCapabilities {
       for (const item of all) {
         if (!available.has(item.id) || !item.scriptHash) continue;
         const access = grants.state(item);
-        if (!access[channel] || !access.name) continue;
+        if (!access.name) continue;
+        const entries=actionGrants(item.extension,channel).filter(grant=>access[grant]);
+        if (!access[channel] && !entries.length) continue;
         let members: string[];
         try { members = resolveMembers(item, all).map(identity); } catch { continue; }
-        const pinned = grants.pin(item,channel);
-        const key = identity(item);
-        const authorized = () => {
-          try {
-            if (!pinned()) return false;
-            const current = this.installed();
-            const root = current.find(t=>t.id===item.id);
-            if (!root?.enabled || identity(root)!==key) return false;
-            if (root.script==='mysql-binlog' && !pluginCatalog(current).some(p=>p.id===root.id && p.available)) return false;
-            const deps = resolveMembers(root,current);
-            return deps.length===members.length && deps.every((t,i)=>identity(t)===members[i]);
-          } catch { return false; }
-        };
-        const kind = item.script==='mysql-binlog' ? 'mysql-binlog' : 'text';
-        const info: PluginCapabilityInfo = {
-          id:item.id, name:item.name, version:item.version, minAppVersion:item.minAppVersion, kind,
-          description:Array.from(item.description).slice(0,256).join(''),
-          inputSchema:kind==='text' ? textSchema : binlogSchema,
-        };
-        const scriptHash = item.scriptHash;
-        capabilities.push({
-          info, toolName:access.name, authorized,
-          invoke: async (args, context) => {
-            const check = () => {
-              context.signal?.throwIfAborted();
-              requireValid(authorized(),'插件授权或组合依赖已变化，请重新发起请求');
-              context.checkAccess?.();
-            };
-            check();
-            const request = input(kind,args,context);
-            const requestId = randomUUID();
-            const cancel = () => this.host.cancel(requestId);
-            context.signal?.addEventListener('abort',cancel,{once:true});
+        const routes=entries.length?entries:[channel];
+        for(const route of routes){
+          const action=route==='ai'||route==='mcp'||route==='cli'?undefined:parseGrant(item,route).action;
+          const pinned = grants.pin(item,route);
+          const key = identity(item);
+          const authorized = () => {
             try {
-              // Keep page, credentials and connection details inside the host.
-              const {result} = await this.host.run({requestId,id:item.id,version:item.version,scriptHash,...request},check);
+              if (!pinned()) return false;
+              const current = this.installed();
+              const root = current.find(t=>t.id===item.id);
+              if (!root?.enabled || identity(root)!==key) return false;
+              if (root.script==='mysql-binlog' && !pluginCatalog(current).some(p=>p.id===root.id && p.available)) return false;
+              const deps = resolveMembers(root,current);
+              return deps.length===members.length && deps.every((t,i)=>identity(t)===members[i]);
+            } catch { return false; }
+          };
+          const kind = action?'action':item.script==='mysql-binlog' ? 'mysql-binlog' : 'text';
+          const info: PluginCapabilityInfo = {
+            id:item.id, name:action?item.name+' · '+action.label:item.name, version:item.version, minAppVersion:item.minAppVersion, kind,
+            ...(action && {action:action.id}),
+            description:action?.description??Array.from(item.description).slice(0,256).join(''),
+            inputSchema:action?structuredClone(action.inputSchema):kind==='text'?textSchema:binlogSchema,
+          };
+          const scriptHash = item.scriptHash;
+          capabilities.push({
+            info, toolName:action?actionName(item.id,action.id,access.name):access.name, authorized,
+            invoke: async (args, context) => {
+              const check = () => {
+                context.signal?.throwIfAborted();
+                requireValid(authorized(),'插件授权或组合依赖已变化，请重新发起请求');
+                context.checkAccess?.();
+              };
               check();
-              return result;
-            } finally {
-              context.signal?.removeEventListener('abort',cancel);
+              const request = action?{text:''}:input(kind,args,context);
+              const requestId = randomUUID();
+              const cancel = () => this.host.cancel(requestId);
+              context.signal?.addEventListener('abort',cancel,{once:true});
+              try {
+                // Keep page, credentials and connection details inside the host.
+                const ref={requestId,id:item.id,version:item.version,scriptHash,...request};
+                const {result} = action ? await this.host.runAction(ref,action.id,args,check) : await this.host.run(ref,check);
+                check();
+                return result;
+              } finally {
+                context.signal?.removeEventListener('abort',cancel);
+              }
             }
-          }
-        });
+          });
+        }
       }
     } catch {
       // An unreadable grant file or installation index cannot advertise any plugin.
@@ -129,7 +138,7 @@ export class PluginCapabilities {
 
   agentTools(signal?: AbortSignal): AgentToolSpec[] {
     return this.list('ai').map(({info,toolName,authorized,invoke})=>({
-      name:toolName, label:info.name, risk:'read', authorized, pluginId:info.id,
+      name:toolName, label:info.name, risk:'read', authorized, pluginId:info.id,pluginAction:info.action,
       definition:{type:'function',function:{
         name:toolName, description:'用户已授权的本地纯计算插件。'+info.description, parameters:info.inputSchema,
       }},

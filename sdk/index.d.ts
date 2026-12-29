@@ -114,9 +114,26 @@ export type ToolView = {id:string;label:string} & (
 export interface TaskViewInput {kind:'task';source:string;result:ScriptResult}
 export type ToolViews = ToolView[];
 export type ViewContext = Pick<ToolView,'id'|'slot'>;
+export type ActionObject={
+  type:'object';description?:string;properties:Record<string,ActionSchema>;additionalProperties:false;required?:string[];
+};
+export type ActionSchema=ActionObject | ({description?:string} & (
+  | {type:'array';items:ActionSchema;minItems?:number;maxItems?:number}
+  | {type:'string';enum?:string[];minLength?:number;maxLength?:number}
+  | {type:'integer'|'number';minimum?:number;maximum?:number}
+  | {type:'boolean'}
+));
+export interface ToolAction {
+  id:string;
+  label:string;
+  description:string;
+  channels:Array<'ai'|'mcp'|'cli'>;
+  inputSchema:ActionObject;
+}
+export interface ActionCall {action:string;arguments:Record<string,JsonValue>}
 export type ComputeRuntime =
-  | { type: 'quickjs'; entry: 'index.mjs'; views?: ToolViews }
-  | { type: 'wasm'; entry: 'index.wasm'; views?: ToolViews }
+  | { type: 'quickjs'; entry: 'index.mjs'; views?: ToolViews; actions?:ToolAction[] }
+  | { type: 'wasm'; entry: 'index.wasm'; views?: ToolViews; actions?:ToolAction[] }
   | { type: 'pipeline'; steps: PipelineSteps };
 export type ProtocolRuntime = { type: 'protocol'; entry: 'index.mjs'; defaultPort: number; tls: boolean; deviceModels?: string[] };
 export type StdioRuntime = { type: 'stdio'; service: string };
@@ -222,7 +239,9 @@ export interface ScriptEvent {
 
 /** text 上限 64 KiB，事件上限 500 条，整个输入上限 512 KiB。 */
 export type ScriptInput<Profile extends ScriptProfile = ScriptProfile> =
-  Profile extends 'mysql-binlog' ? { text: string; events: ScriptEvent[] } : { text: string; events?: never; view?: ViewContext };
+  Profile extends 'mysql-binlog' ? { text: string; events: ScriptEvent[] } :
+  | { text: string; events?: never; view?: ViewContext; action?:never; arguments?:never }
+  | ({text:'';events?:never;view?:never} & ActionCall);
 
 /** 数值必须有限，JSON 最大嵌套深度为 24。 */
 export type TableCell = string | number | boolean | null;

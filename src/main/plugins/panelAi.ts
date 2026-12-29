@@ -5,8 +5,31 @@ import type {PanelAiCommand,PanelRecommendation} from '../../../sdk';
 import type {PanelAiDraft,PanelSuggestions} from '../../shared/types/pluginScript';
 import {resolveRecommendations,validPanelAi} from '../../shared/utils/panelAi';
 
+import {actionGrants,parseGrant} from '../../shared/utils/pluginActions';
+import type {LocalTool} from '../../shared/types/localTools';
+import type {ExtensionGrants} from './extensionGrants';
 type Open=Extract<PanelAiCommand,{op:'openConversation'}>;
 type Guard=()=>boolean;
+type Computation=Guard & {actions?:Array<{id:string;label:string}>};
+
+// Keep the exact set shown in the preview. Adding a grant cannot extend an open conversation.
+export function pinComputation(tool:LocalTool,grants:Pick<ExtensionGrants,'pin'>):Computation|undefined{
+  const keys=actionGrants(tool.extension,'ai');
+  if(!keys.length){
+    const allowed=grants.pin(tool,'ai');
+    return allowed()?allowed:undefined;
+  }
+  const checks=keys.map(key=>({key,pin:grants.pin(tool,key)}));
+  const authorized=checks.filter(item=>item.pin());
+  if(!authorized.length)return;
+  const inactive=checks.filter(check=>!authorized.includes(check));
+  const actions=authorized.map(({key})=>{
+    const {id,label}=parseGrant(tool,key).action;
+    return {id,label};
+  });
+  return Object.assign(()=>authorized.every(item=>item.pin()) &&
+    inactive.every(({key})=>!grants.pin(tool,key)()),{actions});
+}
 interface Surface {
   toolId:string;
   name:string;
@@ -14,7 +37,7 @@ interface Surface {
   defaults?:PanelRecommendation[];
   live:Guard;
   pin:()=>Guard;
-  compute:()=>Guard|undefined;
+  compute:()=>Computation|undefined;
   expired:(id:string)=>void;
 }
 interface Suggestions {
@@ -109,6 +132,7 @@ export class PanelAi {
     this.invalidate();
     if(this.sessions.size>=16)throw Error('已有 16 个面板会话，请先删除不用的会话');
     const draft=Object.freeze({id:randomUUID(),toolId:source.toolId,name:source.name,viewId:source.viewId,
+      ...(compute?.actions && {actions:compute.actions}),
       title:command.title,prompt:command.prompt,context:JSON.stringify(command.context),mode,send:command.send===true});
     this.sessions.set(draft.id,{key,draft,runs:new Set(),
       valid:()=>source.live() && granted() && (!compute || compute())});

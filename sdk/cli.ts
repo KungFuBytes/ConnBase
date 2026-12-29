@@ -1,3 +1,4 @@
+import {checkActionInput,toolActions} from '../src/shared/utils/pluginActions';
 import { constants } from 'node:fs';
 import { copyFile, cp, lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import {maxAssetBytes,maxPanelPackage,validAssetList} from '../src/shared/plugins/panelAssets';
@@ -28,10 +29,11 @@ const templates = new Map([
   ['--panel-resources','panel-resources'],
   ['--connection-draft','connection-draft'],
   ['--panel-ai','panel-ai'],
+  ['--actions','actions'],
   ['--filesystem','filesystem'],
 ]);
 const usage = `ConnBase SDK 1.3
-  node cli.cjs init <目录> [--binlog|--wasm|--panel|--panel-state|--observe|--clipboard|--files|--network|--browser|--workspace|--panel-resources|--connection-draft|--panel-ai|--filesystem|--protocol|--pipeline|--stdio|--query-data|--bound-tool|--workbench|--estimated-plan|--routine-info]
+  node cli.cjs init <目录> [--binlog|--wasm|--panel|--panel-state|--observe|--clipboard|--files|--network|--browser|--workspace|--panel-resources|--connection-draft|--panel-ai|--actions|--filesystem|--protocol|--pipeline|--stdio|--query-data|--bound-tool|--workbench|--estimated-plan|--routine-info]
   node cli.cjs check <目录或 .cbp>
   node cli.cjs pack <目录> <输出.cbp>
   node cli.cjs run <目录或 .cbp> [输入.json]`;
@@ -123,7 +125,12 @@ async function main() {
     }
     requireValid(isRecord(input),'输入必须为 JSON 对象');
     let data;
-    if (runtime==='protocol') {
+    if (Object.hasOwn(input,'action')) {
+      const selected=toolActions(tool.extension).find(item=>item.id===input.action);
+      requireValid(selected && Object.hasOwn(input,'arguments') && Object.keys(input).length===2,
+        '请提供已声明的 action 和 arguments，不能与其他输入混用');
+      data={text:'',action:selected.id,arguments:checkActionInput(selected,input.arguments)};
+    } else if (runtime==='protocol') {
       const {phase,text}=input;
       requireValid((phase==='encode' || phase==='decode') && typeof text==='string'
         && Object.keys(input).every(key=>key==='text' || key==='phase'),'协议试跑只接受 phase（encode 或 decode）和 text');
@@ -154,6 +161,7 @@ async function main() {
     bindings:tool.extension && 'bindings' in tool.extension.runtime?tool.extension.runtime.bindings:undefined,
     views:tool.extension && 'views' in tool.extension.runtime?tool.extension.runtime.views:undefined,
     services:tool.extension && 'services' in tool.extension.runtime?tool.extension.runtime.services:undefined,
+    toolActions:toolActions(tool.extension).length?toolActions(tool.extension):undefined,
     driver:tool.connector?.driver, capabilities:tool.connector?.profile.capabilities,
     fields:tool.connector?.profile.fields?.map(({key,type,label})=>({key,type,label})),
     actions:tool.connector?.profile.actions,

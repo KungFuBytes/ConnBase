@@ -70,6 +70,7 @@ const sources={
   'panel-resources':['index.mjs','panel.html','assets/chart.svg','assets/chart.css','assets/labels.json','assets/lengths.js','assets/render.mjs'],
   'connection-draft':['index.mjs','panel.html'],
   'panel-ai':['index.mjs','panel.html'],
+  actions:['index.mjs'],
   filesystem:['driver.cjs','demo.cjs'],
   protocol:['index.mjs'], pipeline:[], stdio:['main.go'],
 };

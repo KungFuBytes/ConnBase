@@ -62,6 +62,63 @@ const run = (id:string, args:unknown)=>request(plugins+'/run',{id,arguments:args
 const mcpList = async()=> (await rpc('tools/list')).result.tools;
 const mcpCall = (name:string, args:unknown)=>rpc('tools/call',{name,arguments:args});
 
+it('exposes only explicitly authorized actions with identical parameters, results, independent revocation and audit',async()=>{
+  const item=await install('sdk/actions');
+  const {pinComputation}=await import('../src/main/plugins/panelAi');
+  const payload={samples:[10,15,20,35],unit:'ms'};
+  const result={type:'json',value:{count:4,average:20,max:35,unit:'ms'}};
+  const call=(action:string,args:unknown)=>request(plugins+'/run',{id:item.id,action,arguments:args});
+  const before=await mcpList();
+  expect(()=>grants.grant(item,'ai',true)).toThrow();
+  expect(()=>grants.grant(item,'mcp:action:missing',true)).toThrow();
+  expect((await call('summary',payload)).status).toBe(404);
+  grants.grant(item,'ai:action:summary',true);
+  const snapshot=pinComputation(item,grants)!;
+  const [first]=host.capabilities.agentTools();
+  expect(first.pluginAction).toBe('summary');
+  expect((await first.execute(payload,{} as never)).data).toEqual(result);
+  expect(await mcpList()).toHaveLength(before.length);
+  grants.grant(item,'ai:action:exceed',true);
+  expect(snapshot()).toBe(false);
+  const pinned=pinComputation(item,grants)!;
+  expect(pinned.actions?.map(a=>a.id)).toEqual(['summary','exceed']);
+  grants.grant(item,'mcp:action:summary',true);
+  grants.grant(item,'mcp:action:exceed',true);
+  grants.grant(item,'cli:action:summary',true);
+  const entries=(await mcpList()).slice(before.length);
+  expect(entries.map((p:{name:string})=>p.name)).toEqual(host.capabilities.agentTools().map(t=>t.name));
+  expect(entries[0].name).toMatch(/^cb_example_batch_stat__summary_[0-9a-f]{16}$/);
+  expect(entries[1].name).not.toEqual(entries[0].name);
+  expect(entries[0].inputSchema).toEqual(first.definition.function.parameters);
+  const {plugins:listed}=await (await request(plugins)).json();
+  expect(listed).toMatchObject([{id:item.id,action:'summary',kind:'action',inputSchema:entries[0].inputSchema}]);
+  expect(JSON.parse((await mcpCall(first.name,payload)).result.content[0].text)).toEqual(result);
+  expect((await (await call('summary',payload)).json()).result).toEqual(result);
+  expect((await call('exceed',payload)).status).toBe(404);
+  expect((await run(item.id,{text:'anything'})).status).toBe(404);
+  for(const bad of [{text:'private-marker'},{...payload,samples:['private-marker']},{...payload,unit:'private-marker'},
+    {...payload,connectionId:'private-marker'},{...payload,samples:[]}]){
+    expect((await call('summary',bad)).status).toBe(400);
+    expect((await mcpCall(first.name,bad)).result.isError).toBe(true);
+    await expect(first.execute(bad,{} as never)).rejects.toThrow(/动作参数/);
+  }
+  const old=host.capabilities.list('mcp')[0];
+  grants.grant(item,'mcp:action:summary',false);
+  expect((await mcpCall(first.name,payload)).error.code).toBe(-32601);
+  const second=await mcpCall(entries[1].name,{samples:[2,5,7],rule:{threshold:3,operator:'gt'}});
+  expect(JSON.parse(second.result.content[0].text).value).toEqual([5,7]);
+  grants.grant(item,'mcp:action:summary',true);
+  await expect(old.invoke(payload,{})).rejects.toThrow(/授权/);
+  expect(pinned()).toBe(true);
+  grants.grant(item,'ai:action:summary',false);
+  expect(first.authorized?.()).toBe(false);
+  expect(pinned()).toBe(false);
+  expect(host.capabilities.agentTools().map(t=>t.pluginAction)).toEqual(['exceed']);
+  const logs=agent.getAuditLogs();
+  expect(logs.some(log=>log.toolName==='[CLI] '+item.id+'/summary' && !log.success)).toBe(true);
+  expect(JSON.stringify(logs)).not.toMatch(/private-marker|samples|threshold/);
+});
+
 it('separates discovery and calls, rechecks a live grant, and never logs input or output',async()=>{
   const item=await install('sdk/word-panel');
   const before=status.exposedToolCount;

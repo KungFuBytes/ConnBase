@@ -256,6 +256,7 @@ try {
     'panel-resources':['panel-resources',['index.mjs','panel.html','assets']],
     'connection-draft':['connection-draft',['index.mjs','panel.html']],
     'panel-ai':['panel-ai',['index.mjs','panel.html']],
+    actions:['actions',['index.mjs']],
     protocol: ['protocol',['index.mjs']],
     pipeline: ['pipeline',[]],
     stdio: ['stdio',['main.go']],
@@ -275,6 +276,19 @@ try {
     const dir = JSON.parse(cli('check',folder));
     if(runtime==='connection-draft')assert.deepEqual(dir.services,['connections:edit']);
     if(runtime==='panel-ai')assert.deepEqual(dir.services,['workspace:tabs','ai:conversation']);
+    if(runtime==='actions'){
+      assert.deepEqual(dir.toolActions.map(a=>a.id),['summary','exceed']);
+      const run=(action,args,extra={})=>{
+        writeFileSync(join(tmp,'call.json'),JSON.stringify({action,arguments:args,...extra}));
+        return JSON.parse(cli('run',folder,'call.json'));
+      };
+      assert.deepEqual(run('summary',{samples:[10,20],unit:'s'}).value,{count:2,average:15,max:20,unit:'s'});
+      assert.deepEqual(run('exceed',{samples:[2,3,5],rule:{threshold:3,operator:'gte'}}).value,[3,5]);
+      assert.throws(()=>run('exceed',{samples:[2,3],rule:{threshold:3}}),/动作参数/);
+      assert.throws(()=>run('summary',{samples:[10,20],unit:'days'}),/动作参数/);
+      assert.throws(()=>run('hidden',{}),/action/);
+      assert.throws(()=>run('summary',{}, {text:''}),/action/);
+    }
     if(runtime==='panel-resources'){
       assert.deepEqual(dir.locales,['zh-CN','en']);
       assert.deepEqual(dir.services,['panel:fullscreen']);
@@ -375,6 +389,14 @@ try {
   const packed=JSON.parse(cli('run','view-wasm.cbp','wasm-view.json')).text;
   assert.deepEqual(JSON.parse(packed),{TEXT:'HELLO',VIEW:{ID:'TAB',SLOT:'WORKBENCH'}});
   console.log('PASS Wasm view envelope');
+  wasmSpec.extension.runtime.actions=[{id:'name',label:'转换名称',description:'大写名称',channels:['ai','cli'],
+    inputSchema:{type:'object',additionalProperties:false,properties:{name:{type:'string'}},required:['name']}}];
+  writeFileSync(wasmManifest,JSON.stringify(wasmSpec));
+  cli('pack','uppercase','action-wasm.cbp');
+  writeFileSync(join(tmp,'action.json'),JSON.stringify({action:'name',arguments:{name:'sample'}}));
+  const envelope=JSON.parse(cli('run','action-wasm.cbp','action.json')).text;
+  assert.deepEqual(JSON.parse(envelope),{TEXT:'',ACTION:'NAME',ARGUMENTS:{NAME:'SAMPLE'}});
+  console.log('PASS structured QuickJS and Wasm actions, nested input checks, independent from connector actions');
   assert.deepEqual(JSON.parse(cli('run','word-panel','params.json')).value,{words:3,characters:9,lines:1});
   assert.throws(()=>cli('run','protocol','params.json'),/phase/);
   writeFileSync(join(tmp,'params.json'),JSON.stringify({phase:'encode',text:'hello'}));

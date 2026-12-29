@@ -232,7 +232,8 @@ export class AgentOrchestrator {
 
     const plugins = grant || schemaOnlyPrivacy || panel?.mode==='ask' ? [] : this.pluginTools(controller.signal)
       .filter(t=>!panel || (t.pluginId===panel.toolId && t.risk==='read' && !!t.authorized));
-    if(panel?.mode==='agent' && plugins.length!==1){
+    if(panel?.mode==='agent' && (plugins.length!==(panel.actions?.length??1) ||
+        panel.actions?.some(a=>!plugins.some(tool=>tool.pluginAction===a.id)))){
       emit({runId:req.runId,type:'error',message:schemaOnlyPrivacy?'结构保护已阻止调用插件。':'原插件的 AI 计算工具不可用。'});
       return;
     }
@@ -310,11 +311,12 @@ export class AgentOrchestrator {
           checkScope();
           const spec = toolMap.get(tc.name);
           const start = performance.now();
-          let parsedArgs: Record<string, unknown> = {};
+          let parsedArgs: Record<string, unknown>;
           try {
-            parsedArgs = tc.arguments ? JSON.parse(tc.arguments) : {};
+            parsedArgs = !spec?.pluginAction && !tc.arguments ? {} : JSON.parse(tc.arguments);
+            if (!parsedArgs || typeof parsedArgs !== 'object' || Array.isArray(parsedArgs)) throw Error();
           } catch {
-            parsedArgs = {};
+            throw new Error('模型返回的工具参数不是有效的 JSON 对象，本次调用已停止。');
           }
 
           if (!spec) {

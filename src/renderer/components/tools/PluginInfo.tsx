@@ -3,6 +3,7 @@ import {isConnector,missingRoles} from '../../../shared/plugins/catalog';
 import {useAppStore} from '../../store/useAppStore';
 import { BINLOG_READER } from '../../../shared/types/binlog';
 import { binlogRequirement, driverLabel, extensionLabel as runtimeLabel } from '../../../shared/plugins/labels';
+import {toolActions} from '../../../shared/utils/pluginActions';
 import { supportsChannel } from '../../../shared/types/pluginScript';
 import {isPanelService,serviceInfo} from '../../../shared/types/localTools';
 import {routineLabel,type BindingSelection,type SqlRoutine} from '../../../shared/types/toolBindings';
@@ -146,6 +147,10 @@ export function PluginSpec({ item }: { item: LocalTool }) {
       <span>插件类型</span><ExtensionInfo extension={item.extension}/>
       <span>声明权限</span><code>{permissions.join(' · ') || '无'}</code>
       {invocation}
+      {toolActions(item.extension).map(action=><Fragment key={action.id}>
+        <span>{action.label}</span>
+        <b>{action.id} · {action.channels.join(' / ').toUpperCase()} · {action.description}</b>
+      </Fragment>)}
       {item.scriptHash && <><span>包 SHA-256</span><code className="ex-sha">{item.scriptHash}</code></>}
     </>;
   }

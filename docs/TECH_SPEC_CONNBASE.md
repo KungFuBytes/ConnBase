@@ -24,6 +24,7 @@ ConnBase 在桌面端建立数据库连接、读取日志并运行插件。Windo
 | 打开查询、对象或终端 | [工作区标签页](../src/renderer/components/workbench) | [IPC 处理](../src/main/ipc/registerHandlers.ts)、驱动和 [I/O](../src/main/io) |
 | 安装、启停和运行插件 | [工具箱和扩展中心](../src/renderer/components/tools) | [工具 IPC](../src/main/ipc/toolHandlers.ts)、[插件宿主](../src/main/plugins/pluginHost.ts) |
 | 使用模型或本机桥接 | ConnBase AI、MCP 与 CLI 设置 | [模型编排与工具](../src/main/agent)、[本机桥接服务](../src/main/mcp/localBridgeServer.ts) |
+| 调用插件的计算动作 | [逐项授权与参数预览](本地工具.md#分别授权同一插件的多个动作) | [动作契约与参数校验](../src/shared/utils/pluginActions.ts)、[发现与执行](../src/main/plugins/capabilities.ts)、[授权](../src/main/plugins/extensionGrants.ts) |
 
 ## 本地安全
 

@@ -1,3 +1,4 @@
+import {actionGrant,actionGrants} from '../../shared/utils/pluginActions';
 import { appVersionIssue, requireAppVersion } from '../../shared/utils/pluginCompatibility';
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, join, isAbsolute, extname } from 'node:path';
@@ -35,7 +36,7 @@ function decode(source:string):Grant[] {
         isAbsolute(program.path) && typeof program.sha256==='string' && digest.test(program.sha256),invalid);
       rows.push({key,id,program:{path:program.path,sha256:program.sha256}});
     } else {
-      requireValid(channel==='ai' || channel==='mcp' || channel==='cli' || isPanelService(channel),invalid);
+      requireValid(channel==='ai' || channel==='mcp' || channel==='cli' || isPanelService(channel) || actionGrant(channel),invalid);
       rows.push({key,id,channel});
     }
   }
@@ -97,14 +98,20 @@ export class ExtensionGrants {
   /** Each channel retains its own row identity until revoked, even if another channel changes. */
   pin(tool:LocalTool,channel:PluginGrant) {
     const grant=this.get(tool,channel);
-    return () => !!grant && grant===this.get(tool,channel) && this.state(tool)[channel]===true;
+    return () => !!grant && grant===this.get(tool,channel) && this.allowed(tool,channel);
+  }
+  private allowed(tool:LocalTool,channel:PluginGrant){
+    return !!this.get(tool,channel) && tool.enabled &&
+      !appVersionIssue(tool.minAppVersion) && supportsGrant(tool,channel);
   }
   state(tool:LocalTool):ExtensionAccess {
-    const allowed=(channel:PluginGrant)=>!appVersionIssue(tool.minAppVersion) && supportsGrant(tool,channel) && tool.enabled && !!this.get(tool,channel);
+    const allowed=(channel:PluginGrant)=>this.allowed(tool,channel);
     const ai=allowed('ai'),mcp=allowed('mcp'),cli=allowed('cli');
+    const actions=actionGrants(tool.extension).map(key=>[key,allowed(key)] as const);
     const slug=tool.id.replace(/[^a-z0-9]/g,'_').slice(0,39);
     const program=this.get(tool)?.program;
-    return {ai,mcp,cli,name:ai||mcp||cli?'cb_'+slug+'_'+identity(tool).slice(0,16):undefined,
+    return {ai,mcp,cli,name:ai||mcp||cli||actions.some(([,on])=>on)?'cb_'+slug+'_'+identity(tool).slice(0,16):undefined,
+      ...Object.fromEntries(actions),
       ...Object.fromEntries(panelServices(tool.extension).map(key=>[key,allowed(key)])),
       program:program?basename(program.path):undefined};
   }

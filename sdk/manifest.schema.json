@@ -38,6 +38,14 @@
       "type": "object",
       "required": ["runtime", "ui", "ai"],
       "additionalProperties": false,
+      "if":{"properties":{"runtime":{"type":"object","properties":{"actions":{}},"required":["actions"]}}},
+      "then":{
+        "if":{"properties":{"runtime":{"type":"object","properties":{
+          "actions":{"type":"array","contains":{"type":"object","properties":{"channels":{"type":"array","contains":{"const":"ai"}}}}}
+        }}}},
+        "then":{"properties":{"ai":{"const":true}}},
+        "else":{"properties":{"ai":{"const":false}}}
+      },
       "properties": {
         "runtime": { "type": "object" },
         "ui": { "type": "boolean" },
@@ -429,12 +437,61 @@
     },
     "originService":{"oneOf":[{"$ref":"#/definitions/networkService"},{"$ref":"#/definitions/browserService"}]},
     "panelService":{"oneOf":[{"$ref":"#/definitions/service"},{"$ref":"#/definitions/originService"}]},
+    "toolActions": {
+      "type":"array","minItems":1,"maxItems":16,"uniqueItems":true,
+      "items":{
+        "type":"object","additionalProperties":false,
+        "required":["id","label","description","channels","inputSchema"],
+        "properties":{
+          "id":{"type":"string","pattern":"^(?!(?:constructor|prototype|lifecycle)$)[a-z][a-z0-9_]{0,23}$"},
+          "label":{"type":"string","minLength":1,"maxLength":48},
+          "description":{"$ref":"#/definitions/actionDescription"},
+          "channels":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"enum":["ai","mcp","cli"]}},
+          "inputSchema":{"$ref":"#/definitions/actionObject"}
+        }
+      }
+    },
+    "actionDescription":{"type":"string","minLength":1,"maxLength":256},
+    "actionKey":{"type":"string","pattern":"^(?!(?:constructor|prototype|connectionId|connectionName|lifecycle)$)[A-Za-z][A-Za-z0-9_]{0,47}$"},
+    "actionObject":{
+      "type":"object","additionalProperties":false,"required":["type","properties","additionalProperties"],
+      "properties":{
+        "type":{"const":"object"},"description":{"$ref":"#/definitions/actionDescription"},
+        "properties":{"type":"object","maxProperties":32,"propertyNames":{"$ref":"#/definitions/actionKey"},
+          "additionalProperties":{"$ref":"#/definitions/actionSchema"}},
+        "required":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"$ref":"#/definitions/actionKey"}},
+        "additionalProperties":{"const":false}
+      }
+    },
+    "actionSchema":{
+      "oneOf":[
+        {"$ref":"#/definitions/actionObject"},
+        {"type":"object","additionalProperties":false,"required":["type","items"],"properties":{
+          "type":{"const":"array"},"description":{"$ref":"#/definitions/actionDescription"},
+          "items":{"$ref":"#/definitions/actionSchema"},
+          "minItems":{"type":"integer","minimum":0,"maximum":1024},"maxItems":{"type":"integer","minimum":0,"maximum":1024}
+        }},
+        {"type":"object","additionalProperties":false,"required":["type"],"properties":{
+          "type":{"const":"string"},"description":{"$ref":"#/definitions/actionDescription"},
+          "enum":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}},
+          "minLength":{"type":"integer","minimum":0,"maximum":65536},"maxLength":{"type":"integer","minimum":0,"maximum":65536}
+        }},
+        {"type":"object","additionalProperties":false,"required":["type"],"properties":{
+          "type":{"enum":["number","integer"]},"description":{"$ref":"#/definitions/actionDescription"},
+          "minimum":{"type":"number"},"maximum":{"type":"number"}
+        }},
+        {"type":"object","additionalProperties":false,"required":["type"],"properties":{
+          "type":{"const":"boolean"},"description":{"$ref":"#/definitions/actionDescription"}
+        }}
+      ]
+    },
     "serviceRuntime": {
       "type": "object", "required": ["type","entry","services"], "additionalProperties": false,
       "properties": {
         "type": { "enum": ["quickjs","wasm"] },
         "entry": { "enum": ["index.mjs","index.wasm"] },
         "views": { "$ref": "#/definitions/panelViews" },
+        "actions": { "$ref": "#/definitions/toolActions" },
         "services": { "type":"array", "minItems":1, "maxItems":88, "uniqueItems":true, "items":{"$ref":"#/definitions/panelService"} }
       },
       "allOf": [{
@@ -707,9 +764,9 @@
     "compute": {
       "oneOf": [
         { "type": "object", "required": ["type","entry"], "additionalProperties": false,
-          "properties": { "type": { "const": "quickjs" }, "entry": { "const": "index.mjs" }, "views": { "$ref": "#/definitions/views" } } },
+          "properties": { "type": { "const": "quickjs" }, "entry": { "const": "index.mjs" }, "views": { "$ref": "#/definitions/views" }, "actions":{"$ref":"#/definitions/toolActions"} } },
         { "type": "object", "required": ["type","entry"], "additionalProperties": false,
-          "properties": { "type": { "const": "wasm" }, "entry": { "const": "index.wasm" }, "views": { "$ref": "#/definitions/views" } } },
+          "properties": { "type": { "const": "wasm" }, "entry": { "const": "index.wasm" }, "views": { "$ref": "#/definitions/views" }, "actions":{"$ref":"#/definitions/toolActions"} } },
         {
           "type": "object",
           "additionalProperties": false,

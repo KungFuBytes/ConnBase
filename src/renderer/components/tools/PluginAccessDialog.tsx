@@ -1,3 +1,4 @@
+import {actionGrant,parseGrant,actionName} from '../../../shared/utils/pluginActions';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ShieldCheck } from 'lucide-react';
@@ -36,7 +37,7 @@ export function PluginAccessDialog({tool, channels, access, busy, disabled, erro
     setPending(channel);
     try {
       await onChange(channel, enabled);
-      if (channel === 'mcp') void refresh();
+      if (channel === 'mcp' || channel.startsWith('mcp:action:')) void refresh();
     } finally {
       setPending(undefined);
     }
@@ -51,11 +52,24 @@ export function PluginAccessDialog({tool, channels, access, busy, disabled, erro
         </p>}
         {access && channels.map(channel => {
           const enabled = !!access[channel];
-          const label = grantLabel(channel);
+          const route = actionGrant(channel)?parseGrant(tool,channel):undefined;
+          const label = route?route.channel.toUpperCase()+' · '+route.action.label+' · '+route.action.id:grantLabel(channel);
           return <div className="px-channel" key={channel}>
             <div>
               <b>{channel === 'ai' ? 'ConnBase AI' : label}</b>
               <span role="status" data-granted={enabled}>{enabled ? '已授权' : '未授权'}</span>
+              {route && <>
+                <p className="break-words">{route.action.description}</p>
+                <details className="text-xs mt-1">
+                  <summary className="cursor-pointer text-[var(--cb-accent)]">查看参数</summary>
+                  <pre className="whitespace-pre-wrap break-all">{JSON.stringify(route.action.inputSchema,null,2)}</pre>
+                </details>
+                {enabled && route.channel==='mcp' && access.name &&
+                  <code className="break-all">{actionName(tool.id,route.action.id,access.name)}</code>}
+                {enabled && route.channel==='cli' && <code className="break-all">
+                  {'connbase plugin run '+tool.id+' --action '+route.action.id+' --stdin'}
+                </code>}
+              </>}
               {channel === 'ai' && <p>当前模型可以向插件发送文本并读取结果。</p>}
               {isPanelService(channel) && <p>{serviceInfo(channel).detail}</p>}
               {channel === 'mcp' && (enabled ? <code>{access.name}</code> : <p>允许外部 MCP 客户端发现并调用此工具。</p>)}

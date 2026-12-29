@@ -1,3 +1,4 @@
+import {validActions,toolActions,orderedFields} from '../../shared/utils/pluginActions';
 import {validRecommendations} from '../../shared/utils/panelAi';
 import { connectionBindings,validPanelServices, type ToolBinding, type ExtensionRuntime, type PluginExtension } from '../../shared/types/localTools';
 import { isToolVersion } from '../../shared/utils/toolVersion';
@@ -88,11 +89,19 @@ function runtimeConfig(runtime: Record<string, unknown>, id: string): ExtensionR
     case 'wasm': {
       const declared=Object.hasOwn(runtime,'views');
       const services=Object.hasOwn(runtime,'services');
-      exact(runtime, 'type', 'entry',...(bound?['bindings']:[]),...(declared?['views']:[]),...(services?['services']:[]));
+      const hasActions=Object.hasOwn(runtime,'actions');
+      exact(runtime, 'type', 'entry',...(bound?['bindings']:[]),...(declared?['views']:[]),
+        ...(services?['services']:[]),...(hasActions?['actions']:[]));
+      let actions:import('../../../sdk').ToolAction[]|undefined;
+      if(hasActions){
+        requireValid(!bound && validActions(runtime.actions),'请核对插件动作、调用入口及参数结构。绑定连接的工具不能声明计算动作');
+        actions=JSON.parse(JSON.stringify(runtime.actions,orderedFields));
+      }
       const requested=services?runtime.services:undefined;
       requireValid(!services || validPanelServices(requested),'面板服务必须为非空、不重复且受支持的服务列表');
       const options={...(bound && {bindings:bindings(runtime.bindings)}),...(declared && {views:viewConfig(runtime.views,bound,
         validPanelServices(requested) && requested.includes('workspace:tabs') && requested.includes('ai:conversation'))}),
+        ...(actions && {actions}),
         ...(validPanelServices(requested) && {services:[...requested]})};
       if(type==='quickjs'){
         requireValid(entry === 'index.mjs', 'QuickJS 入口必须为 index.mjs');
@@ -144,6 +153,8 @@ export function validateExtension(input: unknown, id: string): PluginExtension {
   const { ui, ai } = input;
   requireValid(typeof ui === 'boolean' && typeof ai === 'boolean' && isRecord(input.runtime), '扩展配置无效');
   const runtime = runtimeConfig(input.runtime, id);
+  const actions=toolActions({runtime,ui,ai});
+  requireValid(!actions.length || ai===actions.some(action=>action.channels.includes('ai')),'动作的 AI 入口与扩展声明不一致');
   requireValid(ui || !('services' in runtime),'面板服务需要声明自定义面板');
   requireValid(!connectionBindings({runtime,ui,ai}).length || (!ui && !ai),
     '需绑定连接的工具须通过桌面授权运行，不能声明独立面板或 AI 调用');

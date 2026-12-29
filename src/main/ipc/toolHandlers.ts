@@ -14,6 +14,7 @@ import {toolRevision} from '../../shared/utils/binlogAnalysis';
 import { ProtocolHost } from '../plugins/protocolHost';
 import { requireValid } from '../tools/localToolPackage';
 import { resolveMembers } from '../plugins/extensionProgram';
+import {actionGrant,parseGrant} from '../../shared/utils/pluginActions';
 import { supportsGrant, type PluginGrant, type ProtocolProfile, type ScriptRequest } from '../../shared/types/pluginScript';
 import {isBrowserService,isWorkspaceService,isClipboardService,isEventService,isFileService,isNetworkService,isPanelService,serviceInfo} from '../../shared/types/localTools';
 import { connectorFor, pluginCatalog } from '../../shared/plugins/catalog';
@@ -179,7 +180,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     if (!enabled) {
       pendingAccess.delete(id);
       grants.grant(tool,channel,false);
-      if(channel==='ai' || channel==='ai:conversation')panels.ai.invalidate();
+      if(channel==='ai' || channel==='ai:conversation' || channel.startsWith('ai:action:'))panels.ai.invalidate();
       if(isEventService(channel)){
         panels.revokeEvent(id,channel);
         return;
@@ -217,8 +218,12 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     };
     try {
       verify();
-      const label=isPanelService(channel)?serviceInfo(channel).label:{ai:'ConnBase AI',mcp:'MCP 客户端',cli:'ConnBase CLI'}[channel];
-      const detail=isPanelService(channel)?serviceInfo(channel).detail:channel==='ai'
+      const route=actionGrant(channel)?parseGrant(tool,channel):undefined;
+      const lane=actionGrant(channel)?route!.channel:channel;
+      const label=isPanelService(lane)?serviceInfo(lane).label:{ai:'ConnBase AI',mcp:'MCP 客户端',cli:'ConnBase CLI'}[lane];
+      const detail=route?route.action.label+' · '+route.action.id+'\n'+route.action.description+
+        '\n仅授权此动作。'+label+' 可提交符合声明的参数并读取结果，无需逐次确认。':
+        isPanelService(channel)?serviceInfo(channel).detail:channel==='ai'
         ? '模型可传入文本，执行结果会返回给当前模型。请先确认模型和插件可信。'
         : '持有本机桥接令牌的调用方可通过此入口传入文本并获取执行结果，无需逐次确认。';
       const scope=tool.script==='mysql-binlog'
@@ -234,6 +239,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
         tool.name+' · '+tool.id+' v'+tool.version+'\n'+detail+scope+notice,'确认授权')) return;
       verify();
       grants.grant(tool,channel,true);
+      if(channel.startsWith('ai:action:'))panels.ai.invalidate();
       if(channel==='panel:fullscreen')panels.updateFullscreen(id);
       if(!isPanelService(channel))snapshots.revoke();
     } finally {

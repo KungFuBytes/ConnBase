@@ -5,6 +5,7 @@ export interface PluginCapabilityInfo {
   version: string;
   minAppVersion: string;
   description: string;
-  kind: 'text' | 'mysql-binlog';
+  kind: 'text' | 'mysql-binlog' | 'action';
+  action?: string;
   inputSchema: Record<string, unknown>;
 }

@@ -433,20 +433,24 @@ QuickJS 和 Wasm 可在 `extension.runtime.views` 数组中按顺序注册 1 至
 
 ### 底座调用权限
 
-底座负责发现、鉴权、运行和审计。插件沿用现有运行接口和清单，不添加 MCP、CLI 字段，不启动自己的服务或安装命令。用户在「扩展中心」的「调用权限」中分别授权。底座调用时会复核授权、插件版本和组合依赖。撤销授权后，已缓存的工具名也不能继续用于该入口。
+底座负责发现、鉴权、运行和审计。插件在清单内声明计算动作，直接使用宿主提供的调用入口。用户在「扩展中心」的「调用权限」中分别授权。底座调用时会复核授权、插件版本和组合依赖。撤销授权后，已缓存的工具名也不能继续用于该入口。
 
 | 运行类型 | ConnBase AI | MCP 与 CLI | 调用参数 |
 | --- | --- | --- | --- |
-| `quickjs`、`wasm`、`pipeline` | 需声明 `extension.ai: true` 和 `ai:tool` 并获授权 | 可分别授权，与 `extension.ai` 无关 | 仅 `text`，UTF-8 最多 64 KiB |
+| `quickjs`、`wasm` 独立文本工具及 `pipeline` | 需声明 `extension.ai: true` 和 `ai:tool` 并获授权 | 可分别授权，与 `extension.ai` 无关 | 仅 `text`，UTF-8 最多 64 KiB |
+| `quickjs`、`wasm` 声明 `runtime.actions` | 动作含 `ai`、`extension.ai: true` 和 `ai:tool`，按动作授权 | 仅限动作声明的入口，分别授权 | `inputSchema` 规定的 JSON 对象，最多 64 KiB |
 | `binlog` 分析脚本 | 不提供 | 可分别授权 | 必填 `connectionId`、`file`、`position`、`limit`，可选 `text` |
 | `binlog-filter`、`connector`、`protocol`、`stdio` | 不提供 | 不提供插件调用入口 | — |
 
-内置 AI 无需桥接，下一轮请求重新获取工具。传回模型的结果上限为 32 KiB。客户端应将插件说明和输出视为不受信任的数据。
+无连接绑定的工具可声明 1 至 16 个[计算动作](../sdk/MANIFEST.md#计算动作)。每个动作提供独立的名称、说明和参数定义。只给某个动作授权，不能通过同一入口直接调用其他动作或通用文本入口。宿主按当前包及动作校验权限，向运行时传入 `{text: "", action, arguments}`，不提供连接信息。参考[样本指标](../examples/sdk/actions/index.mjs)。
+
+内置 AI 无需桥接，下一轮请求重新获取工具。传回模型的结果上限为 32 KiB。客户端应将插件说明和输出视为不受信任的数据。 面板发起的 Agent 会话只允许当前插件已获 AI 授权的动作。可用动作改变后需重新打开会话。
 
 通过 MCP 与 CLI 调用桌面插件需经运行中的本机桥接，两者共用令牌。持有令牌的客户端可以访问两个入口，入口授权不隔离客户端身份。另有[独立只读模式](独立只读工作台.md)，使用单独配置的签名连接器和表字段授权，不会加载桌面插件授权或调用脚本。
 
 - MCP 每次 `tools/list` 重新列出可用工具，不推送列表变更。`tools/call` 的 `params.name` 使用列表中实际的 `cb_` 开头的名称，`params.arguments` 遵循对应 `inputSchema`。成功时 `result.content[0].text` 为 `ScriptResult` 序列化后的 JSON。
 - 桌面构建后，在仓库根目录运行 `node dist-electron/cli.cjs plugin list --json` 返回包含 `id`、`name`、`version`、`description`、`kind`、`inputSchema` 的对象数组。`node dist-electron/cli.cjs plugin run <id> --stdin --json` 从标准输入读取文本，输出 `ScriptResult`。也可用 `--text <文本>` 代替 `--stdin`。
+- 声明动作的插件按获准动作返回多项，`kind` 为 `action`，用 `id` 和 `action` 共同定位。执行 `plugin run <id> --action <action> --stdin --json` 时只传参数对象，可用 `--args <JSON>` 代替 `--stdin`。不能混入文本或连接选项。MCP HTTP 和 stdio 均以 `tools/list` 给出的工具名为准。
 - Binlog 的 `connectionId` 可为已连接的 MySQL 连接 ID 或名称。`file` 为日志文件名，`position` 为 4 到 4294967295 的整数，`limit` 为 1 到 500 的整数。CLI 对应 `--connection`、`--file`、`--position`、`--limit`。连接须符合白名单和 PROD 策略，Schema-Only 结构保护须关闭。底座读取事件后只将元数据和可选文本交给脚本，外部仅返回分析结果。
 
 ### 组合

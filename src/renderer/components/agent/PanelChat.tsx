@@ -90,6 +90,7 @@ export function PanelReview({panel}:{panel:PanelAiDraft}){
     <h3>插件来源</h3>
     <p>{panel.name} · {panel.toolId}{panel.viewId && ' / '+panel.viewId}</p>
     <p>{panelMode(panel)} · 无数据库权限</p>
+    {panel.actions?.map(action=><p key={action.id}>{action.label} · <code>{action.id}</code></p>)}
     <p className="cbai-muted">模型会收到下方快照和对话内容。{panel.mode==='agent' && '模型可将输入交给本插件计算并接收结果。'}
       请核对其中是否有敏感信息。</p>
     <h3>面板快照</h3>

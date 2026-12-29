@@ -29,7 +29,7 @@ import {FloatingWindow,floatingLayout} from './floatingWindow';
 import {requireValid} from '../tools/localToolPackage';
 import {panelBounds} from './panelGeometry';
 import {PanelEdits} from './panelEdits';
-import {PanelAi} from './panelAi';
+import {PanelAi,pinComputation} from './panelAi';
 import {PanelAssets} from './panelAssets';
 import {PanelFullscreen} from './panelFullscreen';
 import {localizedTool,defaultPluginLocale} from '../../shared/plugins/localization';
@@ -272,7 +272,7 @@ export class PluginPanels {
     const conversation=services.includes('ai:conversation') && this.ai.bind(key,{
       toolId:id,name:display.name,viewId:surface.viewId,live,pin:()=>this.grants.pin(tool,'ai:conversation'),
       defaults:workbench?.slot==='workbench'?workbench.recommendations:undefined,
-      compute:()=>{const allowed=this.grants.pin(tool,'ai');return allowed()?allowed:undefined;},
+      compute:()=>pinComputation(tool,this.grants),
     },message=>{
       if(!current())return;
       if('draft' in message){fullscreen.exit();focusOwner();}
@@ -393,7 +393,7 @@ export class PluginPanels {
         switch(command.op){
           case 'openConversation':case 'setRecommendations':case 'clearRecommendations':
             if(!conversation)return {error:'未声明 AI 会话'};
-            if(command.op==='openConversation' && command.mode==='agent' && !this.grants.pin(tool,'ai')())
+            if(command.op==='openConversation' && command.mode==='agent' && !pinComputation(tool,this.grants))
               return {error:'请单独授权本插件的 AI 计算工具'};
             return conversation(command);
           case 'getTitle':return {value:title};
