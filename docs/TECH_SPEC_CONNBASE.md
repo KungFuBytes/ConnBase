@@ -106,6 +106,7 @@ pnpm build
 | `node scripts/verify-panel-storage-ui.mjs` | 两个独立工具包、单独授权、重启恢复、后台拒绝、撤销、独立窗口删除设置和损坏文件保护。可设置 `CONNBASE_TEST_EXE` 指向 Windows 开发包。 |
 | `node scripts/verify-panel-events-ui.mjs` | 先执行 `pnpm run build`，可设置 `CONNBASE_TEST_EXE` 指向 Windows 开发包。用隔离配置和签名 SQLite 实测五类授权、查询和导出、离线模型错误、插件安装与停用、脱敏、撤销和关闭清理。 |
 | `node scripts/verify-panel-clipboard-ui.mjs` | 先执行 `pnpm run build`。可通过 `CONNBASE_TEST_EXE` 指定 Windows 开发包。在一次性配置中替换系统剪贴板读写与对话框答复，实测焦点、键盘、独立窗口、撤权、后台拒绝和原生 PNG 解码。 |
+| `node scripts/verify-panel-files-ui.mjs` | 先执行 `pnpm run build`。可通过 `CONNBASE_TEST_EXE` 指定 Windows 开发包。在临时目录用真实文件、预设的文件对话框答复和 Chromium 拖放事件核对键盘多选、二进制分块、取消、空文件、文件夹展开、明暗主题及撤权。 |
 | `pnpm demo:binlog` | 启动本机模拟 MySQL 服务和临时桌面配置，供手动检查文件、分页和筛选。 |
 
 自动化检查会替代部分系统文件选择器和确认弹窗，实际分发前应人工核对原生确认内容。请勿使用共享业务库运行自动化测试。

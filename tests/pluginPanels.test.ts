@@ -36,7 +36,7 @@ function deferred<T>(){
 const bounds={x:100,y:100,width:600,height:400};
 async function fixture(native=false,observe=false){
   const tool:LocalTool={...extensionBase,author:'Example',enabled:true,filter:{},scriptHash:'a'.repeat(64),
-    extension:{runtime:native?runtimes.stdio:observe?{...runtimes.quickjs,services:['events:queries','events:plugins','clipboard:read']}:runtimes.quickjs,ui:true,ai:false}};
+    extension:{runtime:native?runtimes.stdio:observe?{...runtimes.quickjs,services:['events:queries','events:plugins','clipboard:read','files:read']}:runtimes.quickjs,ui:true,ai:false}};
   const done=deferred<{result:string}>(),answer=deferred<boolean>();
   const scripts={run:vi.fn((_request:{requestId:string})=>done.promise),cancel:vi.fn()};
   const lookup=vi.fn(()=>tool);
@@ -58,6 +58,35 @@ async function fixture(native=false,observe=false){
   const hide=()=>panels.place(owner,token,null);
   return {panels,tool,lookup,scripts,confirm,answer,done,window,parent,owner,token,mount,view,sender,run,show,hide,handlers,pin};
 }
+
+it('blocks hidden and untrusted file requests and only notifies the affected panel of revocation',async()=>{
+  const plain=await fixture();
+  expect(plain.handlers.has('panels:files')).toBe(false);
+  expect(plain.handlers.has('panels:drop')).toBe(false);
+  const f=await fixture(false,true);
+  Object.assign(f.window,{isFocused:()=>true,isVisible:()=>true});
+  const call=f.handlers.get('panels:files')!;
+  const drop=f.handlers.get('panels:drop')!;
+  const event={sender:f.sender,senderFrame:f.sender.mainFrame};
+  const pick={op:'pick',multiple:false};
+  expect(()=>call(event,pick)).toThrow();
+  expect(()=>drop(event,['hidden'],false)).toThrow();
+  f.show();
+  expect(()=>call(event,pick)).toThrow();
+  f.sender.isFocused=()=>true;
+  expect(()=>call({...event,senderFrame:{}},pick)).toThrow();
+  expect(()=>drop({...event,senderFrame:{}},['example'],false)).toThrow();
+  expect(()=>call(event,{...pick,path:'x'})).toThrow();
+  f.pin.mockReturnValueOnce(()=>false);
+  expect(await call(event,pick)).toMatchObject({error:expect.stringContaining('授权读取文件')});
+  expect(await call(event,{op:'beginSave',name:'x.csv'})).toHaveProperty('error');
+  await f.panels.revokeFiles('another.plugin','files:read');
+  expect(f.sender.send).not.toHaveBeenCalledWith('panels:filesRevoked',expect.anything());
+  await f.panels.revokeFiles(f.tool.id,'files:read');
+  expect(f.sender.send).toHaveBeenCalledWith('panels:filesRevoked','files:read');
+  f.panels.closeAll();
+  expect(()=>call(event,pick)).toThrow();
+});
 
 it('limits clipboard operations to the granted service, trusted wrapper and visible focused panel',async()=>{
   expect((await fixture()).handlers.has('panels:clipboard')).toBe(false);

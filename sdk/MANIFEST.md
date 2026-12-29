@@ -37,9 +37,16 @@
 
 `connector`、`protocol`、`binlog`、`binlog-filter` 的 `ui` 和 `ai` 必须为 `false`。`stdio` 禁止开启 AI。按启用的功能在基础权限后依次追加 `ui:panel`、面板服务列表和 `ai:tool`。面板需要 `panel.html`。用户分别授权各项服务和 AI 调用。
 
-只有带面板、无连接绑定的 QuickJS 或 Wasm 工具可声明 `extension.runtime.services`。按需选择 `storage:local`、`events:connections`、`events:queries`、`events:transfers`、`events:ai`、`events:plugins`、`clipboard:read`、`clipboard:write`。`permissions` 在 `ui:panel` 后按相同顺序列出相同服务。例如订阅查询事件时，声明 `services: ["events:queries"]` 和 `permissions: ["ui:panel","events:queries"]`。接收模型任务状态不会赋予 AI 调用工具的权限。剪贴板读写分别授权，每次操作还需要用户确认。
+只有带面板、无连接绑定的 QuickJS 或 Wasm 工具可声明 `extension.runtime.services`。`permissions` 在 `ui:panel` 后按相同顺序列出相同服务。例如只读取文件时，声明 `services: ["files:read"]` 和 `permissions: ["ui:panel","files:read"]`。复制文件需要再申请 `files:write`。按需选择下列服务。
 
-不使用面板服务时省略 `services` 和对应权限。空数组、重复值、未知服务、缺少面板、权限增减或顺序不符均会被拒绝。用 `node cli.cjs init settings --panel-state`、`node cli.cjs init monitor --observe` 或 `node cli.cjs init note --clipboard` 生成示例，使用 `node cli.cjs check monitor` 核验声明与权限顺序。
+| 用途 | 服务 | 授权和范围 |
+| --- | --- | --- |
+| 本机偏好 | `storage:local` | 只保存当前包的面板设置。 |
+| 工作区事件 | `events:connections`、`events:queries`、`events:transfers`、`events:ai`、`events:plugins` | 分别授权和订阅。接收模型任务状态不会赋予 AI 调用工具的权限。 |
+| 剪贴板 | `clipboard:read`、`clipboard:write` | 读写分别授权，每次操作需要用户确认。 |
+| 本地文件 | `files:read`、`files:write` | 读取用户选择的文件或确认拖入的文件夹，分块保存到用户指定的位置。只对当前面板的临时文件标识有效。 |
+
+不使用面板服务时省略 `services` 和对应权限。空数组、重复值、未知服务、缺少面板、权限增减或顺序不符均会被拒绝。用 `node cli.cjs init settings --panel-state`、`node cli.cjs init monitor --observe`、`node cli.cjs init note --clipboard` 或 `node cli.cjs init transfer --files` 生成示例，使用 `node cli.cjs check transfer` 核验声明与权限顺序。
 
 ### 工作台标签和结果视图
 

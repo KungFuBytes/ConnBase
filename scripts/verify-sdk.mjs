@@ -210,6 +210,7 @@ try {
     'panel-state':['panel-state',['index.mjs','panel.html']],
     observe:['observe',['index.mjs','panel.html']],
     clipboard:['clipboard',['index.mjs','panel.html']],
+    files:['files',['index.mjs','panel.html']],
     protocol: ['protocol',['index.mjs']],
     pipeline: ['pipeline',[]],
     stdio: ['stdio',['main.go']],
@@ -227,6 +228,10 @@ try {
       writeFileSync(file,JSON.stringify(spec));
     }
     const dir = JSON.parse(cli('check',folder));
+    if(runtime==='files'){
+      assert.deepEqual(dir.services,['files:read','files:write']);
+      assert.deepEqual(dir.permissions,['ui:panel',...dir.services]);
+    }
     if(runtime==='clipboard'){
       assert.deepEqual(dir.services,['clipboard:read','clipboard:write']);
       assert.deepEqual(dir.permissions,['ui:panel',...dir.services]);

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { beginFileOutput } from './fileOutput';
 import Papa from 'papaparse';
 import { assertReadOnlySql } from '../../../sdk/readOnlySql';
 import { assertGridFilter } from '../../shared/utils/gridFilters';
@@ -95,37 +95,15 @@ async function readExportRows(req: DatasetExportRequest, registry: ConnectionReg
 
 type WriteFile = (file: fs.promises.FileHandle) => Promise<void>;
 
-async function destinationVersion(filePath:string) {
-  try {
-    const file=await fs.promises.lstat(filePath,{bigint:true});
-    if (!file.isFile() || file.nlink!==1n) throw Error('请选择普通文件，不能替换链接或目录。');
-    return [file.dev,file.ino,file.size,file.mtimeNs,file.ctimeNs].join('/');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code==='ENOENT') return null;
-    throw error;
-  }
-}
-
 export async function publishFile(filePath: string, content: string | Uint8Array | WriteFile, signal?: AbortSignal) {
-  // Same-directory rename only. Never unlink the destination or fall back to copying.
-  const version=await destinationVersion(filePath);
-  const temp = path.join(path.dirname(filePath), `.connbase-${randomUUID()}.tmp`);
-  const handle = await fs.promises.open(temp, 'wx', 0o600);
+  const output=await beginFileOutput(filePath);
   try {
-    try {
-      signal?.throwIfAborted();
-      if (typeof content==='function') await content(handle);
-      else await handle.writeFile(content);
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    if (await destinationVersion(filePath)!==version) throw Error('导出期间目标文件已变化，未替换原文件。');
     signal?.throwIfAborted();
-    await fs.promises.rename(temp, filePath);
-  } catch (error) {
-    await fs.promises.rm(temp, { force: true });
-    throw error;
+    if (typeof content==='function') await content(output.file);
+    else await output.file.writeFile(content);
+    await output.finish(()=>signal?.throwIfAborted());
+  } finally {
+    await output.discard();
   }
 }
 

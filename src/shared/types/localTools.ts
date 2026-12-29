@@ -40,6 +40,8 @@ export const serviceInfo:Record<PanelService,{label:string;detail:string}>={
   'events:plugins':{label:'插件事件',detail:'插件安装、启停、移除和面板开关状态，不含插件名称或标识。'},
   'clipboard:read':{label:'读取剪贴板',detail:'每次确认后把当前纯文本交给面板，可能包含密码或令牌。'},
   'clipboard:write':{label:'写入剪贴板',detail:'每次确认后用纯文本或 PNG 图片替换剪贴板内容，不能读取已有内容。'},
+  'files:read':{label:'读取文件',detail:'面板可分块读取你选中的文件，或确认拖入的文件和文件夹。会提供文件名、大小和文件夹内的相对路径。'},
+  'files:write':{label:'保存文件',detail:'每次在系统对话框中选择保存位置。完成后替换所选文件，取消保留原文件。'},
 };
 export function isPanelService(value:unknown):value is PanelService{
   return typeof value==='string' && Object.hasOwn(serviceInfo,value);
@@ -49,6 +51,9 @@ export function isEventService(value:unknown):value is EventService{
 }
 export function isClipboardService(value:unknown):value is import('../../../sdk').ClipboardService{
   return value==='clipboard:read' || value==='clipboard:write';
+}
+export function isFileService(value:unknown):value is import('../../../sdk').FileService{
+  return value==='files:read' || value==='files:write';
 }
 export function validPanelServices(items:unknown):items is PanelService[]{
   return Array.isArray(items) && items.length>0 && items.length<=Object.keys(serviceInfo).length &&

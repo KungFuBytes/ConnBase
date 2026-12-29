@@ -63,6 +63,7 @@ const sources={
   'panel-state':['index.mjs','panel.html'],
   observe:['index.mjs','panel.html'],
   clipboard:['index.mjs','panel.html'],
+  files:['index.mjs','panel.html'],
   protocol:['index.mjs'], pipeline:[], stdio:['main.go'],
 };
 for (const [name,files] of Object.entries(sources)) {

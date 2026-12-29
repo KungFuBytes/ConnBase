@@ -210,7 +210,27 @@ export type PanelRequest = { type: 'connbase.run'; id: string; text: string };
 export type PanelReady = {type:'connbase.ready';services:PanelService[]};
 export type EventService='events:connections'|'events:queries'|'events:ai'|'events:transfers'|'events:plugins';
 export type ClipboardService='clipboard:read'|'clipboard:write';
-export type PanelService='storage:local'|EventService|ClipboardService;
+export type FileService='files:read'|'files:write';
+export type PanelService='storage:local'|EventService|ClipboardService|FileService;
+export type PanelFileCommand=
+  | {op:'pick';multiple:boolean}
+  | {op:'read';handle:string;offset:number;length?:number}
+  | {op:'beginSave';name:string;size?:number;contentType?:string}
+  | {op:'write';handle:string;offset:number;bytes:Uint8Array}
+  | {op:'finish'|'cancel';handle:string};
+export type PanelFileRequest={type:'connbase.files';id:string} & PanelFileCommand;
+export interface PanelFile {
+  handle:string; name:string; size:number; contentType:string; relativePath?:string;
+}
+export type PanelFileSelection={files:PanelFile[]};
+export type PanelFileDrop=PanelFileSelection & {dropId:string;truncated:boolean};
+export type PanelFileValue=PanelFileSelection | {bytes:Uint8Array;eof:boolean}
+  | {handle:string;chunkBytes:number} | {written:number;nextOffset:number} | null;
+export type PanelFileResult<T=PanelFileValue>={value:T;error?:never}|{error:string;value?:never};
+export type PanelFileReply={type:'connbase.filesResult';id:string} & PanelFileResult;
+export type PanelFileDrag={type:'connbase.drag';active:boolean;position?:{x:number;y:number}};
+export type PanelFilesDropped={type:'connbase.dropped';position:{x:number;y:number}} & PanelFileResult<PanelFileDrop|null>;
+export type PanelFilesRevoked={type:'connbase.filesRevoked';service:FileService};
 export type PanelClipboardCommand={op:'readText'}|{op:'writeText';text:string}|{op:'writePng';png:Uint8Array};
 export type PanelClipboardRequest={type:'connbase.clipboard';id:string} & PanelClipboardCommand;
 export type PanelClipboardReply={type:'connbase.clipboardResult';id:string} &

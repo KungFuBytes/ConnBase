@@ -5,11 +5,14 @@ import {windowIcon} from '../windowIcon';
 import {identity,type ExtensionGrants} from './extensionGrants';
 import {PanelEvents,type EventSubscription} from './panelEvents';
 import {PanelClipboard} from './panelClipboard';
+import {PanelFiles} from './panelFiles';
+import {isFileCommand} from '../../shared/utils/panelFiles';
+import type {FileService} from '../../../sdk';
 import {isClipboardCommand} from '../../shared/utils/panelClipboard';
 import {reportPluginFailure} from '../diagnostics/capture';
 import type {ScriptHost} from './scriptHost';
 import {storageFailure,type PanelStorage} from './panelStorage';
-import {isClipboardService,isEventService,panelServices,type EventService} from '../../shared/types/localTools';
+import {isClipboardService,isEventService,isFileService,panelServices,type EventService} from '../../shared/types/localTools';
 import type {LocalTool} from '../../shared/types/localTools';
 import type {AppSettings} from '../../shared/types/workspace';
 import type {PanelAction} from '../../shared/types/pluginScript';
@@ -38,6 +41,7 @@ interface Panel {
   contents:WebContents;
   view?:WebContentsView;
   subscriptions:Map<EventService,EventSubscription>;
+  files?:PanelFiles;
   close():void;
 }
 
@@ -133,6 +137,11 @@ export class PluginPanels {
     let requestId:string|undefined;
     let closed=false,reported=false;
     const current=()=>!owner.isDestroyed() && !parent.isDestroyed() && parent.mainFrame===frame;
+    const services=panelServices(tool.extension);
+    const host=win??owner;
+    const active=()=>!closed && current() && !contents.isDestroyed() && !host.isDestroyed() &&
+      host.isVisible() && (!view || view.getVisible()) && identity(this.lookup(id))===identity(tool);
+    const files=services.some(isFileService)?new PanelFiles(host,tool,this.grants,active):undefined;
     const send=(action:PanelAction)=>{
       if(view && current())parent.send('extensions:panelAction',key,action);
     };
@@ -142,6 +151,7 @@ export class PluginPanels {
       this.panels.delete(key);
       for(const sub of subscriptions.values())sub.close();
       subscriptions.clear();
+      void files?.close().catch(()=>reportPluginFailure('panel_failed',tool));
       this.events.plugin('stopped');
       owner.off('closed',close);
       parent.off('did-start-navigation',navigate);
@@ -155,7 +165,7 @@ export class PluginPanels {
     const navigate=(event:Electron.WebContentsDidStartNavigationEventParams)=>{
       if(event.isMainFrame && !event.isSameDocument)close();
     };
-    this.panels.set(key,{tool,owner,contents,view,close,subscriptions});
+    this.panels.set(key,{tool,owner,contents,view,close,subscriptions,files});
     owner.once('closed',close);
     parent.on('did-start-navigation',navigate);
     parent.once('render-process-gone',close);
@@ -191,7 +201,6 @@ export class PluginPanels {
       requireValid(!closed && current() && event.sender===contents && event.senderFrame===contents.mainFrame &&
         identity(this.lookup(id))===identity(tool),expired);
     };
-    const services=panelServices(tool.extension);
     contents.ipc.handle('panels:load',event=>{check(event);return {html,theme:this.theme,services};});
     if(services.some(isEventService)){
       contents.ipc.handle('panels:observe',(event,service:unknown,enabled:unknown)=>{
@@ -218,14 +227,27 @@ export class PluginPanels {
         for(const sub of subscriptions.values())if(sub.token===token)sub.ack(batch);
       });
     }
+    if(files){
+      contents.ipc.handle('panels:files',(event,command:unknown)=>{
+        check(event);
+        requireValid(isFileCommand(command),'文件操作参数无效');
+        if(command.op==='pick' || command.op==='beginSave')
+          requireValid(active() && host.isFocused() && contents.isFocused(),'请先切换到插件面板');
+        return files.request(command);
+      });
+      if(services.includes('files:read'))contents.ipc.handle('panels:drop',(event,paths:unknown,truncated:unknown)=>{
+        check(event);
+        requireValid(active() && Array.isArray(paths) && paths.length<=2000 &&
+          paths.every(p=>typeof p==='string' && p.length>0 && p.length<=32768) &&
+          typeof truncated==='boolean','无效的拖入文件');
+        return files.drop(paths,truncated);
+      });
+    }
     if(services.some(isClipboardService)){
-      const host=win??owner;
       contents.ipc.handle('panels:clipboard',(event,data:unknown)=>{
         check(event);
         requireValid(isClipboardCommand(data) &&
           services.includes(data.op==='readText'?'clipboard:read':'clipboard:write'),'未声明该剪贴板操作或参数无效');
-        const active=()=>!closed && current() && !contents.isDestroyed() && !host.isDestroyed() &&
-          host.isVisible() && (!view || view.getVisible()) && identity(this.lookup(id))===identity(tool);
         requireValid(active() && host.isFocused() && contents.isFocused(),'请先切换到插件面板');
         return this.clipboard.request(host,tool,data,active);
       });
@@ -260,6 +282,15 @@ export class PluginPanels {
       if(win){win.show(); contents.send('panels:visible');}
       this.events.plugin('activated');
     }catch(error){fault('panel_failed');close();throw error;}
+  }
+
+  async revokeFiles(id:string,service:FileService){
+    await Promise.all([...this.panels.values()].map(async({tool,files,contents})=>{
+      if(!files || tool.id!==id || !panelServices(tool.extension).includes(service))return;
+      const cleanup=files.revoke(service);
+      if(!contents.isDestroyed())contents.send('panels:filesRevoked',service);
+      await cleanup;
+    }));
   }
 
   revokeEvent(id:string,service:EventService){

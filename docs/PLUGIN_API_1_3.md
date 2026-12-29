@@ -141,6 +141,27 @@ parent.postMessage({type:"connbase.storage", id:"reset", op:"delete", key:"inden
 
 宿主从当前包推导存储范围。工作台和独立窗口在获授权后共享同一包的已保存设置，输入和运行结果仍各自保留。未授权、隐藏、停用、锁定、换包时无法继续访问。撤销会关闭面板，保留已保存的设置。数据由本机系统安全存储加密。仅用于界面偏好，禁止保存凭据或业务数据。该服务不会开放任意文件访问、网络、跨包读取或外部调用。
 
+### 面板文件传输
+
+用 `node cli.cjs init transfer --files` 生成[文件分块复制](../examples/sdk/files/panel.html)。无连接绑定的 QuickJS 或 Wasm 面板可在 `runtime.services` 中声明 `files:read`、`files:write` 中的一项或两项，在 `permissions` 的 `ui:panel` 后依次列出。用户在「调用权限」分别授权。读取时由用户选择文件或确认拖入项目，保存时由用户选择目标。插件只能提交建议文件名，不能指定本机路径。
+
+请求使用 `parent.postMessage({type:"connbase.files",id,op,...参数},"*")`。请求 id 遵循面板协议，同一时间不能重复。收到消息后先核对 `event.source === parent`、`type === "connbase.filesResult"` 和 id。成功取 `value`，失败取 `error` 并停止后续处理。文件数据使用 `Uint8Array`，不做字符串转换。下一块的起点按字节计算。
+
+| 操作 | 参数 | 成功时的 value |
+| --- | --- | --- |
+| `pick` | `multiple` 布尔值 | `{files}`。每项有 `handle`、`name`、`size`、`contentType`。取消返回 `null`。 |
+| `read` | `handle`、`offset` 和可选的 `length` | `{bytes,eof}`。单次 1 至 262144 字节，默认 262144。到达末尾可返回空块。 |
+| `beginSave` | `name` 和可选的 `size`、`contentType` | `{handle,chunkBytes}`。取消返回 `null`。大小已知时传入准确字节数，未声明时最多写入 64 MiB。 |
+| `write` | `handle`、`offset` 和非空 `bytes` | `{written,nextOffset}`。从 0 开始顺序写，每次不超过 `chunkBytes`。每块等候确认。 |
+| `finish` | 写入标识 `handle` | 返回 `null`。核对长度、刷盘、复查目标和权限后替换目标文件并结束写入。 |
+| `cancel` | 任一有效 `handle` | 返回 `null`。释放读取标识或丢弃临时写入，不会删除源文件。 |
+
+`pick` 与 `beginSave` 由获得焦点的可见面板在点击或键盘操作中触发，必须等当前选择完成。保存建议名为 1 至 180 个字符的普通文件名，不能含路径、控制字符、设备名、首尾空白或首尾点号。新目标由系统保存框决定。用户仍需核对位置和扩展名。
+
+在声明读取服务的面板中，`connbase.drag` 提供 `active` 和拖动时的位置 `position`。用户确认后，`connbase.dropped` 返回 `position` 与 `value:{dropId,files,truncated}`。坐标 `{x,y}` 相对于面板的左上角。拖入文件另有 `relativePath`，用 `/` 分隔并含顶层文件夹名。取消时 `value` 为 `null`，失败时返回 `error`。最多展开 8 层、2000 个文件，遍历上限 16000 个项目。跳过点开头的项目与符号链接。若 `truncated` 为真，应提示选择不完整并允许用户重新选择。清单使用临时标识保存在内存，实际读取时再打开文件。
+
+每个面板最多保留 4096 个标识，同时最多 4 个保存目标、4 个在途操作。写入连续 5 分钟无操作会自动取消。操作失败或用户取消时，应在 `finally` 中释放不再使用的标识。切走面板后不能继续读写。收到 `connbase.filesRevoked` 后按 `service` 清除对应标识。关闭、锁定工作区、停用、换包会释放整个面板的文件。另一个面板、重新授权或重开均不能复用旧标识。参见 [PanelFileCommand 与返回类型](../sdk/index.d.ts)。
+
 ### 系统剪贴板
 
 在无连接绑定的 QuickJS 或 Wasm 面板中按需申请 `clipboard:read` 与 `clipboard:write`。只复制结果时，设置 `runtime.services: ["clipboard:write"]`、`ui: true` 和 `permissions: ["ui:panel","clipboard:write"]` 即可。用户在「调用权限」分别授权读写。每次访问前，宿主还会显示原生确认框，默认取消。

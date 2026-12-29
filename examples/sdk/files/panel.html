@@ -1,0 +1,164 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+body.cbui-panel { min-height:100vh; gap:var(--cb-space-3); font-size:var(--cb-font-body) }
+header,.actions { flex-wrap:wrap }
+header h1 { margin-right:auto }
+small,th,output { font-size:var(--cb-font-sm); color:var(--cb-secondary) }
+#status,td { overflow-wrap:anywhere }
+#status[data-error=true] { color:var(--cb-danger) }
+progress { flex:1; min-width:70px; accent-color:var(--cb-primary) }
+table { width:100%; text-align:left; border-collapse:collapse; font-variant-numeric:tabular-nums }
+th,td { border-bottom:1px solid var(--cb-border); padding:var(--cb-space-2) }
+th { font-weight:500 }
+th:last-child,td:last-child { text-align:right; width:1%; white-space:nowrap }
+td:nth-child(2) { width:22%; text-align:right }
+th:nth-child(2) { text-align:right }
+#empty { min-height:120px; display:grid; place-content:center; color:var(--cb-secondary); text-align:center }
+body.dragging { outline:2px dashed var(--cb-accent); outline-offset:-6px }
+[hidden] { display:none!important }
+</style></head><body class="cbui-panel cbui-stack">
+<header class="cbui-row">
+  <h1 class="cbui-title">文件分块复制</h1>
+  <button class="cbui-button" id="clear" data-variant="ghost" disabled>清空列表</button>
+  <button class="cbui-button" id="pick" data-variant="primary">选择文件</button>
+</header>
+<output id="status">在「调用权限」授权读取文件和保存文件。</output>
+<section class="cbui-row actions" id="transfer" hidden>
+  <progress max="1" value="0" aria-label="复制进度"></progress>
+  <small id="percent"></small>
+  <button class="cbui-button" id="stop">取消复制</button>
+</section>
+<table aria-label="已选文件" hidden>
+  <thead><tr><th>文件名</th><th>大小</th><th>操作</th></tr></thead>
+  <tbody></tbody>
+</table>
+<div id="empty">选择文件，或将文件和文件夹拖到这里。</div>
+<script>
+const el=id=>document.getElementById(id)
+const list=document.querySelector('tbody'),table=document.querySelector('table'),bar=document.querySelector('progress')
+const pending=new Map()
+let files=[],sequence=0,active=null
+function status(text,error=false){
+  el('status').textContent=text
+  el('status').dataset.error=String(error)
+}
+function call(op,options){
+  const id='files-'+(++sequence)
+  return new Promise((resolve,reject)=>{
+    pending.set(id,{resolve,reject})
+    parent.postMessage({type:'connbase.files',id,op,...options},'*')
+  })
+}
+const release=handle=>call('cancel',{handle}).catch(()=>{})
+async function releaseAll(items){
+  for(let i=0;i<items.length;i+=3)await Promise.all(items.slice(i,i+3).map(item=>release(item.handle)))
+}
+function controls(){
+  el('clear').disabled=!!active || !files.length
+  el('pick').disabled=!!active
+  for(const button of list.querySelectorAll('button'))button.disabled=!!active
+}
+function render(){
+  list.replaceChildren()
+  table.hidden=!files.length
+  el('empty').hidden=!!files.length
+  for(const file of files){
+    const row=list.insertRow(),name=file.relativePath||file.name
+    row.insertCell().textContent=name
+    row.insertCell().textContent=file.size.toLocaleString('zh-CN')+' B'
+    const button=document.createElement('button')
+    button.className='cbui-button'
+    button.dataset.size='sm'
+    button.textContent='另存为'
+    button.setAttribute('aria-label','另存为 '+name)
+    button.onclick=()=>copy(file)
+    row.insertCell().append(button)
+  }
+  controls()
+}
+function accept(selection){
+  if(!selection)return status('已取消选择')
+  const old=files
+  files=selection.files
+  render()
+  void releaseAll(old)
+  status('已选择 '+files.length+' 个文件'+(selection.truncated?' · 超出展开限制，部分文件未列出':''),selection.truncated)
+}
+el('pick').onclick=async()=>{
+  active={}
+  controls()
+  try{accept(await call('pick',{multiple:true}))}
+  catch(error){status(error.message,true)}
+  finally{active=null;controls()}
+}
+el('clear').onclick=async()=>{
+  const old=files
+  files=[]
+  render()
+  status('已清空列表，源文件未删除')
+  await releaseAll(old)
+}
+el('stop').onclick=()=>{
+  if(active){
+    active.cancelled=true
+    el('stop').disabled=true
+  }
+}
+async function copy(file){
+  const task=active={}
+  controls()
+  let handle
+  try{
+    const target=await call('beginSave',{name:file.name,size:file.size,contentType:file.contentType})
+    if(!target)return status('已取消保存')
+    handle=target.handle
+    status('正在复制 '+file.name)
+    el('transfer').hidden=false
+    el('stop').disabled=false
+    bar.value=0
+    el('percent').textContent='0%'
+    for(let offset=0;offset<file.size && !task.cancelled;){
+      const {bytes}=await call('read',{handle:file.handle,offset,length:target.chunkBytes})
+      if(task.cancelled)break
+      const {nextOffset}=await call('write',{handle,offset,bytes})
+      offset=nextOffset
+      bar.value=offset/file.size
+      el('percent').textContent=Math.floor(bar.value*100)+'%'
+    }
+    if(task.cancelled)return status('已取消复制，原文件未替换')
+    el('stop').disabled=true
+    await call('finish',{handle})
+    handle=null
+    status('已保存 '+file.name+' · '+file.size.toLocaleString('zh-CN')+' 字节')
+  }catch(error){status(error.message,true)}
+  finally{
+    if(handle)await release(handle)
+    active=null
+    el('transfer').hidden=true
+    controls()
+  }
+}
+window.addEventListener('message',event=>{
+  if(event.source!==parent)return
+  const reply=event.data
+  if(reply?.type==='connbase.filesResult' && pending.has(reply.id)){
+    const {resolve,reject}=pending.get(reply.id)
+    pending.delete(reply.id)
+    if(reply.error)reject(Error(reply.error))
+    else resolve(reply.value)
+  }else if(reply?.type==='connbase.drag'){
+    document.body.classList.toggle('dragging',reply.active)
+  }else if(reply?.type==='connbase.dropped'){
+    document.body.classList.remove('dragging')
+    if(reply.error)return status(reply.error,true)
+    if(active){
+      if(reply.value)void releaseAll(reply.value.files)
+      return
+    }
+    accept(reply.value)
+  }else if(reply?.type==='connbase.filesRevoked'){
+    if(active)active.cancelled=true
+    if(reply.service==='files:read'){files=[];render()}
+    status((reply.service==='files:read'?'读取文件':'保存文件')+'权限已撤销',true)
+  }
+})
+</script></body></html>

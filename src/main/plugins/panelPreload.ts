@@ -1,6 +1,7 @@
 import { ipcRenderer } from 'electron';
 import { scriptLimits } from '../../shared/types/pluginScript';
 import {isClipboardCommand} from '../../shared/utils/panelClipboard';
+import {dropBridge,installPanelFiles} from './panelFileBridge';
 import type {PanelEventBatch,PanelUnsubscribed,PanelService} from '../../../sdk';
 import type { AppSettings } from '../../shared/types/workspace';
 import styles from '../../../design-system/connbase.css';
@@ -50,6 +51,7 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
     ipcRenderer.on('panels:visible',()=>{visible=true;ready();});
     const {html,theme,services}:{html:string;theme:Theme;services:PanelService[]}=await ipcRenderer.invoke('panels:load');
     const storage=services.includes('storage:local');
+    installPanelFiles(frame,services);
     const outstanding=new Map<string,{subscription:string;batch:string}>();
     ipcRenderer.on('panels:events',(_event,data:PanelEventBatch|PanelUnsubscribed)=>{
       if(data.type==='connbase.events')outstanding.set(data.service,{subscription:data.subscription,batch:data.batch});
@@ -61,7 +63,7 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
     frame.addEventListener('load',()=>{loaded=true;ready();});
     frame.srcdoc = '<!DOCTYPE html><html data-cb-theme="'+current+'">'+
       '<meta http-equiv="Content-Security-Policy" content="'+policy+'">'+
-      '<style>'+styles+'</style>'+panelBridge+html;
+      '<style>'+styles+'</style>'+panelBridge+dropBridge+html;
     let busy=false,saving=false,started=0,count=0;
     let observeStart=0,observeCount=0;
     let copying=false;
