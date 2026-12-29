@@ -51,7 +51,24 @@ export type PanelRoute={toolId:string;revision:string} & (
   | Extract<import('../../../sdk').WorkspaceCommand,{op:'openPanel'|'openWorkbench'}>
   | {op:'openFiles'|'cancelFiles';source:string}
 );
-export type PanelAction='palette'|'return'|'closed'|'dismiss'|{title:string};
+export type PanelAction='palette'|'agent'|'return'|'closed'|'dismiss'|{title:string};
+export interface PanelAiDraft {
+  id:string;
+  toolId:string;
+  name:string;
+  viewId:string|null;
+  title:string;
+  prompt:string;
+  context:string;
+  mode:'ask'|'agent';
+  send:boolean;
+}
+export interface PanelSuggestions {
+  name:string;
+  generation:string;
+  items:Array<{id:string;label:string}>;
+}
+export type PanelAiEvent={draft:PanelAiDraft}|{expired:string}|{refresh:string};
 
 export interface ExtensionApi extends BindingApi {
   getAccess(id:string): Promise<ExtensionAccess>;
@@ -64,6 +81,10 @@ export interface ExtensionApi extends BindingApi {
   focusPanel(token:string):Promise<void>;
   releasePanel(token:string):Promise<void>;
   onPanelAction(listener:(token:string,action:PanelAction)=>void):()=>void;
+  onPanelAi(listener:(event:PanelAiEvent)=>void):()=>void;
+  panelSuggestions(token:string):Promise<PanelSuggestions|undefined>;
+  selectSuggestion(token:string,generation:string,id:string):Promise<PanelAiDraft>;
+  releaseConversation(id:string):Promise<void>;
   onPanelEdit(listener:(message:EditMessage)=>void):()=>void;
   answerPanelEdit(request:string,answer:EditAnswer):Promise<boolean>;
   onPanelRoute(listener:(route:PanelRoute)=>void):()=>void;

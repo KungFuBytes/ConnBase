@@ -219,7 +219,7 @@
       } } } } } },
       "then": {
         "properties": { "permissions": {
-          "type":"array", "minItems":2, "maxItems":89,
+          "type":"array", "minItems":2, "maxItems":90,
           "items":{"anyOf":[{"enum":["ui:panel","ai:tool"]},{"$ref":"#/definitions/panelService"}]},
           "contains":{"const":"ui:panel"}
         } },
@@ -244,7 +244,8 @@
             {"type":"array","minItems":14,"maxItems":14,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
             {"type":"array","minItems":15,"maxItems":15,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
             {"type":"array","minItems":16,"maxItems":16,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
-            {"type":"array","minItems":17,"maxItems":17,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]}
+            {"type":"array","minItems":17,"maxItems":17,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":18,"maxItems":18,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]}
         ] } } },
         "else": { "properties": { "permissions": { "oneOf": [
             {"type":"array","minItems":2,"maxItems":2,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"}]},
@@ -261,7 +262,8 @@
             {"type":"array","minItems":13,"maxItems":13,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
             {"type":"array","minItems":14,"maxItems":14,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
             {"type":"array","minItems":15,"maxItems":15,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
-            {"type":"array","minItems":16,"maxItems":16,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]}
+            {"type":"array","minItems":16,"maxItems":16,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":17,"maxItems":17,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]}
         ] } } }
       },
       "allOf":[
@@ -383,6 +385,13 @@
           } } } } } },
           "then": { "properties": { "permissions":{"type":"array","contains":{"const":"connections:edit"}} } },
           "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"connections:edit"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"ai:conversation"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"ai:conversation"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"ai:conversation"}}} } }
         }
       ]
     }
@@ -409,7 +418,7 @@
         }}
       }
     },
-    "service": {"enum": ["storage:local","events:connections","events:queries","events:transfers","events:ai","events:plugins","clipboard:read","clipboard:write","files:read","files:write","workspace:tabs","workspace:files","workspace:floating","panel:fullscreen","connections:edit"]},
+    "service": {"enum": ["storage:local","events:connections","events:queries","events:transfers","events:ai","events:plugins","clipboard:read","clipboard:write","files:read","files:write","workspace:tabs","workspace:files","workspace:floating","panel:fullscreen","connections:edit","ai:conversation"]},
     "networkService": {
       "description":"每个 HTTPS 来源分别授权。每包最多 64 个。CLI 另核对来源数量、权限值及顺序。",
       "type":"string", "maxLength":275, "pattern":"^network:https://(?=.{1,253}(?::|$))(?:(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?!(?:local|localhost|internal|localdomain|home|lan|arpa|onion|invalid|test)(?::|$))[a-z]{2,63}(?::(?!443$)(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
@@ -425,27 +434,47 @@
       "properties": {
         "type": { "enum": ["quickjs","wasm"] },
         "entry": { "enum": ["index.mjs","index.wasm"] },
-        "views": { "$ref": "#/definitions/views" },
-        "services": { "type":"array", "minItems":1, "maxItems":87, "uniqueItems":true, "items":{"$ref":"#/definitions/panelService"} }
+        "views": { "$ref": "#/definitions/panelViews" },
+        "services": { "type":"array", "minItems":1, "maxItems":88, "uniqueItems":true, "items":{"$ref":"#/definitions/panelService"} }
       },
+      "allOf": [{
+        "if":{"properties":{"services":{"type":"array","allOf":[
+          {"contains":{"const":"workspace:tabs"}},{"contains":{"const":"ai:conversation"}}
+        ]}}},
+        "else":{"properties":{"views":{"$ref":"#/definitions/views"}}}
+      }],
       "if": { "properties": { "type": { "const": "quickjs" } } },
       "then": { "properties": { "entry": { "const": "index.mjs" } } },
       "else": { "properties": { "entry": { "const": "index.wasm" } } }
+    },
+    "recommendation": {
+      "type":"object","additionalProperties":false,"required":["id","label","prompt"],
+      "properties":{
+        "id":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,31}$"},
+        "label":{"type":"string","minLength":1,"maxLength":200},
+        "prompt":{"type":"string","minLength":1,"maxLength":32000},
+        "order":{"type":"integer","minimum":-1000000,"maximum":1000000}
+      }
     },
     "view": {
       "type": "object", "required": ["id","slot","label"], "additionalProperties": false,
       "properties": {
         "id": { "type":"string", "pattern":"^[a-z][a-z0-9_-]{0,31}$" },
         "slot": { "enum": ["workbench","result","task"] },
+        "recommendations":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":20,"items":{"$ref":"#/definitions/recommendation"}},
         "source": { "$ref": "#/properties/id" },
         "output": { "enum": ["text","json","table"] },
         "label": { "$ref": "#/definitions/role/properties/label" }
       },
+      "allOf":[{"if":{"properties":{"slot":{"const":"workbench"}}},"else":{"properties":{"recommendations":false}}}],
       "if": { "properties": { "slot": { "const": "task" } } },
       "then": { "properties":{"source":true,"output":true}, "required": ["source","output"] },
       "else": { "properties": { "source": false, "output": false } }
     },
     "views": {
+      "allOf":[{"$ref":"#/definitions/panelViews"},{"type":"array","items":{"type":"object","properties":{"recommendations":false}}}]
+    },
+    "panelViews": {
       "type":"array", "minItems":1, "maxItems":8, "uniqueItems":true, "items":{"$ref":"#/definitions/view"}
     },
     "boundTool": {

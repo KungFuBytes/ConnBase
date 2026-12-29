@@ -14,6 +14,7 @@ export interface Conversation {
   context?: AgentContextHint;
   messages: AgentMessage[];
   binlog?: BinlogSnapshot;
+  panel?: import('../../../shared/types/pluginScript').PanelAiDraft & {expired?:boolean};
   comparison?: AgentReadBinding;
 }
 
@@ -32,6 +33,7 @@ export function initialChat(id: string): ChatState {
 }
 
 export function titleFor(thread: Conversation): string {
+  if (thread.panel) return thread.panel.title;
   if (thread.binlog) return 'Binlog · ' + thread.binlog.file + ' @ ' + thread.binlog.position;
   return (thread.messages[0]?.content || thread.draft).trim().split('\n')[0].slice(0, 60) || '新对话';
 }
@@ -53,6 +55,7 @@ type Action =
   | { kind: 'new'; thread: Conversation }
   | { kind: 'compare'; id: string; comparison: AgentReadBinding }
   | { kind: 'revoke'; grant: string }
+  | { kind: 'expirePanel'; id: string }
   | { kind: 'select'; id: string }
   | { kind: 'delete'; id: string; fallbackId: string }
   | { kind: 'draft'; draft: string }
@@ -90,13 +93,15 @@ function streamReply(message: AgentMessage, event: AgentStreamEvent): AgentMessa
 export function chatReducer(state: ChatState, action: Action): ChatState {
   const active = state.threads.find(t => t.id === state.currentId)!;
   switch (action.kind) {
+    case 'expirePanel':
+      return {...state,threads:state.threads.map(t=>t.panel?.id===action.id?{...t,panel:{...t.panel,expired:true}}:t)};
     case 'revoke':
       return { ...state, threads: state.threads.map(t => t.comparison?.grant === action.grant
         ? { ...t, comparison: { ...t.comparison, grant: '' } } : t) };
     case 'compare': {
       if (state.run) return state;
       const thread = { ...newConversation(action.id), comparison: action.comparison };
-      if (!active.messages.length && !active.context && !active.binlog && !active.comparison) {
+      if (!active.messages.length && !active.context && !active.binlog && !active.comparison && !active.panel) {
         return { ...state, currentId: thread.id,
           threads: [{ ...thread, draft: active.draft }, ...state.threads.filter(t => t !== active)] };
       }
@@ -105,7 +110,7 @@ export function chatReducer(state: ChatState, action: Action): ChatState {
     case 'new':
       return {
         ...state, currentId: action.thread.id,
-        threads: [action.thread, ...state.threads.filter(t => t.messages.length || t.draft.trim() || t.binlog || t.comparison)],
+        threads: [action.thread, ...state.threads.filter(t => t.messages.length || t.draft.trim() || t.binlog || t.comparison || t.panel)],
       };
     case 'select':
       return state.threads.some(t => t.id === action.id) ? { ...state, currentId: action.id } : state;
@@ -118,7 +123,7 @@ export function chatReducer(state: ChatState, action: Action): ChatState {
     case 'draft':
       return { ...state, threads: state.threads.map(t => t === active ? { ...t, draft: action.draft } : t) };
     case 'context':
-      if (active.messages.length || active.binlog || active.comparison || (active.draft.trim() && active.context?.connectionId)) {
+      if (active.messages.length || active.binlog || active.comparison || active.panel || (active.draft.trim() && active.context?.connectionId)) {
         // Changing the target must never replay a different connection's conversation.
         return chatReducer(state, { kind: 'new', thread: newConversation(action.id, action.context) });
       }

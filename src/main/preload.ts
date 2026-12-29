@@ -72,6 +72,14 @@ const api: NexusApi = {
     placePanel:(token,bounds)=>ipcRenderer.invoke('extensions:placePanel',token,bounds),
     focusPanel:token=>ipcRenderer.invoke('extensions:focusPanel',token),
     releasePanel:token=>ipcRenderer.invoke('extensions:releasePanel',token),
+    panelSuggestions:token=>ipcRenderer.invoke('extensions:panelSuggestions',token),
+    selectSuggestion:(token,generation,id)=>ipcRenderer.invoke('extensions:selectSuggestion',token,generation,id),
+    releaseConversation:id=>ipcRenderer.invoke('extensions:releaseConversation',id),
+    onPanelAi:listener=>{
+      const handler=(_event:IpcRendererEvent,message:import('../shared/types/pluginScript').PanelAiEvent)=>listener(message);
+      ipcRenderer.on('extensions:panelAi',handler);
+      return ()=>{ipcRenderer.removeListener('extensions:panelAi',handler);};
+    },
     onPanelEdit:listener=>{
       const handler=(_event:IpcRendererEvent,message:import('../shared/types/pluginScript').EditMessage)=>listener(message);
       ipcRenderer.on('extensions:panelEdit',handler);

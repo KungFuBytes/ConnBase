@@ -255,6 +255,7 @@ try {
     workspace:['workspace',['index.mjs','panel.html']],
     'panel-resources':['panel-resources',['index.mjs','panel.html','assets']],
     'connection-draft':['connection-draft',['index.mjs','panel.html']],
+    'panel-ai':['panel-ai',['index.mjs','panel.html']],
     protocol: ['protocol',['index.mjs']],
     pipeline: ['pipeline',[]],
     stdio: ['stdio',['main.go']],
@@ -273,6 +274,7 @@ try {
     }
     const dir = JSON.parse(cli('check',folder));
     if(runtime==='connection-draft')assert.deepEqual(dir.services,['connections:edit']);
+    if(runtime==='panel-ai')assert.deepEqual(dir.services,['workspace:tabs','ai:conversation']);
     if(runtime==='panel-resources'){
       assert.deepEqual(dir.locales,['zh-CN','en']);
       assert.deepEqual(dir.services,['panel:fullscreen']);

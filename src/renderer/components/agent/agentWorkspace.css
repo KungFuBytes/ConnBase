@@ -83,6 +83,13 @@
 .cbai-center { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .cbai-scroll { flex: 1; overflow: auto; display: flex; flex-direction: column; padding: 0 clamp(16px, 3vw, 46px); }
 .cbai-start { margin: auto; width: min(100%, 680px); padding: 24px 0; }
+.cbai-suggestions { overflow-wrap: anywhere; max-height: min(36vh, 320px); overflow: auto; flex: none; }
+.cbai-suggestions button { white-space: normal; overflow-wrap: anywhere; }
+.cbai-panel-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; padding: 14px 0; border-bottom: var(--ai-line); }
+.cbai-panel-summary > div { flex: 1 1 160px; min-width: 0; }
+.cbai-composer > .cbai-other-prompts { max-height: 32vh; overflow: auto; padding: 0 6px 8px; }
+.cbai-other-prompts summary { color: var(--cb-accent); cursor: pointer; font-size: 12px; }
+.cbai-other-prompts .cbai-suggestions { padding: 8px 0; }
 .cbai-start h1 { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
 .cbai-start p { color: var(--cb-secondary); text-align: center; }
 .cbai-prompts { border-top: var(--ai-line); }

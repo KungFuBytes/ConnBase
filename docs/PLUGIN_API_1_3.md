@@ -164,6 +164,36 @@ ScriptResult 序列化后上限 256 KiB。text 结果只有 type 和字符串 te
 
 **进入全屏**　在 `extension.runtime.services` 和 `permissions` 中列出 `panel:fullscreen`，等待授权。在用户点击事件内检查 `fullscreen` 与 `document.fullscreenEnabled`，再调用并等待 `document.documentElement.requestFullscreen()`。通过 `fullscreenchange` 更新按钮，退出调用 `document.exitFullscreen()`。用户按 Esc、隐藏面板或撤销授权会退出全屏。置顶浮窗不开放全屏。
 
+### 面板发起 AI 会话
+
+[批次耗时分析](../examples/sdk/panel-ai/panel.html)通过 `connbase.workspace` 提交草稿。清单在 `extension.runtime.services` 和 `permissions` 中列出 `ai:conversation`。仅限无连接绑定的 QuickJS 或 Wasm 面板。工作台推荐问题属于当前面板实例，主窗口展示推荐时只取当前工作台标签的列表。默认面板可动态提供，带有 `viewId` 的子面板还可使用[清单声明](../examples/sdk/panel-ai/manifest.json)的默认项。
+
+| 操作 | 必填 | 可选 | 成功返回 |
+| --- | --- | --- | --- |
+| `openConversation` | `title`、`prompt`、`context` | `mode` 默认 `ask`，`send` 默认 `false` | `{opened:true}`，只代表已交给主窗口 |
+| `setRecommendations` | `context` | `items` 会整体替换推荐，省略时使用清单默认项，空数组清除 | `null` |
+| `clearRecommendations` | 无 | 无 | `null` |
+
+每个请求附带独立的 `id`，响应为 `connbase.workspaceResult`。更新和清除推荐不要求用户手势。打开会话需面板可见且用户点击或按键。示例中两次调用各用一个请求编号。
+
+```js
+const context = { resource: { name: '导入任务' }, items: [{ status: '等待' }] }
+parent.postMessage({
+  type: 'connbase.workspace', id: 'suggest_1', op: 'setRecommendations', context,
+  items: [{ id: 'wait', label: '检查 {{resource.name}}', prompt: '解释状态 {{items.0.status}}', order: 10 }]
+}, '*')
+document.querySelector('button').onclick = () => parent.postMessage({
+  type: 'connbase.workspace', id: 'ask_2', op: 'openConversation',
+  title: '导入任务', prompt: '现在还缺哪些排查信息？', context, mode: 'ask', send: true
+}, '*')
+```
+
+- `title` 和推荐的 `label` 为 1 至 200 个字符，单行。问题 `prompt` 为 1 至 32000 个字符。长度按 UTF-16 代码单元计。不能只含空白。
+- `context` 顶层必须为普通 JSON 对象。序列化后最多 2 MiB UTF-8，深度不超过 32，最多 10 万个节点。不接收日期对象、二进制对象、非有限数、循环引用或原型相关的键。只带必要且已脱敏的字段。快照会发给用户核对的模型。
+- 推荐项使用同一套[清单规则](../sdk/MANIFEST.md#工作台推荐问题)。按 `order` 升序，同值保留原顺序，最多显示五项。双花括号中按点逐级取对象自身的键或从零起算的数组下标，只代入字符串、布尔值或数字。缺值、未解析或展开后超限的整项隐藏。禁止 `__proto__`、`constructor` 和 `prototype`。
+- `ask` 使用固定快照、当前问题及本会话最近六轮完成的问答。工具列表为空。`agent` 需要 `extension.ai: true`、单独的 `ai:tool` 权限和用户授权，模型只能调用该插件已授权的本地计算入口。结构保护会阻止计算。推荐问题在该工具已获授权时使用 Agent，否则使用 Ask。两种模式都不继承数据库、终端、文件或其他插件的权限。快照中的连接标识仅是数据。
+- 点击推荐或使用 `send: true` 时，如果已有可用模型，直接打开核对窗口。每次都由用户确认发送。插件收不到模型配置或回答。刷新资源不改写已有会话，列表不写入历史。关闭面板或撤权会停止请求，恢复授权须新开会话。主窗口至多同时保留 16 个有效面板快照。退出应用后清除会话。
+
 ### 预填已保存的连接
 
 [连接调整助手](../examples/sdk/connection-draft/panel.html)声明 `connections:edit`，在面板里提供两个必须由用户点击或按键触发的操作。两次均发送 `connbase.workspace`，在 `connbase.workspaceResult` 中检查 `event.source === parent`、请求 ID 和 `error`。类型见 `EditField`、`EditChoice` 和 `EditCommand`。

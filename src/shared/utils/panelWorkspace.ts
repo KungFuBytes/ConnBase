@@ -1,5 +1,6 @@
 import type {WorkspaceService} from '../../../sdk';
 import {validEditFields} from './connectionEdits';
+import {validPanelAi} from './panelAi';
 
 const entry=(id:unknown)=>typeof id==='string' && /^[a-z][a-z0-9_-]{0,31}$/.test(id);
 const dimension=(n:unknown)=>typeof n==='number' && Number.isSafeInteger(n) && n>0 && n<=16384;
@@ -27,6 +28,9 @@ export function workspaceService(input:unknown):WorkspaceService|undefined{
       break;
     case 'openWorkbench': if(only('viewId') && entry(viewId))return 'workspace:tabs';break;
     case 'openFiles': if(only())return 'workspace:files';break;
+    case 'setRecommendations':case 'clearRecommendations':case 'openConversation':
+      if(validPanelAi(input))return 'ai:conversation';
+      break;
     case 'getEditFields': if(only())return 'connections:edit';break;
     case 'openEdit':
       if(only('ticket','fields') && typeof data.ticket==='string' &&

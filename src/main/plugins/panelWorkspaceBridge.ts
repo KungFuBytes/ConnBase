@@ -54,7 +54,7 @@ export function installPanelWorkspace(frame:HTMLIFrameElement,services:PanelServ
     const now=performance.now();
     if(now-start>=1000){count=0;start=now;}
     if(op!=='endDrag' && (++count>16 || pending.size>=4))return reply({error:'工作台操作过于频繁'});
-    if(op!=='getTitle' && op!=='setTitle' && op!=='endDrag'){
+    if(op!=='setRecommendations' && op!=='clearRecommendations' && op!=='getTitle' && op!=='setTitle' && op!=='endDrag'){
       if(document.activeElement!==frame || !document.hasFocus() || !navigator.userActivation.isActive)
         return reply({error:'请在面板内点击或按键操作'});
       if(op.startsWith('open')){

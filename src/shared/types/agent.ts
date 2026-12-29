@@ -187,6 +187,8 @@ export interface AgentRunRequest {
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
   /** Exclusive with context, overrides, and binlogAnalysis. */
   readGrant?: string;
+  /** Host-side snapshot id, with the recipient reviewed for this turn. */
+  panel?: Pick<AgentReadScope,'recipient'|'schemaOnlyPrivacy'|'offlineMode'> & {id:string};
   context?: AgentContextHint;
   profileId?: string;
   permissionMode?: AgentPermissionMode;

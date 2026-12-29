@@ -100,9 +100,15 @@ export type PipelineStep = { id: string; version: string };
 export type PipelineSteps = [
   PipelineStep, PipelineStep, PipelineStep?, PipelineStep?, PipelineStep?, PipelineStep?, PipelineStep?, PipelineStep?,
 ];
+export interface PanelRecommendation {id:string;label:string;prompt:string;order?:number}
+export type PanelAiCommand=
+  | {op:'openConversation';title:string;prompt:string;context:Record<string,unknown>;mode?:'ask'|'agent';send?:boolean}
+  | {op:'setRecommendations';context:Record<string,unknown>;items?:PanelRecommendation[]}
+  | {op:'clearRecommendations'};
 /** Host-rendered surfaces. Declaring a view grants no data access. */
 export type ToolView = {id:string;label:string} & (
-  | {slot:'workbench'|'result'}
+  | {slot:'workbench';recommendations?:PanelRecommendation[]}
+  | {slot:'result'}
   | {slot:'task';source:string;output:ScriptResult['type']}
 );
 export interface TaskViewInput {kind:'task';source:string;result:ScriptResult}
@@ -252,7 +258,7 @@ export type EditField=
   | {key:Exclude<keyof EditFields,'port'>;type:'text'|'hostname'|'password'|'color';maxLength:number;allowEmpty:boolean};
 export type EditChoice={ticket:string;fields:EditField[]};
 export type EditCommand={op:'getEditFields'}|{op:'openEdit';ticket:string;fields?:EditFields};
-export type WorkspaceService='workspace:tabs'|'workspace:files'|'workspace:floating'|'connections:edit';
+export type WorkspaceService='workspace:tabs'|'workspace:files'|'workspace:floating'|'connections:edit'|'ai:conversation';
 export type PanelSurface={kind:'tab'|'window'|'floating';viewId:string|null;context?:string};
 export type PanelEnvironment={locale:string;theme:'dark'|'light';fontSize:number;fullscreen:boolean;assetBase?:string;assets?:string[]};
 export type PanelEnvironmentChanged={type:'connbase.environment'} & PanelEnvironment;
@@ -262,6 +268,7 @@ export type PanelAssetReply={type:'connbase.assetResult';id:string} &
 export type PanelReady={type:'connbase.ready';services:PanelService[];surface?:PanelSurface} & PanelEnvironment;
 export type WorkspaceCommand=
   | EditCommand
+  | PanelAiCommand
   | {op:'openPanel';viewId:null}
   | {op:'openPanel';viewId:string;context?:string}
   | {op:'openWorkbench';viewId:string}

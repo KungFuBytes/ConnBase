@@ -29,6 +29,7 @@ import {FloatingWindow,floatingLayout} from './floatingWindow';
 import {requireValid} from '../tools/localToolPackage';
 import {panelBounds} from './panelGeometry';
 import {PanelEdits} from './panelEdits';
+import {PanelAi} from './panelAi';
 import {PanelAssets} from './panelAssets';
 import {PanelFullscreen} from './panelFullscreen';
 import {localizedTool,defaultPluginLocale} from '../../shared/plugins/localization';
@@ -71,6 +72,7 @@ interface Panel {
 
 export class PluginPanels {
   readonly events=new PanelEvents();
+  readonly ai=new PanelAi();
   private readonly clipboard:PanelClipboard;
   private panels=new Map<string,Panel>();
   private locale=defaultPluginLocale;
@@ -255,15 +257,27 @@ export class PluginPanels {
       contents.send('panels:environment',env);
     };
     const surface:PanelSurface={kind:floating?'floating':view?'tab':'window',viewId:null,...entry};
+    const focusOwner=()=>{
+      if(owner.isMinimized())owner.restore();
+      if(!owner.isVisible())owner.show();
+      owner.focus();
+      parent.focus();
+    };
     const route=(message:PanelRoute)=>{
-      if(message.op!=='cancelFiles'){
-        if(owner.isMinimized())owner.restore();
-        if(!owner.isVisible())owner.show();
-        owner.focus();
-        parent.focus();
-      }
+      if(message.op!=='cancelFiles')focusOwner();
       parent.send('extensions:panelRoute',message);
     };
+    const live=()=>!closed && current() && !contents.isDestroyed() && identity(this.lookup(id))===identity(tool);
+    const workbench=toolViews(tool.extension,'workbench').find(v=>v.id===surface.viewId);
+    const conversation=services.includes('ai:conversation') && this.ai.bind(key,{
+      toolId:id,name:display.name,viewId:surface.viewId,live,pin:()=>this.grants.pin(tool,'ai:conversation'),
+      defaults:workbench?.slot==='workbench'?workbench.recommendations:undefined,
+      compute:()=>{const allowed=this.grants.pin(tool,'ai');return allowed()?allowed:undefined;},
+    },message=>{
+      if(!current())return;
+      if('draft' in message){fullscreen.exit();focusOwner();}
+      parent.send('extensions:panelAi',message);
+    });
     const source={toolId:id,revision:toolRevision(tool)};
     const cancelChooser=()=>{
       if(choosing && current())route({...source,op:'cancelFiles',source:key});
@@ -278,6 +292,7 @@ export class PluginPanels {
       if(service==='workspace:floating' && floating)return close();
       if(service==='workspace:files')cancelChooser();
       if(service==='connections:edit')this.edits.cancel(key);
+      if(service==='ai:conversation' && current())parent.send('extensions:panelAi',{refresh:key});
       if(service==='workspace:tabs'){
         if(view && entry)return dismiss();
         if(customTitle!==null)setTitle(null);
@@ -287,6 +302,7 @@ export class PluginPanels {
     const close=()=>{
       if(closed)return;
       closed=true;
+      this.ai.detach(key);
       cancelChooser();
       this.edits.cancel(key);
       floating?.dispose();
@@ -328,10 +344,11 @@ export class PluginPanels {
     if(view)contents.on('before-input-event',(event,input)=>{
       if(fullscreen.visible || input.type!=='keyDown' || input.isComposing || !view.getVisible() || !current())return;
       const palette=(input.control || input.meta) && input.key.toLowerCase()==='k';
-      if(!palette && input.key!=='Escape')return;
+      const agent=(input.control || input.meta) && input.key.toLowerCase()==='l';
+      if(!palette && !agent && input.key!=='Escape')return;
       event.preventDefault();
       parent.focus();
-      send(palette?'palette':'return');
+      send(palette?'palette':agent?'agent':'return');
     });
     const fault=(code:'panel_failed'|'panel_crashed')=>{
       if(reported || closed || owner.isDestroyed())return;
@@ -367,12 +384,18 @@ export class PluginPanels {
         const service=workspaceService(command);
         requireValid(service && services.includes(service),'工作台操作无效或未声明');
         requireValid(active() && (command.op==='getTitle' || command.op==='setTitle' || command.op==='endDrag' ||
+          command.op==='setRecommendations' || command.op==='clearRecommendations' ||
           (host.isFocused() && contents.isFocused())),'请先切换到插件面板');
         const granted=this.grants.pin(tool,service);
         if(!granted())return {error:'请先在调用权限中授权'+serviceInfo(service).label};
         if('viewId' in command && command.viewId &&
           !toolViews(tool.extension,'workbench').some(v=>v.id===command.viewId))return {error:'未声明此工作台入口'};
         switch(command.op){
+          case 'openConversation':case 'setRecommendations':case 'clearRecommendations':
+            if(!conversation)return {error:'未声明 AI 会话'};
+            if(command.op==='openConversation' && command.mode==='agent' && !this.grants.pin(tool,'ai')())
+              return {error:'请单独授权本插件的 AI 计算工具'};
+            return conversation(command);
           case 'getTitle':return {value:title};
           case 'setTitle':setTitle(command.title);break;
           case 'close':dismiss();break;
@@ -383,19 +406,12 @@ export class PluginPanels {
             return this.edits.request({
               key,
               live:()=>{
-                try{return !closed && current() && !contents.isDestroyed() && granted() &&
-                  identity(this.lookup(id))===identity(tool);}
+                try{return live() && granted();}
                 catch{return false;}
               },
               send:message=>{
                 if(!current())throw Error(expired);
-                if(message.op!=='cancelEdit'){
-                  fullscreen.exit();
-                  if(owner.isMinimized())owner.restore();
-                  if(!owner.isVisible())owner.show();
-                  owner.focus();
-                  parent.focus();
-                }
+                if(message.op!=='cancelEdit'){fullscreen.exit();focusOwner();}
                 parent.send('extensions:panelEdit',{...source,...message});
               },
             },command);

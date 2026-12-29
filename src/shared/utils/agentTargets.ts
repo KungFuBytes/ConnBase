@@ -18,7 +18,8 @@ export function matchesAgentTarget(target: AgentReadScope['targets'][number], co
     state?.status === 'connected' && !!state.connectedAt && state.connectedAt === target.connectedAt;
 }
 
-export function matchesAgentRecipient(scope: AgentReadScope, config?: AgentConfig | null): boolean {
+export function matchesAgentRecipient(scope: Pick<AgentReadScope,'recipient'|'schemaOnlyPrivacy'|'offlineMode'>,
+  config?: AgentConfig | null): boolean {
   const profile = config?.profiles.find(p => p.id === config.activeProfileId);
   const recipient = scope?.recipient;
   return !!config && !!profile && !!recipient && profile.id === recipient.id &&

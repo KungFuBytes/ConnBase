@@ -17,6 +17,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { AgentTurn } from './AgentTurn';
 import { AgentTargetPicker } from './AgentTargetPicker';
 import { BinlogFacts, BinlogPreview } from './BinlogReview';
+import {PanelReview,PanelSummary,panelMode,usePanelChat} from './PanelChat';
 import { chatReducer, initialChat, messageHistory, newConversation, titleFor } from './agentSessions';
 import './agentWorkspace.css';
 
@@ -67,7 +68,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ width, workspace }) => {
   const request = useRef<string | null>(null);
   const { run, threads } = state;
   const active = threads.find(t => t.id === state.currentId)!;
-  const { messages, context, draft, binlog, comparison } = active;
+  const { messages, context, draft, binlog, comparison, panel } = active;
   const invalidScope = !!comparison && (!comparison.grant || !matchesAgentRecipient(comparison.scope, agentConfig) ||
     comparison.scope.targets.some(t => !matchesAgentTarget(t, connections.find(c => c.id === t.connectionId), statuses[t.connectionId])));
   const visibleThreads = threads.filter(t => titleFor(t).toLowerCase().includes(query.trim().toLowerCase()));
@@ -86,6 +87,15 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ width, workspace }) => {
     context.esIndex, context.redisDb != null ? 'db' + context.redisDb : '', context.sftpPath].filter(Boolean).join(' / ') : '';
   const setDraft = (draft: string) => dispatch({ kind: 'draft', draft });
   const resetNavigation = () => { setDrawer(''); setRemoveId(''); setPreview(false); setQuery(''); setPicking(false); };
+  const {suggestions,release:releasePanel}=usePanelChat(source=>{
+    resetNavigation();
+    useAppStore.getState().toggleAgentPanel(true);
+    dispatch({kind:'new',thread:{...newConversation(uuidv4(),undefined,source.prompt),panel:source}});
+    if(source.send && !missingModel)setPreview(true);
+  },id=>dispatch({kind:'expirePanel',id}));
+  const blockedPanel=panel?.expired?'原面板已关闭或授权已变化，请从面板重新发起。':
+    panel?.mode==='agent' && agentConfig?.schemaOnlyPrivacy?'结构保护已阻止插件计算，请使用仅快照模式。':'';
+  const showSuggestions=!!suggestions && !messages.length && !binlog && !panel && !comparison && !draft && !context;
 
   function release(grant?: string) {
     if (!grant || !grants.current.delete(grant)) return;
@@ -185,16 +195,20 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ width, workspace }) => {
   }
 
   async function send(confirmed = false) {
-    if (!panelOpen || !draft.trim() || run || request.current || configuring) return;
+    if (!panelOpen || !draft.trim() || run || request.current || blockedPanel || configuring) return;
     if (brokenConnection) { setDrawer('right'); return; }
     if (missingModel || !profile) { settings(true, 'models'); return; }
-    if ((binlog || comparison) && (!confirmed || !preview)) { setPreview(true); return; }
+    if ((panel || binlog || comparison) && (!confirmed || !preview)) { setPreview(true); return; }
     const runId = uuidv4();
     request.current = runId;
     dispatch({ kind: 'start', runId, assistantId: uuidv4(), userId: uuidv4(), at: new Date().toISOString() });
     setPreview(false);
     try {
-      await getApi().agent.run(binlog ? requestForAnalysis(runId, profile, binlog, draft) : comparison ? {
+      await getApi().agent.run(panel ? {
+        runId, messages:messageHistory(active), panel:{id:panel.id,
+          recipient:{id:profile.id,kind:profile.kind,baseUrl:profile.baseUrl,model:profile.model},
+          offlineMode:!!agentConfig?.offlineMode,schemaOnlyPrivacy:!!agentConfig?.schemaOnlyPrivacy},
+      } : binlog ? requestForAnalysis(runId, profile, binlog, draft) : comparison ? {
         runId, messages: messageHistory(active), readGrant: comparison.grant,
       } : {
         runId, messages: messageHistory(active), context, profileId: profile.id,
@@ -251,7 +265,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ width, workspace }) => {
   const brokenConnection = missing || disconnected || invalidScope;
   const comparisonTitle = comparison && comparison.scope.targets.length + ' 个连接 · 只读';
   const retryText = messages.at(-1)?.error ? messages.at(-2)?.content : '';
-  const placeholder = binlog ? '继续询问本次统计，问题中请勿包含敏感数据…' :
+  const placeholder = panel ? '围绕本次快照提问…' : binlog ? '继续询问本次统计，问题中请勿包含敏感数据…' :
     !workspace ? '向 ConnBase AI 提问' : '输入问题，或从工作台带入 SQL 和分析摘要…';
 
   return (
@@ -277,13 +291,13 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ width, workspace }) => {
                 {removeId === t.id ? (
                   <div className="cbai-confirm">
                     删除对话？
-                    <button onClick={() => { release(t.comparison?.grant); dispatch({ kind: 'delete', id: t.id, fallbackId: uuidv4() }); setRemoveId(''); }}>删除</button>
+                    <button onClick={() => { if(t.panel)releasePanel(t.panel.id); release(t.comparison?.grant); dispatch({ kind: 'delete', id: t.id, fallbackId: uuidv4() }); setRemoveId(''); }}>删除</button>
                     <button onClick={() => setRemoveId('')}>取消</button>
                   </div>
                 ) : <>
                   <button className="cbai-thread-link" title={titleFor(t)} onClick={() => selectThread(t.id)}>
                     {t === currentRun ? <Loader2 className="animate-spin" /> : <MessageSquare />}
-                    <span>{titleFor(t)}<small>{t.binlog ? '脱敏统计' : t.comparison ? t.comparison.scope.targets.length + ' 个连接 · 只读' : t.context?.connectionName || '无连接'}{t.draft.trim() ? ' · 草稿' : ''}</small></span>
+                    <span>{titleFor(t)}<small>{t.panel ? t.panel.name : t.binlog ? '脱敏统计' : t.comparison ? t.comparison.scope.targets.length + ' 个连接 · 只读' : t.context?.connectionName || '无连接'}{t.draft.trim() ? ' · 草稿' : ''}</small></span>
                   </button>
                   {t !== currentRun && <Button aria-label={'删除对话 ' + titleFor(t)} variant="ghost" className="cbai-square" onClick={() => setRemoveId(t.id)}><Trash2 /></Button>}
                 </>}
@@ -299,7 +313,8 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ width, workspace }) => {
         <div className="cbai-center">
           <div ref={scrollRef} className="cbai-scroll">
             {binlog && <BinlogFacts source={binlog}/>}
-            {!messages.length && !binlog && <div className="cbai-start">
+            {showSuggestions && suggestions}
+            {!messages.length && !panel && !binlog && !showSuggestions && <div className="cbai-start">
               {draft ? <p>发送前请核对模型、连接和问题内容。</p> : <>
                 <h1>提问示例</h1>
                 <div className="cbai-prompts">
@@ -312,16 +327,21 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ width, workspace }) => {
               </>}
             </div>}
             <div className="cbai-turns">
+              {panel && <PanelSummary thread={active} preview={()=>setPreview(true)}/>}
               {threads.filter(t => t === active || (pendingApproval && t === currentRun)).map(t => (
                 <div key={t.id} hidden={t !== active}>
                   {t.messages.map(m => <AgentTurn key={m.id} msg={m} source={t.binlog} openEvidence={openEvidence}
-                    openSqlInWorkbench={t.comparison ? undefined : openSqlInWorkbench} />)}
+                    openSqlInWorkbench={t.panel || t.comparison ? undefined : openSqlInWorkbench} />)}
                 </div>
               ))}
               {retryText && !draft && <Button variant="ghost" onClick={() => setDraft(retryText)}>重新编辑问题</Button>}
             </div>
           </div>
           <div className="cbai-composer">
+            {suggestions && !showSuggestions && <details className="cbai-other-prompts" key={active.id}>
+              <summary>当前面板的推荐问题</summary>{suggestions}
+            </details>}
+            {blockedPanel && <p className="cbai-muted" role="status">{blockedPanel}</p>}
             {run && currentRun !== active && <button className="cbai-attention" onClick={() => selectThread(run.threadId)}>
               <Loader2 className="animate-spin" />{pendingApproval ? '另一对话等待审批' : '另一对话正在执行'} · 返回查看
             </button>}
@@ -338,7 +358,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ width, workspace }) => {
               {profile?.kind === 'deepseek-builtin' ? '为 ' + profile.model + ' 填写 API Key，或选择其他模型' : '配置可用模型后即可发送'}
             </button>}
             <div className="cbai-entry">
-              <textarea ref={composer} rows={3} aria-label="消息草稿" value={draft} placeholder={placeholder}
+              <textarea ref={composer} rows={3} maxLength={panel?32000:undefined} aria-label="消息草稿" value={draft} placeholder={placeholder}
                 onChange={e => setDraft(e.target.value)}
                 onKeyDown={e => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !e.repeat) {
@@ -349,24 +369,29 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ width, workspace }) => {
               />
               <div className="cbai-actions">
                 <Button variant="ghost" className="cbai-context" onClick={() => {
+                  if(panel){setPreview(true);return;}
                   if (!targetInput.current?.offsetWidth) setDrawer('right');
                   else targetInput.current.focus();
-                }}><Database /><span>{binlog ? '仅脱敏统计' : comparisonTitle || target?.name || '无连接'}</span></Button>
+                }}><Database /><span>{panel ? '面板快照' : binlog ? '仅脱敏统计' : comparisonTitle || target?.name || '无连接'}</span></Button>
                 <Button variant="ghost" className="cbai-profile" onClick={preferences}><MessagesSquare /><span>{profile?.model || '选择模型'}</span></Button>
-                {!binlog && !comparison && <Button variant="ghost" title="提交预览" onClick={() => setPreview(true)}><FileSearch />预览</Button>}
+                {!panel && !binlog && !comparison && <Button variant="ghost" title="提交预览" onClick={() => setPreview(true)}><FileSearch />预览</Button>}
                 {currentRun === active
                   ? <Button variant="danger" onClick={stop}><Square />停止</Button>
-                  : <Button variant="primary" disabled={!draft.trim() || !!run || configuring || brokenConnection || missingModel} onClick={() => void send()}>
-                    {binlog || comparison ? <><FileSearch />预览并发送</> : <><ArrowUp />发送</>}</Button>}
+                  : <Button variant="primary" disabled={!draft.trim() || !!run || !!blockedPanel || configuring || brokenConnection || missingModel} onClick={() => void send()}>
+                    {panel || binlog || comparison ? <><FileSearch />预览并发送</> : <><ArrowUp />发送</>}</Button>}
               </div>
             </div>
-            <div className="cbai-help"><span>{binlog ? '每次仅带入脱敏统计和当前问题 · 工具已禁用' : comparisonTitle || (agentConfig?.permissionMode === 'auto' ? 'Auto · 非生产写入自动执行' : agentConfig?.permissionMode === 'ask' ? 'Ask · 只读' : 'Agent · 写入需审批')}</span>Shift + Enter 换行</div>
+            <div className="cbai-help"><span>{panel ? panelMode(panel) : binlog ? '每次仅带入脱敏统计和当前问题 · 工具已禁用' : comparisonTitle || (agentConfig?.permissionMode === 'auto' ? 'Auto · 非生产写入自动执行' : agentConfig?.permissionMode === 'ask' ? 'Ask · 只读' : 'Agent · 写入需审批')}</span>Shift + Enter 换行</div>
           </div>
         </div>
 
         <aside className={'cbai-options' + (drawer === 'right' ? ' cbai-drawer' : '')}>
           <h2>任务上下文</h2>
-          {comparison ? <div className="cbai-binding">
+          {panel ? <div className="cbai-binding">
+            <div><MessagesSquare />{panel.name}</div>
+            <p>{panel.toolId}{panel.viewId && ' / '+panel.viewId}</p>
+            <p>{panelMode(panel)}</p>
+          </div> : comparison ? <div className="cbai-binding">
             <div><Database />{comparisonTitle}</div>
             {comparison.labels.map(label => <p key={label}>{label}</p>)}
             {comparison.grant && <button className="cbai-link" onClick={() => revoke(comparison.grant)}>撤销授权</button>}
@@ -377,7 +402,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ width, workspace }) => {
               {connections.map(c => <option value={c.id} key={c.id}>{c.name} · {connectorList.find(p=>p.id===c.connectorId)?.name ?? c.type} · {ENV_META[c.env].label} · {c.id}</option>)}
             </select>
           </label>}
-          {!binlog && <button className="cbai-link" disabled={!!run || configuring}
+          {!panel && !binlog && <button className="cbai-link" disabled={!!run || configuring}
             onClick={() => missingModel ? preferences() : setPicking(true)}>
             {comparison ? '重新选择并新开对话' : '多连接只读分析'}
           </button>}
@@ -387,11 +412,11 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ width, workspace }) => {
               <p>{disconnected ? '离线' : '已连接'}{target.readOnly ? ' · 只读' : ''}{instructions ? ' · ' + instructions : ''}</p>
               <button className="cbai-link" onClick={() => chooseContext('')}>移除引用</button>
             </div>
-          ) : !binlog && !comparison && !missing && workConnection ? (
+          ) : !panel && !binlog && !comparison && !missing && workConnection ? (
             <button className="cbai-link" onClick={() => chooseContext(workConnection.id, true)}>引用工作台 · {workConnection.name}</button>
           ) : null}
           <p className="cbai-muted">
-            {comparison ? invalidScope ? '已停止访问数据库，原始记录保留在本机。' : '当前授权仅用于本对话。删除对话会撤销授权。' : binlog ? '日志分析仅使用本机统计快照。关联连接会新开对话，当前结果和草稿保留。' :
+            {panel ? '快照固定于本次会话。关闭原面板或撤权会停止访问。' : comparison ? invalidScope ? '已停止访问数据库，原始记录保留在本机。' : '当前授权仅用于本对话。删除对话会撤销授权。' : binlog ? '日志分析仅使用本机统计快照。关联连接会新开对话，当前结果和草稿保留。' :
               messages.length ? '切换连接会新开对话，原对话和草稿保留。' :
               context ? '工具仅可访问选中的连接。请核对问题中的敏感信息。' : '不引用连接时，模型无法调用数据库和服务器工具。'}
           </p>
@@ -403,7 +428,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ width, workspace }) => {
             </select>
           </label>
           <p className="cbai-muted">{origin || '请检查服务地址'}</p>
-          {!binlog && !comparison && <label className="cbai-setting">执行模式
+          {!panel && !binlog && !comparison && <label className="cbai-setting">执行模式
             <select aria-label="执行模式" value={agentConfig?.permissionMode || 'agent'} disabled={configuring || !!run}
               onChange={e => updateConfig({ permissionMode: e.target.value as AgentPermissionMode })}>
               <option value="ask">Ask · 只读</option>
@@ -434,6 +459,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ width, workspace }) => {
             <h3>接收模型</h3>
             <p>{profile?.model} · {origin || '未配置'}</p>
             {binlog ? <BinlogPreview source={binlog} question={draft}/> : <>
+            {panel ? <PanelReview panel={panel}/> : <>
             <h3>关联连接</h3>
             {comparison ? <>
               {comparison.labels.map(label => <p key={label}>{label}</p>)}
@@ -442,6 +468,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ width, workspace }) => {
             </> : <>
             <p>{context ? [context.connectionName, context.dbType, instructions].filter(Boolean).join(' · ') : '无连接'}</p>
             <p className="cbai-muted">{context ? '将附带连接标识、名称和对象信息。模型后续可能收到工具结果。' : '仅对话，不附带连接列表。'}请检查草稿和近期对话中的敏感内容。</p>
+            </>}
             </>}
             <h3>发送内容</h3>
             {messageHistory(active).map((item, index, all) => (
@@ -453,7 +480,8 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ width, workspace }) => {
           </div>
           <div className="cbai-actions">
             <Button variant="ghost" onClick={() => setPreview(false)}>返回编辑</Button>
-            <Button variant="primary" disabled={!draft.trim() || !!run || configuring || brokenConnection || missingModel} onClick={() => void send(true)}>确认发送</Button>
+            {blockedPanel && <span role="status">{blockedPanel}</span>}
+            <Button variant="primary" disabled={!draft.trim() || !!run || !!blockedPanel || configuring || brokenConnection || missingModel} onClick={() => void send(true)}>确认发送</Button>
           </div>
         </section>
       </div>}

@@ -1,0 +1,86 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+body.cbui-panel {max-width:760px;gap:var(--cb-space-3)}
+#times {height:90px;resize:vertical;line-height:1.6}
+#total {margin-left:auto;color:var(--cb-secondary);font-variant-numeric:tabular-nums}
+#status {color:var(--cb-secondary);overflow-wrap:anywhere}
+#status[data-error=true] {color:var(--cb-danger)}
+[hidden] {display:none!important}
+</style></head>
+<body class="cbui-panel cbui-stack">
+<div class="cbui-row"><label for="times" class="cbui-title">任务耗时（毫秒）</label><span id="total"></span></div>
+<textarea class="cbui-input" id="times" maxlength="4500" spellcheck="false" aria-describedby="hint">83, 75, 78, 84, 112, 89, 850, 90, 630, 82</textarea>
+<span class="cbui-label" id="hint">输入 1 至 500 个非负整数，每个最多 8 位。用逗号或空格分隔。</span>
+<div class="cbui-row">
+  <button class="cbui-button" data-variant="primary" id="ask">分析快照</button>
+  <button class="cbui-button" id="agent">用计算工具分析</button>
+  <button class="cbui-button" id="open">打开耗时分布</button>
+</div>
+<div class="cbui-row">
+  <button class="cbui-button" id="publish">更新推荐问题</button>
+  <button class="cbui-button" data-variant="ghost" id="clear">清除推荐</button>
+</div>
+<output id="status" aria-live="polite"></output>
+<script>
+const el=id=>document.getElementById(id)
+let viewId,seq=0,timer
+const pending=new Map()
+function show(text,error=false){
+  el('status').textContent=text
+  el('status').dataset.error=String(error)
+}
+function send(op,args={}){
+  const id='action_'+(++seq)
+  pending.set(id,op)
+  parent.postMessage({type:'connbase.workspace',id,op,...args},'*')
+}
+function read(){
+  const values=el('times').value.trim().split(/[,\s]+/)
+  if(values.length>500 || values.some(x=>!/^\d{1,8}$/.test(x))){
+    el('total').textContent=''
+    show('请检查毫秒值和样本数',true)
+    return
+  }
+  el('total').textContent=values.length+' 条 · 最长 '+Math.max(...values.map(Number))+' ms'
+  return {batch:viewId?'分布样本':'当前批次',count:values.length,milliseconds:values.map(Number)}
+}
+function publish(){
+  clearTimeout(timer)
+  const context=read()
+  if(!context)return send('clearRecommendations')
+  const items=[{id:'risk',label:'检查 {{batch}} 的耗时波动',prompt:'请根据 {{count}} 个样本说明耗时波动及可能的异常。'}]
+  send('setRecommendations',viewId?{context}:{context,items})
+}
+el('times').oninput=()=>{
+  read()
+  clearTimeout(timer)
+  timer=setTimeout(publish,350)
+}
+el('publish').onclick=publish
+el('clear').onclick=()=>{clearTimeout(timer);send('clearRecommendations')}
+el('open').onclick=()=>{
+  const data=read()
+  if(data)send('openPanel',{viewId:'durations',context:data.milliseconds.join(',')})
+}
+for(const mode of ['ask','agent'])el(mode).onclick=()=>{
+  const context=read()
+  if(context)send('openConversation',{title:context.batch+'耗时分析',context,mode,send:mode==='agent',
+    prompt:mode==='ask'?'这批任务的耗时有哪些异常？':'请用本插件计算中位数和 P95，再解释耗时分布。'})
+}
+addEventListener('message',({source,data})=>{
+  if(source!==parent)return
+  if(data?.type==='connbase.ready'){
+    viewId=data.surface.viewId
+    el('open').hidden=!!viewId
+    if(data.surface.context)el('times').value=data.surface.context
+    publish()
+  }
+  if(data?.type==='connbase.workspaceRevoked' && data.service==='ai:conversation')show('AI 会话权限已撤销',true)
+  if(data?.type!=='connbase.workspaceResult' || !pending.has(data.id))return
+  const op=pending.get(data.id)
+  pending.delete(data.id)
+  if(data.error)return show(data.error,true)
+  if(op==='openConversation')show('请在主窗口核对快照和接收模型。')
+  if(op==='setRecommendations')show('按 Ctrl+L 查看当前批次的推荐问题。')
+  if(op==='clearRecommendations' && read())show('推荐问题已清除。')
+})
+</script></body></html>

@@ -1,3 +1,4 @@
+import {validRecommendations} from '../../shared/utils/panelAi';
 import { connectionBindings,validPanelServices, type ToolBinding, type ExtensionRuntime, type PluginExtension } from '../../shared/types/localTools';
 import { isToolVersion } from '../../shared/utils/toolVersion';
 import { isRecord, requireValid } from './localToolPackage';
@@ -51,18 +52,25 @@ function bindings(input:unknown):ToolBinding[] {
   });
 }
 
-function viewConfig(input:unknown, bound:boolean) {
+function viewConfig(input:unknown, bound:boolean, recommendationsAllowed:boolean) {
   requireValid(Array.isArray(input) && input.length>=1 && input.length<=8,'views 须为包含 1 至 8 项的视图数组');
   const ids=new Set<string>(),labels=new Set<string>();
   return Array.from(input,(item:unknown):import('../../shared/types/localTools').ToolView=>{
     requireValid(isRecord(item),'每个视图需声明 id、slot 和 label');
     const {id,slot,label,source,output}=item;
-    exact(item,'id','slot','label',...(slot==='task'?['source','output']:[]));
+    const suggestions=Object.hasOwn(item,'recommendations');
+    exact(item,'id','slot','label',...(slot==='task'?['source','output']:[]),...(suggestions?['recommendations']:[]));
     requireValid(typeof id==='string' && /^[a-z][a-z0-9_-]{0,31}$/.test(id) && !ids.has(id) &&
       (slot==='workbench'||(!bound && (slot==='result'||slot==='task'))) && typeof label==='string' &&
       /^[\p{L}\p{N}_ .-]{1,32}$/u.test(label) && label.trim()===label && !labels.has(slot+'/'+label),
       '请核对视图标识、类型和名称。标识及同类名称不得重复，绑定连接的工具仅支持工作台');
     ids.add(id);labels.add(slot+'/'+label);
+    if(suggestions){
+      requireValid(slot==='workbench' && recommendationsAllowed && validRecommendations(item.recommendations),
+        '推荐问题仅用于声明 workspace:tabs 和 ai:conversation 的工作台，请核对问题模板');
+      return {id,slot,label,recommendations:item.recommendations.map(({id,label,prompt,order})=>
+        ({id,label,prompt,...(order!==undefined && {order})}))};
+    }
     if(slot==='task'){
       requireValid(typeof source==='string' && isPluginId(source,false) &&
         (output==='text'||output==='json'||output==='table'),'任务视图须指定来源工具和输出类型');
@@ -83,7 +91,8 @@ function runtimeConfig(runtime: Record<string, unknown>, id: string): ExtensionR
       exact(runtime, 'type', 'entry',...(bound?['bindings']:[]),...(declared?['views']:[]),...(services?['services']:[]));
       const requested=services?runtime.services:undefined;
       requireValid(!services || validPanelServices(requested),'面板服务必须为非空、不重复且受支持的服务列表');
-      const options={...(bound && {bindings:bindings(runtime.bindings)}),...(declared && {views:viewConfig(runtime.views,bound)}),
+      const options={...(bound && {bindings:bindings(runtime.bindings)}),...(declared && {views:viewConfig(runtime.views,bound,
+        validPanelServices(requested) && requested.includes('workspace:tabs') && requested.includes('ai:conversation'))}),
         ...(validPanelServices(requested) && {services:[...requested]})};
       if(type==='quickjs'){
         requireValid(entry === 'index.mjs', 'QuickJS 入口必须为 index.mjs');

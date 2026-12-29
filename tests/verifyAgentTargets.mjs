@@ -28,7 +28,7 @@ const bundle = await build({
       reconnect:() => useAppStore.setState({statuses:{...statuses,right:{status:'connected',connectedAt:'s2'}}}),
     };
     let emit;
-    window.nexusApi = { agent:{
+    window.nexusApi = { plugins:{onPanelAi:()=>()=>{}}, agent:{
       onStream:handler => { emit = handler; return () => { emit=undefined; }; },
       authorizeTargets:async scope => { log.authorized.push(scope); return 'read-'+log.authorized.length; },
       releaseTargets:async grant => { log.released.push(grant); },

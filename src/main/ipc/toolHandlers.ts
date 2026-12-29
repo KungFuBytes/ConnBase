@@ -127,6 +127,9 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   },theme,(owner,tool)=>
     confirm(owner,'允许面板启动本机程序？',tool.name+'\n'+grants.executable(tool)+'\n该程序以当前用户权限运行。','运行'),
     new PanelStorage(directory,vault,grants),grants,{directory,recheck:async tool=>recheck(tool)},edits);
+  handle('extensions:panelSuggestions',(token:string)=>panels.ai.suggestions(token));
+  handle('extensions:selectSuggestion',(token:string,generation:string,id:string)=>panels.ai.select(token,generation,id));
+  handle('extensions:releaseConversation',(id:string)=>panels.ai.release(id));
   registry.onSessionEvent=(action,session)=>panels.events.connection(action,session);
   function invalidate() {
     bindings.invalidate();
@@ -176,6 +179,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     if (!enabled) {
       pendingAccess.delete(id);
       grants.grant(tool,channel,false);
+      if(channel==='ai' || channel==='ai:conversation')panels.ai.invalidate();
       if(isEventService(channel)){
         panels.revokeEvent(id,channel);
         return;

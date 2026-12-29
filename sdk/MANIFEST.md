@@ -52,6 +52,7 @@
 | 置顶浮窗 | `workspace:floating` | 打开、聚焦、移动、调整与关闭本包的浮窗。每个工作台入口最多一个。 |
 | 选择文件服务 | `workspace:files` | 主窗口让用户选择已连接的文件服务，新标签仍需授权。面板不会得到任何文件权限。 |
 | [预填连接编辑](../docs/PLUGIN_API_1_3.md#预填已保存的连接) | `connections:edit` | 用户选择已保存连接后取得字段说明，提供待核对的草稿。不能读取原值、选择其他连接或直接保存。 |
+| [AI 会话与推荐问题](../docs/PLUGIN_API_1_3.md#面板发起-ai-会话) | `ai:conversation` | 提交问题与数据快照供用户核对。只允许当前面板提供推荐，模型调用本插件仍须另行声明和授权 `ai:tool`。 |
 
 执行 `node cli.cjs init notes --workspace` 可生成[完整示例](../examples/sdk/workspace/manifest.json)。使用 `openPanel`、`openFloating` 或 `openWorkbench` 指定入口时，标识必须出现在本工具的 `runtime.views` 中，且 `slot` 为 `workbench`。`result` 和 `task` 不能作为目标。
 
@@ -87,7 +88,7 @@
 
 用 `node cli.cjs init stats --workbench` 创建[示例](../examples/sdk/workbench/manifest.json)，运行 `node cli.cjs check stats` 查看入口，再用 `node cli.cjs pack stats stats.cbp` 打包。QuickJS 和 Wasm 工具可以在 `extension.runtime` 中声明 `"views": [{"id":"characters","slot":"workbench","label":"字符统计"},{"id":"columns","slot":"result","label":"列值统计"}]`。
 
-- `views` 可省略。声明时用数组按显示顺序列出 1 至 8 个入口，每项都要提供 `id`、`slot` 和 `label`，只有任务视图另需 `source` 和 `output`。对象形式、空数组、额外字段及重复标识会被拒绝。
+- `views` 可省略。声明时用数组按显示顺序列出 1 至 8 个入口，每项都要提供 `id`、`slot` 和 `label`，工作台可另列[推荐问题](#工作台推荐问题)，任务视图另需 `source` 和 `output`。对象形式、空数组、额外字段及重复标识会被拒绝。
 - `id` 在包内唯一，符合 `^[a-z][a-z0-9_-]{0,31}$`。`label` 在同一 `slot` 内唯一，允许 1 至 32 个字母、汉字、数字、空格、下划线、点或短横线，首尾不留空格。请用标识判断入口，名称只用于显示。
 - `workbench` 在命令面板和工具箱中按名称打开工作台。每个视图和目标各自保留输入与输出。声明 `bindings` 时，连接、表或例程菜单会固定发起菜单的角色和目标。每个角色都得授权。同一窗口和连接会话中，同一工具的同一角色共用授权。目标冲突时，须撤销并重新核对。
 - `result` 接收用户核对过的一次选中行快照。输入的 `text` 是包含 `kind: "rows"`、`columns` 和 `rows` 的 JSON 文本。每次发送须单独授权。带 `bindings` 的工具只能声明工作台。
@@ -454,6 +455,12 @@ async function connect(signal, host) {
 ```
 
 只有 `protocol` 允许声明 `deviceModels`。未限定型号时省略该字段。提供时填写 1 至 8 个不重复的型号，区分大小写，每项 1 至 40 字符，以英文字母或数字开头，其余部分还允许点、下划线和短横线。型号只供展示和搜索，无法证明固件兼容，也不会增加网络权限、串口支持或自动识别设备。作者必须实现对应的报文编解码并自行验证。现行升级规则要求相同 ID 的扩展配置不变，变更协议型号、端口或 TLS 设置需要新 ID。
+
+## 工作台推荐问题
+
+参见[批次耗时分析清单](../examples/sdk/panel-ai/manifest.json)。无连接绑定的 QuickJS 或 Wasm 工具开启 `ui` 并同时声明 `workspace:tabs` 与 `ai:conversation` 后，可以在 `runtime.views` 的 `workbench` 项内增加 `recommendations`。该数组含 1 至 20 项。没有默认推荐时省略此字段。
+
+每项只包含 `id`、`label`、`prompt` 及可选的 `order`。标识以小写字母开头，只含小写字母、数字、短横线或下划线，最长 32 位，同一入口内不得重复。标签限单行 200 个字符，问题最多 32000 个字符。顺序为 -1000000 至 1000000 的整数，省略时为 0。占位符如 `{{resource.name}}` 和 `{{items.0.status}}` 从[面板当前快照](../docs/PLUGIN_API_1_3.md#面板发起-ai-会话)取值。
 
 ## 打包前验证
 

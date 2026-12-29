@@ -109,7 +109,8 @@ app.whenReady().then(async () => {
       activeWindow, userDataDir, registry, store.getSettings().theme, vault, () => agentStore.getConfig().schemaOnlyPrivacy,
       id=>store.getConnectionById(id));
     panels.setEnvironment(store.getSettings());
-    const orchestrator = new AgentOrchestrator(store, registry, agentStore, signal => scripts.capabilities.agentTools(signal));
+    const orchestrator = new AgentOrchestrator(store, registry, agentStore,
+      signal => scripts.capabilities.agentTools(signal), panels.ai);
     const cliScriptPath = app.isPackaged
       ? path.join(process.resourcesPath, 'app.asar.unpacked', 'dist-electron', 'cli.cjs')
       : path.join(__dirname, 'cli.cjs');

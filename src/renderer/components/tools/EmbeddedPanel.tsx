@@ -1,3 +1,4 @@
+import {trackSurface} from '../agent/PanelChat';
 import {useLayoutEffect,useRef,useState} from 'react';
 import {AppWindow,RefreshCw} from 'lucide-react';
 import type {ToolWorkspaceTab} from '../../../shared/types/workspace';
@@ -24,6 +25,7 @@ export function EmbeddedPanel({tab}:{tab:ToolWorkspaceTab}){
   const slot=useRef<HTMLDivElement>(null);
   const enter=useRef<HTMLButtonElement>(null);
   const [token,setToken]=useState('');
+  useLayoutEffect(()=>token?trackSurface(tab.id,token):undefined,[tab.id,token]);
   const [error,setError]=useState('');
   const [attempt,retry]=useState(0);
 
@@ -42,6 +44,7 @@ export function EmbeddedPanel({tab}:{tab:ToolWorkspaceTab}){
       if(action==='closed'){
         instance='';setToken('');setError('面板已关闭，请重新打开。');
       }else if(action==='palette')useAppStore.getState().setCommandPaletteOpen(true);
+      else if(action==='agent')useAppStore.getState().toggleAgentPanel(true);
       else if(action==='return')enter.current?.focus();
     });
     // Do not start a guest for a discarded React mount.

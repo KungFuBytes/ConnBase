@@ -129,7 +129,7 @@ export class PluginCapabilities {
 
   agentTools(signal?: AbortSignal): AgentToolSpec[] {
     return this.list('ai').map(({info,toolName,authorized,invoke})=>({
-      name:toolName, label:info.name, risk:'read', authorized,
+      name:toolName, label:info.name, risk:'read', authorized, pluginId:info.id,
       definition:{type:'function',function:{
         name:toolName, description:'用户已授权的本地纯计算插件。'+info.description, parameters:info.inputSchema,
       }},
