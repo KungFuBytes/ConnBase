@@ -85,7 +85,11 @@ export interface NexusApi {
     preview: () => Promise<ToolPreview | null>;
     verifyPackage: (id:string,version:string) => Promise<import('./localTools').PackageReceipt>;
     publisherStatus: () => Promise<import('./localTools').CatalogStatus>;
-    importCatalog: () => Promise<(import('./localTools').CatalogStatus & {blocked:string[]})|null>;
+    importCatalog: () => Promise<import('./localTools').CatalogUpdate|null>;
+    publisherFeed: () => Promise<import('./localTools').CatalogFeedState>;
+    setPublisherFeed: (url:string|null) => Promise<import('./localTools').CatalogFeedState|null>;
+    checkCatalog: () => Promise<import('./localTools').CatalogFeedState>;
+    onCatalogFeed: (listener:(state:import('./localTools').CatalogFeedState,applied?:import('./localTools').CatalogUpdate)=>void)=>()=>void;
     official: () => Promise<import('./localTools').OfficialEntry[]>;
     previewOfficial: (id:string,source:import('./localTools').OfficialSource) => Promise<ToolPreview>;
     cancelPreview: () => Promise<void>;

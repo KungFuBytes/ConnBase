@@ -261,6 +261,7 @@ export class LocalToolStore {
   }
 
   publisherStatus(){return this.publishers.status();}
+  publisherCurrent(bytes:Buffer){return this.publishers.isCurrent(bytes);}
 
   previewPublisherCatalog(bytes:Buffer){
     const next=this.publishers.assess(bytes);

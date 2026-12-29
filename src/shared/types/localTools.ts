@@ -188,6 +188,17 @@ export interface CatalogStatus {
   revokedVersions:number;
 }
 
+export type CatalogUpdate=CatalogStatus & {blocked:string[];cleanupFailed?:boolean};
+
+export interface CatalogFeedState {
+  url:string|null;
+  running:boolean;
+  invalid?:boolean;
+  checkedAt?:number;
+  nextAt?:number;
+  error?:string;
+}
+
 export interface PackageReceipt {
   publisher?:import('../../../sdk').ToolPublisher;
   sha256:string;

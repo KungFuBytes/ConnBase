@@ -32,6 +32,9 @@ import type { BinlogRequest, BinlogReport, BinlogScanRequest } from '../../share
 import { redactedBinlogReport } from '../tools/binlogRange';
 import { LocalBinlogFiles } from '../tools/localBinlogFiles';
 
+import {CatalogFeed} from '../tools/catalogFeed';
+import {catalogAddress} from '../../shared/utils/catalogAddress';
+
 export function registerToolHandlers(window: () => BrowserWindow | null, directory: string, registry: ConnectionRegistry,
   theme: AppSettings['theme'], vault: CryptoStore, schemaOnly: () => boolean = () => true,
   savedConnection?:(id:string)=>ConnectionConfig|undefined) {
@@ -165,6 +168,8 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   const binlog = new BinlogPlugin(registry,tools);
   const localFiles = new LocalBinlogFiles(() => window()?.webContents.mainFrame);
   function shutdown() {
+    sourceRevision++;
+    feed.close();
     generation++;
     bindings.clear();
     localFiles.close();
@@ -345,11 +350,64 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   });
   handle('plugins:cancel',(id: string)=>{ bindings.cancel(id);scripts.cancel(id); protocols.cancel(id); });
   registry.plugins.attach(tools);
-  handle('tools:list', () => tools.list());
+  handle('tools:list', () => {feed.start();return tools.list();});
   handle('tools:official', () => catalog().list());
   handle('tools:previewOfficial', (id:string,source:string) => catalog().preview(id,source));
   handle('tools:cancelPreview', resetPreview);
   handle('tools:verifyPackage',(id:string,version:string)=>tools.verifyPackage(id,version));
+  function applyCatalog(bytes:Buffer,preview=tools.previewPublisherCatalog(bytes)){
+    const installedTools=tools.applyPublisherCatalog(bytes);
+    // The signed decision is durable here. A read-only grant file must not
+    // stop revocation of the other affected tools or hide the new policy.
+    let cleanupFailed=false;
+    if(preview.blocked.length){
+      invalidate();
+      for(const id of preview.blocked){
+        bindings.clear(undefined,id);
+        scripts.cancelPlugin(id);
+        try{clearAccess(id,installedTools);}catch{cleanupFailed=true;}
+      }
+      panels.events.plugin('disabled');
+    }
+    return cleanupFailed?{...preview,cleanupFailed}:preview;
+  }
+
+  let sourceRevision=0;
+  const feed=new CatalogFeed(directory,vault,bytes=>{
+    requireValid(!!window(),'请先解锁工作台。');
+    if(tools.publisherCurrent(bytes))return;
+    return applyCatalog(bytes);
+  },(state,applied)=>{
+    const target=window()?.webContents;
+    if(target && !target.isDestroyed())target.send('tools:catalogFeedChanged',state,applied);
+  });
+  handle('tools:publisherFeed',()=>{
+    feed.start();
+    return feed.state();
+  });
+  handle('tools:setPublisherFeed',async(value:unknown)=>{
+    feed.start();
+    const revision=++sourceRevision;
+    if(value===null){
+      feed.disable();
+      return feed.state();
+    }
+    const url=catalogAddress(value);
+    requireValid(!!url,'请使用不含账号、参数或片段的 HTTPS .cbtrust 直链。');
+    const owner=window()!;
+    if(!await confirm(owner,'允许自动更新第三方发行目录？',
+      '每次解锁后和使用期间每 6 小时从以下地址匿名读取签名文件\n'+url+
+      '\n\n仅接受桌面端信任的发行签名。新目录会立即停用已撤销的插件并清除授权，撤销记录不能回退。不会安装或更新插件包。',
+      '验证并订阅'))return null;
+    requireValid(revision===sourceRevision && owner===window(),'订阅设置已改变，请重新确认。');
+    await feed.refresh(url);
+    return feed.state();
+  });
+  handle('tools:checkCatalog',async()=>{
+    feed.start();
+    await feed.refresh();
+    return feed.state();
+  });
   handle('tools:publisherStatus',()=>tools.publisherStatus());
   handle('tools:importCatalog',async()=>{
     const epoch=generation,owner=window()!;
@@ -372,17 +430,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     ensureActive(epoch);
     requireValid(JSON.stringify(tools.previewPublisherCatalog(bytes))===JSON.stringify(preview),
       '已安装的插件发生变化，请重新核对发行目录');
-    const installedTools=tools.applyPublisherCatalog(bytes);
-    if(blocked.length){
-      invalidate();
-      for(const id of blocked){
-        bindings.clear(undefined,id);
-        scripts.cancelPlugin(id);
-        clearAccess(id,installedTools);
-      }
-      panels.events.plugin('disabled');
-    }
-    return preview;
+    return applyCatalog(bytes,preview);
   });
   handle('tools:preview', async () => {
     resetPreview();

@@ -14,8 +14,11 @@ const fields=['keyId','githubUrl','giteeUrl'];
 const invalid='第三方发行目录格式无效';
 export const catalogLimit=4*1024*1024;
 
+// Only messages authored here are safe for a background check to display.
+export class CatalogValidationError extends Error {}
+
 function check(value:unknown,message=invalid):asserts value {
-  if(!value)throw Error(message);
+  if(!value)throw new CatalogValidationError(message);
 }
 function exact(value:unknown,keys:string[]):value is Record<string,unknown>{
   return !!value && typeof value==='object' && !Array.isArray(value) &&
@@ -147,7 +150,7 @@ export function readCatalog(bytes:Buffer,authority:string=DRIVER_PUBLIC_KEY){
   const body=bytes.subarray(64);
   check(verify(null,Buffer.concat([reviewDomain,body]),authority,bytes.subarray(0,64)),'发行目录签名无效');
   let data:ReleaseCatalog;
-  try {data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body));}catch{throw Error(invalid);}
+  try {data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body));}catch{throw new CatalogValidationError(invalid);}
   check(body.equals(Buffer.from(JSON.stringify(data))));
   const catalog=new ReviewedCatalog(data);
   const rootId=keyFingerprint(createPublicKey(authority));
@@ -182,12 +185,17 @@ export class PublisherPolicy {
       return catalog;
     }catch(error){
       if(!this.cached && (error as NodeJS.ErrnoException)?.code==='ENOENT')return;
-      throw Error('发行目录读取或验签失败。已保留原文件，请检查 publishers.cbtrust。');
+      throw new CatalogValidationError('发行目录读取或验签失败。已保留原文件，请检查 publishers.cbtrust。');
     }
   }
 
   status(){
     return this.current()?.status()??{serial:0,releases:0,revokedKeys:0,revokedVersions:0};
+  }
+
+  isCurrent(bytes:Buffer){
+    // Reload the local file first. A deleted or unreadable catalog must fail closed.
+    return !!this.current() && this.cached!.bytes.equals(bytes);
   }
 
   assess(bytes:Buffer){

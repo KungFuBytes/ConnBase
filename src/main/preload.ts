@@ -125,6 +125,14 @@ const api: NexusApi = {
     verifyPackage: (id, version) => ipcRenderer.invoke('tools:verifyPackage',id,version),
     publisherStatus: () => ipcRenderer.invoke('tools:publisherStatus'),
     importCatalog: () => ipcRenderer.invoke('tools:importCatalog'),
+    publisherFeed:()=>ipcRenderer.invoke('tools:publisherFeed'),
+    setPublisherFeed:url=>ipcRenderer.invoke('tools:setPublisherFeed',url),
+    checkCatalog:()=>ipcRenderer.invoke('tools:checkCatalog'),
+    onCatalogFeed:listener=>{
+      const handler=(_event:Electron.IpcRendererEvent,...args:Parameters<typeof listener>)=>listener(...args);
+      ipcRenderer.on('tools:catalogFeedChanged',handler);
+      return ()=>ipcRenderer.removeListener('tools:catalogFeedChanged',handler);
+    },
     preview: () => ipcRenderer.invoke('tools:preview'),
     official: () => ipcRenderer.invoke('tools:official'),
     previewOfficial: (id,source) => ipcRenderer.invoke('tools:previewOfficial',id,source),

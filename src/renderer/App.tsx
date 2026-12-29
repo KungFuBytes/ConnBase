@@ -85,6 +85,24 @@ function Workspace() {
         detail:routed?'请检查代理和各跳主机，重新连接后复核工具授权。':'请检查跳板机网络后重新连接。'});
     });
   },[electron]);
+  useEffect(()=>{
+    if(!electron)return;
+    const tools=getApi().tools;
+    let live=true;
+    const off=tools.onCatalogFeed((_state,applied)=>{
+      if(!applied)return;
+      const {serial,blocked}=applied;
+      const store=useAppStore.getState();
+      store.pushToast({level:blocked.length?'warning':'success',title:'发行目录已更新至第 '+serial+' 期',
+        detail:applied.cleanupFailed?'插件已停用，但未能清除全部授权记录。请检查 extension-access.json 和写入权限。':
+          blocked.length?'已停用 '+blocked.length+' 个插件并清除授权。请在扩展中心查看。':undefined});
+      void tools.list().then(rows=>{if(live)store.setLocalTools(rows);}).catch(()=>{
+        if(live)store.pushToast({level:'error',title:'无法刷新插件列表，请重新打开工作台。'});
+      });
+    });
+    return ()=>{live=false;off();};
+  },[electron]);
+
   // Global IDE Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
