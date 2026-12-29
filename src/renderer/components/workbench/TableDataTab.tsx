@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown, ArrowLeftRight, ArrowUp, Check, ChevronLeft, ChevronRight, Code2, Copy, DatabaseZap, Download, Filter,
-  KeyRound, ListFilter, Loader2, Plus, Redo2, RefreshCw, Replace, RotateCcw, Trash2, Undo2, Upload, Wrench,
+  KeyRound, ListFilter, Loader2, Plus, Redo2, RefreshCw, Replace, RotateCcw, Search, Trash2, Undo2, Upload, Wrench,
 } from 'lucide-react';
 import type { TableDataResponse } from '../../../shared/types/database';
 import type { TransferMapping } from '../../../shared/types/transfer';
@@ -17,6 +17,8 @@ import { ImportModal } from '../modals/ImportModal';
 import { GridChangeDialog } from './GridChangeDialog';
 import { GridBatchDialog } from './GridBatchDialog';
 import { GridFilterDialog } from './GridFilterDialog';
+import { GridPageFind } from './GridPageFind';
+import { localGrid, type LocalGridFilter } from './localGrid';
 import { PluginSnapshotDialog } from './PluginSnapshotDialog';
 import { RowComparisonDialog } from './RowComparisonDialog';
 import { TransferDialog, transferEngine } from './TransferDialog';
@@ -33,6 +35,8 @@ interface View {
   appliedWhere: string;
   filters?: FilterGroup;
 }
+
+const emptyFind:LocalGridFilter={query:'',field:'',sort:'',value:''};
 
 type NextAction =
   | { kind: 'load'; label: string; view: View }
@@ -67,6 +71,13 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
   const [editingCell, setEditingCell] = useState<CellEditor | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [find,setFind]=useState<LocalGridFilter>();
+  const findInput=useRef<HTMLInputElement>(null);
+  const findButton=useRef<HTMLButtonElement>(null);
+  const endFind=()=>{
+    setFind(undefined);
+    findButton.current?.focus();
+  };
   const [compareOpen, setCompareOpen] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
@@ -83,6 +94,22 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
   const request = useRef(0);
   const saving = useRef(false);
   const busy = loading || committing;
+  useEffect(()=>{
+    if (busy || !data?.columns.length || editingCell) return;
+    const focusFind=(e:KeyboardEvent)=>{
+      if (e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey) ||
+          e.key.toLowerCase()!=='f' || document.querySelector('dialog[open]')) return;
+      const state=useAppStore.getState();
+      if (state.activeTabId!==tab.id || state.page!=='workbench' || state.agentPanelOpen ||
+          (e.target!==findInput.current && e.target instanceof Element &&
+            e.target.closest('input,textarea,select,[contenteditable]'))) return;
+      e.preventDefault();
+      if (findInput.current) findInput.current.select();
+      else setFind(emptyFind);
+    };
+    window.addEventListener('keydown',focusFind);
+    return ()=>window.removeEventListener('keydown',focusFind);
+  },[busy,data,editingCell,tab.id]);
   const changedConnection = snapshot && snapshot.revision !== connection?.updatedAt;
   const readOnlyReason = !connected ? '连接已断开，请先重新连接'
     : changedConnection ? '连接配置已更改，请重新加载'
@@ -129,6 +156,7 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
       if (ticket !== request.current) return;
       initialView.current = target;
       setSnapshot({ data: result, view: target, revision });
+      setFind(undefined);
       if (replaceWhere) setWhereInput(target.appliedWhere);
       setHistory(emptyDraftHistory());
       setSelectedRowIdxs(new Set());
@@ -146,6 +174,16 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
   }, [loadData]);
 
   const changes = useMemo(() => data ? gridChanges(data, draft) : [], [data, draft]);
+  // Only presentation order changes. Selection, drafts and mutations always use snapshot indices.
+  const fields=useMemo(()=>data?.columns.map(c=>c.name)??[],[data]);
+  const {indices,values}=useMemo(()=>data && find ? localGrid(data.rows,fields,find)
+    : {indices:data?.rows.map((_,i)=>i)??[],values:[]},[data,fields,find]);
+  const visible=useMemo(()=>new Set(indices),[indices]);
+  const visibleSelected=indices.reduce((n,i)=>n+Number(selectedRowIdxs.has(i)),0);
+  const hiddenSelected=selectedRowIdxs.size-visibleSelected;
+  const hiddenChanges=changes.filter(c=>c.mutation.type!=='insert' && !visible.has(c.rowIdx)).length;
+  const displaySort=find?.sort?find.field:sortCol;
+  const ascending=find?.sort?find.sort==='asc':sortDir==='ASC';
   const stagedMutations = useMemo(() => changes.map(c => c.mutation), [changes]);
   const hasPending = stagedMutations.length > 0;
   const dirty = hasPending || Boolean(editingCell && hasCellEdit(editingCell));
@@ -322,6 +360,10 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
           aria-label="组合筛选" title="组合筛选">
           <ListFilter size={14} />{view.filters?.rules.length}
         </Button>
+        <Button ref={findButton} size="sm" disabled={busy || !data?.columns.length} aria-expanded={!!find}
+          title="查找、筛选和排序本页原值 (Ctrl+F)" onClick={()=>find?endFind():setFind(emptyFind)}>
+          <Search size={14} />本页查找
+        </Button>
         {appliedWhere && (
           <Button size="sm" disabled={!editable || dirty || !!selectedRowIdxs.size || whereInput.trim() !== appliedWhere}
             title={dirty ? '请先处理暂存的修改' : selectedRowIdxs.size ? '请先取消勾选，批改范围包含全部匹配行'
@@ -357,7 +399,8 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
             <Button size="sm" disabled={busy} onClick={() => setPreviewOpen(true)}>
               <Code2 size={14} />预览 SQL ({stagedMutations.length})
             </Button>
-            <Button size="sm" variant="primary" busy={committing} disabled={!editable} onClick={() => handleCommitChanges()}>
+            <Button size="sm" variant="primary" busy={committing} disabled={!editable}
+              onClick={() => hiddenChanges ? setPreviewOpen(true) : handleCommitChanges()}>
               <Check size={14} />提交变更
             </Button>
             <Button size="sm" variant="ghost" disabled={busy} title="放弃所有未提交的更改" aria-label="放弃所有未提交的更改"
@@ -394,6 +437,10 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
         </div>
       </div>
 
+      {find && data && <GridPageFind input={findInput} fields={fields} options={values} current={find}
+        update={setFind} close={endFind} disabled={busy} count={indices.length} total={data.rows.length}
+        hiddenSelected={hiddenSelected} hiddenChanges={hiddenChanges}
+        clearHidden={()=>setSelectedRowIdxs(new Set(indices.filter(i=>selectedRowIdxs.has(i))))} />}
       {readOnlyReason && <Alert tone="info">只读 · {readOnlyReason}。可选择行复制。</Alert>}
       {loadError && <Alert tone="danger">加载失败，{loadError}。{data ? '当前仍显示上次读取的记录。' : ''}请刷新重试。</Alert>}
       {commitError && <Alert tone="danger">变更未确认，草稿已保留。{commitError}</Alert>}
@@ -408,19 +455,28 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
             <thead className="sticky top-0 z-10 bg-[var(--cb-surface)]">
               <tr>
                 <th className="w-9 px-2 py-2 border-b border-r border-[var(--cb-border)] text-center">
-                  <input type="checkbox" aria-label="选择当前页全部行"
-                    checked={data.rows.length > 0 && selectedRowIdxs.size === data.rows.length}
-                    onChange={e => setSelectedRowIdxs(new Set(e.target.checked ? data.rows.map((_, i) => i) : []))} />
+                  <input type="checkbox" aria-label={find?'选择本页可见行':'选择当前页全部行'}
+                    disabled={!indices.length || busy} checked={indices.length>0 && visibleSelected===indices.length}
+                    ref={box=>{if(box)box.indeterminate=visibleSelected>0 && visibleSelected<indices.length;}}
+                    onChange={e => {
+                      const selected=new Set(selectedRowIdxs);
+                      for (const i of indices) {
+                        if (e.target.checked) selected.add(i);
+                        else selected.delete(i);
+                      }
+                      setSelectedRowIdxs(selected);
+                    }} />
                 </th>
                 <th className="w-10 px-2 py-1 text-right text-[var(--cb-muted)] border-b border-r border-[var(--cb-border)]">#</th>
                 {data.columns.map(col => (
-                  <th key={col.name} aria-sort={sortCol === col.name ? sortDir === 'ASC' ? 'ascending' : 'descending' : 'none'}
+                  <th key={col.name} aria-sort={displaySort === col.name ? ascending ? 'ascending' : 'descending' : 'none'}
                     className="border-b border-r border-[var(--cb-border)] hover:bg-[var(--cb-hover)] whitespace-nowrap">
-                    <button className="w-full px-3 py-1.5 flex items-center gap-1.5" disabled={busy} onClick={() => handleSort(col.name)}>
+                    <button className="w-full px-3 py-1.5 flex items-center gap-1.5" disabled={busy}
+                      title={find?'点击按数据库排序，重新读取后退出本页查找':undefined} onClick={() => handleSort(col.name)}>
                       {col.primaryKey && <KeyRound size={13} className="text-[var(--cb-warning)] shrink-0" aria-label="主键" />}
                       <span className="font-semibold text-[var(--cb-text)]">{col.name}</span>
                       <span className="text-[10px] font-normal text-[var(--cb-muted)]">{col.type}</span>
-                      {sortCol === col.name && (sortDir === 'ASC' ? <ArrowUp size={14} /> : <ArrowDown size={14} />)}
+                      {displaySort === col.name && (ascending ? <ArrowUp size={14} /> : <ArrowDown size={14} />)}
                     </button>
                   </th>
                 ))}
@@ -455,7 +511,8 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
                   })}
                 </tr>
               ))}
-              {data.rows.map((row, rIdx) => {
+              {indices.map(rIdx => {
+                const row=data.rows[rIdx];
                 const isDeleted = deletedRowIdxs.has(rIdx);
                 const rowEdits = editedCells[rIdx] || {};
                 const selected = selectedRowIdxs.has(rIdx);
@@ -496,8 +553,10 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
                   </tr>
                 );
               })}
-              {data.rows.length === 0 && newRows.length === 0 && (
-                <tr><td colSpan={data.columns.length + 2} className="py-12 text-center text-xs text-[var(--cb-muted)]">暂无数据记录</td></tr>
+              {indices.length === 0 && (newRows.length === 0 || !!find) && (
+                <tr><td colSpan={data.columns.length + 2} className="py-12 text-center text-xs text-[var(--cb-muted)]">
+                  {data.rows.length?'本页没有匹配的行，请调整查找条件。':'暂无数据记录'}
+                </td></tr>
               )}
             </tbody>
           </table>
@@ -528,6 +587,7 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
         <DialogBody>
           <p className="break-all">{[connection?.name, database, tab.schema, table].filter(Boolean).join(' / ')}</p>
           <p>有 {stagedMutations.length} 项未提交的变更。放弃后无法恢复。</p>
+          {hiddenChanges>0 && <Alert tone="warning">包括本页查找未显示的 {hiddenChanges} 项变更。</Alert>}
           {readOnlyReason && <Alert tone="warning">{readOnlyReason}</Alert>}
         </DialogBody>
         <DialogFooter>
