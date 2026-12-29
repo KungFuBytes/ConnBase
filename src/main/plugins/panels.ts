@@ -8,9 +8,11 @@ import {PanelClipboard} from './panelClipboard';
 import {PanelFiles} from './panelFiles';
 import {PanelNetwork} from './panelNetwork';
 import {networkTarget,validNetworkId} from '../../shared/utils/panelNetwork';
-import {isNetworkService} from '../../shared/types/localTools';
+import {isBrowserService,isNetworkService} from '../../shared/types/localTools';
+import {PanelBrowser} from './panelBrowser';
+import {browserTarget} from '../../shared/utils/panelBrowser';
 import {isFileCommand} from '../../shared/utils/panelFiles';
-import type {FileService,NetworkService} from '../../../sdk';
+import type {FileService,NetworkService,BrowserService} from '../../../sdk';
 import {isClipboardCommand} from '../../shared/utils/panelClipboard';
 import {reportPluginFailure} from '../diagnostics/capture';
 import type {ScriptHost} from './scriptHost';
@@ -46,6 +48,8 @@ interface Panel {
   subscriptions:Map<EventService,EventSubscription>;
   files?:PanelFiles;
   network?:PanelNetwork;
+  browser?:PanelBrowser;
+  cancelExternal():void;
   close():void;
 }
 
@@ -93,7 +97,7 @@ export class PluginPanels {
     const view=this.embedded(owner,token);
     const rect=panelBounds(bounds,owner.getContentBounds(),owner.webContents.getZoomFactor());
     if(!rect){
-      this.panels.get(token)?.network?.cancel();
+      this.panels.get(token)?.cancelExternal();
       if(view.webContents.isFocused())owner.webContents.focus();
       view.setVisible(false);
       return;
@@ -101,7 +105,7 @@ export class PluginPanels {
     // Only one workbench tab is visible in a desktop window.
     for(const panel of this.panels.values()){
       if(panel.owner===owner && panel.view && panel.view!==view){
-        panel.network?.cancel();
+        panel.cancelExternal();
         panel.view.setVisible(false);
       }
     }
@@ -151,10 +155,14 @@ export class PluginPanels {
       host.isVisible() && (!view || view.getVisible()) && identity(this.lookup(id))===identity(tool);
     const files=services.some(isFileService)?new PanelFiles(host,tool,this.grants,active):undefined;
     const network=services.some(isNetworkService)?new PanelNetwork(host,tool,this.grants,active):undefined;
-    const stopNetwork=()=>network?.cancel();
-    if(network){
-      host.on('hide',stopNetwork);
-      host.on('minimize',stopNetwork);
+    const browser=services.some(isBrowserService)?new PanelBrowser(host,tool,this.grants,active,()=>this.theme):undefined;
+    const cancelExternal=()=>{
+      network?.cancel();
+      browser?.cancel();
+    };
+    if(network || browser){
+      host.on('hide',cancelExternal);
+      host.on('minimize',cancelExternal);
     }
     const send=(action:PanelAction)=>{
       if(view && current())parent.send('extensions:panelAction',key,action);
@@ -166,10 +174,11 @@ export class PluginPanels {
       for(const sub of subscriptions.values())sub.close();
       subscriptions.clear();
       void files?.close().catch(()=>reportPluginFailure('panel_failed',tool));
-      if(network){
-        host.off('hide',stopNetwork);
-        host.off('minimize',stopNetwork);
-        network.close();
+      if(network || browser){
+        host.off('hide',cancelExternal);
+        host.off('minimize',cancelExternal);
+        network?.close();
+        browser?.close();
       }
       this.events.plugin('stopped');
       owner.off('closed',close);
@@ -184,7 +193,7 @@ export class PluginPanels {
     const navigate=(event:Electron.WebContentsDidStartNavigationEventParams)=>{
       if(event.isMainFrame && !event.isSameDocument)close();
     };
-    this.panels.set(key,{tool,owner,contents,view,close,subscriptions,files,network});
+    this.panels.set(key,{tool,owner,contents,view,close,subscriptions,files,network,browser,cancelExternal});
     owner.once('closed',close);
     parent.on('did-start-navigation',navigate);
     parent.once('render-process-gone',close);
@@ -244,6 +253,15 @@ export class PluginPanels {
       contents.ipc.on('panels:ack',(event,token:unknown,batch:unknown)=>{
         if(closed || event.sender!==contents || event.senderFrame!==contents.mainFrame || typeof batch!=='string')return;
         for(const sub of subscriptions.values())if(sub.token===token)sub.ack(batch);
+      });
+    }
+    if(browser){
+      contents.ipc.handle('panels:openUrl',(event,url:unknown)=>{
+        check(event);
+        const target=browserTarget(url);
+        requireValid(target && services.includes(target.service),'网址无效或未声明此浏览器来源');
+        requireValid(active() && host.isFocused() && contents.isFocused(),'请先切换到插件面板');
+        return browser.open(target.url);
       });
     }
     if(network){
@@ -314,6 +332,14 @@ export class PluginPanels {
       if(win){win.show(); contents.send('panels:visible');}
       this.events.plugin('activated');
     }catch(error){fault('panel_failed');close();throw error;}
+  }
+
+  revokeBrowser(id:string,service:BrowserService){
+    for(const {tool,browser,contents} of this.panels.values()){
+      if(!browser || tool.id!==id || !panelServices(tool.extension).includes(service))continue;
+      browser.revoke(service);
+      if(!contents.isDestroyed())contents.send('panels:browserRevoked',service);
+    }
   }
 
   revokeNetwork(id:string,service:NetworkService){

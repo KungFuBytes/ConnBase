@@ -1,0 +1,70 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+body.cbui-panel { max-width:780px; gap:var(--cb-space-4) }
+form .cbui-input { width:auto; flex:1 1 145px }
+#url { display:block; margin-top:var(--cb-space-2); font:var(--cb-font-body)/1.6 var(--cb-mono); overflow-wrap:anywhere }
+output { color:var(--cb-secondary); overflow-wrap:anywhere }
+output[data-error=true] { color:var(--cb-danger) }
+</style></head><body class="cbui-panel cbui-stack">
+<h1 class="cbui-title">项目主页</h1>
+<form class="cbui-row">
+  <label for="project" class="cbui-label">项目</label>
+  <select id="project" class="cbui-input">
+    <option value="app">ConnBase</option>
+    <option value="plugins">ConnBase-Plugins</option>
+  </select>
+  <label for="site" class="cbui-label">站点</label>
+  <select id="site" class="cbui-input">
+    <option value="github">GitHub</option>
+    <option value="gitee">Gitee</option>
+  </select>
+  <button class="cbui-button" data-variant="primary" disabled>用浏览器打开</button>
+</form>
+<div><span class="cbui-label">目标网址</span><code id="url"></code></div>
+<output id="status">请选择要打开的项目主页。</output>
+<script>
+const pages={
+  github:{app:'https://github.com/KungFuBytes/ConnBase',plugins:'https://github.com/KungFuBytes/ConnBase-Plugins'},
+  gitee:{app:'https://gitee.com/chaolemen/connbase',plugins:'https://gitee.com/chaolemen/connbase-plugins'}
+}
+const form=document.querySelector('form'),openButton=document.querySelector('button')
+const el=id=>document.getElementById(id)
+const url=()=>pages[el('site').value][el('project').value]
+const service=()=> 'browser:'+new URL(url()).origin
+let services=[],pending,seq=0
+function show(text,error=false){
+  el('status').textContent=text
+  el('status').dataset.error=String(error)
+}
+function render(){
+  el('url').textContent=url()
+  openButton.disabled=!!pending||!services.includes(service())
+  el('project').disabled=el('site').disabled=!!pending
+}
+render()
+form.onchange=()=>{render();show('请核对目标网址。')}
+form.onsubmit=event=>{
+  event.preventDefault()
+  if(pending||openButton.disabled)return
+  pending='page_'+(++seq)
+  render()
+  show('请在 ConnBase 窗口中确认网址。')
+  parent.postMessage({type:'connbase.openUrl',id:pending,url:url()},'*')
+}
+addEventListener('message',({source,data})=>{
+  if(source!==parent)return
+  if(data?.type==='connbase.ready'){
+    services=data.services
+    render()
+  }
+  if(data?.type==='connbase.browserRevoked' && data.service===service()){
+    pending=undefined
+    render()
+    show('此站点的浏览器权限已撤销')
+  }
+  if(!pending || data?.type!=='connbase.openUrlResult' || data.id!==pending)return
+  pending=undefined
+  render()
+  if(data.error)return show(data.error,true)
+  show(data.opened?'已交给系统浏览器':'已取消打开')
+})
+</script></body></html>

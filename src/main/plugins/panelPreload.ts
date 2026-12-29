@@ -3,6 +3,7 @@ import { scriptLimits } from '../../shared/types/pluginScript';
 import {isClipboardCommand} from '../../shared/utils/panelClipboard';
 import {dropBridge,installPanelFiles} from './panelFileBridge';
 import {installPanelNetwork} from './panelNetworkBridge';
+import {browserTarget} from '../../shared/utils/panelBrowser';
 import type {PanelEventBatch,PanelUnsubscribed,PanelService} from '../../../sdk';
 import type { AppSettings } from '../../shared/types/workspace';
 import styles from '../../../design-system/connbase.css';
@@ -33,7 +34,8 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
   try {
     const frame = document.createElement('iframe');
     frame.title = '插件面板';
-    frame.setAttribute('sandbox','allow-scripts');
+    // Let local forms handle submit. The CSP still forbids form submission and navigation.
+    frame.setAttribute('sandbox','allow-scripts allow-forms');
     frame.referrerPolicy = 'no-referrer';
     frame.style.cssText = 'border:none;width:100vw;height:100vh;display:block';
     const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'";
@@ -54,6 +56,10 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
     const storage=services.includes('storage:local');
     installPanelFiles(frame,services);
     installPanelNetwork(frame,services);
+    let linkId:string|undefined;
+    ipcRenderer.on('panels:browserRevoked',(_event,service:PanelService)=>{
+      frame.contentWindow?.postMessage({type:'connbase.browserRevoked',service},'*');
+    });
     const outstanding=new Map<string,{subscription:string;batch:string}>();
     ipcRenderer.on('panels:events',(_event,data:PanelEventBatch|PanelUnsubscribed)=>{
       if(data.type==='connbase.events')outstanding.set(data.service,{subscription:data.subscription,batch:data.batch});
@@ -83,9 +89,26 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
         }
         return;
       }
-      if(!['connbase.run','connbase.storage','connbase.observe','connbase.clipboard'].includes(event.data?.type))return;
+      if(!['connbase.run','connbase.storage','connbase.observe','connbase.clipboard','connbase.openUrl'].includes(event.data?.type))return;
       const {id,text}=event.data;
       if (typeof id!=='string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) return;
+      if(event.data.type==='connbase.openUrl'){
+        const respond=(out:object)=>frame.contentWindow?.postMessage({type:'connbase.openUrlResult',id,...out},'*');
+        if(linkId){
+          if(linkId!==id)respond({error:'请先处理当前打开网页的请求'});
+          return;
+        }
+        const target=browserTarget(event.data.url);
+        if(Object.keys(event.data).length!==3 || !target || !services.includes(target.service))
+          return respond({error:'网址无效或未声明此浏览器来源'});
+        if(document.activeElement!==frame || !document.hasFocus() || !navigator.userActivation.isActive)
+          return respond({error:'请在面板内点击打开网页'});
+        linkId=id;
+        try{respond(await ipcRenderer.invoke('panels:openUrl',target.url));}
+        catch{respond({error:'无法打开网页，请检查面板状态'});}
+        finally{linkId=undefined;}
+        return;
+      }
       if(event.data.type==='connbase.clipboard'){
         const respond=(out:object)=>frame.contentWindow?.postMessage({type:'connbase.clipboardResult',id,...out},'*');
         const {id:_id,type:_type,...data}=event.data;

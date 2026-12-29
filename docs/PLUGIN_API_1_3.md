@@ -141,6 +141,38 @@ parent.postMessage({type:"connbase.storage", id:"reset", op:"delete", key:"inden
 
 宿主从当前包推导存储范围。工作台和独立窗口在获授权后共享同一包的已保存设置，输入和运行结果仍各自保留。未授权、隐藏、停用、锁定、换包时无法继续访问。撤销会关闭面板，保留已保存的设置。数据由本机系统安全存储加密。仅用于界面偏好，禁止保存凭据或业务数据。该服务不会开放任意文件访问、网络、跨包读取或外部调用。
 
+### 在系统浏览器打开网页
+
+无连接绑定的 QuickJS 或 Wasm 面板可申请最多 8 个浏览器来源。通过 `node cli.cjs init links --browser` 生成[项目主页示例](../examples/sdk/browser/panel.html)。下面的清单片段只申请打开 GitHub。
+
+```json
+{
+  "permissions": ["ui:panel", "browser:https://github.com"],
+  "extension": {
+    "runtime": {"type": "quickjs", "entry": "index.mjs", "services": ["browser:https://github.com"]},
+    "ui": true,
+    "ai": false
+  }
+}
+```
+
+浏览器权限和 `network:` 分别声明、独立授权。同一域名换协议、子域名或端口都要重新声明。使用规范的 HTTP 或 HTTPS 来源，小写主机名，省略默认端口。IPv4 使用完整点分十进制，IPv6 使用带方括号的规范写法，例如 `browser:http://[::1]:8080`。清单拒绝路径、尾斜杠、通配符、用户名、密码、查询和片段。优先使用 HTTPS。
+
+收到 `connbase.ready` 后确认 `services` 包含相应来源。用户在面板中点击或按键时发送请求。
+
+```js
+parent.postMessage({
+  type: 'connbase.openUrl',
+  id: 'docs-1',
+  url: 'https://github.com/KungFuBytes/ConnBase'
+}, '*')
+```
+
+- 请求地址可带路径、查询和片段。不得放入账号、凭据、连接参数或用户数据。拒绝空白、控制字符、反斜杠、无效百分号转义和其他协议。输入和序列化网址最多 4096 字符。[Windows 浏览器接口](https://www.electronjs.org/docs/latest/api/shell#shellopenexternalurl-options)限制为 2081 字符。超限会被拒绝。
+- 每次只处理一个打开请求。桌面在独立的确认窗口显示插件名、标识、版本、来源和即将交给浏览器的完整网址。默认取消。网页可能使用浏览器中已有的登录状态，也可能继续跳转。插件不会获得页面、Cookie 或登录结果。
+- 核对 `event.source === parent`、`type === "connbase.openUrlResult"` 和请求 id。成功时 `opened: true` 仅表示系统接受了打开请求。取消时 `opened: false`，失败时返回 `error`。隐藏、关窗、锁定、换包或撤权会取消待确认操作。撤权另发 `{type:"connbase.browserRevoked",service:"browser:https://github.com"}`。已交给系统的网页由用户自行关闭。
+- 面板可监听本地表单的 `submit` 事件，请先调用 `event.preventDefault()`。直接提交到网站、弹窗和外部导航仍被禁止。
+
 ### 面板受限联网
 
 用 `node cli.cjs init repo --network` 生成[公开仓库概览](../examples/sdk/network/panel.html)。在无连接绑定的 QuickJS 或 Wasm 面板中，为每个站点分别声明来源。

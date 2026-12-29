@@ -212,6 +212,7 @@ try {
     clipboard:['clipboard',['index.mjs','panel.html']],
     files:['files',['index.mjs','panel.html']],
     network:['network',['index.mjs','panel.html']],
+    browser:['browser',['index.mjs','panel.html']],
     protocol: ['protocol',['index.mjs']],
     pipeline: ['pipeline',[]],
     stdio: ['stdio',['main.go']],
@@ -229,6 +230,24 @@ try {
       writeFileSync(file,JSON.stringify(spec));
     }
     const dir = JSON.parse(cli('check',folder));
+    if(runtime==='browser'){
+      assert.deepEqual(dir.services,['browser:https://github.com','browser:https://gitee.com']);
+      assert.deepEqual(dir.permissions,['ui:panel',...dir.services]);
+      const path=join(tmp,folder,'manifest.json');
+      const original=readFileSync(path,'utf8');
+      const spec=JSON.parse(original);
+      for(const bad of ['browser:javascript:1','browser:http://localhost:80','browser:https://*.example.org','browser:https://example.org/']){
+        spec.extension.runtime.services=[bad];
+        spec.permissions=['ui:panel',bad];
+        writeFileSync(path,JSON.stringify(spec));
+        assert.throws(()=>cli('check',folder),/面板服务/);
+      }
+      spec.extension.runtime.services=dir.services;
+      spec.permissions=['ui:panel','network:https://github.com','browser:https://gitee.com'];
+      writeFileSync(path,JSON.stringify(spec));
+      assert.throws(()=>cli('check',folder),/权限清单/);
+      writeFileSync(path,original);
+    }
     if(runtime==='network'){
       assert.deepEqual(dir.services,['network:https://api.github.com']);
       assert.deepEqual(dir.permissions,['ui:panel',...dir.services]);

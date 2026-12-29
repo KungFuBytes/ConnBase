@@ -65,6 +65,7 @@ const sources={
   clipboard:['index.mjs','panel.html'],
   files:['index.mjs','panel.html'],
   network:['index.mjs','panel.html'],
+  browser:['index.mjs','panel.html'],
   protocol:['index.mjs'], pipeline:[], stdio:['main.go'],
 };
 for (const [name,files] of Object.entries(sources)) {

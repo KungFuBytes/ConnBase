@@ -9,15 +9,15 @@ import { extensionExamples } from './fixtures/toolPackage';
 
 const read = (file: string) => readFileSync(resolve(file), 'utf8');
 const examples = ['../plugins/connectors/mysql/manifest.json', 'orders-delete.json', 'sdk/text-stats/manifest.json', 'sdk/event-stats/manifest.json',
-  'orders-insert.json', 'orders-update.json', ...['uppercase','word-panel','panel-state','clipboard','files','network','observe','protocol','pipeline','stdio','query-data','workbench','routine-info','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
+  'orders-insert.json', 'orders-update.json', ...['uppercase','word-panel','panel-state','clipboard','files','network','browser','observe','protocol','pipeline','stdio','query-data','workbench','routine-info','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
 ].map(path => JSON.parse(read('examples/' + path)));
 
-it.each(['clipboard','files','network','observe','panel-state','routine-info', 'estimated-plan', 'workbench', 'bound-tool', 'query-data'])('示例包 %s 与公开的源码一致', name => {
+it.each(['clipboard','files','network','browser','observe','panel-state','routine-info', 'estimated-plan', 'workbench', 'bound-tool', 'query-data'])('示例包 %s 与公开的源码一致', name => {
   const base = 'examples/sdk/' + name;
   const pkg = parseCbpBytes(readFileSync(resolve(base + '.cbp')));
   expect(pkg.manifest).toEqual(JSON.parse(read(base + '/manifest.json')));
   expect(pkg.code?.toString('utf8').replaceAll('\r\n', '\n')).toBe(read(base + '/index.mjs').replaceAll('\r\n', '\n'));
-  if(['clipboard','files','network','observe','panel-state'].includes(name))expect(pkg.panel?.toString('utf8').replaceAll('\r\n','\n')).toBe(read(base+'/panel.html').replaceAll('\r\n','\n'));
+  if(['clipboard','files','network','browser','observe','panel-state'].includes(name))expect(pkg.panel?.toString('utf8').replaceAll('\r\n','\n')).toBe(read(base+'/panel.html').replaceAll('\r\n','\n'));
   else expect(pkg.panel).toBeUndefined();
 });
 
@@ -49,6 +49,15 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
     expect(validate(observer(['files:*']))).toBe(false);
     expect(validate(observer(['file:read']))).toBe(false);
     const site='network:https://api.example.org';
+    const browser='browser:https://api.example.org';
+    expect(validate(observer([browser,site,'browser:http://[::1]:8080','browser:http://localhost']))).toBe(true);
+    expect(validate(observer([browser],['ui:panel',site]))).toBe(false);
+    expect(validate(observer([site],['ui:panel',browser]))).toBe(false);
+    expect(validate(observer([browser,site],['ui:panel',browser]))).toBe(false);
+    for(const bad of [browser+'/',browser+':443',browser+'?x=1',browser+'#hash','browser:http://host:80',
+      'browser:https://user@host','browser:https://*.example.org','browser:file:///tmp','browser:https://127.1']){
+      expect(validate(observer([bad])),bad).toBe(false);
+    }
     const panel=observer([...topics,site,site+':8443']);
     expect(validate(panel)).toBe(true);
     expect(validate({...panel,extension:{...panel.extension,ai:true},permissions:[...panel.permissions,'ai:tool']})).toBe(true);

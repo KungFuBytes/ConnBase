@@ -44,7 +44,7 @@ export async function verifyEmbeddedPanel({desktop,page,words,openLibrary,shot})
   child.setDefaultTimeout(10000);
   const frame=child.frameLocator('iframe');
   const light=await checkPanelTheme(page,frame,'light');
-  assert.equal(await child.locator('iframe').getAttribute('sandbox'),'allow-scripts');
+  assert.equal(await child.locator('iframe').getAttribute('sandbox'),'allow-scripts allow-forms');
   assert.equal(await child.evaluate(()=>typeof window.nexusApi),'undefined');
   assert.deepEqual(await frame.locator('body').evaluate(()=>{
     let parentAccess=false;

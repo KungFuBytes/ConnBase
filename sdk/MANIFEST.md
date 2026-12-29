@@ -46,6 +46,9 @@
 | 剪贴板 | `clipboard:read`、`clipboard:write` | 读写分别授权，每次操作需要用户确认。 |
 | 本地文件 | `files:read`、`files:write` | 读取用户选择的文件或确认拖入的文件夹，分块保存到用户指定的位置。只对当前面板的临时文件标识有效。 |
 | [受限联网](../docs/PLUGIN_API_1_3.md#面板受限联网) | `network:https://api.github.com` 等 | 每个来源单独授权，每次请求前需确认。最多 64 个不同的 HTTPS 来源。 |
+| [打开网页](../docs/PLUGIN_API_1_3.md#在系统浏览器打开网页) | `browser:https://github.com` 等 | 最多 8 个 HTTP 或 HTTPS 来源。逐项授权，每次确认后交给系统浏览器。 |
+
+用 `node cli.cjs init links --browser` 生成浏览器示例。只写规范来源，省略默认端口。支持完整 IPv4 和带方括号的 IPv6 地址。拒绝尾斜杠、路径、用户信息、通配符、查询和片段。打开网页不授予读取网页或代发 HTTPS 请求的能力。
 
 用 `node cli.cjs init repo --network` 生成示例。使用小写 ASCII 公网域名，省略尾斜杠与默认端口。非默认端口视作不同来源。禁止通配符、凭据、路径、查询、片段、IP 和本地保留后缀。JSON Schema 用于检查结构和格式，打包前用 CLI 核对来源数量、内容及顺序。
 

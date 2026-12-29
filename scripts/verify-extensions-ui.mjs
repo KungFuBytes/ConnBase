@@ -204,7 +204,7 @@ try {
   panel.setDefaultTimeout(15000);
   const frame = panel.frameLocator('iframe');
   const light = await checkPanelTheme(page,frame,'light');
-  assert.equal(await panel.locator('iframe').getAttribute('sandbox'),'allow-scripts');
+  assert.equal(await panel.locator('iframe').getAttribute('sandbox'),'allow-scripts allow-forms');
   assert.equal(await panel.evaluate(()=>typeof window.nexusApi),'undefined');
   const isolation = await frame.locator('body').evaluate(()=>{
     let parentAccess=false;

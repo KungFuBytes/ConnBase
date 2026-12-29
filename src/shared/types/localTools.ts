@@ -29,9 +29,9 @@ export interface ToolBinding {
   access:'summary'|'schema'|'rows'|'plan'|'routine';
 }
 
-import type {PanelService,EventService,NetworkService} from '../../../sdk';
+import type {PanelService,EventService,NetworkService,BrowserService} from '../../../sdk';
 export type {PanelService,EventService} from '../../../sdk';
-const fixedServices:Record<Exclude<PanelService,NetworkService>,{label:string;detail:string}>={
+const fixedServices:Record<Exclude<PanelService,NetworkService|BrowserService>,{label:string;detail:string}>={
   'storage:local':{label:'面板存储',detail:'允许这个版本的面板在本机保存和读取最多 16 KiB 的设置。仅此插件包可用，撤销会关闭面板并保留已存内容。'},
   'events:connections':{label:'连接事件',detail:'连接打开、失败、断开和隧道中断，只含临时会话编号。'},
   'events:queries':{label:'查询事件',detail:'SQL 工作台的执行状态、语句序号和耗时，不含 SQL、参数、结果或报错原文。'},
@@ -48,13 +48,22 @@ const networkOrigin=/^network:https:\/\/(?=.{1,253}(?::|$))(?:(?!xn--)[a-z0-9](?
 export function isNetworkService(value:unknown):value is NetworkService{
   return typeof value==='string' && value.length<=275 && networkOrigin.test(value);
 }
+// The browser may have signed-in sessions. Its origins use a separate grant from public API reads.
+const browserOrigin=/^browser:(?!(?:https:\/\/.+:443|http:\/\/.+:80)$)https?:\/\/(?:(?=.{1,253}(?::|$))(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*(?!(?:0x[0-9a-f]*|[0-9]+)(?::|$))[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?|(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|\[(?=[0-9a-f]*:)[0-9a-f:]{2,39}\])(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$/;
+export function isBrowserService(value:unknown):value is BrowserService{
+  if(typeof value!=='string' || value.length>275 || !browserOrigin.test(value))return false;
+  const origin=value.slice(8);
+  try{return new URL(origin).origin===origin;}catch{return false;}
+}
 export function serviceInfo(service:PanelService){
+  if(isBrowserService(service))return {label:'浏览器打开 '+service.slice(8),
+    detail:'每次显示完整网址，确认后交给系统浏览器。网页可能使用浏览器中的登录状态，插件无法读取网页内容。'};
   if(isNetworkService(service))return {label:'访问 '+service.slice(8),
     detail:'每次请求前确认完整网址和发送内容。该站点可收到你批准发送的数据。撤销将中止当前请求。'};
   return fixedServices[service];
 }
 export function isPanelService(value:unknown):value is PanelService{
-  return typeof value==='string' && (Object.hasOwn(fixedServices,value) || isNetworkService(value));
+  return typeof value==='string' && (Object.hasOwn(fixedServices,value) || isNetworkService(value) || isBrowserService(value));
 }
 export function isEventService(value:unknown):value is EventService{
   return isPanelService(value) && value.startsWith('events:');
@@ -66,8 +75,9 @@ export function isFileService(value:unknown):value is import('../../../sdk').Fil
   return value==='files:read' || value==='files:write';
 }
 export function validPanelServices(items:unknown):items is PanelService[]{
-  return Array.isArray(items) && items.length>0 && items.length<=Object.keys(fixedServices).length+64 &&
-    new Set(items).size===items.length && Array.from(items).every(isPanelService) && items.filter(isNetworkService).length<=64;
+  return Array.isArray(items) && items.length>0 && items.length<=Object.keys(fixedServices).length+64+8 &&
+    new Set(items).size===items.length && Array.from(items).every(isPanelService) &&
+    items.filter(isNetworkService).length<=64 && items.filter(isBrowserService).length<=8;
 }
 export function panelServices(ext?:PluginExtension):PanelService[]{
   const runtime=ext?.runtime;

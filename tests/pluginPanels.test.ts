@@ -36,7 +36,7 @@ function deferred<T>(){
 const bounds={x:100,y:100,width:600,height:400};
 async function fixture(native=false,observe=false){
   const tool:LocalTool={...extensionBase,author:'Example',enabled:true,filter:{},scriptHash:'a'.repeat(64),
-    extension:{runtime:native?runtimes.stdio:observe?{...runtimes.quickjs,services:['events:queries','events:plugins','clipboard:read','files:read','network:https://api.example.org']}:runtimes.quickjs,ui:true,ai:false}};
+    extension:{runtime:native?runtimes.stdio:observe?{...runtimes.quickjs,services:['events:queries','events:plugins','clipboard:read','files:read','network:https://api.example.org','browser:https://api.example.org']}:runtimes.quickjs,ui:true,ai:false}};
   const done=deferred<{result:string}>(),answer=deferred<boolean>();
   const scripts={run:vi.fn((_request:{requestId:string})=>done.promise),cancel:vi.fn()};
   const lookup=vi.fn(()=>tool);
@@ -58,6 +58,31 @@ async function fixture(native=false,observe=false){
   const hide=()=>panels.place(owner,token,null);
   return {panels,tool,lookup,scripts,confirm,answer,done,window,parent,owner,token,mount,view,sender,run,show,hide,handlers,pin};
 }
+
+it('activates the browser handler only for the visible owner and notifies only matching origins',async()=>{
+  expect((await fixture()).handlers.has('panels:openUrl')).toBe(false);
+  const f=await fixture(false,true);
+  Object.assign(f.window,{isFocused:()=>true,isVisible:()=>true});
+  const call=f.handlers.get('panels:openUrl')!;
+  const event={sender:f.sender,senderFrame:f.sender.mainFrame};
+  const url='https://api.example.org/docs';
+  expect(()=>call(event,url)).toThrow();
+  f.show();
+  expect(()=>call(event,url)).toThrow();
+  f.sender.isFocused=()=>true;
+  expect(()=>call({...event,senderFrame:{}},url)).toThrow();
+  expect(()=>call(event,'file:///docs')).toThrow();
+  expect(()=>call(event,'https://other.example.org/docs')).toThrow();
+  f.pin.mockReturnValueOnce(()=>false);
+  expect(await call(event,url)).toMatchObject({error:expect.stringContaining('授权浏览器打开')});
+  f.panels.revokeBrowser('other','browser:https://api.example.org');
+  f.panels.revokeBrowser(f.tool.id,'browser:https://other.example.org');
+  expect(f.sender.send).not.toHaveBeenCalledWith('panels:browserRevoked',expect.anything());
+  f.panels.revokeBrowser(f.tool.id,'browser:https://api.example.org');
+  expect(f.sender.send).toHaveBeenCalledWith('panels:browserRevoked','browser:https://api.example.org');
+  f.panels.closeAll();
+  expect(()=>call(event,url)).toThrow();
+});
 
 it('restricts network IPC to the active trusted wrapper and revokes one declared origin',async()=>{
   expect((await fixture()).handlers.has('panels:network')).toBe(false);

@@ -54,6 +54,7 @@ export async function buildElectron(watch = false) {
     entryPoints: {
       preload:path.resolve(root,'src/main/preload.ts'),
       'panel-preload':path.resolve(root,'src/main/plugins/panelPreload.ts'),
+      'link-consent':path.resolve(root,'src/main/plugins/linkConsentPreload.ts'),
     },
     outdir:dist, outExtension:{'.js':'.cjs'},
   };

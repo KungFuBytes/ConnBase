@@ -64,6 +64,7 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 | `node cli.cjs init note --clipboard` | 剪贴便签 | 独立授权，逐次确认粘贴纯文本、复制文本或 PNG 图片 |
 | `node cli.cjs init transfer --files` | 文件分块复制 | 多选或拖入文件夹，分块另存，验证取消和撤权 |
 | `node cli.cjs init repo --network` | 公开仓库概览 | 逐次确认 HTTPS 请求，处理取消和撤权 |
+| `node cli.cjs init links --browser` | 项目主页 | 展示完整网址，确认后用系统浏览器打开 |
 | `node cli.cjs init echo --protocol` | RESP 消息编解码 | 使用下文的离线样本 |
 | `node cli.cjs init pipeline --pipeline` | 英文大写转换后统计词频 | 在桌面端安装同来源、指定版本的 upper 和 words，再运行组合 |
 | `node cli.cjs init service --stdio` | 通过本机 Go 程序倒序文本 | 审查 main.go 后自行编译，在桌面端绑定可信程序 |
@@ -124,6 +125,12 @@ Binlog 分析脚本可通过 MCP 或 CLI 分析已连接 MySQL 的一页事件�
 执行 `node cli.cjs init settings --panel-state`，再执行 `node cli.cjs pack settings settings.cbp`。导入后，在「JSON 缩进 → 调用权限」中授权「面板存储」。选择 4 个空格，点击「保存设置」并重启。再次打开时应恢复缩进宽度，输入和结果均为空白。点击「删除设置」恢复 2 个空格并移除已存值。
 
 示例的 `panel.html` 演示了就绪通知、读取、写入和删除。仅存放必要的显示偏好。不要保存连接凭据、令牌、查询内容或用户数据。撤销存储权限会关闭面板，已保存的偏好会保留。更换包或版本后必须重新授权，新版本不能读取原包设置。
+
+## 打开项目主页
+
+执行 `node cli.cjs init links --browser`、`node cli.cjs check links` 和 `node cli.cjs pack links links.cbp`。导入后打开「项目主页 → 调用权限」，只授权 GitHub，在面板里选择项目并核对网址。先试着取消，再确认打开。切到 Gitee，核实另一个站点仍需要授权。
+
+示例通过本地表单发起打开请求，不读取网页。每个来源分别授权，浏览器登录状态也不会传回面板。完整清单和消息格式见[在系统浏览器打开网页](../docs/PLUGIN_API_1_3.md#在系统浏览器打开网页)。
 
 ## 请求公开仓库信息
 

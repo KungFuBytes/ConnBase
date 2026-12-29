@@ -204,13 +204,13 @@
         } }
       },
       "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
-        "services": { "type":"array", "contains":{"$ref":"#/definitions/networkService"} }
+        "services": { "type":"array", "contains":{"$ref":"#/definitions/originService"} }
       } } } } } },
       "then": {
         "properties": { "permissions": {
-          "type":"array", "minItems":2, "maxItems":76,
+          "type":"array", "minItems":2, "maxItems":84,
           "items":{"anyOf":[{"enum":["ui:panel","ai:tool"]},{"$ref":"#/definitions/panelService"}]},
-          "allOf":[{"contains":{"const":"ui:panel"}},{"contains":{"$ref":"#/definitions/networkService"}}]
+          "contains":{"const":"ui:panel"}
         } },
         "if":{ "properties": { "extension": { "type":"object", "properties": { "ai":{"const":true} } } } },
         "then":{ "properties": { "permissions":{"type":"array","contains":{"const":"ai:tool"}} } },
@@ -244,6 +244,20 @@
         ] } } }
       },
       "allOf":[
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services":{"type":"array","contains":{"$ref":"#/definitions/browserService"}}
+          } } } } } },
+          "then": { "properties":{"permissions":{"type":"array","contains":{"$ref":"#/definitions/browserService"}}} },
+          "else": { "properties":{"permissions":{"type":"array","not":{"contains":{"$ref":"#/definitions/browserService"}}}} }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services":{"type":"array","contains":{"$ref":"#/definitions/networkService"}}
+          } } } } } },
+          "then": { "properties":{"permissions":{"type":"array","contains":{"$ref":"#/definitions/networkService"}}} },
+          "else": { "properties":{"permissions":{"type":"array","not":{"contains":{"$ref":"#/definitions/networkService"}}}} }
+        },
         {
           "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
             "services": { "type":"array", "contains":{"const":"storage:local"} }
@@ -323,14 +337,19 @@
       "description":"每个 HTTPS 来源分别授权。每包最多 64 个。CLI 另核对来源数量、权限值及顺序。",
       "type":"string", "maxLength":275, "pattern":"^network:https://(?=.{1,253}(?::|$))(?:(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?!(?:local|localhost|internal|localdomain|home|lan|arpa|onion|invalid|test)(?::|$))[a-z]{2,63}(?::(?!443$)(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
     },
-    "panelService":{"oneOf":[{"$ref":"#/definitions/service"},{"$ref":"#/definitions/networkService"}]},
+    "browserService": {
+      "description":"最多 8 个 HTTP 或 HTTPS 浏览器来源。CLI 核对规范来源、IPv6 写法、数量及权限顺序。",
+      "type":"string", "maxLength":275, "pattern":"^browser:(?!(?:https://.+:443|http://.+:80)$)https?://(?:(?=.{1,253}(?::|$))(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)*(?!(?:0x[0-9a-f]*|[0-9]+)(?::|$))[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?|(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|\\[(?=[0-9a-f]*:)[0-9a-f:]{2,39}\\])(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+    },
+    "originService":{"oneOf":[{"$ref":"#/definitions/networkService"},{"$ref":"#/definitions/browserService"}]},
+    "panelService":{"oneOf":[{"$ref":"#/definitions/service"},{"$ref":"#/definitions/originService"}]},
     "serviceRuntime": {
       "type": "object", "required": ["type","entry","services"], "additionalProperties": false,
       "properties": {
         "type": { "enum": ["quickjs","wasm"] },
         "entry": { "enum": ["index.mjs","index.wasm"] },
         "views": { "$ref": "#/definitions/views" },
-        "services": { "type":"array", "minItems":1, "maxItems":74, "uniqueItems":true, "items":{"$ref":"#/definitions/panelService"} }
+        "services": { "type":"array", "minItems":1, "maxItems":82, "uniqueItems":true, "items":{"$ref":"#/definitions/panelService"} }
       },
       "if": { "properties": { "type": { "const": "quickjs" } } },
       "then": { "properties": { "entry": { "const": "index.mjs" } } },
