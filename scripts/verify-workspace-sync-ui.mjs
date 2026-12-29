@@ -190,7 +190,7 @@ async function credentials(){
   await click('立即检查');
   await dialog().getByText('已上传并核对。').waitFor();
   assert.equal(updates,1);
-  assert.equal(JSON.parse(remote).version,3);
+  assert.equal(JSON.parse(remote).version,4);
   assert.ok([dbSecret,phrase,secret,connection.host].every(s=>!remote.includes(s)));
   await click('取消');
   const before=remote,traffic=requests;
@@ -221,7 +221,7 @@ async function credentials(){
   const local=join(work,'receiver','nexusdb-store.json');
   const saved=await readFile(local,'utf8');
   assert.ok(!saved.includes(dbSecret));
-  const old=JSON.stringify({...JSON.parse(remote),version:2});
+  const old=JSON.stringify({...JSON.parse(remote),version:3});
   await writeFile(file,old);
   await ready(false,false);
   await click('选择文件并预览');
@@ -229,7 +229,7 @@ async function credentials(){
   assert.ok((await readFile(local,'utf8'))===saved);
   assert.ok((await readFile(file,'utf8'))===old);
   assert.deepEqual(errors,[]);
-  console.log('PASS credentials unchecked on receive, later account has metadata only, v2 rejected with source and target preserved');
+  console.log('PASS credentials unchecked on receive, later account has metadata only, v3 rejected with source and target preserved');
 }
 
 async function selection(){
@@ -461,7 +461,7 @@ async function complete(){
   mode='normal';
   const old=await page.evaluate(async ({url,user,secret,phrase})=>{
     const req={direction:'receive',destination:{kind:'webdav',url,username:user,secret},password:phrase,
-      scope:{connections:'all',profiles:'all',connectionSecrets:[],profileSecrets:[],snippets:'all',settings:'all',pins:true}};
+      scope:{models:'all',modelSecrets:[],panels:[],connections:'all',profiles:'all',connectionSecrets:[],profileSecrets:[],snippets:'all',settings:'all',pins:true}};
     return (await window.nexusApi.workspace.syncPreview(req)).id;
   },{url,user,secret,phrase});
   async function lockAndUnlock(){
@@ -475,7 +475,7 @@ async function complete(){
   await lockAndUnlock();
   mode='normal';
   await assert.rejects(page.evaluate(({url,user,secret,phrase,old})=>window.nexusApi.workspace.syncApply({
-    direction:'receive',destination:{kind:'webdav',url,username:user,secret},password:phrase,scope:{connections:'all',profiles:'all',connectionSecrets:[],profileSecrets:[],snippets:'all',settings:'all',pins:true},
+    direction:'receive',destination:{kind:'webdav',url,username:user,secret},password:phrase,scope:{models:'all',modelSecrets:[],panels:[],connections:'all',profiles:'all',connectionSecrets:[],profileSecrets:[],snippets:'all',settings:'all',pins:true},
   },old),{url,user,secret,phrase,old}),/预览已失效/);
   assert.deepEqual(await state(),kept);
   const cut=stopped;

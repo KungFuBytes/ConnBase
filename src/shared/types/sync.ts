@@ -7,6 +7,9 @@ export type SyncPreferences=Partial<Pick<AppSettings,PreferenceKey>>;
 
 export type Selection<T extends string=string>='all'|T[];
 export interface SyncScope {
+  models:Selection;
+  modelSecrets:string[];
+  panels:string[];
   connections:Selection;
   profiles:Selection;
   connectionSecrets:string[];
@@ -15,10 +18,27 @@ export interface SyncScope {
   pins:boolean;
   settings:Selection<PreferenceKey>;
 }
-export const allScope=():SyncScope=>({connections:'all',profiles:'all',connectionSecrets:[],profileSecrets:[],snippets:'all',settings:'all',pins:true});
-export const initialScope=(send:boolean):SyncScope=>({...allScope(),profiles:send?[]:'all',snippets:send?[]:'all'});
+export const allScope=():SyncScope=>({models:'all',modelSecrets:[],panels:[],connections:'all',profiles:'all',connectionSecrets:[],profileSecrets:[],snippets:'all',settings:'all',pins:true});
+export const initialScope=(send:boolean):SyncScope=>({...allScope(),models:send?[]:'all',profiles:send?[]:'all',snippets:send?[]:'all'});
 
+export interface SyncModelItem {
+  id:string;
+  name:string;
+  model:string;
+  kind:string;
+  baseUrl:string;
+  hasKey:boolean;
+}
+export interface SyncPanelItem {
+  id:string;
+  pluginId:string;
+  version:string;
+  key:string;
+  available:boolean;
+}
 export interface SyncCatalog {
+  models:SyncModelItem[];
+  panels:SyncPanelItem[];
   connections:{id:string;name:string;env:string;type:string;host:string;port:number;route?:string[]|'unbound';login?:string}[];
   profiles:ProfileItem[];
   snippets:{id:string;title:string;connectionId?:string;dbType:string;updatedAt:string}[];
@@ -99,6 +119,9 @@ export interface SyncRequest {
 }
 
 export interface SyncCounts {
+  models:number;
+  modelSecrets:number;
+  panels:number;
   connections:number;
   profiles:number;
   connectionSecrets:number;
@@ -109,7 +132,7 @@ export interface SyncCounts {
   pins:number;
 }
 export interface SyncPlan extends SyncCounts {
-  conflicts:{kind:'connection'|'snippet'|'profile';name:string;copy:string}[];
+  conflicts:{kind:'connection'|'snippet'|'profile'|'model'|'panel';name:string;copy:string}[];
   skipped:number;
 }
 export interface SyncPreview {
@@ -125,6 +148,9 @@ export interface SyncPreview {
   detached:number;
   unbound:number;
   profiles:ProfileItem[];
+  models:SyncModelItem[];
+  panels:SyncPanelItem[];
+  selectionRequired:boolean;
   hostKeys:string[];
   logins:string[];
   availableLogins:number;

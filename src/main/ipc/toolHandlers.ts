@@ -124,13 +124,14 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   });
   handle('extensions:answerPanelEdit',(request:string,answer:import('../../shared/types/pluginScript').EditAnswer)=>
     edits.answer(request,answer));
+  const storage=new PanelStorage(directory,vault,grants);
   const panels=new PluginPanels(scripts,id=>{
     const tool=available(id);
     resolveMembers(tool,tools.list());
     return tool;
   },theme,(owner,tool)=>
     confirm(owner,'允许面板启动本机程序？',tool.name+'\n'+grants.executable(tool)+'\n该程序以当前用户权限运行。','运行'),
-    new PanelStorage(directory,vault,grants),grants,{directory,recheck:async tool=>recheck(tool)},edits);
+    storage,grants,{directory,recheck:async tool=>recheck(tool)},edits);
   handle('extensions:panelSuggestions',(token:string)=>panels.ai.suggestions(token));
   handle('extensions:selectSuggestion',(token:string,generation:string,id:string)=>panels.ai.select(token,generation,id));
   handle('extensions:releaseConversation',(id:string)=>panels.ai.release(id));
@@ -465,5 +466,5 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     await writeFile(selected.filePath,json,{encoding:'utf8',mode:0o600});
     return true;
   });
-  return { scripts, panels, snapshots, shutdown, onPrivacyChanged:()=>bindings.privacyChanged() };
+  return { storage,listForSync:()=>tools.list(),scripts, panels, snapshots, shutdown, onPrivacyChanged:()=>bindings.privacyChanged() };
 }

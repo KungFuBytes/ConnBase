@@ -8,6 +8,7 @@ export interface SensitiveReview {
   recurring:boolean;
   logins:string[];
   pins:string[];
+  panelCount:number;
 }
 const safe=(s:string)=>s.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g,'�');
 const endpoint=(c:{name:string;host:string;port:number;env:string})=>
@@ -26,5 +27,8 @@ export function sensitiveReview(data:Snapshot,req:SyncRequest,location:string):S
     if(data.profileSecrets[p.id])logins.push('网络 · '+endpoint(p)+' · '+(p.auth==='privateKey'?'私钥':'密码'));
     if(p.fingerprint)pins.push(endpoint(p)+' · '+p.fingerprint);
   }
-  return {direction:req.direction,location:safe(location),recurring:!!req.scheduleMinutes,logins,pins};
+  for(const p of data.models){
+    if(data.modelSecrets[p.id])logins.push('模型 · '+safe(p.name)+' · '+safe(p.baseUrl)+' · API Key');
+  }
+  return {panelCount:data.panels.length,direction:req.direction,location:safe(location),recurring:!!req.scheduleMinutes,logins,pins};
 }

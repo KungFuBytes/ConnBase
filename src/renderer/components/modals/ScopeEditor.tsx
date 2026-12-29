@@ -13,20 +13,21 @@ export function preferenceSummary(s:SyncPreferences){
 }
 export function scopeSummary(s:SyncScope){
   const amount=(v:Selection,name:string)=>v==='all'?'全部'+name:
-    v.length?v.length+(name==='设置'||name==='网络配置'?' 项':' 条')+name:'不含'+name;
-  const logins=s.profileSecrets.length+s.connectionSecrets.length;
-  return [amount(s.connections,'连接'),s.profiles.length&&amount(s.profiles,'网络配置'),logins&&logins+' 项凭据',
+    v.length?v.length+(name==='设置'||name==='网络配置'||name==='模型'||name==='面板设置'?' 项':' 条')+name:'不含'+name;
+  const logins=s.profileSecrets.length+s.connectionSecrets.length+s.modelSecrets.length;
+  return [amount(s.connections,'连接'),s.profiles.length&&amount(s.profiles,'网络配置'),s.models.length&&amount(s.models,'模型'),
+    s.panels.length&&amount(s.panels,'面板设置'),logins&&logins+' 项凭据',
     amount(s.snippets,'收藏 SQL'),amount(s.settings,'设置')].filter(Boolean).join(' · ');
 }
 
-type Row<T>={id:T;name:string;detail?:string};
+type Row<T>={id:T;name:string;detail?:string;disabled?:boolean};
 function Options<T extends string>({title,rows,value,onChange}:{
   title:string;rows:Row<T>[];value:Selection<T>;onChange:(v:Selection<T>)=>void;
 }){
   const [search,filter]=useState('');
   const [limit,show]=useState(60);
   const all=value==='all';
-  const ids=rows.map(r=>r.id);
+  const ids=rows.filter(r=>!r.disabled).map(r=>r.id);
   const selected=new Set(all?ids:value);
   const matches=rows.filter(r=>(r.name+' '+(r.detail??'')).toLowerCase().includes(search.trim().toLowerCase()));
   const toggle=(id:T,checked:boolean)=>{
@@ -37,9 +38,9 @@ function Options<T extends string>({title,rows,value,onChange}:{
     <div className="flex flex-wrap items-center gap-1.5">
       <strong>{title}</strong>
       <span className="mr-auto text-[var(--cb-secondary)]">{all?'全部':selected.size+' / '+rows.length}</span>
-      {search.trim()?<Button size="sm" variant="ghost" disabled={!matches.length}
-        onClick={()=>onChange(matches.map(row=>row.id))}>只选匹配项</Button>:
-        <Button aria-label={'全选'+title} disabled={all} size="sm" variant="ghost" onClick={()=>onChange('all')}>全部</Button>}
+      {search.trim()?<Button size="sm" variant="ghost" disabled={!matches.some(r=>!r.disabled)}
+        onClick={()=>onChange(matches.filter(r=>!r.disabled).map(row=>row.id))}>只选匹配项</Button>:
+        <Button aria-label={'全选'+title} disabled={all||!ids.length} size="sm" variant="ghost" onClick={()=>onChange('all')}>全部</Button>}
       <Button aria-label={'清空'+title} disabled={!all&&!selected.size} size="sm" variant="ghost" onClick={()=>onChange([])}>清空</Button>
     </div>
     {rows.length>6&&<Input type="search" size="sm" aria-label={'搜索'+title} placeholder={'搜索'+title}
@@ -48,7 +49,7 @@ function Options<T extends string>({title,rows,value,onChange}:{
       (title==='界面设置'?'grid grid-cols-2':'')}>
       {matches.slice(0,limit).map(row=><label key={row.id}
         className="flex min-w-0 cursor-pointer items-center gap-2 px-2 py-1 hover:bg-[var(--cb-hover)] focus-within:bg-[var(--cb-hover)]">
-        <input type="checkbox" className="shrink-0" checked={selected.has(row.id)} onChange={e=>toggle(row.id,e.target.checked)}/>
+        <input type="checkbox" className="shrink-0" disabled={row.disabled} checked={selected.has(row.id)} onChange={e=>toggle(row.id,e.target.checked)}/>
         <span className="min-w-0 break-all">
           {row.name}{row.detail&&<span className="ml-2 text-[var(--cb-secondary)]">{row.detail}</span>}
         </span>
@@ -87,17 +88,23 @@ export function ScopeEditor({catalog,scope,send,busy,cancel,confirm}:Props){
     new Date(s.updatedAt).toLocaleString(),
   ].join(' · ')}));
   const settings=catalog.settings.map(id=>({id,name:preferences[id]}));
+  const models=catalog.models.map(p=>({id:p.id,name:p.name,detail:p.model+' · '+p.baseUrl}));
+  const panels=catalog.panels.map(p=>({id:p.id,name:p.key,disabled:!p.available,
+    detail:p.pluginId+' · '+p.version+(p.available?'':' · 请安装相同插件包并授权面板存储')}));
   const sqlCount=draft.snippets==='all'?snippets.length:draft.snippets.length;
-  const empty=!chosen.size&&!choices.profiles.length&&!sqlCount&&!(draft.settings==='all'?settings.length:draft.settings.length);
+  const modelCount=draft.models==='all'?models.length:draft.models.length;
+  const empty=!modelCount&&!draft.panels.length&&!chosen.size&&!choices.profiles.length&&!sqlCount&&!(draft.settings==='all'?settings.length:draft.settings.length);
   return <>
     <DialogBody>
       <fieldset disabled={busy} className="min-w-0 space-y-3 text-[length:var(--cb-font-sm)]">
         {send&&<p className="text-[var(--cb-secondary)]">定时上传时，「全部」包含以后新增的条目。逐项勾选只跟踪选中的条目。</p>}
-        <Options title="连接" rows={connections} value={draft.connections} onChange={connections=>set({...draft,connections})}/>
-        <label className="flex items-center gap-2">
-          <input type="checkbox" disabled={!draft.connections.length} checked={!!draft.connections.length&&draft.pins} onChange={e=>set({...draft,pins:e.target.checked})}/>
-          包含所选连接的固定对象
-        </label>
+        {(send||!!connections.length)&&<>
+          <Options title="连接" rows={connections} value={draft.connections} onChange={connections=>set({...draft,connections})}/>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" disabled={!draft.connections.length} checked={!!draft.connections.length&&draft.pins} onChange={e=>set({...draft,pins:e.target.checked})}/>
+            包含所选连接的固定对象
+          </label>
+        </>}
         {!!profiles.length&&<>
           <Options title="网络配置" rows={profiles} value={draft.profiles} onChange={profiles=>set({...draft,profiles})}/>
           {!!choices.missing.length&&<div className="flex flex-wrap items-center gap-1.5">
@@ -105,11 +112,20 @@ export function ScopeEditor({catalog,scope,send,busy,cancel,confirm}:Props){
             <Button size="sm" onClick={()=>set({...draft,profiles:[...choices.profiles.map(p=>p.id),...choices.missing]})}>补齐所需网络配置</Button>
           </div>}
         </>}
+        {!!models.length&&<Options title="AI 模型" rows={models} value={draft.models} onChange={models=>set({...draft,models})}/>}
         <LoginOptions choices={choices} send={send} onChange={set}/>
-        <Options title="收藏 SQL" rows={snippets} value={draft.snippets} onChange={snippets=>set({...draft,snippets})}/>
+        {(send||!!snippets.length)&&<Options title="收藏 SQL" rows={snippets} value={draft.snippets} onChange={snippets=>set({...draft,snippets})}/>}
         {!!sqlCount&&<p className="text-[var(--cb-secondary)]">没选对应连接的 SQL 会解除绑定，省略库名。正文和说明会保留。</p>}
-        <Options title="界面设置" rows={settings} value={draft.settings} onChange={settings=>set({...draft,settings})}/>
-        {empty&&<Alert tone="warning">请至少选择一项连接、网络配置、收藏 SQL 或设置。</Alert>}
+        {!!panels.length&&<>
+          <Options title="插件面板设置" rows={panels} value={draft.panels} onChange={value=>{
+            const panelsToUse=value==='all'?panels.filter(p=>!p.disabled).map(p=>p.id):value;
+            set({...draft,panels:panelsToUse});
+          }}/>
+          <p className="text-[var(--cb-secondary)]">{send?'只保存勾选的设置项，值可能包含敏感信息。定时上传会跟踪这些项的新值。':
+            '请核对版本和设置名称。勾选的同名设置会替换本机值，插件授权不会迁移。'}</p>
+        </>}
+        {(send||!!settings.length)&&<Options title="界面设置" rows={settings} value={draft.settings} onChange={settings=>set({...draft,settings})}/>}
+        {empty&&<Alert tone="warning">请选择至少一项要同步的内容。</Alert>}
       </fieldset>
     </DialogBody>
     <DialogFooter>

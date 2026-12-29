@@ -2,7 +2,8 @@
 import {strict as assert} from 'node:assert';
 import {execFileSync} from 'node:child_process';
 import {createRequire} from 'node:module';
-import {mkdtemp,readFile,writeFile,readdir,rm} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import {mkdir,mkdtemp,readFile,writeFile,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -25,27 +26,29 @@ async function library(){
   await button('扩展中心').click();
   await page.getByRole('region',{name:'已安装插件',exact:true}).waitFor();
 }
-async function start(){
+async function start(home=profile){
   desktop=await _electron.launch({executablePath,cwd:project,env,timeout:35000,
-    args:['--user-data-dir='+profile,...(exe?[]:[project])]});
-  assert.equal(resolve(await desktop.evaluate(({app})=>app.getPath('userData'))),resolve(profile));
+    args:['--user-data-dir='+home,...(exe?[]:[project])]});
+  assert.equal(resolve(await desktop.evaluate(({app})=>app.getPath('userData'))),resolve(home));
   await desktop.evaluate(()=>{globalThis.fetch=async()=>{throw Error('offline');};});
   page=await desktop.firstWindow({timeout:20000});
   page.setDefaultTimeout(10000);
   await page.context().setOffline(true);
   await library();
 }
-async function install(key){
+async function install(key,reuse=false){
   const dir=join(profile,key),path=dir+'.cbp';
   const cli=(...args)=>execFileSync(process.execPath,[join(project,'dist-sdk','cli.cjs'),...args],
     {env,cwd:profile,windowsHide:true});
-  cli('init',dir,'--panel-state');
-  if(key!==id){
-    const manifest=join(dir,'manifest.json');
-    const spec=JSON.parse(await readFile(manifest,'utf8'));
-    await writeFile(manifest,JSON.stringify({...spec,id:key,name:'另一个面板'}));
+  if(!reuse){
+    cli('init',dir,'--panel-state');
+    if(key!==id){
+      const manifest=join(dir,'manifest.json');
+      const spec=JSON.parse(await readFile(manifest,'utf8'));
+      await writeFile(manifest,JSON.stringify({...spec,id:key,name:'另一个面板'}));
+    }
+    cli('pack',dir,path);
   }
-  cli('pack',dir,path);
   await desktop.evaluate(({dialog},file)=>{
     dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
   },path);
@@ -97,7 +100,158 @@ async function checkSetting(frame,write=false){
     setTimeout(()=>resolve(null),3000);
   }),write);
 }
-try{
+async function migrate(){
+  const copy=join(profile,'copy'),file=join(profile,'export.cbsync');
+  const evidence=resolve(process.env.CONNBASE_TEST_EVIDENCE||join(project,'release','qa','model-sync'));
+  const phrase=randomUUID(),secret=randomUUID(),otherSecret=randomUUID();
+  const source='https://models.example.test/v1',target='https://local.example.test/v1';
+  await mkdir(copy);
+  await mkdir(evidence,{recursive:true});
+  for(const [home,baseUrl,apiKey] of [[profile,source,secret],[copy,target,otherSecret]]){
+    const model={id:randomUUID(),name:'测试服务',kind:'openai-compatible',model:'qa-only',baseUrl,apiKey,
+      temperature:0.3,maxTokens:1024};
+    offlineProfile.createOfflineProfile(home,{profiles:[model],activeProfileId:model.id,permissionMode:'ask'});
+  }
+  const dialog=()=>page.getByRole('dialog');
+  const check=name=>dialog().getByRole('checkbox',{name});
+  const field=name=>dialog().getByLabel(name,{exact:true});
+  const click=name=>button(name).click();
+  const config=()=>page.evaluate(()=>window.nexusApi.agent.getConfig());
+  function privateOnly(data){
+    for(const s of [secret,otherSecret,phrase])assert.ok(!JSON.stringify(data).includes(s));
+  }
+  async function shot(name){
+    privateOnly(await dialog().innerText());
+    assert.ok(await dialog().evaluate(el=>el.scrollWidth<=el.clientWidth+2&&el.getBoundingClientRect().bottom<=innerHeight));
+    await dialog().screenshot({path:join(evidence,name+'.png'),animations:'disabled',scale:'css'});
+  }
+  async function native(approve){
+    await desktop.evaluate(({dialog,BrowserWindow},{approve,file})=>{
+      BrowserWindow.getAllWindows()[0].setSize(960,600);
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+      dialog.showSaveDialog=async()=>({canceled:false,filePath:file});
+      dialog.showMessageBox=async(_owner,o)=>{
+        if(o.title!=='确认工作台同步'||o.defaultId!==0||o.cancelId!==0||
+          !o.message.includes('1 项登录凭据')||!o.message.includes('1 项面板设置'))throw Error('Unexpected confirmation');
+        return {response:approve?1:0,checkboxChecked:false};
+      };
+    },{approve,file});
+  }
+  async function preview(name){
+    await click(name);
+    const alert=dialog().getByRole('alert');
+    await button('返回修改').or(alert).first().waitFor();
+    if(await alert.count())throw Error(await alert.innerText());
+    assert.ok(await button('返回修改').evaluate(el=>el===document.activeElement));
+  }
+  async function receive(){
+    await native(true);
+    await click('同步工作台');
+    await field('操作').selectOption('receive');
+    await field('同步口令').fill(phrase);
+    await preview('选择文件并预览');
+    await click('选择恢复内容');
+  }
+  async function select(){
+    await dialog().locator('summary').filter({hasText:'登录凭据'}).click();
+    const key=check(/测试服务 · API Key/),panel=check(/indent/);
+    assert.ok(!await key.isChecked()&&!await panel.isChecked());
+    await key.focus();
+    await page.keyboard.press('Space');
+    await panel.check();
+    assert.ok(await key.isChecked()&&await panel.isChecked());
+    await panel.evaluate(el=>el.scrollIntoView({block:'center'}));
+  }
+  async function set(value){
+    const p=await open(id);
+    await p.width.selectOption(value);
+    await button('保存设置',p.frame).click();
+    await p.frame.getByText('已保存缩进宽度').waitFor();
+  }
+  await start();
+  await install(id);
+  await permission(id,true);
+  await set('4');
+  await desktop.close();
+  await start();
+  await native(false);
+  await page.locator('button[title="切换深色主题"]').click();
+  await click('同步工作台');
+  await field('同步口令').fill(phrase);
+  await field('再次输入同步口令').fill(phrase);
+  await click('选择保存内容');
+  await click('清空连接');
+  await click('清空界面设置');
+  const model=check(/测试服务/);
+  assert.ok(!await model.isChecked());
+  await model.check();
+  await select();
+  await shot('send-dark');
+  await click('使用所选内容');
+  await preview('选择文件并预览');
+  await click('确认保存');
+  await dialog().getByText(/已取消敏感内容/).waitFor();
+  await assert.rejects(readFile(file),{code:'ENOENT'});
+  await native(true);
+  await preview('选择文件并预览');
+  await click('确认保存');
+  await dialog().waitFor({state:'hidden'});
+  const raw=await readFile(file,'utf8');
+  privateOnly(raw);
+  assert.equal(JSON.parse(raw).version,4);
+  assert.ok(!raw.includes(source)&&!raw.includes(id));
+  console.log('PASS dark theme, keyboard, opt-in model/key/panel, native denial and encrypted save');
+  await desktop.close();
+  await start(copy);
+  const before=await config();
+  privateOnly(before);
+  await install(id,true);
+  await receive();
+  assert.ok(await check(/indent/).isDisabled());
+  await check(/indent/).scrollIntoViewIfNeeded();
+  await shot('needs-grant');
+  await click('放弃修改');
+  await click('取消');
+  await library();
+  await permission(id,true);
+  await set('2');
+  console.log('PASS matching package without permission disabled, user granted separately and saved local value');
+  await desktop.close();
+  await start(copy);
+  await receive();
+  await select();
+  await click('更新预览');
+  await dialog().getByText(/将替换 1 项本机面板设置/).scrollIntoViewIfNeeded();
+  await shot('restore-light');
+  await click('确认恢复');
+  await dialog().waitFor({state:'hidden'});
+  async function restored(){
+    const after=await config();
+    privateOnly(after);
+    assert.equal(after.profiles.length,before.profiles.length+1);
+    assert.equal(after.activeProfileId,before.activeProfileId);
+    assert.ok(after.offlineMode&&after.permissionMode==='ask');
+    const local=after.profiles.find(p=>p.id===after.activeProfileId);
+    const imported=after.profiles.find(p=>p.baseUrl===source);
+    assert.ok(local?.savedApiKey&&local.baseUrl===target&&local.name==='测试服务');
+    assert.ok(imported?.savedApiKey&&imported.name!==local.name);
+    assert.ok(!local.apiKey&&!imported.apiKey);
+  }
+  await restored();
+  await desktop.close();
+  privateOnly(await readFile(join(copy,'nexusdb-agent.json'),'utf8'));
+  await start(copy);
+  await restored();
+  const p=await open(id);
+  await p.frame.getByText('已恢复缩进宽度').waitFor();
+  assert.equal(await p.width.inputValue(),'4');
+  await library();
+  await permission(id,false);
+  await page.waitForFunction(()=>document.querySelector('[data-panel-slot]')?.textContent.includes('面板已关闭'));
+  console.log('PASS restored key and model copy without changing active model, replaced selected setting after restart, revoke closed panel');
+}
+
+async function complete(){
   offlineProfile.createOfflineProfile(profile);
   await start();
   await install(id);
@@ -177,6 +331,10 @@ try{
   assert.match((await checkSetting(broken.frame,true)).error,/已保留原文件/);
   assert.equal(await readFile(file,'utf8'),malformed);
   console.log('PASS inactive panel denied and invalid settings survived restart and attempted write');
+}
+try{
+  if(process.argv.includes('--sync'))await migrate();
+  else await complete();
 } finally {
   await desktop?.close();
   await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:400});

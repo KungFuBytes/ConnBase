@@ -18,11 +18,13 @@ function explicit(items:string[],within:Selection){
 }
 
 export function validScope(scope:SyncScope){
-  return !!scope && Object.keys(scope).length===7 && typeof scope.pins==='boolean' &&
+  return !!scope && Object.keys(scope).length===10 && typeof scope.pins==='boolean' &&
+    list(scope.models)&&explicit(scope.modelSecrets,scope.models)&&explicit(scope.panels,'all')&&
+    scope.panels.every(id=>/^[0-9a-f]{64}:[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(id))&&
     list(scope.connections)&&list(scope.profiles)&&list(scope.snippets)&&list(scope.settings)&&
     explicit(scope.connectionSecrets,scope.connections)&&explicit(scope.profileSecrets,scope.profiles)&&
     (scope.settings==='all'||scope.settings.every(k=>preferenceKeys.includes(k))) &&
-    !!(scope.connections.length||scope.profiles.length||scope.snippets.length||scope.settings.length);
+    !!(scope.models.length||scope.panels.length||scope.connections.length||scope.profiles.length||scope.snippets.length||scope.settings.length);
 }
 
 export function selected<T>(items:T[],ids:Selection,key:(row:T)=>string){
@@ -35,6 +37,7 @@ export function selected<T>(items:T[],ids:Selection,key:(row:T)=>string){
 
 // The scope is local. Only its policy travels, never a device's IDs.
 export interface Coverage {
+  allModels:boolean;
   allProfiles:boolean;
   allConnections:boolean;
   allSnippets:boolean;
@@ -43,18 +46,20 @@ export interface Coverage {
 }
 
 export function coverage(scope:SyncScope):Coverage{
-  return {allProfiles:scope.profiles==='all',allConnections:scope.connections==='all',allSnippets:scope.snippets==='all',
+  return {allModels:scope.models==='all',allProfiles:scope.profiles==='all',allConnections:scope.connections==='all',allSnippets:scope.snippets==='all',
     allSettings:scope.settings==='all',pins:scope.pins};
 }
 
 export function validCoverage(c:Coverage){
-  return !!c && Object.keys(c).length===5 &&
-    [c.allProfiles,c.allConnections,c.allSnippets,c.allSettings,c.pins].every(v=>typeof v==='boolean');
+  return !!c && Object.keys(c).length===6 &&
+    [c.allModels,c.allProfiles,c.allConnections,c.allSnippets,c.allSettings,c.pins].every(v=>typeof v==='boolean');
 }
 
 export function restoredScope(c:Coverage,connections:string[],snippets:string[],settings:PreferenceKey[],
-  profiles:string[],connectionSecrets:string[],profileSecrets:string[]):SyncScope{
-  return {profiles:c.allProfiles?'all':profiles,profileSecrets,connectionSecrets,
+  profiles:string[],connectionSecrets:string[],profileSecrets:string[],
+  models:string[],modelSecrets:string[],panels:string[]):SyncScope{
+  return {models:c.allModels?'all':models,modelSecrets,panels,
+    profiles:c.allProfiles?'all':profiles,profileSecrets,connectionSecrets,
     connections:c.allConnections?'all':connections,snippets:c.allSnippets?'all':snippets,
     settings:c.allSettings?'all':settings,pins:c.pins};
 }
@@ -63,5 +68,6 @@ export function restoredScope(c:Coverage,connections:string[],snippets:string[],
 export function approvedVersion(digest:string,scope:SyncScope){
   const sort=(value:Selection)=>value==='all'?value:value.slice().sort();
   return createHash('sha256').update(JSON.stringify([digest,sort(scope.connections),sort(scope.snippets),
-    sort(scope.settings),scope.pins,sort(scope.profiles),sort(scope.connectionSecrets),sort(scope.profileSecrets)])).digest('hex');
+    sort(scope.settings),scope.pins,sort(scope.profiles),sort(scope.connectionSecrets),sort(scope.profileSecrets),
+    sort(scope.models),sort(scope.modelSecrets),sort(scope.panels)])).digest('hex');
 }

@@ -67,6 +67,8 @@ export class ExtensionGrants {
   private rows:Grant[]=[];
   private snapshot?:string;
   private readError?:Error;
+  private changes=0;
+  get syncRevision(){return this.changes;}
   constructor(directory:string) {
     mkdirSync(directory,{recursive:true});
     this.file=join(directory,'extension-access.json');
@@ -91,6 +93,7 @@ export class ExtensionGrants {
     persistSettings(this.file,data);
     this.snapshot=JSON.stringify(data);
     this.rows=rows;
+    this.changes++;
   }
   clear(id:string) {
     if(this.rows.some(row=>row.id===id)) this.save(this.rows.filter(row=>row.id!==id));

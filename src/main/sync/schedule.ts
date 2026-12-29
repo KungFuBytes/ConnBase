@@ -39,8 +39,9 @@ export function loginApproval(data:Snapshot){
     [c.type,c.connectorId,c.connectorSource,c.host,c.port,c.username,c.database,c.authSource,c.env,c.sshAuthMethod,c.ssh,c.ssl,
       data.routes[c.id]?.map(n=>endpoints.get(n)),data.connectionSecrets[c.id]]);
   const profiles=data.profiles.filter(p=>data.profileSecrets[p.id]).map(p=>[endpoints.get(p.id),data.profileSecrets[p.id]]);
-  if(!connections.length&&!profiles.length)return undefined;
-  return checksum(JSON.stringify([connections,profiles]));
+  const models=data.models.filter(m=>data.modelSecrets[m.id]).map(m=>[m.kind,m.baseUrl,m.model,data.modelSecrets[m.id]]);
+  if(!connections.length&&!profiles.length&&!models.length)return undefined;
+  return checksum(JSON.stringify([connections,profiles,models]));
 }
 
 // The envelope salt and creation time change even for identical workspace content.

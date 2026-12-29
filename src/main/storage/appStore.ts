@@ -1,5 +1,7 @@
 import {approvedVersion} from '../sync/scope';
-import {snapshot,merge,localCatalog,validReceipts,type SyncReceipt,type Snapshot} from '../sync/snapshot';
+import {describeExtras,panelStamp,type SyncSources} from '../sync/extras';
+import {currentFile,commitRestore,recoverRestore} from '../sync/restoreBatch';
+import {snapshot,merge,localCatalog,archiveCatalog,validReceipts,type SyncReceipt,type Snapshot} from '../sync/snapshot';
 import {validSchedule,openSchedule,sealSchedule,type StoredSchedule} from '../sync/schedule';
 import {validS3Profiles,resolveS3,sealS3,type StoredS3} from '../sync/s3';
 import {validSnippetProfiles,resolveSnippet,sealSnippet,withSnippet,sameSite,snippetKey,type StoredSnippet} from '../sync/snippetProfiles';
@@ -94,7 +96,14 @@ export class AppStore {
   private readonly crypto: CryptoStore;
   private current?: PersistedState;
   private changeCount=0;
-  get syncRevision(){return this.changeCount;}
+  private syncSources?:SyncSources;
+  attachSyncSources(sources:SyncSources){
+    this.syncSources=sources;
+    this.changeCount++;
+  }
+  get syncRevision(){
+    return this.changeCount+(this.syncSources?.agent.syncRevision??0)+(this.syncSources?.storage.syncRevision??0);
+  }
 
   suspend(): void { this.changeCount++; this.current = undefined; }
 
@@ -102,6 +111,7 @@ export class AppStore {
     if (this.crypto.status().locked) throw new Error('应用已锁定。');
     if (this.current) return;
     if (!fs.existsSync(this.filePath)) throw new Error('工作台文件缺失，无法恢复会话。');
+    recoverRestore(path.dirname(this.filePath),this.crypto);
     this.current = this.load();
   }
 
@@ -117,6 +127,7 @@ export class AppStore {
     if (!fs.existsSync(baseDir)) {
       fs.mkdirSync(baseDir, { recursive: true });
     }
+    recoverRestore(baseDir,this.crypto);
     this.current = this.load();
   }
 
@@ -260,9 +271,12 @@ export class AppStore {
     this.changeCount++;
   }
 
-  syncCatalog(){return localCatalog(this.state);}
+  syncCatalog(){return localCatalog(this.state,this.syncSources);}
+  archiveCatalog(data:Snapshot){return archiveCatalog(data,this.syncSources);}
+  describeExtras(data:Snapshot){return describeExtras(data,this.syncSources);}
+  panelStamp(scope:SyncScope){return panelStamp(scope.panels,this.syncSources);}
 
-  syncSnapshot(scope:SyncScope){return snapshot(this.state,scope,this.crypto);}
+  syncSnapshot(scope:SyncScope){return snapshot(this.state,scope,this.crypto,this.syncSources);}
 
   lastSync(target:string){return this.state.syncReceipts?.find(r=>r.target===target)?.digest;}
 
@@ -343,17 +357,25 @@ export class AppStore {
     this.commit({...this.state,syncSchedule,snippetProfiles,syncReceipts:this.receipts(receipt)});
   }
 
-  previewSnapshot(data:Snapshot){return merge(this.state,data,this.crypto).plan;}
+  previewSnapshot(data:Snapshot){return merge(this.state,data,this.crypto,this.syncSources).plan;}
 
   mergeSnapshot(data:Snapshot,receipt?:(SyncReceipt & {partial:boolean}),snippet?:StoredSnippet){
-    const {plan,patch,scope}=merge(this.state,data,this.crypto);
+    const {plan,patch,scope,changes}=merge(this.state,data,this.crypto,this.syncSources);
     const syncReceipts=!receipt?this.state.syncReceipts:receipt.partial?
       this.state.syncReceipts?.filter(r=>r.target!==receipt.target):
       this.receipts({target:receipt.target,digest:approvedVersion(receipt.digest,scope)});
     // Never automatically forward newly restored data to a previously approved endpoint.
     const previous=this.state.syncSchedule;
     const snippetProfiles=withSnippet(this.state.snippetProfiles,snippet);
-    this.commit({...this.state,...patch,snippetProfiles,syncReceipts,syncSchedule:previous?{...previous,paused:'restored'}:undefined});
+    const next:PersistedState={...this.state,...patch,snippetProfiles,syncReceipts,
+      syncSchedule:previous?{...previous,paused:'restored'}:undefined};
+    const previousFile=currentFile(this.filePath);
+    if(!previousFile||this.crypto.openWorkspace(previousFile)!==JSON.stringify(this.state))
+      throw Error('本机工作台文件已变化，已保留原文件。请重新载入。');
+    const sealed=this.crypto.sealWorkspace(JSON.stringify(next));
+    commitRestore(path.dirname(this.filePath),this.crypto,previousFile,sealed,changes);
+    this.current=next;
+    this.changeCount++;
     return plan;
   }
 

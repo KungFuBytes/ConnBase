@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {Cloud} from 'lucide-react';
 import {objectLabel,S3Fields,useS3Fields} from './S3Fields';
+import {ExtrasReview} from './ExtrasReview';
 import {NetworkReview} from './NetworkReview';
 import {ScopeEditor,preferenceSummary,scopeSummary} from './ScopeEditor';
 import {initialScope,type SyncCatalog,type SyncScope,syncIntervals,type SyncInterval,type SyncCounts,type SyncPreview,type SyncRequest} from '../../../shared/types/sync';
@@ -13,10 +14,17 @@ import {getApi} from '../../services/api';
 import {useAppStore} from '../../store/useAppStore';
 
 function Summary({counts}: {counts:SyncCounts}){
-  return <p>{counts.connections} 条连接{counts.profiles?' · '+counts.profiles+' 项网络配置':''} · {counts.groups} 个分组 · {counts.tags} 个标签 · {counts.snippets} 条收藏 SQL · {counts.pins} 个固定对象</p>;
+  const items=[
+    counts.connections&&counts.connections+' 条连接',counts.profiles&&counts.profiles+' 项网络配置',
+    counts.groups&&counts.groups+' 个分组',counts.tags&&counts.tags+' 个标签',
+    counts.snippets&&counts.snippets+' 条收藏 SQL',counts.pins&&counts.pins+' 个固定对象',
+    counts.models&&counts.models+' 个模型',counts.panels&&counts.panels+' 项面板设置',
+  ].filter(Boolean);
+  return items.length?<p>{items.join(' · ')}</p>:null;
 }
 function Review({preview:p,request:r}:{preview:SyncPreview;request:SyncRequest}){
   const send=r.direction==='send';
+  const copies=p.counts.conflicts.filter(r=>r.kind!=='panel');
   return <div className="space-y-3 text-[length:var(--cb-font-sm)] leading-normal" role="status">
     <div><div className="font-medium">{send?'保存到':'读取自'}</div>
       <p className="break-all select-text" dir="ltr">{r.destination.kind==='s3'?objectLabel(p.location):p.location}</p>
@@ -28,6 +36,8 @@ function Review({preview:p,request:r}:{preview:SyncPreview;request:SyncRequest})
       有变化时按本次范围替换远端文件。{r.scope.connections==='all'?'包括以后新增的连接。':'只跟踪选中的连接。'}
       {r.scope.snippets==='all'?'包括以后收藏的 SQL。':r.scope.snippets.length?'只跟踪选中的 SQL。':'不含收藏 SQL。'}
       {r.scope.profiles==='all'&&'包括以后新增的网络配置。'}
+      {r.scope.models==='all'&&'包括以后新增的模型配置。'}
+      {!!p.panels.length&&'包括已选面板设置的新值。'}
       {!!p.logins.length&&'仅上传本次确认的凭据，凭据变化后暂停。'}
       {r.destination.kind==='s3'?'S3 访问凭据和同步口令仅加密保存在本机。':'应用密码和同步口令仅加密保存在本机。'}
     </Alert>}
@@ -37,9 +47,9 @@ function Review({preview:p,request:r}:{preview:SyncPreview;request:SyncRequest})
       <div>上传后将替换远端快照。当前远端内容如下
       <Summary counts={p.destinationCounts}/></div>
     </Alert>}
-    <div><div className="font-medium">{send?'本次保存':'本机将新增'}</div><Summary counts={p.counts}/>
+    <div><div className="font-medium">{send?'本次保存':'本机将写入'}</div><Summary counts={p.counts}/>
       {!!p.counts.skipped && <p>已跳过 {p.counts.skipped} 个相同项。</p>}
-      <p>{preferenceSummary(p.settings)}</p>
+      {!!Object.keys(p.settings).length&&<p>{preferenceSummary(p.settings)}</p>}
       {!!p.detached&&<p>{p.detached} 条 SQL 未绑定连接，不含库名。</p>}
       {p.partial&&r.destination.kind!=='file'&&<Alert tone="warning">仅恢复所选内容。完整恢复后才能更新这份远端快照。</Alert>}
     </div>
@@ -50,14 +60,15 @@ function Review({preview:p,request:r}:{preview:SyncPreview;request:SyncRequest})
         {p.titles.map((t,i)=><li key={'s'+i}>SQL · {t}</li>)}
       </ul>
     </details>}
-    {!!p.counts.conflicts.length && <div>
-      <div className="font-medium">同名内容有差异，保留本机原件并另存 {p.counts.conflicts.length} 份副本</div>
+    {!!copies.length && <div>
+      <div className="font-medium">同名内容有差异，保留本机原件并另存 {copies.length} 份副本</div>
       <ul className="max-h-32 overflow-y-auto break-all" tabIndex={0}>
-        {p.counts.conflicts.map((row,i)=><li key={i}>{row.kind==='connection'?'连接':row.kind==='profile'?'网络配置':'SQL'} · {row.copy}</li>)}
+        {copies.map((row,i)=><li key={i}>{row.kind==='connection'?'连接':row.kind==='profile'?'网络配置':row.kind==='model'?'AI 模型':'SQL'} · {row.copy}</li>)}
       </ul>
     </div>}
+    <ExtrasReview preview={p} send={send}/>
     <NetworkReview preview={p} send={send}/>
-    {!send && <Alert tone="info">核对目标，补齐缺少的凭据和证书。不会自动执行 SQL 或连接数据库。</Alert>}
+    {!send && !!(p.items.length||p.titles.length||p.profiles.length) && <Alert tone="info">核对目标，补齐缺少的凭据和证书。不会自动执行 SQL 或连接数据库。</Alert>}
   </div>;
 }
 
@@ -88,7 +99,7 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
     destination:object?s3.dest:snippet.dest??(web?{kind:'webdav',url:url.trim(),username:username.trim(),secret}:{kind:'file'})};
   const action=send?(online?'上传':'保存'):'恢复';
   const mismatch=send && !!repeat && repeat!==password;
-  const ready=!s3.busy&&(!object||s3.ready)&&!snippet.removing && !!password.trim() && Array.from(password).length>=10 && Array.from(password).length<=128 &&
+  const ready=!preview?.selectionRequired&&!s3.busy&&(!object||s3.ready)&&!snippet.removing && !!password.trim() && Array.from(password).length>=10 && Array.from(password).length<=128 &&
     (!send||password===repeat) && (!web||!!url.trim()&&!!username.trim()&&!!secret.trim()) &&
     (!snippet.dest || (!!snippet.dest.token.trim()||!!snippet.profile?.hasToken) &&
       (send||!!snippet.dest.id) && (snippet.dest.provider!=='gitlab'||!!snippet.dest.instance.trim()));
@@ -134,7 +145,8 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
       }
       if(!send)await useAppStore.getState().refreshSyncedWorkspace();
       useAppStore.getState().pushToast({level:'success',title:request.scheduleMinutes?'已上传并开启定时检查':send?'已'+action+'加密快照':'工作台已恢复',
-        detail:send?undefined:'已有连接与凭据已保留。请核对新增连接后再使用。'});
+        detail:send?undefined:preview.panels.length?'请重新打开面板读取恢复的设置。':
+          preview.items.length?'已有连接与凭据已保留。请核对新增连接后再使用。':undefined});
       close();
     }catch(e){
       setError(formatError(e));
@@ -209,8 +221,8 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
             {send&&<p>{scopeSummary(scope)}{scope.pins?'':' · 不含固定对象'}</p>}
             {send&&sql&&<Alert tone="warning">SQL 正文和说明可能包含密码或业务数据，请先检查收藏内容。</Alert>}
             <p className="text-[var(--cb-secondary)]">{send?
-              '连接含地址和用户名。网络配置和登录凭据需单独选择。授权与文件留在本机。忘记口令将无法解密。':
-              '预览后可逐项选择连接、网络配置、登录凭据、收藏 SQL 和设置。本机已有内容保留。请只恢复自己信任的快照。'}</p>
+              '连接含地址和用户名。网络配置、AI 模型、面板设置和凭据需单独选择。授权与文件留在本机。忘记口令将无法解密。':
+              '预览后可逐项选择连接、凭据、模型和面板等内容。选中的同名面板设置会被替换。请只恢复自己信任的快照。'}</p>
           </div>
         </fieldset>}
       {error && <Alert ref={problem} tone="danger">{error}</Alert>}

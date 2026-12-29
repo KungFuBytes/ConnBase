@@ -3,14 +3,14 @@ import {passwordKey,seal,unseal} from '../security/cryptoStore';
 import {checkSnapshot,type Snapshot} from './snapshot';
 
 const format='ConnBase Sync';
-const version=3;
-const context='ConnBase Sync v3';
+const version=4;
+const context='ConnBase Sync v4';
 export const maxBytes=12*1024*1024;
 
 export async function encodeSnapshot(data:Snapshot,password:string){
   checkSnapshot(data);
   const body=Buffer.from(JSON.stringify(data));
-  if(body.length>8*1024*1024)throw Error('工作台快照超过 8 MiB，请减少收藏的 SQL。');
+  if(body.length>8*1024*1024)throw Error('工作台快照超过 8 MiB，请减少所选内容。');
   const salt=randomBytes(16).toString('base64');
   const key=await passwordKey(password,salt,'同步口令');
   try{

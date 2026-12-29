@@ -26,7 +26,7 @@ export function NetworkReview({preview:p,send}:{preview:SyncPreview;send:boolean
       <ul className="max-h-32 overflow-auto break-all select-text" tabIndex={0}>
         {p.logins.map((line,i)=><li key={i}>{line}</li>)}
       </ul>
-      {send&&<Alert tone="warning">知道同步口令并持有快照的人可以读取这些凭据。</Alert>}
+      {send&&<Alert tone="warning">持有快照和同步口令的人可以读取这些凭据。</Alert>}
     </section>}
   </>;
 }

@@ -186,7 +186,7 @@ async function migrate(names,originals,first,last){
   await click('选择文件并预览');
   await dialog().getByText('将加密保存 6 项登录凭据').waitFor();
   await click('确认保存');
-  await dialog().getByText(/已取消凭据/).waitFor();
+  await dialog().getByText(/已取消敏感内容/).waitFor();
   await inspect();
   await assert.rejects(readFile(file),{code:'ENOENT'});
   await setDialog(1);
@@ -197,10 +197,10 @@ async function migrate(names,originals,first,last){
   await click('确认保存');
   await dialog().waitFor({state:'hidden'});
   const raw=await readFile(file,'utf8');
-  assert.equal(JSON.parse(raw).version,3);
+  assert.equal(JSON.parse(raw).version,4);
   assert.ok([...secrets,...names,'mysql.internal.test'].every(s=>!raw.includes(s)));
   await desktop.close();
-  console.log('PASS explicit per-hop and connection opt-in, dependent selection cleared, native denial leaves no archive, encrypted v3 file');
+  console.log('PASS explicit per-hop and connection opt-in, dependent selection cleared, native denial leaves no archive, encrypted v4 file');
   await mkdir(work);
   offlineProfile.createOfflineProfile(work);
   await start(work);
@@ -210,7 +210,7 @@ async function migrate(names,originals,first,last){
   await click('选择文件并预览');
   await dialog().getByText(/快照含 6 项凭据，已选 0 项/).waitFor();
   await click('确认恢复');
-  await dialog().getByText(/已取消凭据/).waitFor();
+  await dialog().getByText(/已取消敏感内容/).waitFor();
   assert.equal((await page.evaluate(()=>window.nexusApi.connections.networkProfiles())).length,0);
   await setDialog(1);
   await click('选择文件并预览');

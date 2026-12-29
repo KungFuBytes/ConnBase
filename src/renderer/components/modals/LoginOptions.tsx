@@ -16,14 +16,18 @@ export function accessChoices(catalog:SyncCatalog,draft:SyncScope){
   const logins=new Set(draft.profileSecrets);
   const ready=new Set(profiles.filter(p=>p.auth==='none'||(p.login&&logins.has(p.id))).map(p=>p.id));
   const locations=(p:{env:string;host:string;port:number})=>p.env.toUpperCase()+' · '+p.host+':'+p.port;
+  const models=chosen(catalog.models,draft.models).filter(p=>p.hasKey);
+  const availableModels=new Set(models.map(p=>p.id));
   const rows=[
     ...profiles.filter(p=>p.login).map(p=>({kind:'profileSecrets' as const,id:p.id,
       title:p.name+' · '+p.login,detail:locations(p),blocked:false})),
     ...connections.filter(c=>c.login).map(c=>({kind:'connectionSecrets' as const,id:c.id,
       title:c.name+' · '+c.login,detail:locations(c),blocked:!!c.route&&(!Array.isArray(c.route)||!c.route.every(n=>ready.has(n)))})),
+    ...models.map(m=>({kind:'modelSecrets' as const,id:m.id,title:m.name+' · API Key',detail:m.baseUrl,blocked:false})),
   ];
   const available=new Set(rows.filter(r=>!r.blocked&&r.kind==='connectionSecrets').map(r=>r.id));
-  const selected:SyncScope={...draft,connectionSecrets:draft.connectionSecrets.filter(id=>available.has(id)),
+  const selected:SyncScope={...draft,modelSecrets:draft.modelSecrets.filter(id=>availableModels.has(id)),
+    connectionSecrets:draft.connectionSecrets.filter(id=>available.has(id)),
     profileSecrets:draft.profileSecrets.filter(id=>active.has(id))};
   return {rows,profiles,missing,selected};
 }
@@ -33,7 +37,7 @@ export function LoginOptions({choices,onChange,send}:{
 }){
   const {rows,selected}=choices;
   if(!rows.length)return null;
-  const count=selected.profileSecrets.length+selected.connectionSecrets.length;
+  const count=selected.profileSecrets.length+selected.connectionSecrets.length+selected.modelSecrets.length;
   return <details className="space-y-1.5">
     <summary className="cursor-pointer font-medium">登录凭据 · {count?'已选 '+count+' 项':'未选择'}</summary>
     <p className="text-[var(--cb-secondary)]">{send?'只保存逐项勾选的凭据。私钥包含已保存的口令。':'仅恢复逐项勾选的凭据，保留本机原件。'}</p>

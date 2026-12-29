@@ -3,7 +3,9 @@ import {mergeProfiles} from './mergeProfiles';
 import {checkNetwork,localNetwork,projectNetwork,loginLabel,readLogin,importLogin,profileItems,
   type NetworkData,type LocalAccess} from './network';
 import {isDeepStrictEqual} from 'node:util';
-import {randomUUID,createHash} from 'node:crypto';
+import {matchIndex} from './matchIndex';
+import {checkExtras,emptyExtras,extraCatalog,describeExtras,projectExtras,planExtras,type Extras,type SyncSources} from './extras';
+import {randomUUID} from 'node:crypto';
 import type {ConnectionConfig,ConnectionGroup} from '../../shared/types/connection';
 import type {AppSettings,SavedSnippet} from '../../shared/types/workspace';
 import {coverage,restoredScope,ScopeError,selected,validCoverage,validScope,type Coverage} from './scope';
@@ -29,8 +31,8 @@ interface Catalog extends LocalAccess {
   settings:AppSettings;
   objectPins?:StoredObjectPin[];
 }
-export interface Snapshot extends NetworkData {
-  version:3;
+export interface Snapshot extends NetworkData,Extras {
+  version:4;
   coverage:Coverage;
   createdAt:string;
   groups:ConnectionGroup[];
@@ -60,13 +62,14 @@ function validPreferences(s:SyncPreferences,full:boolean){
 
 export function checkSnapshot(data:Snapshot){
   const invalid=()=>{throw Error('快照包含不支持的字段或无效引用。');};
-  if(!allowed(data,['version','profiles','routes','profileSecrets','connectionSecrets','createdAt','coverage','settings','groups','tagNames','connections','snippets','pins']) ||
-    data.version!==3 || !date(data.createdAt) || !validCoverage(data.coverage) ||
+  if(!allowed(data,['version','models','modelSecrets','panels','profiles','routes','profileSecrets','connectionSecrets','createdAt','coverage','settings','groups','tagNames','connections','snippets','pins']) ||
+    data.version!==4 || !date(data.createdAt) || !validCoverage(data.coverage) ||
     !validPreferences(data.settings,data.coverage.allSettings) || !list(data.groups) ||
     !labels(data.tagNames) || !list(data.connections) || !list(data.snippets) || !list(data.pins,16384))invalid();
   if(!data.coverage.pins && data.pins.length)invalid();
+  checkExtras(data);
   if(!Array.isArray(data.profiles))invalid();
-  if(!data.profiles.length && !Object.keys(data.settings).length && !data.groups.length && !data.tagNames.length && !data.connections.length && !data.snippets.length)invalid();
+  if(!data.panels.length&&!data.models.length&&!data.profiles.length && !Object.keys(data.settings).length && !data.groups.length && !data.tagNames.length && !data.connections.length && !data.snippets.length)invalid();
   if(!data.groups.every((g,i)=>allowed(g,['id','name','order','color']) && g.id==='g'+i && isConnectionGroup(g)) ||
     !labels(data.groups.map(g=>g.name)))invalid();
   const groups=new Set(data.groups.map(g=>g.id));
@@ -100,7 +103,7 @@ export function checkSnapshot(data:Snapshot){
   }
 }
 
-type Material=NetworkData & Pick<Snapshot,'groups'|'tagNames'|'connections'|'snippets'|'pins'|'settings'|'createdAt'>;
+type Material=NetworkData & Extras & Pick<Snapshot,'groups'|'tagNames'|'connections'|'snippets'|'pins'|'settings'|'createdAt'>;
 
 function available(settings:SyncPreferences){
   return preferenceKeys.filter(key=>settings[key]!==undefined);
@@ -115,15 +118,16 @@ function live(state:Catalog):Material{
     revisions.set(id,rev);
     if(rev===pin.revision)pins.push({connectionId:id,object:pin.object});
   }
-  return {...localNetwork(state),connections:state.connections.map(c=>c.config),snippets:state.snippets,
+  return {...emptyExtras(),...localNetwork(state),connections:state.connections.map(c=>c.config),snippets:state.snippets,
     groups:state.groups,tagNames:state.tagNames,pins,createdAt:new Date().toISOString(),
     settings:{...state.settings,sidebarWidth:state.settings.sidebarWidth??244}};
 }
 
 // The picker only needs labels and stable references. No query text, credentials or file paths.
-function catalog(data:Material,local?:LocalAccess):SyncCatalog{
+function catalog(data:Material,sources?:SyncSources,local?:LocalAccess):SyncCatalog{
   const rows=new Map(local?.connections.map(row=>[row.config.id,row]));
   return {
+    ...(local?extraCatalog(sources):describeExtras(data,sources)),
     profiles:profileItems(data,local?.networkProfiles),
     connections:data.connections.map(c=>{
       const {id,name,env,type,host,port}=exportConnection(c);
@@ -136,11 +140,11 @@ function catalog(data:Material,local?:LocalAccess):SyncCatalog{
   };
 }
 
-export function localCatalog(state:Catalog){return catalog(live(state),state);}
-export function archiveCatalog(data:Snapshot){return catalog(data);}
+export function localCatalog(state:Catalog,sources?:SyncSources){return catalog(live(state),sources,state);}
+export function archiveCatalog(data:Snapshot,sources?:SyncSources){return catalog(data,sources);}
 
 // Filter before serializing or enforcing size limits. Renumber only selected rows.
-function project(data:Material,scope:SyncScope,source?:Coverage,local?:{state:Catalog;crypto:CryptoStore}):Snapshot{
+function project(data:Material,scope:SyncScope,source?:Coverage,local?:{state:Catalog;crypto:CryptoStore;sources?:SyncSources}):Snapshot{
   if(!validScope(scope))throw new ScopeError();
   const rows=selected(data.connections,scope.connections,c=>c.id);
   const snippets=selected(data.snippets,scope.snippets,s=>s.id);
@@ -152,11 +156,12 @@ function project(data:Material,scope:SyncScope,source?:Coverage,local?:{state:Ca
   const sections=new Map(groups.map((g,i)=>[g.id,'g'+i]));
   const tagNames=scope.connections==='all'?data.tagNames:data.tagNames.filter(t=>tags.has(labelKey(t)));
   const network=projectNetwork(data,scope,aliases,local);
-  if(!network.profiles.length&&!rows.length&&!snippets.length&&!groups.length&&!tagNames.length&&!keys.length)throw new ScopeError();
+  const extras=projectExtras(scope,source?data:undefined,local?.sources);
+  if(!extras.models.length&&!extras.panels.length&&!network.profiles.length&&!rows.length&&!snippets.length&&!groups.length&&!tagNames.length&&!keys.length)throw new ScopeError();
   const policy=coverage(scope);
   if(source && !source.allSettings)policy.allSettings=false;
   const result:Snapshot=JSON.parse(JSON.stringify({
-    version:3,...network,createdAt:data.createdAt,coverage:policy,
+    version:4,...network,...extras,createdAt:data.createdAt,coverage:policy,
     settings:Object.fromEntries(keys.map(k=>[k,data.settings[k]])),
     groups:groups.map(({id,name,color,order})=>({id:sections.get(id),name,color,order})),
     tagNames,
@@ -172,12 +177,12 @@ function project(data:Material,scope:SyncScope,source?:Coverage,local?:{state:Ca
     }),
   }));
   checkSnapshot(result);
-  if(Buffer.byteLength(JSON.stringify(result))>8*1024*1024)throw Error('工作台快照超过 8 MiB，请减少收藏的 SQL。');
+  if(Buffer.byteLength(JSON.stringify(result))>8*1024*1024)throw Error('工作台快照超过 8 MiB，请减少所选内容。');
   return result;
 }
 
-export function snapshot(state:Catalog,scope:SyncScope,crypto:CryptoStore){
-  return project(live(state),scope,undefined,{state,crypto});
+export function snapshot(state:Catalog,scope:SyncScope,crypto:CryptoStore,sources?:SyncSources){
+  return project(live(state),scope,undefined,{state,crypto,sources});
 }
 
 export function restoreSelection(source:Snapshot,scope:SyncScope){
@@ -190,46 +195,18 @@ export function restoreSelection(source:Snapshot,scope:SyncScope){
 }
 
 export const counts=(s:Snapshot):SyncCounts=>({connections:s.connections.length,snippets:s.snippets.length,
+  models:s.models.length,modelSecrets:Object.keys(s.modelSecrets).length,panels:s.panels.length,
   profiles:s.profiles.length,profileSecrets:Object.keys(s.profileSecrets).length,
   connectionSecrets:Object.keys(s.connectionSecrets).length,pins:s.pins.length,groups:s.groups.length,tags:s.tagNames.length});
 
-// A shared name is never sufficient to select a target. Compare the complete portable record.
-// Returning an unchanged copy on the next restore prevents duplicate rows and duplicate SQL.
-function matchIndex(rows:{id:string;name:string;value:unknown}[]){
-  // Two local profiles can differ only by non-portable fields (passwords or file paths).
-  // Each existing row may satisfy at most one incoming row.
-  const names=new Map<string,Map<string,string[]>>();
-  const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-  function add(name:string,id:string,digest:string){
-    if(!names.has(name))names.set(name,new Map());
-    const contents=names.get(name)!;
-    if(!contents.has(digest))contents.set(digest,[]);
-    contents.get(digest)!.push(id);
-  }
-  for(const row of rows.slice().reverse())add(row.name,row.id,hash(row.value));
-  return (original:string,value:unknown,eligible?:(id:string)=>boolean)=>{
-    const digest=hash(value);
-    let name=original;
-    for(let n=1;names.has(name);n++){
-      const ids=names.get(name)!.get(digest);
-      let index=(ids?.length??0)-1;
-      while(index>=0&&eligible&&!eligible(ids![index]))index--;
-      const known=index>=0?ids!.splice(index,1)[0]:undefined;
-      if(known)return {id:known,name,fresh:false};
-      name=original+' (同步副本 '+n+')';
-    }
-    const id=randomUUID();
-    names.set(name,new Map());
-    return {id,name,fresh:true};
-  };
-}
 const configValue=(c:ConnectionConfig)=>({...exportConnection(c),route:c.route,id:undefined,name:undefined,createdAt:undefined,updatedAt:undefined});
 const sqlValue=(s:SavedSnippet)=>[s.dbType,s.connectionId,s.dbType==='sqlite'?undefined:s.database,s.content,s.description,s.tags];
 
-export function merge(state:Catalog,data:Snapshot,crypto:CryptoStore){
+export function merge(state:Catalog,data:Snapshot,crypto:CryptoStore,sources?:SyncSources){
   checkSnapshot(data);
-  const plan:SyncPlan={profiles:0,profileSecrets:Object.keys(data.profileSecrets).length,
+  const plan:SyncPlan={models:0,panels:0,modelSecrets:Object.keys(data.modelSecrets).length,profiles:0,profileSecrets:Object.keys(data.profileSecrets).length,
     connectionSecrets:Object.keys(data.connectionSecrets).length,connections:0,groups:0,tags:0,pins:0,snippets:0,skipped:0,conflicts:[]};
+  const extras=planExtras(data,sources,plan);
   const {networkProfiles,aliases:hops}=mergeProfiles(crypto,state.networkProfiles??[],data,plan);
   const groups=state.groups.slice(),sections=new Map<string,string>();
   const byName=new Map(groups.map(g=>[labelKey(g.name),g.id]));
@@ -288,6 +265,6 @@ export function merge(state:Catalog,data:Snapshot,crypto:CryptoStore){
   const settings={...state.settings,...data.settings};
   const scope=restoredScope(data.coverage,[...aliases.values()],sqlIds,available(data.settings),
     [...hops.values()].map(p=>p.id),Object.keys(data.connectionSecrets).map(c=>aliases.get(c)!),
-    Object.keys(data.profileSecrets).map(n=>hops.get(n)!.id));
-  return {plan,scope,patch:{networkProfiles,connections,groups,tagNames,settings,snippets,objectPins}};
+    Object.keys(data.profileSecrets).map(n=>hops.get(n)!.id),extras.models,extras.modelSecrets,extras.panels);
+  return {plan,scope,changes:extras.changes,patch:{networkProfiles,connections,groups,tagNames,settings,snippets,objectPins}};
 }

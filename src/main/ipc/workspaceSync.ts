@@ -23,12 +23,14 @@ export function registerWorkspaceSync(store:AppStore,access:WorkspaceAccess,onSe
     const send=review.direction==='send';
     const count=review.logins.length;
     const pins=send?0:review.pins.length;
-    const message=send?'将 '+count+' 项登录凭据写入加密快照？':
-      [count&&'恢复 '+count+' 项登录凭据',pins&&'信任已核对的 '+pins+' 项 SSH 主机指纹'].filter(Boolean).join('，')+'？';
+    const items=[count&&count+' 项登录凭据',review.panelCount&&review.panelCount+' 项面板设置'].filter(Boolean).join('和');
+    const message=send?'将 '+items+'写入加密快照？':
+      [items&&'恢复 '+items,pins&&'信任已核对的 '+pins+' 项 SSH 主机指纹'].filter(Boolean).join('，')+'？';
     const detail=[
       (send?'保存到 ':'读取自 ')+review.location,
-      send?'知道同步口令并持有快照的人可以读取这些登录凭据。':'只恢复自己信任的快照。已有连接及其凭据将保留。',
-      review.recurring&&'将按此次范围定时上传，凭据变更后暂停。',
+      send?'知道同步口令并持有快照的人可以读取这些内容。':'只恢复自己信任的快照。已有连接及其凭据将保留。',
+      review.panelCount&&(send?'面板设置值可能含敏感信息。':'已选设置会写入相应插件，替换预览中列出的同名设置。'),
+      review.recurring&&'按此次范围定时上传，包含已选设置的新值。登录凭据变更后暂停。',
       pins&&'请先通过可信渠道逐项核对预览中的 SSH 指纹。',
     ].filter(Boolean).join('\n');
     const choice=await dialog.showMessageBox(owner,{type:'warning',title:'确认工作台同步',message,detail,

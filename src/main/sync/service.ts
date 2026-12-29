@@ -12,21 +12,21 @@ import {syncIntervals,type SyncRequest,type SyncPreview,type ScheduledDestinatio
 import {targetKey,contentKey,loginApproval,type StoredSchedule} from './schedule';
 import type {AppStore} from '../storage/appStore';
 import {decodeSnapshot,encodeSnapshot} from './envelope';
-import {archiveCatalog,counts,restoreSelection} from './snapshot';
+import {counts,restoreSelection} from './snapshot';
 import {approvedVersion,ScopeError,validScope} from './scope';
 import {SyncRefusal,checksum,davUrl,readFileTarget,requireTag,webdav,writeFileTarget,type SyncTransport} from './transport';
 
 type PickFile=(send:boolean)=>Promise<string|null>;
 type Pending={
-  id:string;expires:number;revision:number;
-  target:string;path:string;digest?:string;options:string;scope:string;session?:AbortSignal;review?:SensitiveReview;
+  id:string;expires:number;revision:number;panelStamp:string;
+  target:string;path:string;digest?:string;options:string;scope:string;session?:AbortSignal;review?:SensitiveReview;selectionRequired:boolean;
 };
 const stale='本机或远端内容已变化，请重新预览。';
 function newTarget(d:SyncDestination){
   return d.kind==='snippet'?'留空 ID 新建片段。':'改用新文件名。';
 }
 function remoteChanged(d:SyncDestination){
-  return Error('另一台设备可能已修改远端快照，或所选连接、路由、凭据、SQL 和设置范围不符。请完整恢复并保持原范围，或'+newTarget(d));
+  return Error('另一台设备可能已修改远端快照，或所选连接、路由、模型、面板、凭据、SQL 和设置范围不符。请完整恢复并保持原范围，或'+newTarget(d));
 }
 
 function inputs(req:SyncRequest){
@@ -264,23 +264,31 @@ export class SyncService{
       const remote=file?await decodeSnapshot(file.raw,req.password):undefined;
       signal.throwIfAborted();
       if(revision!==this.store.syncRevision)throw Error(stale);
-      const {data,partial}=send?{data:this.store.syncSnapshot(req.scope),partial:false}:restoreSelection(remote!,req.scope);
-      const plan=send?{...counts(data),conflicts:[],skipped:0}:this.store.previewSnapshot(data);
+      // When the file contains only unselected settings, show its catalog without
+      // touching target files. The user must choose a key before Apply is possible.
+      const selectionRequired=!send&&!req.scope.panels.length&&!!remote?.panels.length&&
+        !remote.models.length&&!remote.connections.length&&!remote.snippets.length&&!remote.profiles.length&&
+        !remote.groups.length&&!remote.tagNames.length&&(!req.scope.settings.length||!Object.keys(remote.settings).length);
+      const {data,partial}=send?{data:this.store.syncSnapshot(req.scope),partial:false}:
+        selectionRequired?{data:{...remote!,panels:[],settings:{}},partial:true}:restoreSelection(remote!,req.scope);
+      const plan=send||selectionRequired?{...counts(data),conflicts:[],skipped:0}:this.store.previewSnapshot(data);
       const id=randomUUID();
       const description=sensitiveReview(data,req,path);
-      const review=description.logins.length||(!send&&description.pins.length)?description:undefined;
-      this.pending={id,path,options,review,scope:approvedVersion('',req.scope),revision,target,digest,expires:Date.now()+180000,session};
+      const review=description.logins.length||description.panelCount||(!send&&description.pins.length)?description:undefined;
+      const panelStamp=this.store.panelStamp(req.scope);
+      this.pending={id,path,options,review,selectionRequired,scope:approvedVersion('',req.scope),
+        revision,panelStamp,target,digest,expires:Date.now()+180000,session};
       const job=this.store.syncSchedule;
       const scheduleEffect=!job?undefined:!send?'pause':req.scheduleMinutes?'replace':job.target===target?'remove':undefined;
       const names=new Map(data.profiles.map(p=>[p.id,p.name]));
-      return {id,location:path,createdAt:data.createdAt,counts:plan,scheduleEffect,
+      return {id,location:path,createdAt:data.createdAt,counts:plan,scheduleEffect,selectionRequired,...this.store.describeExtras(data),
         items:data.connections.map(c=>({route:data.routes[c.id]?.map(n=>names.get(n)!),name:c.name,env:c.env,type:c.type,host:c.host,port:c.port})),
         titles:data.snippets.map(s=>s.title),
         destinationCounts:send&&remote?counts(remote):undefined,
-        settings:data.settings,partial,catalog:send?undefined:archiveCatalog(remote!),
+        settings:data.settings,partial,catalog:send?undefined:this.store.archiveCatalog(remote!),
         detached:data.snippets.filter(s=>!s.connectionId).length,
         profiles:profileItems(data),hostKeys:[...description.pins],logins:[...description.logins],
-        availableLogins:send?description.logins.length:Object.keys(remote!.profileSecrets).length+Object.keys(remote!.connectionSecrets).length,
+        availableLogins:send?description.logins.length:Object.keys(remote!.profileSecrets).length+Object.keys(remote!.connectionSecrets).length+Object.keys(remote!.modelSecrets).length,
         unbound:data.connections.filter(c=>c.route==='unbound'&&!data.routes[c.id]).length};
     });
   }
@@ -290,16 +298,17 @@ export class SyncService{
       const p=this.pending;
       this.pending=undefined;
       const options=inputs(req);
-      if(!p || p.id!==id || p.expires<Date.now() || p.session!==session || p.options!==options || p.scope!==approvedVersion('',req.scope))throw Error('预览已失效，请重新预览。');
+      if(!p || p.selectionRequired || p.id!==id || p.expires<Date.now() || p.session!==session || p.options!==options || p.scope!==approvedVersion('',req.scope))throw Error('预览已失效，请重新预览。');
       const dest=this.destination(req),send=req.direction==='send';
       const path=dest.kind==='file'?p.path:address(dest);
       const check=()=>{
         signal.throwIfAborted();
-        if(identity(dest,path)!==p.target || p.revision!==this.store.syncRevision)throw Error(stale);
+        if(identity(dest,path)!==p.target || p.revision!==this.store.syncRevision ||
+          p.panelStamp!==this.store.panelStamp(req.scope))throw Error(stale);
       };
       check();
       if(p.review){
-        if(!this.approve||!await this.approve(p.review))throw Error('已取消凭据或 SSH 指纹确认，未同步。');
+        if(!this.approve||!await this.approve(p.review))throw Error('已取消敏感内容确认，未同步。');
         signal.throwIfAborted();
         if(p.expires<Date.now())throw Error(stale);
         check();

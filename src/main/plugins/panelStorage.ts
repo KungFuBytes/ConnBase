@@ -1,3 +1,4 @@
+import {currentFile,type PreparedChange} from '../sync/restoreBatch';
 import {lstatSync,mkdirSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {identity,persistSettings,type ExtensionGrants} from './extensionGrants';
@@ -16,13 +17,13 @@ export function storageFailure(error:unknown){
   const known=[invalid,unreadable,quota,denied,unavailable];
   return error instanceof Error && known.includes(error.message)?error.message:'面板存储请求失败';
 }
-function validKey(key:unknown):key is string{
+export function validKey(key:unknown):key is string{
   return typeof key==='string' && /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(key);
 }
-function validValue(value:unknown):value is string{
+export function validValue(value:unknown):value is string{
   return typeof value==='string' && !value.includes('\0') && Buffer.byteLength(value)<=4096;
 }
-function checkQuota(entries:Map<string,string>){
+export function checkQuota(entries:Map<string,string>){
   requireValid(entries.size<=32 && Buffer.byteLength(JSON.stringify([...entries]))<=16*1024,quota);
 }
 
@@ -44,6 +45,8 @@ function decode(text:string,scope:string){
 // Requests are serialized on the main thread, including across two panels of one package.
 export class PanelStorage {
   private readonly folder:string;
+  private changes=0;
+  get syncRevision(){return this.changes+this.grants.syncRevision;}
   constructor(directory:string,private vault:CryptoStore,private grants:ExtensionGrants){
     this.folder=join(directory,'panel-state');
   }
@@ -57,6 +60,46 @@ export class PanelStorage {
       requireValid(typeof encrypted==='string' && encrypted,unreadable);
       return decode(this.vault.decrypt(encrypted)!,scope);
     }catch{throw Error(unreadable);}
+  }
+
+  canSync(tool:LocalTool){
+    return !!tool.scriptHash && !!tool.extension && this.grants.state(tool)['storage:local']===true;
+  }
+
+  syncEntries(tool:LocalTool){
+    requireValid(!this.vault.status().locked&&this.canSync(tool),denied);
+    const scope=identity(tool);
+    const parent=lstatSync(this.folder,{throwIfNoEntry:false});
+    requireValid(!parent||parent.isDirectory(),unreadable);
+    return this.read(join(this.folder,scope+'.json'),scope);
+  }
+
+  prepareEntries(tool:LocalTool,selected:Map<string,string>){
+    const scope=identity(tool);
+    const entries=this.syncEntries(tool);
+    const before=currentFile(join(this.folder,scope+'.json'));
+    const replaced:string[]=[];
+    let added=0,skipped=0;
+    for(const [key,value] of selected){
+      requireValid(validKey(key)&&validValue(value),invalid);
+      if(entries.get(key)===value){skipped++;continue;}
+      if(entries.has(key))replaced.push(key);
+      else added++;
+      entries.set(key,value);
+    }
+    checkQuota(entries);
+    let change:PreparedChange|undefined;
+    if(added||replaced.length){
+      const sealed=this.seal(entries,scope);
+      change={file:'panel-state/'+scope+'.json',before,after:JSON.stringify(sealed),committed:()=>{this.changes++;}};
+    }
+    return {change,added,skipped,replaced};
+  }
+
+  private seal(entries:Map<string,string>,scope:string){
+    const sealed=this.vault.encrypt(JSON.stringify({version:1,scope,entries:[...entries]}));
+    requireValid(sealed,unavailable);
+    return sealed;
   }
 
   request(tool:LocalTool,data:unknown):string|null{
@@ -79,9 +122,9 @@ export class PanelStorage {
       entries.set(key,data.value);
     }
     checkQuota(entries);
-    const sealed=this.vault.encrypt(JSON.stringify({version:1,scope,entries:[...entries]}));
-    requireValid(sealed,unavailable);
+    const sealed=this.seal(entries,scope);
     persistSettings(path,sealed);
+    this.changes++;
     return null;
   }
 }

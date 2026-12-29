@@ -1,3 +1,4 @@
+import {currentFile,type PreparedChange} from '../sync/restoreBatch';
 import crypto from 'node:crypto';
 import {clientChange,validBridge} from '../mcp/clientPolicy';
 import type {McpClientChange} from '../../shared/types/agent';
@@ -104,6 +105,8 @@ export class AgentStore {
   private readonly filePath: string;
   private readonly crypto: CryptoStore;
   private cached?: AgentData;
+  private modelChanges=0;
+  get syncRevision(){return this.modelChanges;}
 
   constructor(baseDir: string, cryptoStore: CryptoStore) {
     this.filePath = path.join(baseDir, 'nexusdb-agent.json');
@@ -171,13 +174,34 @@ export class AgentStore {
     }
   }
 
-  private persist(next: AgentData): void {
+  private sealed(next: AgentData): string {
     // Protect the endpoint and credentials together so neither can be swapped on disk.
     const payload = this.crypto.encrypt(JSON.stringify(next));
     if (!payload) throw new Error('AI 配置加密失败。');
+    return JSON.stringify({ version: FORMAT_VERSION, payload });
+  }
+
+  private persist(next: AgentData): void {
     const tmp = `${this.filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ version: FORMAT_VERSION, payload }), 'utf8');
+    fs.writeFileSync(tmp, this.sealed(next), 'utf8');
     fs.renameSync(tmp, this.filePath);
+  }
+
+  /** Only model rows cross this boundary. The bridge, audit and active model stay local. */
+  syncProfiles(){
+    if(JSON.stringify(this.load())!==JSON.stringify(this.data))throw Error('AI 配置已变化，请重新载入工作台。');
+    return this.data.config.profiles.map(p=>({...p}));
+  }
+
+  prepareProfiles(additions:ModelProfile[]):PreparedChange {
+    const before=currentFile(this.filePath);
+    const config={...this.data.config,profiles:[...this.syncProfiles(),...additions]};
+    validateConfig(config);
+    const next={...this.data,config};
+    return {file:'nexusdb-agent.json',before,after:this.sealed(next),committed:()=>{
+      this.cached=next;
+      this.modelChanges++;
+    }};
   }
 
   getConfig(): AgentConfig {
@@ -223,6 +247,7 @@ export class AgentStore {
   private commitConfig(config: AgentConfig): AgentConfig {
     validateConfig(config);
     this.persist({ ...this.data, config });
+    if(config.profiles!==this.data.config.profiles)this.modelChanges++;
     this.data.config = config;
     return this.getConfig();
   }

@@ -105,9 +105,10 @@ app.whenReady().then(async () => {
     const store = new AppStore(userDataDir, vault);
     const agentStore = new AgentStore(userDataDir, vault);
     const activeWindow = () => access.ready ? mainWindow : null;
-    const { scripts, panels, snapshots, shutdown, onPrivacyChanged } = registerToolHandlers(
+    const { storage, listForSync, scripts, panels, snapshots, shutdown, onPrivacyChanged } = registerToolHandlers(
       activeWindow, userDataDir, registry, store.getSettings().theme, vault, () => agentStore.getConfig().schemaOnlyPrivacy,
       id=>store.getConnectionById(id));
+    store.attachSyncSources({agent:agentStore,storage,list:listForSync});
     panels.setEnvironment(store.getSettings());
     const orchestrator = new AgentOrchestrator(store, registry, agentStore,
       signal => scripts.capabilities.agentTools(signal), panels.ai,

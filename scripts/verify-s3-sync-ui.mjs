@@ -56,7 +56,7 @@ elif action=='verify':
     for v in [e['S3_TEST_ID'],e['S3_TEST_KEY'],e['S3_TEST_PASSWORD'],'SELECT 37','SELECT 99','S3 report']:
         assert v.encode() not in raw
     envelope=json.loads(raw)
-    assert envelope['format']=='ConnBase Sync' and envelope['version']==3
+    assert envelope['format']=='ConnBase Sync' and envelope['version']==4
     if not os.path.exists('first.bin'):
         with open('first.bin','xb') as f: f.write(data)
     print(result['ETag'])

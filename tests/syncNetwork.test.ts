@@ -100,7 +100,7 @@ it('re-protects only approved logins on the other device, handles collisions onc
   const data=source.syncSnapshot(scope);
   const raw=await encodeSnapshot(data,password);
   clean(raw);
-  expect(JSON.parse(raw).version).toBe(3);
+  expect(JSON.parse(raw).version).toBe(4);
   const decoded=await decodeSnapshot(raw,password);
   const plan=target.mergeSnapshot(decoded);
   expect(plan.conflicts.map(c=>c.kind)).toEqual(['profile','connection']);
@@ -120,7 +120,7 @@ it('re-protects only approved logins on the other device, handles collisions onc
 it('rejects nonportable input, previous schemas, orphan secrets, crossed environments and route tampering atomically',()=>{
   const data=source.syncSnapshot(scope),before=disk();
   const [a,b]=data.profiles;
-  for(const change of [{version:2},{profiles:undefined},{profiles:[{...a,credential:'value'},b]},
+  for(const change of [{version:3},{profiles:undefined},{profiles:[{...a,credential:'value'},b]},
     {profiles:[{...a,fingerprint:'fake'},b]},{profiles:[a,{...b,env:'prod'}]},
     {profiles:[a,{...b,name:a.name}]},{routes:{c0:['n0','n0']}},{routes:{c0:['n2']}},{routes:{c1:['n0']}},
     {routes:{}},{profileSecrets:{}},{profileSecrets:{n0:{...data.profileSecrets.n0,other:'x'},n1:data.profileSecrets.n1}},

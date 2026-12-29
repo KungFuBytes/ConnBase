@@ -439,11 +439,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   refreshSyncedWorkspace:async()=>{
     const api=getApi();
-    const [catalog,snippets,settings]=await Promise.all([
-      api.connections.list(),api.workspace.getSnippets(),api.workspace.getSettings(),
+    const [catalog,snippets,settings,agentConfig]=await Promise.all([
+      api.connections.list(),api.workspace.getSnippets(),api.workspace.getSettings(),api.agent.getConfig(),
     ]);
     applyTheme(settings.theme);
-    set(s=>({...catalog,snippets,settings,sidebarVisible:s.sidebarVisible || (!s.connections.length && !!catalog.connections.length)}));
+    set(s=>({...catalog,snippets,settings,agentConfig,sidebarVisible:s.sidebarVisible || (!s.connections.length && !!catalog.connections.length)}));
     get().setLocalTools(get().toolManifests);
   },
 
