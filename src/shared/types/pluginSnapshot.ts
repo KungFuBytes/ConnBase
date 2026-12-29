@@ -1,4 +1,4 @@
-import {connectionBindings,type LocalTool} from './localTools';
+import {connectionBindings,toolViews,type LocalTool} from './localTools';
 import { scriptLimits, type ScriptResult } from './pluginScript';
 import { pluginCatalog } from '../plugins/catalog';
 
@@ -38,6 +38,10 @@ export interface SnapshotApi {
   previewSnapshot(request: SnapshotRequest): Promise<SnapshotPreview>;
   runSnapshot(token: string): Promise<ScriptResult>;
   revokeSnapshot(token: string): Promise<void>;
+}
+
+export function resultViews(installed:LocalTool[]) {
+  return snapshotTools(installed).filter(tool=>toolViews(tool.extension)?.result);
 }
 
 export function snapshotTools(installed: LocalTool[]) {

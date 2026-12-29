@@ -37,6 +37,16 @@
 
 `connector`、`protocol`、`binlog`、`binlog-filter` 的 `ui` 和 `ai` 必须为 `false`。`stdio` 禁止开启 AI。其余允许设置的功能启用时，按顺序在基础权限之后追加 `ui:panel`、`ai:tool`。面板需要 `panel.html`，AI 调用还需用户授权。
 
+### 工作台标签和结果视图
+
+用 `node cli.cjs init stats --workbench` 创建示例，运行 `node cli.cjs check stats` 查看入口，再用 `node cli.cjs pack stats stats.cbp` 打包。QuickJS 和 Wasm 工具可以在 `extension.runtime` 中声明 `"views": { "workbench": "字符统计", "result": "列值统计" }`。
+
+- 至少声明一项。每项用一个 1 至 32 字符的名称，可含字母、汉字、数字、空格、下划线、点和短横线，首尾不留空格。宿主按包标识和版本摘要识别工具，名称只用于显示。未知字段和空对象会被拒绝。
+- `workbench` 让工具出现在命令面板和工作台。无连接角色时输入来自文本框。声明了 `bindings` 时，仍须逐个授权，连接和表菜单会将选定目标固定到对应角色。不同目标各自打开标签，授权按工具和角色共享。已授权目标冲突时，须撤销并重新核对。
+- `result` 接收用户核对过的一次选中行快照。输入的 `text` 是包含 `kind: "rows"`、`columns` 和 `rows` 的 JSON 文本。带 `bindings` 的工具不能声明 `result`。同一工具仍可在工具箱处理普通文本，插件必须验证输入格式。
+
+两个入口复用包内计算入口和现有文本、JSON、表格输出。页面由宿主渲染。声明入口不增加权限，不会触发后台运行。独立 HTML 面板另行声明 `ui: true` 和 `ui:panel`，只能在隔离窗口加载。更新时不得变更已安装包的扩展声明。
+
 ### 需要已有连接的工具
 
 用 `node cli.cjs init field-check --bound-tool` 创建完整示例。在 `extension.runtime.bindings` 声明 1 至 4 个角色。全部角色都要满足，每个角色可在自己列出的驱动中任选其一。独立工具省略此字段。连接工具的 `ui`、`ai` 均为 `false`，不允许作为组合步骤。SDK 的 `check` 和打包校验还会检查跨字段约束，编辑器 Schema 只做结构检查。

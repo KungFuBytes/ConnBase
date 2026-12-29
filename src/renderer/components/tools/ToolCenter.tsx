@@ -2,7 +2,7 @@ import { Button } from '../../design-system';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Blocks, Database, Plus, ShieldCheck, X } from 'lucide-react';
 import { isBinlogTool, boundToolsFor, connectorFor, matchingConnectors, matchingConnections, type Plugin, type ToolPlugin } from '../../../shared/plugins/catalog';
-import type { LocalTool, ToolPreview } from '../../../shared/types/localTools';
+import {toolViews,type LocalTool,type ToolPreview} from '../../../shared/types/localTools';
 import { formatError } from '../../../shared/utils/formatters';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
@@ -215,6 +215,7 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
       }
       return;
     }
+    if(toolViews(plugin.extension)?.workbench)return useAppStore.getState().openToolWorkbench(plugin.id);
     setSelectedTool(plugin.id);
     navigate('tools');
   }
@@ -235,6 +236,7 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
   const scripts = localTools.filter(item => item.extension && plugins.some(p =>
     p.id === item.id && p.kind === 'tool' && p.available && p.runtime === 'extension'));
   const selected = scripts.find(item => item.id === selectedTool) ?? (!available.length ? scripts[0] : undefined);
+  const workbench=toolViews(selected?.extension)?.workbench;
   const hasBindings=scripts.some(t=>t.extension && 'bindings' in t.extension.runtime);
   return <div className="cb-scroll">
     <div className="cb-home">
@@ -270,6 +272,9 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
             <select id="qs-select" value={selected.id} onChange={e => setSelectedTool(e.target.value)}>
               {scripts.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}
             </select>
+            {workbench && <Button onClick={()=>useAppStore.getState().openToolWorkbench(selected.id)}>
+              <Blocks/>打开工作台 · {workbench}
+            </Button>}
           </div>
           <ExtensionRunner key={[selected.id,selected.version,selected.scriptHash].join('/')} tool={selected} initial={initial?.id===selected.id?initial:undefined}/>
         </> : <>

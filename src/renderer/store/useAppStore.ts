@@ -1,5 +1,7 @@
-import { isBinlogTool, connectorFor, matchingConnectors, toolRequirements, enabledConnectors, pluginCatalog, type Plugin, type ToolPlugin } from '../../shared/plugins/catalog';
-import {connectionBindings,type LocalTool} from '../../shared/types/localTools';
+import { isBinlogTool, connectorFor, matchingConnectors, matchingConnections, toolRequirements, enabledConnectors, pluginCatalog, type Plugin, type ToolPlugin } from '../../shared/plugins/catalog';
+import {connectionBindings,toolViews,type LocalTool} from '../../shared/types/localTools';
+import type {BindingLaunch} from '../../shared/types/toolBindings';
+import type {ToolWorkspaceTab} from '../../shared/types/workspace';
 import type { BinlogLocation } from '../../shared/types/workspace';
 import type { BinlogTable } from '../components/tools/binlogScope';
 import { create } from 'zustand';
@@ -45,8 +47,9 @@ export type DesktopPage = 'workbench' | 'tools' | 'extensions';
 interface AppStoreState {
   page: DesktopPage;
   protocolPluginId:string|null;
-  bindingLaunch?:import('../../shared/types/toolBindings').BindingLaunch;
-  launchBinding:(target:import('../../shared/types/toolBindings').BindingLaunch)=>void;
+  bindingLaunch?:BindingLaunch;
+  launchBinding:(target:BindingLaunch)=>void;
+  openToolWorkbench:(id:string,initial?:BindingLaunch)=>void;
   openProtocol:(id:string)=>void;
   dependency?: DependencyTask;
   focusPlugin?: string;
@@ -73,7 +76,7 @@ interface AppStoreState {
   tableStructures: Record<string, TableStructure>;
   loadingSchemas: Record<string, boolean>;
 
-  tabs: WorkspaceTab[];
+  tabs: (WorkspaceTab|ToolWorkspaceTab)[];
   gridCloseRequest?: { id: string; target: 'tab' | 'window' | 'reload' };
   requestGridClose: (id: string, target: 'tab' | 'window' | 'reload') => void;
   cancelGridClose: () => void;
@@ -177,7 +180,7 @@ function withoutStructures(state: AppStoreState, id:string) {
   return Object.fromEntries(Object.entries(state.tableStructures).filter(([key])=>!key.startsWith(prefix)));
 }
 
-export function pendingSqlDraft(tab: WorkspaceTab) {
+export function pendingSqlDraft(tab: WorkspaceTab|ToolWorkspaceTab) {
   return (tab.kind === 'sql-table' || tab.kind === 'sql-query') && tab.dirty === true;
 }
 
@@ -258,8 +261,32 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   page: 'workbench',
   protocolPluginId:null,
   launchBinding:bindingLaunch=>{
+    const tool=get().localTools.find(t=>t.id===bindingLaunch.id);
+    if(toolViews(tool?.extension)?.workbench)return get().openToolWorkbench(bindingLaunch.id,bindingLaunch);
     get().navigate('tools');
     set({bindingLaunch});
+  },
+  openToolWorkbench:(id,initial)=>{
+    const {tabs,localTools,plugins,connections}=get();
+    const tool=localTools.find(t=>t.id===id);
+    const plugin=plugins.find(p=>p.id===id);
+    const label=toolViews(tool?.extension)?.workbench;
+    if(!tool?.scriptHash || !label || plugin?.kind!=='tool' || !plugin.available)return;
+    const connection=initial && connections.find(c=>c.id===initial.connectionId);
+    const role=connectionBindings(tool.extension).find(r=>r.role===initial?.role);
+    const table=initial?.table;
+    if(initial && (initial.id!==id || !connection || !role || (table && role.access==='summary') ||
+      !matchingConnections(plugins,plugin,[connection],role.role).length))return;
+    const revision=toolRevision(tool);
+    const existing=tabs.find(t=>t.kind==='plugin' && t.revision===revision &&
+      t.connectionId===connection?.id && t.initial?.role===initial?.role &&
+      t.initial?.table?.database===table?.database && t.initial?.table?.schema===table?.schema &&
+      t.initial?.table?.table===table?.table);
+    const title=[label,role?.label,connection?.name,table?.database,table?.schema,table?.table].filter(Boolean).join(' · ');
+    const tab:ToolWorkspaceTab={kind:'plugin',id:existing?.id??uuidv4(),toolId:id,title,revision,
+      ...(connection && {connectionId:connection.id,dbType:connection.type,initial})};
+    set({page:'workbench',bindingLaunch:undefined,agentPanelOpen:false,dependency:undefined,
+      activeTabId:tab.id,selectedConnectionId:connection?.id??null,...(!existing && {tabs:[...tabs,tab]})});
   },
   openProtocol: id => {
     if (!get().plugins.some(p=>p.kind==='protocol' && p.id===id && p.available)) {
@@ -291,7 +318,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   requestedConnector: null,
   setLocalTools: (localTools) => {
     const plugins = pluginCatalog(localTools);
-    set({ localTools, plugins });
+    set(s=>{
+      const tabs=s.tabs.filter(t=>{
+        if(t.kind!=='plugin')return true;
+        const tool=localTools.find(row=>row.id===t.toolId);
+        return tool && toolRevision(tool)===t.revision && !!toolViews(tool.extension)?.workbench &&
+          plugins.some(p=>p.id===t.toolId && p.available && p.kind==='tool');
+      });
+      if(tabs.length===s.tabs.length)return {localTools,plugins};
+      const active=tabs.find(t=>t.id===s.activeTabId)??tabs.at(-1);
+      return {localTools,plugins,tabs,activeTabId:active?.id??null,
+        ...(active?.id!==s.activeTabId && {selectedConnectionId:active?.connectionId??null})};
+    });
     for (const conn of get().connections) {
       if (get().statuses[conn.id] && !connectorFor(plugins,conn)?.available) get().forgetConnectionSession(conn.id);
     }
@@ -788,7 +826,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (dedupe) {
       const existing = state.tabs.find(
         (t) =>
-          t.kind === tabInput.kind &&
+          t.kind !== 'plugin' && t.kind === tabInput.kind &&
           t.toolId === tabInput.toolId &&
           t.connectionId === tabInput.connectionId &&
           t.database === tabInput.database &&
@@ -799,7 +837,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           t.redisDb === tabInput.redisDb
       );
       if (existing) {
-        set({ page: 'workbench', agentPanelOpen: false, activeTabId: existing.id, selectedConnectionId: existing.connectionId });
+        set({ page: 'workbench', agentPanelOpen: false, activeTabId: existing.id, selectedConnectionId: existing.connectionId??null });
         return existing.id;
       }
     }
@@ -816,7 +854,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   requestGridClose: (id, target) => {
     const tab = get().tabs.find(t => t.id === id && pendingSqlDraft(t));
-    if (!tab) return;
+    if (!tab || tab.kind==='plugin') return;
     set({ page: 'workbench', agentPanelOpen: false, activeTabId: id, selectedConnectionId: tab.connectionId,
       gridCloseRequest: { id, target } });
   },
@@ -870,13 +908,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const tab = get().tabs.find((t) => t.id === id);
     set({
       activeTabId: id,
-      ...(tab ? { selectedConnectionId: tab.connectionId } : {}),
+      ...(tab ? { selectedConnectionId: tab.connectionId??null } : {}),
     });
   },
 
   updateTab: (id, patch) => {
     set((s) => ({
-      tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+      tabs: s.tabs.map((t) => (t.id === id && t.kind!=='plugin' ? { ...t, ...patch } : t)),
     }));
   },
 

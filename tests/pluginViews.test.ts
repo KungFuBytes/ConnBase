@@ -1,0 +1,85 @@
+import {afterEach, expect, it} from 'vitest';
+import {buildToolPackage} from '../src/main/tools/buildPackage';
+import {parseCbpBytes} from '../src/main/tools/localToolPackage';
+import {parsePublishManifest} from '../src/main/tools/localTools';
+import {validateExtension} from '../src/main/tools/localToolExtension';
+import {resultViews} from '../src/shared/types/pluginSnapshot';
+import type {ConnectionConfig} from '../src/shared/types/connection';
+import type {LocalTool} from '../src/shared/types/localTools';
+import {useAppStore} from '../src/renderer/store/useAppStore';
+import {code,extensionBase} from './fixtures/toolPackage';
+
+const views={workbench:'采样分析',result:'列分布'};
+const compute={type:'quickjs',entry:'index.mjs'};
+const binding={role:'source',label:'来源',targets:['postgresql'],capabilities:['sql.schema-session'],access:'schema'};
+function fixture(id:string, bound=false, author='Ada') {
+  const spec={...extensionBase,id,author,kind:'tool',targets:bound?binding.targets:[],
+    permissions:bound?['connections:bind','schema:read']:[],
+    extension:{ui:false,ai:false,runtime:bound?{...compute,bindings:[binding],views:{workbench:views.workbench}}:{...compute,views}}};
+  const pkg=parseCbpBytes(buildToolPackage(Buffer.from(JSON.stringify(spec)),code));
+  return parsePublishManifest(pkg.manifest,pkg.code,pkg.panel,pkg.archiveHash);
+}
+const validate=(runtime:object)=>validateExtension({runtime,ui:false,ai:false},'demo.tool');
+const state=useAppStore.getState;
+afterEach(()=>useAppStore.setState(useAppStore.getInitialState(),true));
+
+it('limits view declarations to supported slots and keeps snapshot and role inputs separate',()=>{
+  for(const invalid of [{},null,[],{result:''},{workbench:'x\ny'},{workbench:' y'},{result:'x'.repeat(33)},
+    {workbench:'x',html:'unsafe'},{result:{label:'x'}},{result:'\u202Eabc'}]) {
+    expect(()=>validate({...compute,views:invalid})).toThrow();
+  }
+  expect(()=>validate({...compute,views,bindings:[binding]})).toThrow();
+  expect(()=>validate({type:'stdio',service:'local',views})).toThrow();
+  const wasm={type:'wasm',entry:'index.wasm',views:{result:'字符分析'}};
+  expect(validate(wasm).runtime).toEqual(wasm);
+  const a=fixture('demo.alpha'),b=fixture('demo.beta',false,'Bob');
+  expect(a.extension?.runtime).toEqual({...compute,views});
+  expect(resultViews([a,b]).map(t=>t.id)).toEqual([a.id,b.id]);
+  expect(resultViews([{...a,enabled:false},{...b,minAppVersion:'999.0.0'},
+    fixture('demo.bound',true)])).toEqual([]);
+});
+
+it('keeps distinct plugins with identical titles apart, and retires only obsolete tabs',()=>{
+  const a=fixture('demo.alpha'),b=fixture('demo.beta',false,'Bob');
+  state().setLocalTools([a,b]);
+  state().openToolWorkbench(a.id);
+  const first=state().activeTabId;
+  expect(first).toBeTruthy();
+  expect(state().selectedConnectionId).toBeNull();
+  state().openToolWorkbench(b.id);
+  state().openToolWorkbench(a.id);
+  expect(state().activeTabId).toBe(first);
+  expect(state().tabs.map(t=>t.toolId)).toEqual([a.id,b.id]);
+  state().setLocalTools([{...a,scriptHash:'b'.repeat(64)},b]);
+  expect(state().tabs.map(t=>t.toolId)).toEqual([b.id]);
+  expect(state().activeTabId).toBe(state().tabs[0].id);
+  state().setLocalTools([{...b,enabled:false}]);
+  state().openToolWorkbench(b.id);
+  expect(state().tabs).toEqual([]);
+  expect(state().activeTabId).toBeNull();
+});
+
+it('opens a distinct tab per exact connection, role and table, without recording credentials',()=>{
+  const tool=fixture('demo.bound',true);
+  const driver={id:'drivers.pg',version:'1.0.0',minAppVersion:'2.0.0-beta.4',enabled:true,
+    connector:{driver:'postgresql',defaultPort:5432,profile:{kind:'sql',capabilities:binding.capabilities}}} as LocalTool;
+  const connections=['A','B'].map(id=>({id,name:id,type:'postgresql',connectorSource:'local',connectorId:driver.id,
+    username:'PRIVATE_USER',host:'PRIVATE_HOST'} as ConnectionConfig));
+  useAppStore.setState({connections});
+  state().setLocalTools([tool,driver]);
+  const input={id:tool.id,connectionId:'A',role:'source',table:{database:'db',schema:'sales',table:'orders'}};
+  state().launchBinding(input);
+  const first=state().activeTabId;
+  state().launchBinding({...input,connectionId:'B'});
+  state().launchBinding({...input,table:{...input.table,schema:'audit'}});
+  state().launchBinding({...input,role:'unknown'});
+  state().launchBinding({...input,connectionId:'missing'});
+  state().launchBinding(input);
+  expect(state().page).toBe('workbench');
+  expect(state().tabs).toHaveLength(3);
+  expect(state().activeTabId).toBe(first);
+  expect(state().tabs[0].title).toContain('sales');
+  expect(JSON.stringify(state().tabs)).not.toContain('PRIVATE_');
+  state().setLocalTools([tool]);
+  expect(state().tabs).toEqual([]);
+});

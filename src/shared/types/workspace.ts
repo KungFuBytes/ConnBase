@@ -1,4 +1,5 @@
 import type { DbType } from './connection';
+import type { BindingLaunch } from './toolBindings';
 import type { ColumnMeta } from './database';
 
 export type TabKind =
@@ -37,6 +38,16 @@ export interface WorkspaceTab {
   scriptFile?: SqlScriptFile;
   dirty?: boolean;
   transactionOpen?: boolean;
+}
+
+/** A standalone workbench has no implicit database or selected connection. */
+export interface ToolWorkspaceTab extends Omit<WorkspaceTab,'kind'|'connectionId'|'dbType'> {
+  kind:'plugin';
+  toolId:string;
+  revision:string;
+  initial?:BindingLaunch;
+  connectionId?:string;
+  dbType?:DbType;
 }
 
 export interface BinlogLocation {

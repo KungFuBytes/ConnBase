@@ -6,12 +6,15 @@ import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Select } from '
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { ScriptOutput } from '../tools/ScriptRunner';
+import {toolRevision} from '../../../shared/utils/binlogAnalysis';
+import {toolViews} from '../../../shared/types/localTools';
 
 interface Props {
   source?: string;
   columns: { name: string }[];
   rows: number[];
   table?: string;
+  view?:{revision:string;accept:(result:ScriptResult)=>void};
   onClose(): void;
 }
 
@@ -21,11 +24,13 @@ function revoke(token: string) {
   void getApi().plugins.revokeSnapshot(token).catch(() => {});
 }
 
-export function PluginSnapshotDialog({ source, columns, rows, table, onClose }: Props) {
+export function PluginSnapshotDialog({ source, columns, rows, table, onClose, view }: Props) {
   const installed = useAppStore(s => s.localTools);
   const [live, setLive] = useState(false);
   const [limit, setLimit] = useState(20);
-  const tools = snapshotTools(installed).filter(t => !live || t.extension?.runtime.type !== 'pipeline');
+  const tools = snapshotTools(installed).filter(t => view
+    ? toolRevision(t)===view.revision && !!toolViews(t.extension)?.result
+    : !live || t.extension?.runtime.type !== 'pipeline');
   const [toolId, setToolId] = useState(tools.length === 1 ? tools[0].id : '');
   const tool = tools.find(item => item.id === toolId);
   const [schema, setSchema] = useState(!!table && !rows.length);
@@ -94,7 +99,10 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose }: 
     setBusy(true);
     try {
       const output = await getApi().plugins.runSnapshot(preview.token);
-      if (ticket === epoch.current) setResult(output);
+      if (ticket === epoch.current) {
+        if(view)view.accept(output);
+        else setResult(output);
+      }
     } catch (err) {
       if (ticket === epoch.current) {
         setPreview(undefined);
@@ -110,7 +118,7 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose }: 
 
   const close = () => { invalidate(); onClose(); };
   return <Dialog open title={result ? '工具输出' : preview ? live ? '核对只读查询' : '核对快照' :
-    live ? '授权工具查询当前表' : '发送快照到工具'} width={620} onClose={close}>
+    view ? '预览插件视图数据' : live ? '授权工具查询当前表' : '发送快照到工具'} width={620} onClose={close}>
     <DialogBody>
       {preview ? <>
         <p className="break-all">{preview.target}</p>
@@ -137,13 +145,14 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose }: 
       </> : !source ? <Alert tone="danger">当前结果缺少有效来源，请重新查询并确保列名唯一。</Alert>
         : !tools.length && !live ? <Alert>请先在扩展中心安装并启用 QuickJS、Wasm 或组合工具。</Alert>
         : <>
-          <Field label="接收工具">
+          {view && tool ? <p className="break-all">{toolViews(tool.extension)?.result} · {tool.name} · {tool.author} · v{tool.version} · {tool.id}</p>
+          : <Field label="接收工具">
             <Select value={toolId} disabled={busy} onChange={e => { setToolId(e.target.value); setError(''); }}>
               <option value="" disabled>选择工具</option>
               {tools.map(item => <option key={item.id} value={item.id}>{item.name} · {item.author} · v{item.version} · {item.id}</option>)}
             </Select>
-          </Field>
-          {table && <Field label="快照内容">
+          </Field>}
+          {!view && table && <Field label="快照内容">
             <Select disabled={busy} value={live ? 'query' : schema ? 'schema' : 'rows'} onChange={e => {
               setLive(e.target.value === 'query');
               if (e.target.value === 'query' && tool?.extension?.runtime.type === 'pipeline') setToolId('');

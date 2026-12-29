@@ -1,0 +1,171 @@
+// Run from verify-tool-query-ui.mjs after its isolated SQLite setup and live-query checks.
+import assert from 'node:assert/strict';
+import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+
+export async function verifyWorkbenchViews({desktop,page,project,profile,install}) {
+  const sdk=join(project,'examples','sdk');
+  const sample='example.cell-stats';
+  const other='independent.rows';
+  const bound='independent.fields';
+  await page.getByRole('button',{name:'扩展中心',exact:true}).click();
+  await install(join(sdk,'workbench'),sample,true);
+  async function author(template,id,name,views,code) {
+    const dir=join(profile,id);
+    const base=join(sdk,template);
+    const source=JSON.parse(await readFile(join(base,'manifest.json'),'utf8'));
+    source.extension.runtime.views=views;
+    await mkdir(dir);
+    await writeFile(join(dir,'manifest.json'),JSON.stringify({...source,id,name,author:'独立作者乙'}));
+    await writeFile(join(dir,'index.mjs'),code??await readFile(join(base,'index.mjs')));
+    await install(dir,id,true);
+  }
+  await author('workbench',other,'独立审阅',{workbench:'内容审阅',result:'价格核算'},`
+    export function run({text}) {
+      if(text==='台账')return {type:'text',text:'审阅成功'};
+      const snapshot=JSON.parse(text);
+      if(Object.keys(snapshot).length!==3 || JSON.stringify(snapshot.columns)!=='["c1"]' ||
+        snapshot.kind!=='rows'||snapshot.rows.length!==1||snapshot.rows[0].length!==1||
+        /sqlite|localhost|private-pq|never-send|验收|quotes|price|password|username/.test(text))
+          throw Error('unexpected data');
+      return {type:'text',text:'首行金额 '+snapshot.rows[0][0]};
+    }
+  `);
+  await author('bound-tool',bound,'元数据审阅',{workbench:'字段审阅'});
+  await page.getByRole('button',{name:'工作台',exact:true}).click();
+  await desktop.evaluate(({dialog})=>{
+    const checks=globalThis.viewsChecks={messages:[],approved:false};
+    dialog.showMessageBox=async (_owner,opts)=>{
+      if(opts.title!=='ConnBase · 插件权限'||opts.cancelId!==0||opts.defaultId!==0||
+        !['仅本次允许工具处理此快照？','允许工具使用这个连接？'].includes(opts.message))throw Error('unexpected privilege');
+      checks.messages.push(opts.detail);
+      return {response:checks.approved?1:0};
+    };
+  });
+  const prompts=()=>desktop.evaluate(()=>globalThis.viewsChecks.messages);
+  const button=(name,ctx=page)=>ctx.getByRole('button',{name,exact:true});
+  const goto=async name=>{
+    await page.keyboard.press('Control+k');
+    const palette=page.getByRole('dialog',{name:'快速跳转'});
+    await palette.getByRole('combobox').fill(name);
+    await palette.getByRole('option').filter({hasText:name}).first().click();
+    await palette.waitFor({state:'hidden'});
+  };
+  const first=page.getByRole('checkbox',{name:'选择第 1 行',exact:true});
+  const picker=page.getByRole('combobox',{name:'插件结果视图',exact:true});
+  const dialog=page.getByRole('dialog');
+  async function preview(id,plain=false) {
+    await picker.selectOption(id);
+    assert.equal(await dialog.getByLabel('接收工具').count(),0);
+    assert.equal(await dialog.getByLabel('快照内容').count(),0);
+    await dialog.getByRole('checkbox',{name:'price',exact:true}).check();
+    if(plain)await dialog.getByLabel('price 脱敏规则').selectOption('plain');
+    await button('预览快照').click();
+    return JSON.parse(await dialog.getByLabel('快照完整内容').innerText());
+  }
+  assert.equal(await picker.count(),0);
+  await first.check();
+  await picker.waitFor();
+  const values=await picker.locator('option').evaluateAll(items=>items.map(o=>o.value).filter(Boolean));
+  assert.deepEqual(values.sort(),[sample,other].sort());
+  assert.deepEqual(await preview(sample),{kind:'rows',columns:['c1'],rows:[['***']]});
+  await button('确认本次授权').click();
+  await dialog.getByText(/已取消本次授权/).waitFor();
+  await button('取消').click();
+  assert.equal(await page.getByLabel('结果视图 · 列值统计').count(),0);
+  await desktop.evaluate(()=>{globalThis.viewsChecks.approved=true;});
+  assert.deepEqual(await preview(sample),{kind:'rows',columns:['c1'],rows:[['***']]});
+  await button('确认本次授权').click();
+  const stats=page.getByRole('region',{name:'结果视图 · 列值统计'});
+  const row=stats.getByRole('row').last();
+  await row.waitFor();
+  assert.deepEqual(await row.getByRole('cell').allTextContents(),['c1','1','0','1']);
+  await button('返回原表').click();
+  await button('查看 列值统计').click();
+  await stats.waitFor();
+  await button('返回原表').click();
+  assert.equal((await prompts()).length,2);
+  await first.uncheck();
+  assert.equal(await picker.count(),0);
+  await first.check();
+  assert.equal(await button('查看 列值统计').count(),0);
+  console.log('PASS masked grid snapshot, native denial, inline table, no replay, invalidation on selection change');
+
+  await goto('字符统计');
+  const text=page.getByRole('region',{name:'字符统计',exact:true});
+  await text.getByLabel('输入文本').fill('Hello世界');
+  await button('运行',text).click();
+  await text.getByText('字符数 7',{exact:true}).waitFor();
+  await goto('内容审阅');
+  const second=page.getByRole('region',{name:'内容审阅',exact:true});
+  assert.equal(await second.getByLabel('输入文本').inputValue(),'');
+  await second.getByLabel('输入文本').fill('台账');
+  await button('运行',second).click();
+  await second.getByText('审阅成功',{exact:true}).waitFor();
+  await button('切换标签页 字符统计').press('Enter');
+  assert.equal(await text.getByLabel('输入文本').inputValue(),'Hello世界');
+  await text.getByText('字符数 7',{exact:true}).waitFor();
+  await button('关闭标签页 字符统计').click();
+  await goto('字符统计');
+  assert.equal(await text.getByLabel('输入文本').inputValue(),'');
+  assert.equal((await prompts()).length,2);
+  console.log('PASS command palette, isolated author tabs, keyboard switch, close and reopen');
+
+  const search=page.getByLabel('搜索数据源',{exact:true});
+  await search.fill('quotes');
+  await page.getByRole('button',{name:/^打开 .*quotes/}).first().press('Shift+F10');
+  await page.getByRole('menuitem',{name:'元数据审阅 · 来源',exact:true}).click();
+  const fields=page.getByRole('region',{name:/^字段审阅 · 来源 .*quotes$/});
+  assert.ok(await fields.getByLabel('来源 · 连接').isDisabled());
+  assert.ok(await fields.getByLabel('来源 · 数据表').isDisabled());
+  await fields.getByRole('checkbox',{name:'price',exact:true}).check();
+  await button('授权来源',fields).click();
+  await button('运行',fields).click();
+  await fields.getByRole('cell',{name:'price',exact:true}).waitFor();
+  await search.fill('');
+  await page.getByText('插件查询验收',{exact:true}).first().click({button:'right'});
+  await button('本连接工具授权',page.locator('.ct-menu')).click();
+  await button('撤销授权',dialog).click();
+  await dialog.getByText('本连接暂无工具授权。',{exact:true}).waitFor();
+  await button('完成',dialog).click();
+  await button('授权来源',fields).waitFor();
+  assert.ok(await button('运行',fields).isDisabled());
+  assert.equal(await fields.getByRole('table').count(),0);
+  console.log('PASS anchored table workbench and revocation from the connection while the tab stays open');
+
+  await page.keyboard.press('Control+t');
+  const editor=page.locator('.cm-content:visible').first();
+  await editor.focus();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.insertText('SELECT price,note FROM quotes ORDER BY id');
+  await page.keyboard.press('Control+Enter');
+  await page.getByRole('cell',{name:'47',exact:true}).waitFor();
+  console.log('PASS SQL editor returned the current value 47');
+  await first.check();
+  const selected=await preview(other,true);
+  assert.deepEqual(selected.columns,['c1']);
+  assert.deepEqual(selected.rows.map(r=>r.map(Number)),[[47]]);
+  await button('确认本次授权').click();
+  const result=page.getByRole('region',{name:'结果视图 · 价格核算'});
+  await result.getByText('首行金额 47',{exact:true}).waitFor();
+  console.log('PASS result view processed the single approved column');
+  assert.doesNotMatch(await result.innerText(),/private-pq|never-send|localhost|password|quotes/);
+  const logs=await prompts();
+  assert.equal(logs.length,4);
+  assert.match(logs[3],/独立作者乙/);
+  await button('扩展中心').click();
+  const rowOther=page.locator('[data-plugin="'+other+'"]');
+  await button('停用',rowOther).click();
+  await button('启用',rowOther).waitFor();
+  await button('工作台').click();
+  await result.waitFor({state:'hidden'});
+  await first.waitFor();
+  assert.equal(await button('切换标签页 内容审阅').count(),0);
+  assert.equal(await picker.locator('option').evaluateAll(items=>items.some(o=>o.value==='independent.rows')),false);
+  assert.equal(await button('切换标签页 字符统计').count(),1);
+  console.log('PASS SQL result view on approved alias only, disable removes both surfaces and preserves independent work');
+  const close=page.getByRole('button',{name:/^关闭标签页 SQL 查询 [0-9]+$/});
+  await close.click();
+  await button('放弃更改',page.getByRole('dialog').filter({hasText:'脚本尚未保存'})).click();
+  await close.waitFor({state:'detached'});
+}

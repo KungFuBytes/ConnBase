@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Braces,
+  Blocks,
   Code2,
   FolderOpen,
   KeyRound,
@@ -18,8 +19,10 @@ import { isSqlDb } from '../../../shared/utils/sqlUtils';
 import { continueWorkspaceClose, pendingSqlDraft, useAppStore } from '../../store/useAppStore';
 import { DbIcon } from '../common/DbIcon';
 
-function TabKindIcon({ kind }: { kind: TabKind }) {
+function TabKindIcon({ kind }: { kind: TabKind|'plugin' }) {
   switch (kind) {
+    case 'plugin':
+      return <Blocks className="w-4 h-4 text-[var(--cb-accent)] shrink-0"/>;
     case 'binlog':
       return <SearchCode className="w-4 h-4 text-teal-500 shrink-0" />;
     case 'sql-query':
@@ -137,6 +140,7 @@ export const TabBar: React.FC = () => {
           return (
             <div
               key={tab.id}
+              title={tab.kind==='plugin'?tab.title+' · '+tab.toolId:tab.title}
               onClick={() => setActiveTab(tab.id)}
               className={`group relative h-full flex items-center gap-2 px-3 border-r border-[var(--cb-border)] cursor-pointer select-none max-w-[220px] transition-colors ${
                 isActive
@@ -147,9 +151,12 @@ export const TabBar: React.FC = () => {
               {isActive && (
                 <span className="absolute top-0 left-0 right-0 h-[2px] bg-brand-500" />
               )}
-              <DbIcon type={tab.dbType} size={13} className="shrink-0 opacity-85" />
+              {tab.dbType && <DbIcon type={tab.dbType} size={13} className="shrink-0 opacity-85" />}
               <TabKindIcon kind={tab.kind} />
-              <span className="text-xs font-medium truncate">{tab.title}</span>
+              <button type="button" className="h-full text-xs font-medium truncate" aria-pressed={isActive}
+                aria-label={'切换标签页 '+tab.title} onClick={e=>{e.stopPropagation();setActiveTab(tab.id);}}>
+                {tab.title}
+              </button>
               {tab.transactionOpen && <span className="text-[10px] text-[var(--cb-warning)]">事务中</span>}
               {tab.dirty && (
                 <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"

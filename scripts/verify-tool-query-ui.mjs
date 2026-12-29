@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import {basename,dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {_electron} from 'playwright';
+import {verifyWorkbenchViews} from './verify-workbench-views-ui.mjs';
 
 assert.equal(process.platform,'win32');
 assert.equal(process.argv.length,4,'Pass win-unpacked/ConnBase.exe and sqlite.cbp');
@@ -29,7 +30,7 @@ assert.equal(await realpath(profile),profile);
 const database='products.sqlite';
 const file=join(profile,database);
 const errors=[];
-let desktop,page;
+let desktop,page,testingViews=false;
 async function launch() {
   desktop=await _electron.launch({executablePath,cwd:profile,env,timeout:45000,
     args:['--user-data-dir='+profile,'--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
@@ -95,7 +96,7 @@ try {
       return {type:'text',text:'两行合计 '+input.rows.reduce((n,r)=>n+Number(r[0]),0)};
     }
   `);
-  for(const [folder,key] of [[sample,manifest.id],[other,'example.query-audit']]){
+  async function install(folder,key,viaUi=false) {
     const archive=join(profile,key+'.cbp');
     execFileSync(process.execPath,[join(project,'dist-sdk','cli.cjs'),'pack',folder,archive],{cwd:profile,env,windowsHide:true});
     await desktop.evaluate(({dialog},file)=>{
@@ -105,6 +106,16 @@ try {
         return {canceled:false,filePaths:[file]};
       };
     },archive);
+    if(viaUi) {
+      await page.getByRole('button',{name:'导入本地插件',exact:true}).click();
+      const review=page.getByRole('dialog',{name:'核对工具与权限'});
+      await review.getByText(key,{exact:true}).waitFor();
+      await review.getByText(/工作台标签 · /).waitFor();
+      await review.getByRole('checkbox').check();
+      await review.getByRole('button',{name:'确认安装',exact:true}).click();
+      await review.waitFor({state:'hidden'});
+      return;
+    }
     const enabled=await page.evaluate(async id=>{
       const {tools}=window.nexusApi;
       const installed=await tools.install((await tools.preview()).token);
@@ -112,6 +123,8 @@ try {
     },key);
     assert.equal(enabled,true);
   }
+  await install(sample,manifest.id);
+  await install(other,'example.query-audit');
   console.log('PASS installed two separately packaged QuickJS tools');
   const id=await page.evaluate(async filePath=>{
     const {connections,sql}=window.nexusApi;
@@ -204,10 +217,20 @@ try {
   assert.doesNotMatch(approvals.join(''),/private-pq|never-send|password|\bnote\b/i);
   assert.deepEqual(errors,[]);
   console.log('PASS independent authorization, alias-only result, second author computed 58');
+  testingViews=true;
+  await verifyWorkbenchViews({desktop,page,project,profile,install});
+  testingViews=false;
+  assert.deepEqual(errors,[]);
+} catch(error) {
+  console.error('UI check failed:',error.message);
+  throw error;
 } finally {
+  if(testingViews)await desktop?.evaluate(({app,BrowserWindow},expected)=>{
+    if(app.getPath('userData')===expected)for(const win of BrowserWindow.getAllWindows())win.destroy();
+  },profile).catch(()=>{});
   await desktop?.close();
   assert.equal(await realpath(profile),profile);
   assert.equal(dirname(profile),root);
   assert.ok(/^ConnBase-tool-query-ui-[a-zA-Z0-9]+$/.test(basename(profile)));
-  await rm(profile,{recursive:true,maxRetries:5,retryDelay:400});
+  await rm(profile,{recursive:true,maxRetries:8,retryDelay:400});
 }

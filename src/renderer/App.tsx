@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { isSqlDb } from '../shared/utils/sqlUtils';
 import { ToolCenter } from './components/tools/ToolCenter';
 import { BinlogTab } from './components/tools/BinlogTab';
+import { ToolWorkbench } from './components/tools/ScriptRunner';
 import './components/tools/tools.css';
 import { AgentModelModal } from './components/agent/AgentModelModal';
 import { AgentPanel } from './components/agent/AgentPanel';
@@ -198,6 +199,7 @@ function Workspace() {
                     className={`h-full w-full ${isActive ? 'block' : 'hidden'}`}
                   >
                     {tab.kind === 'binlog' && <BinlogTab tab={tab} />}
+                    {tab.kind === 'plugin' && <ToolWorkbench tab={tab}/>}
                     {tab.kind === 'sql-query' && <SqlQueryTab tab={tab} />}
                     {tab.kind === 'sql-table' && <TableDataTab tab={tab} />}
                     {tab.kind === 'sql-designer' && <TableDesignerTab tab={tab} />}

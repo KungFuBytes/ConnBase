@@ -172,6 +172,13 @@
     }
   ],
   "definitions": {
+    "views": {
+      "type": "object", "minProperties": 1, "additionalProperties": false,
+      "properties": {
+        "workbench": { "$ref": "#/definitions/role/properties/label" },
+        "result": { "$ref": "#/definitions/role/properties/label" }
+      }
+    },
     "boundTool": {
       "type": "object",
       "required": ["type", "entry", "bindings"],
@@ -179,6 +186,8 @@
       "properties": {
         "type": { "enum": ["quickjs", "wasm"] },
         "entry": { "enum": ["index.mjs", "index.wasm"] },
+        "views": { "type": "object", "additionalProperties": false, "required": ["workbench"],
+          "properties": { "workbench": { "$ref": "#/definitions/role/properties/label" } } },
         "bindings": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": { "$ref": "#/definitions/role" } }
       },
       "if": { "properties": { "type": { "const": "quickjs" } } },
@@ -348,8 +357,10 @@
     },
     "compute": {
       "oneOf": [
-        { "const": { "type": "quickjs", "entry": "index.mjs" } },
-        { "const": { "type": "wasm", "entry": "index.wasm" } },
+        { "type": "object", "required": ["type","entry"], "additionalProperties": false,
+          "properties": { "type": { "const": "quickjs" }, "entry": { "const": "index.mjs" }, "views": { "$ref": "#/definitions/views" } } },
+        { "type": "object", "required": ["type","entry"], "additionalProperties": false,
+          "properties": { "type": { "const": "wasm" }, "entry": { "const": "index.wasm" }, "views": { "$ref": "#/definitions/views" } } },
         {
           "type": "object",
           "additionalProperties": false,

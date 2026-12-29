@@ -50,9 +50,11 @@ export type PipelineStep = { id: string; version: string };
 export type PipelineSteps = [
   PipelineStep, PipelineStep, PipelineStep?, PipelineStep?, PipelineStep?, PipelineStep?, PipelineStep?, PipelineStep?,
 ];
+/** Host-rendered surfaces. Declaring a view grants no data access. */
+export type ToolViews = { workbench: string; result?: string } | { workbench?: string; result: string };
 export type ComputeRuntime =
-  | { type: 'quickjs'; entry: 'index.mjs' }
-  | { type: 'wasm'; entry: 'index.wasm' }
+  | { type: 'quickjs'; entry: 'index.mjs'; views?: ToolViews }
+  | { type: 'wasm'; entry: 'index.wasm'; views?: ToolViews }
   | { type: 'pipeline'; steps: PipelineSteps };
 export type ProtocolRuntime = { type: 'protocol'; entry: 'index.mjs'; defaultPort: number; tls: boolean; deviceModels?: string[] };
 export type StdioRuntime = { type: 'stdio'; service: string };
@@ -90,7 +92,9 @@ export interface ToolBinding {
   capabilities:string[];
   access:'summary'|'schema'|'rows';
 }
-type BoundRuntime=Extract<ComputeRuntime,{type:'wasm'|'quickjs'}> & {bindings:[ToolBinding,...ToolBinding[]]};
+type BoundRuntime=Extract<ComputeRuntime,{type:'wasm'|'quickjs'}> & {
+  bindings:[ToolBinding,...ToolBinding[]]; views?:{workbench:string;result?:never};
+};
 type BoundPermissions=['connections:bind']|['connections:bind','schema:read']|
   ['connections:bind','data:read']|['connections:bind','schema:read','data:read'];
 export type BoundManifest=Omit<Manifest<BoundRuntime,BoundPermissions>,'targets'> & {targets:[string,...string[]]};

@@ -1,5 +1,6 @@
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { connectorFor, enabledConnectors } from '../../../shared/plugins/catalog';
+import {toolViews} from '../../../shared/types/localTools';
 import './commandPalette.css';
 import {
   Blocks,
@@ -125,6 +126,14 @@ function JumpDialog() {
         id: 'tab-' + tab.id, group: '已打开', label: tab.title,
         sublabel: connections.find(c=>c.id===tab.connectionId)?.name, icon: <LayoutPanelTop/>,
         run: () => { navigate('workbench'); setActiveTab(tab.id); },
+      });
+    }
+    for(const plugin of connectorList) {
+      const label=toolViews(plugin.extension)?.workbench;
+      if(plugin.kind==='tool' && plugin.available && label)list.push({
+        id:'workbench-'+plugin.id,group:'插件工作台',label,sublabel:plugin.name+' · '+plugin.id,
+        keywords:plugin.name+' '+plugin.id,icon:<Blocks/>,
+        run:()=>useAppStore.getState().openToolWorkbench(plugin.id),
       });
     }
     for (const plugin of enabledConnectors(connectorList)) {

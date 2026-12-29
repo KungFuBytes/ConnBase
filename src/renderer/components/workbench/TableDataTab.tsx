@@ -20,6 +20,8 @@ import { GridFilterDialog } from './GridFilterDialog';
 import { GridPageFind } from './GridPageFind';
 import { localGrid, type LocalGridFilter } from './localGrid';
 import { PluginSnapshotDialog } from './PluginSnapshotDialog';
+import {snapshotLimits} from '../../../shared/types/pluginSnapshot';
+import {usePluginResult} from './usePluginResult';
 import { RowComparisonDialog } from './RowComparisonDialog';
 import { TransferDialog, transferEngine } from './TransferDialog';
 import {
@@ -339,6 +341,10 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
   };
 
   const totalPages = data ? Math.max(1, Math.ceil(data.totalRows / pageSize)) : 1;
+  const resultView=usePluginResult({connectionId:tab.connectionId,columns:data?.columns??[],
+    source:busy||changedConnection||loadError||dirty||hiddenSelected?undefined:data?.snapshotSource,
+    rows:visibleSelected && visibleSelected<=snapshotLimits.rows?indices.filter(i=>selectedRowIdxs.has(i)):[]});
+  if(resultView.panel)return resultView.panel;
 
   return (
     <div className="h-full flex flex-col bg-[var(--cb-canvas)]">
@@ -386,6 +392,7 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
           title={dirty ? '请先提交或放弃暂存修改' : '向隔离工具发送快照，或授权一次只读查询'} onClick={() => setSharing(true)}>
           工具快照
         </Button>
+        {resultView.picker}
         {!!(history.past.length || history.future.length) && (
           <div className="flex items-center gap-1">
             <Button size="sm" variant="ghost" disabled={busy || !history.past.length}
@@ -621,6 +628,7 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
             reload('组合筛选', { page: 1, appliedWhere: where, filters });
           }} />
       )}
+      {resultView.dialog}
       {sharing && data && connected && !changedConnection && !dirty && !busy && !loadError && (
         <PluginSnapshotDialog source={data.snapshotSource} columns={data.columns} table={table}
           rows={[...selectedRowIdxs].sort((a, b) => a - b)} onClose={() => setSharing(false)} />

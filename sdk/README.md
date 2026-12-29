@@ -49,6 +49,7 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 | `node cli.cjs init words` | QuickJS 词频统计 | `node cli.cjs run words input.json` |
 | `node cli.cjs init sampling --query-data` | 当前表单次只读抽样 | 打包导入后在「工具快照」选择「实时只读查询」，勾选一列 |
 | `node cli.cjs init field-check --bound-tool` | 绑定到指定连接的字段核对 | 在工具箱选择或新建连接，选择表和列后授权 |
+| `node cli.cjs init stats --workbench` | 工作台标签和结果视图 | 打包导入后按 Ctrl+K 搜索「字符统计」，或勾选查询结果行，在「插件视图」选择「列值统计」 |
 | `node cli.cjs init event-count --binlog` | MySQL 事件分析 | 使用下文的 events.json |
 | `node cli.cjs init upper --wasm` | WebAssembly 英文大写转换，提供 WAT 和已编译模块 | `node cli.cjs run upper input.json` |
 | `node cli.cjs init panel --panel` | QuickJS 字词统计，附 panel.html | `node cli.cjs run panel input.json` 试算，桌面端查看面板 |

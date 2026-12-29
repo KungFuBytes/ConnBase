@@ -45,18 +45,34 @@ function bindings(input:unknown):ToolBinding[] {
   });
 }
 
+function viewConfig(input:unknown, bound:boolean) {
+  requireValid(isRecord(input) && Object.keys(input).length>0 &&
+    Object.entries(input).every(([slot,label])=>
+      (slot==='workbench'||(!bound && slot==='result')) && typeof label==='string' &&
+      /^[\p{L}\p{N}_ .-]{1,32}$/u.test(label) && label.trim()===label),
+    '工作台或结果视图须使用 1 至 32 个字符的名称，绑定连接的工具仅支持工作台');
+  const {workbench,result}=input;
+  if(typeof workbench==='string')return {workbench,...(typeof result==='string' && {result})};
+  requireValid(typeof result==='string','缺少结果视图名称');
+  return {result};
+}
+
 function runtimeConfig(runtime: Record<string, unknown>, id: string): ExtensionRuntime {
   const { type, entry, defaultPort, tls, service, steps } = runtime;
   const bound=Object.hasOwn(runtime,'bindings');
   switch (type) {
     case 'quickjs':
-      exact(runtime, 'type', 'entry',...(bound?['bindings']:[]));
-      requireValid(entry === 'index.mjs', 'QuickJS 入口必须为 index.mjs');
-      return { type, entry,...(bound && {bindings:bindings(runtime.bindings)}) };
-    case 'wasm':
-      exact(runtime, 'type', 'entry',...(bound?['bindings']:[]));
+    case 'wasm': {
+      const declared=Object.hasOwn(runtime,'views');
+      exact(runtime, 'type', 'entry',...(bound?['bindings']:[]),...(declared?['views']:[]));
+      const options={...(bound && {bindings:bindings(runtime.bindings)}),...(declared && {views:viewConfig(runtime.views,bound)})};
+      if(type==='quickjs'){
+        requireValid(entry === 'index.mjs', 'QuickJS 入口必须为 index.mjs');
+        return {type,entry,...options};
+      }
       requireValid(entry === 'index.wasm', 'Wasm 入口必须为 index.wasm');
-      return { type, entry,...(bound && {bindings:bindings(runtime.bindings)}) };
+      return {type,entry,...options};
+    }
     case 'protocol': {
       const {deviceModels} = runtime;
       const hasModels = Object.hasOwn(runtime, 'deviceModels');

@@ -1,5 +1,8 @@
 import { Button } from '../../design-system';
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
+import {useAppStore} from '../../store/useAppStore';
+import type {ToolWorkspaceTab} from '../../../shared/types/workspace';
+import {toolRevision} from '../../../shared/utils/binlogAnalysis';
 import { Braces, FileCode2, Loader2, Play, ShieldCheck, Square } from 'lucide-react';
 import type { BinlogRequest } from '../../../shared/types/binlog';
 import {connectionBindings,type LocalTool} from '../../../shared/types/localTools';
@@ -62,7 +65,16 @@ export function ScriptOutput({ value }: { value: ScriptResult }) {
   return content ? <pre className="qs-output">{content}</pre> : <p className="qs-none">本次运行返回了空文本。</p>;
 }
 
-export function ExtensionRunner({tool,initial}: {tool:LocalTool;initial?:BindingLaunch}) {
+export function ToolWorkbench({tab}:{tab:ToolWorkspaceTab}) {
+  const tool=useAppStore(s=>s.localTools.find(t=>t.id===tab.toolId));
+  if(!tool || toolRevision(tool)!==tab.revision)return null;
+  return <div className="h-full min-w-0 overflow-auto p-3" role="region" aria-label={tab.title}>
+    <ExtensionRunner tool={tool} initial={tab.initial} workspace/>
+  </div>;
+}
+
+export function ExtensionRunner({tool,initial,workspace}: {tool:LocalTool;initial?:BindingLaunch;workspace?:boolean}) {
+  const inputId=useId();
   const runner = useScriptRun();
   const [input, setInput] = useState('');
   const [result, setResult] = useState<ScriptResult>();
@@ -101,6 +113,7 @@ export function ExtensionRunner({tool,initial}: {tool:LocalTool;initial?:Binding
       <span className="ct-symbol"><FileCode2 size={19}/></span>
       <div className="ct-summary">
         <b>{tool.name}</b><small>v{tool.version}</small>
+        {workspace && <p>{tool.author} · {tool.id}</p>}
         <p>{tool.description}</p>
       </div>
       {busy ? <Button onClick={stop}><Square/>停止</Button>
@@ -110,14 +123,14 @@ export function ExtensionRunner({tool,initial}: {tool:LocalTool;initial?:Binding
       <ExtensionInfo extension={tool.extension}/>
       {privileges.controls}
     </div>}
-    {count>0 && <BindingControls tool={tool} busy={busy} onTokens={refresh} initial={initial}/>}
+    {count>0 && <BindingControls tool={tool} busy={busy} onTokens={refresh} initial={initial} anchor={workspace}/>}
     <div className="qs-columns">
       <div>
-        <div className="cb-row qs-label"><label htmlFor="qs-input">输入文本</label>
+        <div className="cb-row qs-label"><label htmlFor={inputId}>输入文本</label>
           <span aria-live="polite" className={bytes > TEXT_LIMIT ? 'qs-limit' : ''}>
             {bytes > TEXT_LIMIT ? '已超出 64 KiB，请缩短输入' : bytes.toLocaleString() + ' / ' + TEXT_LIMIT.toLocaleString() + ' 字节'}
           </span></div>
-        <textarea id="qs-input" value={input} readOnly={busy} autoComplete="off" spellCheck={false}
+        <textarea id={inputId} value={input} readOnly={busy} autoComplete="off" spellCheck={false}
           placeholder="输入要处理的文本，请勿填写密码或密钥。" aria-invalid={bytes > TEXT_LIMIT}
           onChange={e => {setInput(e.target.value);setStatus('idle');setError('');setResult(undefined);}}/>
       </div>
@@ -133,6 +146,6 @@ export function ExtensionRunner({tool,initial}: {tool:LocalTool;initial?:Binding
         </div>
       </div>
     </div>
-    <p className="cb-row ct-hint"><ShieldCheck size={15}/>切换工具或离开页面后，输入框和结果区将清空。</p>
+    <p className="cb-row ct-hint"><ShieldCheck size={15}/>{workspace?'输入和结果仅保留在此标签中，关闭后清空。':'切换工具或离开页面后，输入框和结果区将清空。'}</p>
   </section>;
 }

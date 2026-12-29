@@ -115,6 +115,12 @@ ScriptResult 序列化后上限 256 KiB。text 结果只有 type 和字符串 te
 
 ui 为 true 时必须包含 panel.html。由独立窗口中的隔离 iframe 承载，可使用内联 CSS 和 JavaScript，不加载外部资源。用 `parent.postMessage({type:"connbase.run",id:"run-1",text:"输入"},"*")` 发起本插件运行。id 长度 1 至 80，使用英文字母、数字、短横线和下划线。响应为 {type:"connbase.result",id,result} 或 {type:"connbase.result",id,error}。面板应核对 event.source === parent 和 id，用 textContent 显示结果。窗口关闭时取消任务。面板没有桌面 IPC、凭据或其他插件的接口。stdio 面板每次调用仍需用户确认。
 
+### 工作台与结果视图
+
+QuickJS 和 Wasm 可用 `extension.runtime.views` 注册工作台标签和结果视图。两个入口分别使用 `workbench` 和 `result` 字段，值为显示名。详见[清单约束](../sdk/MANIFEST.md#工作台标签和结果视图)和[可运行示例](../examples/sdk/workbench/manifest.json)。带连接角色的工具只可注册工作台。注册本身不分配查询、面板、文件或网络权限。
+
+工作台的连接、角色、库表和标签标识留在客户端。运行时只交付输入文本或下文规定的已授权数据。结果视图使用[单次行快照](插件数据快照.md#在原表中查看插件结果)，不传 SQL、连接配置或页面句柄。两者都使用现有输出类型，HTML 按文本显示。
+
 ### 工具连接角色
 
 工具使用 `runtime.bindings` 声明 1 至 4 个角色，字段为 `role`、`label`、`targets`、`capabilities` 和 `access`。同角色可在多种驱动中任选一种。各角色都要有匹配的连接器和有效授权，未连接时先在工作台建连。当前通道限桌面工具箱，`ui`、`ai` 均须为 `false`，不允许通过面板、组合、其他快照、MCP、CLI 或 AI 继承授权。下表中关于计算工具的外部调用权限仅适用于无连接角色的工具。

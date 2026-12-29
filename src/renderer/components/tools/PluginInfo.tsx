@@ -1,4 +1,4 @@
-import { connectionBindings, extensionPermissions, type DriverDescriptor, type LocalTool, type PluginExtension } from '../../../shared/types/localTools';
+import { connectionBindings, extensionPermissions, toolViews, type DriverDescriptor, type LocalTool, type PluginExtension } from '../../../shared/types/localTools';
 import {isConnector,missingRoles} from '../../../shared/plugins/catalog';
 import {useAppStore} from '../../store/useAppStore';
 import { BINLOG_READER } from '../../../shared/types/binlog';
@@ -108,6 +108,7 @@ function BindingRequirements({extension}:{extension:PluginExtension}) {
 
 export function ExtensionInfo({ extension }: { extension: PluginExtension }) {
   const { runtime } = extension;
+  const views=toolViews(extension);
   const permissions = extensionPermissions(extension);
   return <div className="px-info">
     <div className="cb-row ex-line">
@@ -116,6 +117,8 @@ export function ExtensionInfo({ extension }: { extension: PluginExtension }) {
       {!permissions.length && <span>未申请额外权限</span>}
     </div>
     {connectionBindings(extension).length>0 && <BindingRequirements extension={extension}/>}
+      {views?.workbench && <div>工作台标签 · {views.workbench}</div>}
+      {views?.result && <div>结果视图 · {views.result}（每次单独确认快照）</div>}
     {runtime.type === 'protocol' && runtime.deviceModels && <div>声明适配 · {runtime.deviceModels.join('、')}</div>}
     {runtime.type === 'pipeline' && <code>{runtime.steps.map(step => step.id + ' v' + step.version).join(' → ')}</code>}
     <div className={runtime.type === 'stdio' ? 'px-warning' : undefined}>{extensionScope(extension)}</div>

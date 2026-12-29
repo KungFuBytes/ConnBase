@@ -8,7 +8,7 @@ import { extensionExamples } from './fixtures/toolPackage';
 
 const read = (file: string) => readFileSync(resolve(file), 'utf8');
 const examples = ['../plugins/connectors/mysql/manifest.json', 'orders-delete.json', 'sdk/text-stats/manifest.json', 'sdk/event-stats/manifest.json',
-  'orders-insert.json', 'orders-update.json', ...['uppercase','word-panel','protocol','pipeline','stdio','query-data','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
+  'orders-insert.json', 'orders-update.json', ...['uppercase','word-panel','protocol','pipeline','stdio','query-data','workbench','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
 ].map(path => JSON.parse(read('examples/' + path)));
 
 it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱动配置', () => {
@@ -45,6 +45,13 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   expect(validate({...bound,permissions:[]})).toBe(false);
   expect(validate(runtime(bound,{bindings:[]}))).toBe(false);
   const [panel, wasm, network, pipeline, stdio] = extensionExamples;
+  const views={workbench:'分析工具',result:'列分布'};
+  for(const spec of [panel,wasm])expect(validate(runtime(spec,{views}))).toBe(true);
+  expect(validate(runtime(bound,{views:{workbench:'绑定工具'}}))).toBe(true);
+  for(const spec of [network,pipeline,stdio,bound,connector])expect(validate(runtime(spec,{views}))).toBe(false);
+  for(const invalid of [null,{},[],{result:' a'},{workbench:'x\ny'},{result:'x',frame:'y'}]){
+    expect(validate(runtime(wasm,{views:invalid}))).toBe(false);
+  }
   const documented = [...read('sdk/MANIFEST.md').matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map(m => JSON.parse(m[1]));
   expect(documented).toHaveLength(4);
   expect(documented.find(sample=>sample.id==='example.regional-sql').extension.runtime.profile.fields).toHaveLength(5);

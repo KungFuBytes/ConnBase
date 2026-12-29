@@ -3,6 +3,7 @@ import type { BindingReview } from '../../../shared/types/toolBindings';
 import { Alert, Button, Dialog, DialogBody, DialogFooter } from '../../design-system';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
+import {invalidateBindings} from '../../store/bindingChanges';
 import { pluginError } from './ExtensionActions';
 import { bindingScope } from './PluginInfo';
 
@@ -15,13 +16,16 @@ export function ConnectionBindingDialog({id,onClose}:{id:string;onClose:()=>void
   const [pending,setPending]=useState(false);
   const sequence=useRef(0);
   const connected=!!connection && status?.status==='connected';
-  const refresh=useCallback(async (token?:string)=>{
+  const refresh=useCallback(async (item?:BindingReview)=>{
     const ticket=++sequence.current;
     setPending(true);
     setProblem('');
     try {
       const api=getApi().plugins;
-      if(token)await api.revokeBinding(token);
+      if(item){
+        await api.revokeBinding(item.token);
+        invalidateBindings(item.id);
+      }
       if(ticket!==sequence.current)return;
       const current=await api.listConnectionBindings(id);
       if(ticket===sequence.current)setItems(current);
@@ -57,7 +61,7 @@ export function ConnectionBindingDialog({id,onClose}:{id:string;onClose:()=>void
                 <p>{bindingScope(item.access,item.selection)}</p>
               </div>
               <Button size="sm" disabled={pending} aria-describedby={'binding-scope-'+index}
-                onClick={()=>void refresh(item.token)}>撤销授权</Button>
+                onClick={()=>void refresh(item)}>撤销授权</Button>
             </li>)}
           </ul>
         </>}

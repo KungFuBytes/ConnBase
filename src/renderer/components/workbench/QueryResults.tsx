@@ -6,6 +6,8 @@ import { Button, Input, Dialog, DialogBody, DialogFooter } from '../../design-sy
 import {useAppStore} from '../../store/useAppStore';
 import {ExportModal} from '../modals/ExportModal';
 import {PluginSnapshotDialog} from './PluginSnapshotDialog';
+import {snapshotLimits} from '../../../shared/types/pluginSnapshot';
+import {usePluginResult} from './usePluginResult';
 import {QueryEditAction} from './QueryEditAction';
 import {explainRows, resultOrder, resultSlice, rowHeight, type ResultSort} from './queryResultModel';
 
@@ -37,13 +39,16 @@ export function QueryResults({data,dialect,plan,connectionId,database,editingDis
   const showPlan = !!steps.length && !raw;
   const order = useMemo(()=>resultOrder(data.rows,filter,sort),[data,filter,sort]);
   const {start,end} = resultSlice(order.length,top,height);
+  const resultView=usePluginResult({connectionId,source:plan||updated||edited?undefined:data.snapshotSource,
+    columns:data.columns,rows:selected.size && selected.size<=snapshotLimits.rows?order.filter(i=>selected.has(i)):[]});
+  const viewing=!!resultView.panel;
   useLayoutEffect(()=>{
     const el=viewport.current;
     if (!el) return;
     const observer=new ResizeObserver(()=>setHeight(el.clientHeight));
     observer.observe(el);
     return ()=>observer.disconnect();
-  },[showPlan]);
+  },[showPlan,viewing]);
   useLayoutEffect(()=>{
     if (viewport.current) viewport.current.scrollTop = 0;
     setTop(0);
@@ -58,6 +63,7 @@ export function QueryResults({data,dialect,plan,connectionId,database,editingDis
     setSort(sort?.name !== name ? {name, direction:1} : sort.direction === 1 ? {name,direction:-1} : undefined);
   }
   const span = data.columns.length+1;
+  if(resultView.panel)return resultView.panel;
   const spacer = (n:number) => n>0 && <tr aria-hidden="true"><td colSpan={span} style={{padding:0,height:n*rowHeight}} /></tr>;
   return <div className="h-full min-h-0 flex flex-col">
     <div className="shrink-0 flex items-center gap-2 px-2 py-1 border-b border-[var(--cb-border)] overflow-x-auto whitespace-nowrap text-xs">
@@ -73,6 +79,7 @@ export function QueryResults({data,dialect,plan,connectionId,database,editingDis
               onUpdated={()=>{setUpdated(true);setSelected(new Set());onEdited?.();}}/>)}
         {selected.size>0 && <Button size="sm" variant="ghost" onClick={()=>setSelected(new Set())}>取消选择 ({selected.size})</Button>}
         {selected.size>0 && <Button size="sm" onClick={()=>setSharing(true)}>工具快照</Button>}
+        {resultView.picker}
       </>}
       <Button size="sm" className="ml-auto" disabled={!(showPlan?data.rows.length:order.length)}
         onClick={()=>setExporting(true)}>导出结果</Button>
@@ -127,6 +134,7 @@ export function QueryResults({data,dialect,plan,connectionId,database,editingDis
       <DialogBody><pre className="whitespace-pre-wrap break-all text-xs">{cell?.text}</pre></DialogBody>
       <DialogFooter><Button onClick={()=>copy(cell?.text??'')}>复制值</Button></DialogFooter>
     </Dialog>
+    {resultView.dialog}
     {sharing && !showPlan && selected.size>0 && <PluginSnapshotDialog source={data.snapshotSource}
       columns={data.columns} rows={order.filter(i=>selected.has(i))} onClose={()=>setSharing(false)} />}
     {exporting && <ExportModal open connectionId={connectionId} dbType={dialect} database={database}

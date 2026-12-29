@@ -93,6 +93,17 @@ try {
   })}));
   assert.deepEqual(JSON.parse(cli('run','connected.cbp','connection.json')).rows,[['price','integer','否']]);
   console.log('PASS bound tool template, permissions, explicit offline fixture and packaged execution');
+  cli('init','surface','--workbench');
+  cli('pack','surface','surface.cbp');
+  const surface=JSON.parse(cli('check','surface.cbp'));
+  assert.deepEqual(surface.views,{workbench:'字符统计',result:'列值统计'});
+  assert.deepEqual(surface.permissions,[]);
+  writeFileSync(join(tmp,'sample-text.json'),JSON.stringify({text:'Hello世界'}));
+  assert.equal(JSON.parse(cli('run','surface.cbp','sample-text.json')).text,'字符数 7');
+  writeFileSync(join(tmp,'snapshot.json'),JSON.stringify({text:JSON.stringify({kind:'rows',
+    columns:['c1','c2'],rows:[['***',null],['***',11]]})}));
+  assert.deepEqual(JSON.parse(cli('run','surface.cbp','snapshot.json')).rows,[['c1',2,0,2],['c2',2,1,0]]);
+  console.log('PASS workbench and result view template, plain text and masked snapshot');
   cli('init','reader','--binlog');
   writeFileSync(join(tmp,'rows.json'),JSON.stringify({text:'orders',events:[{
     table:'orders',database:'shop',operation:'INSERT',position:4,serverId:1,endPosition:24,eventType:'Write_rows',

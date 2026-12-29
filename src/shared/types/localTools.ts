@@ -1,4 +1,5 @@
 import type { BinlogEvent } from './binlog';
+import type { ToolViews } from '../../../sdk/index';
 import type { DbType, DriverField } from './connection';
 
 export interface ConnectorSummary {
@@ -28,8 +29,8 @@ export interface ToolBinding {
 }
 
 export type ExtensionRuntime =
-  | { type: 'quickjs'; entry: 'index.mjs'; bindings?:ToolBinding[] }
-  | { type: 'wasm'; entry: 'index.wasm'; bindings?:ToolBinding[] }
+  | { type: 'quickjs'; entry: 'index.mjs'; bindings?:ToolBinding[]; views?:ToolViews }
+  | { type: 'wasm'; entry: 'index.wasm'; bindings?:ToolBinding[]; views?:ToolViews }
   | { type: 'protocol'; entry: 'index.mjs'; defaultPort: number; tls: boolean; deviceModels?: string[] }
   | { type: 'pipeline'; steps: { id: string; version: string }[] }
   | { type: 'stdio'; service: string };
@@ -38,6 +39,11 @@ export interface PluginExtension {
   runtime: ExtensionRuntime;
   ui: boolean;
   ai: boolean;
+}
+
+export function toolViews(extension?:PluginExtension) {
+  const runtime=extension?.runtime;
+  return runtime?.type==='quickjs'||runtime?.type==='wasm' ? runtime.views : undefined;
 }
 
 export function connectionBindings(ext?:PluginExtension):ToolBinding[] {

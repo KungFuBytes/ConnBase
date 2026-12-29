@@ -2,6 +2,7 @@ import {useLayoutEffect,useRef,useState} from 'react';
 import {Button,Field,Select} from '../../design-system';
 import {getApi} from '../../services/api';
 import {useAppStore} from '../../store/useAppStore';
+import {invalidateBindings,onBindingChange} from '../../store/bindingChanges';
 import {matchingConnections,matchingConnectors,type ToolPlugin} from '../../../shared/plugins/catalog';
 import {connectionBindings,type LocalTool,type ToolBinding} from '../../../shared/types/localTools';
 import {sameBindingTable,type BindingLaunch,type BindingTable,type BindingGrant,type BindingRef,type BindingSelection} from '../../../shared/types/toolBindings';
@@ -16,8 +17,8 @@ export function bindingRef(tool:LocalTool):BindingRef {
 
 type GrantAction=(target?:BindingSelection)=>Promise<void>;
 
-function TableScope({config,role,onGrant,busy,initial}:{
-  config:ConnectionConfig;role:ToolBinding;onGrant:GrantAction;busy:boolean;initial?:BindingTable;
+function TableScope({config,role,onGrant,busy,initial,fixed}:{
+  config:ConnectionConfig;role:ToolBinding;onGrant:GrantAction;busy:boolean;initial?:BindingTable;fixed?:boolean;
 }) {
   const id=config.id;
   const tree=useAppStore(s=>s.sqlTrees[id]);
@@ -39,8 +40,9 @@ function TableScope({config,role,onGrant,busy,initial}:{
   const [limit,setLimit]=useState(20);
   const [problem,setProblem]=useState('');
   const [fetching,setFetching]=useState(false);
-  const table=tables.find(t=>JSON.stringify(t)===key);
-  const target=table?key:'';
+  const matches=fixed && initial?tables.filter(t=>sameBindingTable(t,initial)):[];
+  const table=fixed && initial?(matches.length===1?matches[0]:undefined):tables.find(t=>JSON.stringify(t)===key);
+  const target=table?JSON.stringify(table):'';
   useLayoutEffect(()=>{
     let current=true;
     setProblem('');setColumns([]);setSelected([]);setFetching(!!target);
@@ -57,7 +59,7 @@ function TableScope({config,role,onGrant,busy,initial}:{
   return <>
     <div className="flex flex-wrap gap-2 items-end">
       <Field label={role.label+' · 数据表'} className="flex-1 min-w-40">
-        <Select value={target} disabled={busy||loading} onChange={e=>setKey(e.target.value)}>
+        <Select value={target} disabled={busy||loading||!!(fixed && initial)} onChange={e=>setKey(e.target.value)}>
           <option value="">{loading?'正在读取目录':tables.length?'选择数据表':'请加载表目录'}</option>
           {tables.map(t=><option key={JSON.stringify(t)} value={JSON.stringify(t)}>
             {[t.database,t.schema,t.table].filter(Boolean).join(' / ')}
@@ -71,6 +73,7 @@ function TableScope({config,role,onGrant,busy,initial}:{
         </Select>
       </Field>}
     </div>
+    {fixed && initial && !table && !loading && <p role="alert">目录中未能唯一定位此表，请刷新后重新核对。</p>}
     {fetching && <div role="status">正在读取字段…</div>}
     {problem && <p role="alert" className="ct-error">{problem}</p>}
     {table && !!columns.length && <>
@@ -89,16 +92,16 @@ function TableScope({config,role,onGrant,busy,initial}:{
   </>;
 }
 
-function RoleChoice({tool,plugin,role,busy,grant,update,initial}:{
+function RoleChoice({tool,plugin,role,busy,grant,update,initial,fixed}:{
   tool:LocalTool;plugin:ToolPlugin;role:ToolBinding;busy:boolean;grant?:BindingGrant;
-  update:(action:()=>Promise<unknown>)=>Promise<void>;initial?:BindingLaunch;
+  update:(action:()=>Promise<unknown>)=>Promise<void>;initial?:BindingLaunch;fixed?:boolean;
 }) {
   const {plugins,connections,statuses,connect,newConnection,selectedConnectionId}=useAppStore();
   const options=matchingConnections(plugins,plugin,connections,role.role);
   const matches=matchingConnectors(plugins,plugin,role.role);
   const preferred=initial?.connectionId??selectedConnectionId;
   const [current,setCurrent]=useState(()=>options.find(c=>c.id===preferred)?.id??(options.length===1?options[0].id:''));
-  const config=options.find(c=>c.id===(grant?.connectionId??current));
+  const config=options.find(c=>c.id===(grant?.connectionId??(fixed?initial?.connectionId:current)));
   const status=config && statuses[config.id];
   const scope=grant?.selection;
   const provider=matches[0];
@@ -110,7 +113,7 @@ function RoleChoice({tool,plugin,role,busy,grant,update,initial}:{
   return <fieldset className="min-w-0 grid gap-2 py-2 border-t border-[var(--cb-border)]" aria-label={role.label}>
     <div className="flex flex-wrap items-end gap-2">
       <Field label={role.label+' · 连接'} className="min-w-40 flex-1">
-        <Select disabled={busy||!!grant||!options.length} value={config?.id??''} onChange={e=>setCurrent(e.target.value)}>
+        <Select disabled={fixed||busy||!!grant||!options.length} value={config?.id??''} onChange={e=>setCurrent(e.target.value)}>
           <option value="">{options.length?'选择匹配的连接':'暂无匹配连接'}</option>
           {options.map(c=><option key={c.id} value={c.id}>{c.name} · {c.env.toUpperCase()} · {c.type} · {statuses[c.id]?.status==='connected'?'已连接':'未连接'}</option>)}
         </Select>
@@ -118,20 +121,20 @@ function RoleChoice({tool,plugin,role,busy,grant,update,initial}:{
       {grant?<Button size="sm" onClick={()=>void update(()=>getApi().plugins.revokeBinding(grant.token))}>撤销{role.label}授权</Button>:<>
         {config && status?.status!=='connected' && <Button size="sm" disabled={busy||status?.status==='connecting'}
           onClick={()=>void connect(config.id)}>连接{role.label}</Button>}
-        {provider && <Button size="sm" disabled={busy} onClick={()=>newConnection(provider.id,plugin,
+        {!fixed && provider && <Button size="sm" disabled={busy} onClick={()=>newConnection(provider.id,plugin,
           {role:role.role,created:setCurrent})}>新建{role.label}连接</Button>}
       </>}
     </div>
     {grant?<p className="break-all">已授权 · {bindingScope(role.access,scope)}</p>
       :config && status?.status==='connected' && (role.access==='summary'
         ? <div><Button size="sm" disabled={busy} onClick={()=>void approve()}>授权{role.label}</Button></div>
-        : <TableScope key={config.id+'/'+status.connectedAt} config={config} role={role} busy={busy} onGrant={approve}
+        : <TableScope key={config.id+'/'+status.connectedAt} config={config} role={role} busy={busy} onGrant={approve} fixed={fixed}
             initial={initial?.connectionId===config.id?initial.table:undefined}/>)}
   </fieldset>;
 }
 
-export function BindingControls({tool,busy,onTokens,initial}:{
-  tool:LocalTool;busy:boolean;onTokens:(tokens:string[])=>void;initial?:BindingLaunch;
+export function BindingControls({tool,busy,onTokens,initial,anchor}:{
+  tool:LocalTool;busy:boolean;onTokens:(tokens:string[])=>void;initial?:BindingLaunch;anchor?:boolean;
 }) {
   const roles=connectionBindings(tool.extension);
   const plugins=useAppStore(s=>s.plugins);
@@ -148,7 +151,8 @@ export function BindingControls({tool,busy,onTokens,initial}:{
     try {
       if(action) {
         await action();
-        if(seq.current!==ticket)return;
+        invalidateBindings(tool.id);
+        return;
       }
       const approved=await getApi().plugins.listBindings(bindingRef(tool));
       if(seq.current!==ticket)return;
@@ -156,7 +160,7 @@ export function BindingControls({tool,busy,onTokens,initial}:{
       const different=initial && approved.some(g=>g.role===initial.role &&
         (g.connectionId!==initial.connectionId || (initial.table && !sameBindingTable(g.selection,initial.table))));
       if(!different)accepted.current=initial;
-      if(different && accepted.current!==initial) {
+      if(different && (anchor || accepted.current!==initial)) {
         setProblem('当前入口与已授权连接或数据表不同。请先撤销原授权，再核对新目标。');
         return;
       }
@@ -169,12 +173,14 @@ export function BindingControls({tool,busy,onTokens,initial}:{
     }
   }
   useLayoutEffect(()=>{
+    const unsubscribe=onBindingChange(id=>{if(id===tool.id)void update();});
     void update();
-    return ()=>{seq.current++;};
+    return ()=>{seq.current++;unsubscribe();};
   },[statuses,plugins,tool,initial]);
   if(plugin?.kind!=='tool'||!plugin.available)return null;
   return <div className="grid gap-2 px-3 py-2 text-sm">
     {roles.map(role=><RoleChoice key={role.role} role={role} tool={tool} plugin={plugin}
+      fixed={anchor && initial?.role===role.role}
       initial={initial?.role===role.role?initial:undefined}
       busy={waiting||busy} grant={grants.find(g=>g.role===role.role)} update={update}/>)}
     <div className="flex flex-wrap items-center gap-2">
