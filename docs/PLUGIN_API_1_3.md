@@ -123,9 +123,9 @@ ui 为 true 时必须包含 panel.html。由独立窗口中的隔离 iframe 承�
 
 ### 工作台与结果视图
 
-QuickJS 和 Wasm 可用 `extension.runtime.views` 注册工作台标签和结果视图。两个入口分别使用 `workbench` 和 `result` 字段，值为显示名。详见[清单约束](../sdk/MANIFEST.md#工作台标签和结果视图)和[可运行示例](../examples/sdk/workbench/manifest.json)。带连接角色的工具只可注册工作台。注册本身不分配查询、面板、文件或网络权限。
+QuickJS 和 Wasm 可在 `extension.runtime.views` 数组中按顺序注册 1 至 8 个入口。每项声明包内唯一的 `id`、类型 `slot`（`workbench` 或 `result`）和同类中唯一的显示名 `label`。带连接角色的工具只可注册工作台。注册本身不分配查询、面板、文件或网络权限。详见[清单约束](../sdk/MANIFEST.md#工作台标签和结果视图)和[可运行示例](../examples/sdk/workbench/manifest.json)。
 
-工作台的连接、角色、库表和标签标识留在客户端。运行时只交付输入文本或下文规定的已授权数据。结果视图使用[单次行快照](插件数据快照.md#在原表中查看插件结果)，不传 SQL、连接配置或页面句柄。两者都使用现有输出类型，HTML 按文本显示。
+运行时通过 `view.id` 和 `view.slot` 区分入口。QuickJS 读取 `{text, view}`，Wasm 读取同一对象的 UTF-8 JSON 字节。没有视图时，QuickJS 不含 `view`，Wasm 只接收文本字节。工作台的标签实例、连接凭据和会话标识留在客户端。结果视图逐次确认[单次行快照](插件数据快照.md#在原表中查看插件结果)，不传 SQL、连接配置或页面句柄。页面使用现有输出类型，HTML 按文本显示。
 
 ### 工具连接角色
 

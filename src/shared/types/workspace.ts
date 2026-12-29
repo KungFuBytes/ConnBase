@@ -43,6 +43,7 @@ export interface WorkspaceTab {
 /** A standalone workbench has no implicit database or selected connection. */
 export interface ToolWorkspaceTab extends Omit<WorkspaceTab,'kind'|'connectionId'|'dbType'> {
   kind:'plugin';
+  viewId:string;
   toolId:string;
   revision:string;
   initial?:BindingLaunch;

@@ -3,17 +3,22 @@
   "minAppVersion": "2.0.0-beta.4",
   "kind": "tool",
   "id": "example.cell-stats",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "内容统计",
   "author": "ConnBase SDK",
-  "description": "工作台统计输入字符数，结果视图统计快照中各列的空值和掩码数。",
+  "description": "工作台统计字符和行数，在授权的结果中核对列值或快照大小。",
   "targets": [],
   "permissions": [],
   "extension": {
     "runtime": {
       "type": "quickjs",
       "entry": "index.mjs",
-      "views": { "workbench": "字符统计", "result": "列值统计" }
+      "views": [
+        { "id": "characters", "slot": "workbench", "label": "字符统计" },
+        { "id": "lines", "slot": "workbench", "label": "文本行数" },
+        { "id": "columns", "slot": "result", "label": "列值统计" },
+        { "id": "size", "slot": "result", "label": "快照大小" }
+      ]
     },
     "ui": false,
     "ai": false

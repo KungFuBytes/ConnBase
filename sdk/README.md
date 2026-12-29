@@ -65,6 +65,10 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 
 保留示例标识可以直接测试组合。改名后需同步修改组合的 steps，每步必须指定不同的插件和确切版本。不需要内置 AI 时将 `extension.ai` 改为 `false` 并移除 `permissions` 中的 `ai:tool`。面板和 AI 权限同时出现时，`ui:panel` 排在 `ai:tool` 前面。
 
+## 试跑多个视图
+
+执行 `node cli.cjs init stats --workbench` 和 `node cli.cjs pack stats stats.cbp`。将 `{"text":"第一行\n第二行","view":{"id":"lines","slot":"workbench"}}` 保存为 `input.json`，执行 `node cli.cjs run stats.cbp input.json`，应返回「文本行数 2」。改用 `characters` 可统计字符数。`view` 的标识和类型必须同时匹配[清单](MANIFEST.md#工作台标签和结果视图)。命令行只使用提供的样本，桌面端每次向结果视图发送数据都要确认。
+
 ## 试跑计划工具
 
 运行 `node cli.cjs init planner --estimated-plan` 和 `node cli.cjs pack planner planner.cbp`。用 `node cli.cjs check planner.cbp` 核对 `plans:read` 和角色能力。安装后在工作台按 Ctrl+K 搜索「执行计划分析」，选择连接和默认库，授权后输入查询并运行。宿主会列出实际提交的估算语句。只在确认后获取计划。
@@ -79,7 +83,7 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 
 运行 `node cli.cjs init field-check --bound-tool`，编辑生成的清单和入口，再运行 `node cli.cjs check field-check` 和 `node cli.cjs pack field-check field-check.cbp`。在「扩展中心」导入，进入「工具箱」或从工作台的连接右键菜单打开，逐个角色选择并授权。可在工具页面撤销授权。
 
-每次运行按 [绑定声明](MANIFEST.md#需要已有连接的工具)生成输入。QuickJS 用 `JSON.parse(text)` 读取 `BoundToolInput`，Wasm 收到同样的 JSON 文本。输入含 `kind: "connections"`、用户输入 `text` 及按声明顺序排列的 `connections`。按 `role` 区分各项，行值按 `columns` 的顺序排列。客户端不会把连接 ID、凭据、库表名称、驱动句柄或授权令牌交给工具。SDK 命令行只能用自行提供的文本模拟，无法读取桌面授权。
+每次运行按 [绑定声明](MANIFEST.md#需要已有连接的工具)生成输入。QuickJS 用 `JSON.parse(text)` 读取 `BoundToolInput`，Wasm 普通运行时收到同样的 JSON 文本，工作台运行时先解码外层对象，再解析其中的 `text`。输入含 `kind: "connections"`、用户输入 `text` 及按声明顺序排列的 `connections`。按 `role` 区分各项，行值按 `columns` 的顺序排列。客户端不会把连接 ID、凭据、库表名称、驱动句柄或授权令牌交给工具。SDK 命令行只能用自行提供的文本模拟，无法读取桌面授权。
 
 ## 申请一次表格查询
 

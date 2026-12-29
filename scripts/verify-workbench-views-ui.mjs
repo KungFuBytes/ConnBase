@@ -20,8 +20,11 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
     await writeFile(join(dir,'index.mjs'),code??await readFile(join(base,'index.mjs')));
     await install(dir,id,true);
   }
-  await author('workbench',other,'独立审阅',{workbench:'内容审阅',result:'价格核算'},`
-    export function run({text}) {
+  await author('workbench',other,'独立审阅',[
+    {id:'review',slot:'workbench',label:'内容审阅'},{id:'prices',slot:'result',label:'价格核算'},
+  ],`
+    export function run({text,view}) {
+      if(view.id!==(text==='台账'?'review':'prices'))throw Error('Wrong view');
       if(text==='台账')return {type:'text',text:'审阅成功'};
       const snapshot=JSON.parse(text);
       if(Object.keys(snapshot).length!==3 || JSON.stringify(snapshot.columns)!=='["c1"]' ||
@@ -31,7 +34,16 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
       return {type:'text',text:'首行金额 '+snapshot.rows[0][0]};
     }
   `);
-  await author('bound-tool',bound,'元数据审阅',{workbench:'字段审阅'});
+  await author('bound-tool',bound,'元数据审阅',[
+    {id:'schema',slot:'workbench',label:'字段审阅'},{id:'count',slot:'workbench',label:'字段数量'},
+  ],`
+    export function run({text,view}){
+      if(view.slot!=='workbench')throw Error('Wrong slot');
+      const columns=JSON.parse(text).connections[0].columns;
+      return view.id==='schema'?{type:'table',columns:['字段'],rows:columns.map(c=>[c.name])}:
+        {type:'text',text:'字段数量 '+columns.length};
+    }
+  `);
   await install(join(sdk,'estimated-plan'),'example.estimated-plan',true);
   await page.getByRole('button',{name:'工作台',exact:true}).click();
   await desktop.evaluate(({dialog})=>{
@@ -69,14 +81,14 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   await first.check();
   await picker.waitFor();
   const values=await picker.locator('option').evaluateAll(items=>items.map(o=>o.value).filter(Boolean));
-  assert.deepEqual(values.sort(),[sample,other].sort());
-  assert.deepEqual(await preview(sample),{kind:'rows',columns:['c1'],rows:[['***']]});
+  assert.deepEqual(values.sort(),[sample+'/columns',sample+'/size',other+'/prices'].sort());
+  assert.deepEqual(await preview(sample+'/columns'),{kind:'rows',columns:['c1'],rows:[['***']]});
   await button('确认本次授权').click();
   await dialog.getByText(/已取消本次授权/).waitFor();
   await button('取消').click();
   assert.equal(await page.getByLabel('结果视图 · 列值统计').count(),0);
   await desktop.evaluate(()=>{globalThis.viewsChecks.approved=true;});
-  assert.deepEqual(await preview(sample),{kind:'rows',columns:['c1'],rows:[['***']]});
+  assert.deepEqual(await preview(sample+'/columns'),{kind:'rows',columns:['c1'],rows:[['***']]});
   await button('确认本次授权').click();
   const stats=page.getByRole('region',{name:'结果视图 · 列值统计'});
   const row=stats.getByRole('row').last();
@@ -87,10 +99,28 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   await stats.waitFor();
   await button('返回原表').click();
   assert.equal((await prompts()).length,2);
+  await preview(sample+'/size');
+  await button('确认本次授权').click();
+  const size=page.getByRole('region',{name:'结果视图 · 快照大小'});
+  await size.getByText('1 行，1 列',{exact:true}).waitFor();
+  await button('返回原表').click();
+  await picker.selectOption(sample+'/columns');
+  await stats.waitFor();
+  assert.equal(await dialog.count(),0);
+  await button('清除视图',stats).click();
+  await button('查看 快照大小').click();
+  await size.waitFor();
+  await button('返回原表').click();
+  const reviews=await prompts();
+  assert.equal(reviews.length,3);
+  assert.match(reviews[1],/列值统计 · columns/);
+  assert.match(reviews[2],/快照大小 · size/);
   await first.uncheck();
   assert.equal(await picker.count(),0);
   await first.check();
   assert.equal(await button('查看 列值统计').count(),0);
+  assert.equal(await button('查看 快照大小').count(),0);
+  console.log('PASS two results in the same package, separate grants, refocus and close just one');
   console.log('PASS masked grid snapshot, native denial, inline table, no replay, invalidation on selection change');
 
   await goto('字符统计');
@@ -98,6 +128,18 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   await text.getByLabel('输入文本').fill('Hello世界');
   await button('运行',text).click();
   await text.getByText('字符数 7',{exact:true}).waitFor();
+  await goto('文本行数');
+  const lines=page.getByRole('region',{name:'文本行数',exact:true});
+  assert.equal(await lines.getByLabel('输入文本').inputValue(),'');
+  await lines.getByLabel('输入文本').fill('first\nsecond');
+  await button('运行',lines).click();
+  await lines.getByText('文本行数 2',{exact:true}).waitFor();
+  await goto('字符统计');
+  await text.getByText('字符数 7',{exact:true}).waitFor();
+  await button('切换标签页 文本行数').click();
+  assert.equal(await lines.getByLabel('输入文本').inputValue(),'first\nsecond');
+  await button('关闭标签页 文本行数').click();
+  assert.equal(await button('切换标签页 字符统计').count(),1);
   await goto('内容审阅');
   const second=page.getByRole('region',{name:'内容审阅',exact:true});
   assert.equal(await second.getByLabel('输入文本').inputValue(),'');
@@ -110,20 +152,27 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   await button('关闭标签页 字符统计').click();
   await goto('字符统计');
   assert.equal(await text.getByLabel('输入文本').inputValue(),'');
-  assert.equal((await prompts()).length,2);
+  assert.equal((await prompts()).length,3);
   console.log('PASS command palette, isolated author tabs, keyboard switch, close and reopen');
 
   const search=page.getByLabel('搜索数据源',{exact:true});
   await search.fill('quotes');
   await page.getByRole('button',{name:/^打开 .*quotes/}).first().press('Shift+F10');
   assert.equal(await page.getByRole('menuitem',{name:/执行计划分析/}).count(),0);
-  await page.getByRole('menuitem',{name:'元数据审阅 · 来源',exact:true}).click();
+  await page.getByRole('menuitem',{name:'元数据审阅 · 来源 · 字段审阅',exact:true}).click();
   const fields=page.getByRole('region',{name:/^字段审阅 · 来源 .*quotes$/});
   assert.ok(await fields.getByLabel('来源 · 连接').isDisabled());
   assert.ok(await fields.getByLabel('来源 · 数据表').isDisabled());
   await fields.getByRole('checkbox',{name:'price',exact:true}).check();
   await button('授权来源',fields).click();
   await button('运行',fields).click();
+  await fields.getByRole('cell',{name:'price',exact:true}).waitFor();
+  await page.getByRole('button',{name:/^打开 .*quotes/}).first().press('Shift+F10');
+  await page.getByRole('menuitem',{name:'元数据审阅 · 来源 · 字段数量',exact:true}).click();
+  const count=page.getByRole('region',{name:/^字段数量 · 来源 .*quotes$/});
+  await button('运行',count).click();
+  await count.getByText('字段数量 1',{exact:true}).waitFor();
+  await page.getByRole('button',{name:/^切换标签页 字段审阅 · 来源 .*quotes$/}).click();
   await fields.getByRole('cell',{name:'price',exact:true}).waitFor();
   await search.fill('');
   await page.getByText('插件查询验收',{exact:true}).first().click({button:'right'});
@@ -134,6 +183,9 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   await button('授权来源',fields).waitFor();
   assert.ok(await button('运行',fields).isDisabled());
   assert.equal(await fields.getByRole('table').count(),0);
+  await page.getByRole('button',{name:/^切换标签页 字段数量 · 来源 .*quotes$/}).click();
+  await button('授权来源',count).waitFor();
+  assert.equal(await count.getByText('字段数量 1',{exact:true}).count(),0);
   console.log('PASS anchored table workbench and revocation from the connection while the tab stays open');
 
   await page.keyboard.press('Control+t');
@@ -145,7 +197,7 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   await page.getByRole('cell',{name:'47',exact:true}).waitFor();
   console.log('PASS SQL editor returned the current value 47');
   await first.check();
-  const selected=await preview(other,true);
+  const selected=await preview(other+'/prices',true);
   assert.deepEqual(selected.columns,['c1']);
   assert.deepEqual(selected.rows.map(r=>r.map(Number)),[[47]]);
   await button('确认本次授权').click();
@@ -154,8 +206,8 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   console.log('PASS result view processed the single approved column');
   assert.doesNotMatch(await result.innerText(),/private-pq|never-send|localhost|password|quotes/);
   const logs=await prompts();
-  assert.equal(logs.length,4);
-  assert.match(logs[3],/独立作者乙/);
+  assert.equal(logs.length,5);
+  assert.match(logs[4],/独立作者乙/);
   await button('扩展中心').click();
   const rowOther=page.locator('[data-plugin="'+other+'"]');
   await button('停用',rowOther).click();
@@ -164,7 +216,7 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   await result.waitFor({state:'hidden'});
   await first.waitFor();
   assert.equal(await button('切换标签页 内容审阅').count(),0);
-  assert.equal(await picker.locator('option').evaluateAll(items=>items.some(o=>o.value==='independent.rows')),false);
+  assert.equal(await picker.locator('option').evaluateAll(items=>items.some(o=>o.value==='independent.rows/prices')),false);
   assert.equal(await button('切换标签页 字符统计').count(),1);
   console.log('PASS SQL result view on approved alias only, disable removes both surfaces and preserves independent work');
   const close=page.getByRole('button',{name:/^关闭标签页 SQL 查询 [0-9]+$/});
@@ -177,12 +229,12 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   await database.selectOption('products.sqlite');
   await button('授权估算',planner).click();
   await button('撤销估算授权',planner).waitFor();
-  assert.equal((await prompts()).length,5);
+  assert.equal((await prompts()).length,6);
   const input=planner.getByLabel('输入文本');
   await input.fill('EXPLAIN ANALYZE SELECT * FROM quotes');
   await button('运行',planner).click();
   await planner.getByRole('alert').filter({hasText:/预计执行计划/}).waitFor();
-  assert.equal((await prompts()).length,5);
+  assert.equal((await prompts()).length,6);
   const stmt='SELECT price FROM quotes WHERE id = 1';
   await input.fill(stmt);
   await desktop.evaluate(()=>{globalThis.viewsChecks.approved=false;});
@@ -194,7 +246,7 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   const plan=planner.getByRole('table',{name:'插件输出'});
   await plan.getByText(/SEARCH quotes/i).waitFor();
   const messages=await prompts();
-  assert.equal(messages.length,7);
+  assert.equal(messages.length,8);
   for(const detail of messages.slice(-2)) {
     assert.ok(detail.endsWith('EXPLAIN QUERY PLAN '+stmt));
     assert.ok(detail.includes('products.sqlite'));

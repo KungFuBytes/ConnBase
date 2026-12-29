@@ -12,7 +12,7 @@ import type {BindingRequest} from '../src/shared/types/toolBindings';
 const targets=['mysql','postgresql','sqlite'];
 const role={role:'planner',label:'估算',targets,access:'plan',capabilities:['sql.catalog-search']};
 const manifest={...extensionBase,id:'demo.plans',kind:'tool',targets,permissions:['connections:bind','plans:read'],
-  extension:{ui:false,ai:false,runtime:{type:'quickjs',entry:'index.mjs',bindings:[role],views:{workbench:'分析'}}}};
+  extension:{ui:false,ai:false,runtime:{type:'quickjs',entry:'index.mjs',bindings:[role],views:[{id:'plan',slot:'workbench',label:'分析'}]}}};
 function installed(patch:object={}) {
   const pkg=parseCbpBytes(buildToolPackage(Buffer.from(JSON.stringify({...manifest,...patch})),code));
   return parsePublishManifest(pkg.manifest,pkg.code,pkg.panel,pkg.archiveHash);
@@ -56,6 +56,18 @@ function fixture(engine='postgresql'){
   const run=(token:string)=>host.run({tool:ref,text:'user input',tokens:[token],requestId:'run-1'});
   return {host,request,run,executeQuery,state,runBound,confirm,respond,reconnect:()=>{session={...session};}};
 }
+
+it('preserves a declared workbench across proposal and execution and rejects unknown views before querying',async()=>{
+  const f=fixture();
+  const {token}=await f.host.grant(f.request);
+  const request={tool:f.request.tool,text:'test',tokens:[token],requestId:'plan-view'};
+  await expect(f.host.run({...request,workbenchId:'unknown'})).rejects.toThrow();
+  expect(f.runBound).not.toHaveBeenCalled();
+  expect(f.executeQuery).not.toHaveBeenCalled();
+  await f.host.run({...request,workbenchId:'plan'});
+  expect(f.runBound).toHaveBeenCalledTimes(2);
+  for(const [call] of f.runBound.mock.calls)expect(call).toMatchObject({workbenchId:'plan'});
+});
 
 it.each([['sqlite','EXPLAIN QUERY PLAN '],['mysql','EXPLAIN '],['postgresql','EXPLAIN VERBOSE ']])(
   'host owns the %s statement, verifies each run and delivers plan fields only',async(engine,prefix)=>{

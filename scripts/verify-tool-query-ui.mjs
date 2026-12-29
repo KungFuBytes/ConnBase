@@ -110,7 +110,13 @@ try {
       await page.getByRole('button',{name:'导入本地插件',exact:true}).click();
       const review=page.getByRole('dialog',{name:'核对工具与权限'});
       await review.getByText(key,{exact:true}).waitFor();
-      await review.getByText(/工作台标签 · /).waitFor();
+      const {views}=JSON.parse(await readFile(join(folder,'manifest.json'),'utf8')).extension.runtime;
+      assert.equal(await review.getByText(/^(工作台标签|结果视图) · /).count(),views.length);
+      for(const {id,slot,label} of views){
+        const expected=slot==='workbench'?'工作台标签 · '+label+' · '+id:
+          '结果视图 · '+label+' · '+id+'（每次单独确认快照）';
+        await review.getByText(expected,{exact:true}).waitFor();
+      }
       await review.getByRole('checkbox').check();
       await review.getByRole('button',{name:'确认安装',exact:true}).click();
       await review.waitFor({state:'hidden'});

@@ -38,11 +38,11 @@ export function ConnectionTools({ connectionId, menu, close, review }: {
     {bound.length>0 && <small>连接工具</small>}
     {bound.length>0 && review && <button onClick={()=>{close?.();review(connectionId);}}>
       <ShieldCheck/>本连接工具授权</button>}
-    {bound.map(({tool,binding})=><button key={tool.id+'/'+binding.role} title={tool.description}
+    {bound.map(({tool,binding,workbenchId,label})=><button key={[tool.id,binding.role,workbenchId].join('/')} title={tool.description}
       onClick={()=>{
         close?.();
-        useAppStore.getState().launchBinding({id:tool.id,connectionId,role:binding.role});
-      }}><Blocks/>{tool.name} · {binding.label}</button>)}
+        useAppStore.getState().launchBinding({id:tool.id,connectionId,role:binding.role,workbenchId});
+      }}><Blocks/>{label}</button>)}
     {visible.length>0 && <small>MySQL 专项工具</small>}
     {visible.map(p => {
       const item = tools.find(t => t.id === p.id);
@@ -215,7 +215,8 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
       }
       return;
     }
-    if(toolViews(plugin.extension)?.workbench)return useAppStore.getState().openToolWorkbench(plugin.id);
+    const views=toolViews(plugin.extension,'workbench');
+    if(views.length===1)return useAppStore.getState().openToolWorkbench(plugin.id,views[0].id);
     setSelectedTool(plugin.id);
     navigate('tools');
   }
@@ -236,7 +237,7 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
   const scripts = localTools.filter(item => item.extension && plugins.some(p =>
     p.id === item.id && p.kind === 'tool' && p.available && p.runtime === 'extension'));
   const selected = scripts.find(item => item.id === selectedTool) ?? (!available.length ? scripts[0] : undefined);
-  const workbench=toolViews(selected?.extension)?.workbench;
+  const workbenches=toolViews(selected?.extension,'workbench');
   const hasBindings=scripts.some(t=>t.extension && 'bindings' in t.extension.runtime);
   return <div className="cb-scroll">
     <div className="cb-home">
@@ -272,9 +273,9 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
             <select id="qs-select" value={selected.id} onChange={e => setSelectedTool(e.target.value)}>
               {scripts.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}
             </select>
-            {workbench && <Button onClick={()=>useAppStore.getState().openToolWorkbench(selected.id)}>
-              <Blocks/>打开工作台 · {workbench}
-            </Button>}
+            {workbenches.map(view=><Button key={view.id} onClick={()=>useAppStore.getState().openToolWorkbench(selected.id,view.id)}>
+              <Blocks/>打开工作台 · {view.label}
+            </Button>)}
           </div>
           <ExtensionRunner key={[selected.id,selected.version,selected.scriptHash].join('/')} tool={selected} initial={initial?.id===selected.id?initial:undefined}/>
         </> : <>

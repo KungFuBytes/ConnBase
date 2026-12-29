@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {connectorFor,pluginCatalog,supportsRequirements} from '../../shared/plugins/catalog';
-import {connectionBindings,type LocalTool,type ToolBinding} from '../../shared/types/localTools';
+import {connectionBindings,toolViews,type LocalTool,type ToolBinding} from '../../shared/types/localTools';
 import {scriptLimits,type ScriptResult} from '../../shared/types/pluginScript';
 import {planScope} from './toolPlans';
 import {routineInput} from './routineInput';
@@ -209,9 +209,11 @@ export class ToolBindings {
   }
 
   async run(input:BindingRun) {
-    shape(input,['tool','tokens','text','requestId']);
-    const {tool:ref,requestId,text,tokens}=structuredClone(input);
+    shape(input,['tool','tokens','text','requestId',...(input.workbenchId!==undefined?['workbenchId']:[])]);
+    const {tool:ref,requestId,text,tokens,workbenchId}=structuredClone(input);
     const tool=this.tool(ref),roles=connectionBindings(tool.extension);
+    requireValid(workbenchId===undefined || toolViews(tool.extension,'workbench').some(v=>v.id===workbenchId),invalid);
+    const route=workbenchId?{workbenchId}:{};
     requireValid(typeof requestId==='string' && /^[a-zA-Z0-9_-]{1,80}$/.test(requestId) &&
       typeof text==='string' && Buffer.byteLength(text)<=scriptLimits.maxTextBytes &&
       Array.isArray(tokens) && tokens.length===roles.length,invalid);
@@ -241,7 +243,7 @@ export class ToolBindings {
       const propose=async(input:string)=>{
         check();
         requireValid(Buffer.byteLength(input)<=scriptLimits.maxTextBytes,'计划请求超过 64 KiB，请缩短输入');
-        const response=await this.scripts.runBound({...ref,requestId:worker,text:input},check);
+        const response=await this.scripts.runBound({...ref,...route,requestId:worker,text:input},check);
         check();
         return response.result;
       };
@@ -252,7 +254,7 @@ export class ToolBindings {
       }
       const body=JSON.stringify({kind:'connections',text,connections});
       requireValid(Buffer.byteLength(body)<=scriptLimits.maxTextBytes,'输入和授权内容合计超过 64 KiB，请减少行数、列数或文本');
-      const response=await this.scripts.runBound({...ref,requestId:worker,text:body},check);
+      const response=await this.scripts.runBound({...ref,...route,requestId:worker,text:body},check);
       check();
       return response.result;
     } finally {clearTimeout(timer);this.jobs.delete(requestId);}

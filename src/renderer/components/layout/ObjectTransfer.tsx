@@ -139,11 +139,9 @@ export function useObjectTransfer(connection: ConnectionConfig, session?: Active
     if (compare) items.push({label:'对比表结构',icon:<ArrowLeftRight size={14}/>,run:compare});
     if (compare && stamp && current && validSource(tree,node,connection.type)) {
       const roles=boundToolsFor(plugins,connection).filter(({binding})=>binding.access==='schema'||binding.access==='rows');
-      for(const {tool,binding} of roles) {
-        const duplicate=roles.some(other=>other.tool.id!==tool.id &&
-          other.tool.name===tool.name && other.binding.label===binding.label);
+      for(const {tool,binding,label,workbenchId} of roles) {
         items.push({
-          label:tool.name+' · '+binding.label+(duplicate?' · '+tool.id:''),
+          label,
           icon:<Blocks size={14}/>,
           run:()=>{
             const latest=useAppStore.getState();
@@ -151,7 +149,7 @@ export function useObjectTransfer(connection: ConnectionConfig, session?: Active
               return warn('连接、目录或工具已变化，请重新选择。');
             }
             const {connectionId,database,table,schema}=node;
-            latest.launchBinding({connectionId,id:tool.id,role:binding.role,
+            latest.launchBinding({connectionId,id:tool.id,role:binding.role,workbenchId,
               table:{database,table,...(connection.type==='postgresql' && {schema:schema??'public'})}});
           },
         });

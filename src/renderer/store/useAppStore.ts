@@ -49,7 +49,7 @@ interface AppStoreState {
   protocolPluginId:string|null;
   bindingLaunch?:BindingLaunch;
   launchBinding:(target:BindingLaunch)=>void;
-  openToolWorkbench:(id:string,initial?:BindingLaunch)=>void;
+  openToolWorkbench:(id:string,viewId:string,initial?:BindingLaunch)=>void;
   openProtocol:(id:string)=>void;
   dependency?: DependencyTask;
   focusPlugin?: string;
@@ -262,15 +262,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   protocolPluginId:null,
   launchBinding:bindingLaunch=>{
     const tool=get().localTools.find(t=>t.id===bindingLaunch.id);
-    if(toolViews(tool?.extension)?.workbench)return get().openToolWorkbench(bindingLaunch.id,bindingLaunch);
+    if(bindingLaunch.workbenchId!==undefined)
+      return get().openToolWorkbench(bindingLaunch.id,bindingLaunch.workbenchId,bindingLaunch);
+    if(toolViews(tool?.extension,'workbench').length)return;
     get().navigate('tools');
     set({bindingLaunch});
   },
-  openToolWorkbench:(id,initial)=>{
+  openToolWorkbench:(id,viewId,initial)=>{
     const {tabs,localTools,plugins,connections}=get();
     const tool=localTools.find(t=>t.id===id);
     const plugin=plugins.find(p=>p.id===id);
-    const label=toolViews(tool?.extension)?.workbench;
+    const label=toolViews(tool?.extension,'workbench').find(view=>view.id===viewId)?.label;
+    if(initial && initial.workbenchId!==viewId)return;
     if(!tool?.scriptHash || !label || plugin?.kind!=='tool' || !plugin.available)return;
     const connection=initial && connections.find(c=>c.id===initial.connectionId);
     const role=connectionBindings(tool.extension).find(r=>r.role===initial?.role);
@@ -280,13 +283,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if(initial && (initial.id!==id || !connection || !role || (table && role.access!=='schema' && role.access!=='rows') ||
       !matchingConnections(plugins,plugin,[connection],role.role).length))return;
     const revision=toolRevision(tool);
-    const existing=tabs.find(t=>t.kind==='plugin' && t.revision===revision &&
+    const existing=tabs.find(t=>t.kind==='plugin' && t.revision===revision && t.viewId===viewId &&
       t.connectionId===connection?.id && t.initial?.role===initial?.role &&
       t.initial?.table?.database===table?.database && t.initial?.table?.schema===table?.schema &&
       t.initial?.table?.table===table?.table && routineKey(t.initial?.routine)===routineKey(routine));
     const title=[label,role?.label,connection?.name,table?.database,table?.schema,table?.table,
       routine && routineLabel(routine)].filter(Boolean).join(' · ');
-    const tab:ToolWorkspaceTab={kind:'plugin',id:existing?.id??uuidv4(),toolId:id,title,revision,
+    const tab:ToolWorkspaceTab={kind:'plugin',id:existing?.id??uuidv4(),toolId:id,viewId,title,revision,
       ...(connection && {connectionId:connection.id,dbType:connection.type,initial})};
     set({page:'workbench',bindingLaunch:undefined,agentPanelOpen:false,dependency:undefined,
       activeTabId:tab.id,selectedConnectionId:connection?.id??null,...(!existing && {tabs:[...tabs,tab]})});
@@ -325,7 +328,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const tabs=s.tabs.filter(t=>{
         if(t.kind!=='plugin')return true;
         const tool=localTools.find(row=>row.id===t.toolId);
-        return tool && toolRevision(tool)===t.revision && !!toolViews(tool.extension)?.workbench &&
+        return tool && toolRevision(tool)===t.revision && toolViews(tool.extension,'workbench').some(v=>v.id===t.viewId) &&
           plugins.some(p=>p.id===t.toolId && p.available && p.kind==='tool');
       });
       if(tabs.length===s.tabs.length)return {localTools,plugins};

@@ -52,15 +52,19 @@ function bindings(input:unknown):ToolBinding[] {
 }
 
 function viewConfig(input:unknown, bound:boolean) {
-  requireValid(isRecord(input) && Object.keys(input).length>0 &&
-    Object.entries(input).every(([slot,label])=>
+  requireValid(Array.isArray(input) && input.length>=1 && input.length<=8,'views 须为包含 1 至 8 项的视图数组');
+  const ids=new Set<string>(),labels=new Set<string>();
+  return Array.from(input,(item:unknown):import('../../shared/types/localTools').ToolView=>{
+    requireValid(isRecord(item),'每个视图需声明 id、slot 和 label');
+    exact(item,'id','slot','label');
+    const {id,slot,label}=item;
+    requireValid(typeof id==='string' && /^[a-z][a-z0-9_-]{0,31}$/.test(id) && !ids.has(id) &&
       (slot==='workbench'||(!bound && slot==='result')) && typeof label==='string' &&
-      /^[\p{L}\p{N}_ .-]{1,32}$/u.test(label) && label.trim()===label),
-    '工作台或结果视图须使用 1 至 32 个字符的名称，绑定连接的工具仅支持工作台');
-  const {workbench,result}=input;
-  if(typeof workbench==='string')return {workbench,...(typeof result==='string' && {result})};
-  requireValid(typeof result==='string','缺少结果视图名称');
-  return {result};
+      /^[\p{L}\p{N}_ .-]{1,32}$/u.test(label) && label.trim()===label && !labels.has(slot+'/'+label),
+      '请核对视图标识、类型和名称。标识及同类名称不得重复，绑定连接的工具仅支持工作台');
+    ids.add(id);labels.add(slot+'/'+label);
+    return {id,slot,label};
+  });
 }
 
 function runtimeConfig(runtime: Record<string, unknown>, id: string): ExtensionRuntime {

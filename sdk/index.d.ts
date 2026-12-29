@@ -63,7 +63,9 @@ export type PipelineSteps = [
   PipelineStep, PipelineStep, PipelineStep?, PipelineStep?, PipelineStep?, PipelineStep?, PipelineStep?, PipelineStep?,
 ];
 /** Host-rendered surfaces. Declaring a view grants no data access. */
-export type ToolViews = { workbench: string; result?: string } | { workbench?: string; result: string };
+export interface ToolView {id:string;slot:'workbench'|'result';label:string}
+export type ToolViews = ToolView[];
+export type ViewContext = Pick<ToolView,'id'|'slot'>;
 export type ComputeRuntime =
   | { type: 'quickjs'; entry: 'index.mjs'; views?: ToolViews }
   | { type: 'wasm'; entry: 'index.wasm'; views?: ToolViews }
@@ -105,7 +107,7 @@ export interface ToolBinding {
   access:'summary'|'schema'|'rows'|'plan'|'routine';
 }
 type BoundRuntime=Extract<ComputeRuntime,{type:'wasm'|'quickjs'}> & {
-  bindings:[ToolBinding,...ToolBinding[]]; views?:{workbench:string;result?:never};
+  bindings:[ToolBinding,...ToolBinding[]]; views?:Array<ToolView & {slot:'workbench'}>;
 };
 type BasePermissions=['connections:bind']|['connections:bind','schema:read']|
   ['connections:bind','data:read']|['connections:bind','schema:read','data:read'];
@@ -168,7 +170,7 @@ export interface ScriptEvent {
 
 /** text 上限 64 KiB，事件上限 500 条，整个输入上限 512 KiB。 */
 export type ScriptInput<Profile extends ScriptProfile = ScriptProfile> =
-  Profile extends 'mysql-binlog' ? { text: string; events: ScriptEvent[] } : { text: string; events?: never };
+  Profile extends 'mysql-binlog' ? { text: string; events: ScriptEvent[] } : { text: string; events?: never; view?: ViewContext };
 
 /** 数值必须有限，JSON 最大嵌套深度为 24。 */
 export type TableCell = string | number | boolean | null;

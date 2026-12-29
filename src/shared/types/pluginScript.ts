@@ -3,7 +3,7 @@ import type { BindingApi } from './toolBindings';
 import {connectionBindings,type LocalTool} from './localTools';
 
 export type ScriptEvent = Pick<BinlogEvent, 'position' | 'endPosition' | 'serverId' | 'eventType' | 'operation' | 'database' | 'table'>;
-export type ScriptInput = { text: string; events?: ScriptEvent[] };
+export type ScriptInput = { text: string; events?: ScriptEvent[]; view?: import('./localTools').ViewContext };
 export type ScriptResult =
   | { type: 'text'; text: string }
   | { type: 'json'; value: unknown }
@@ -47,6 +47,7 @@ export interface ExtensionApi extends BindingApi {
 }
 
 export interface ScriptRequest {
+  workbenchId?:string;
   id: string;
   version: string;
   scriptHash: string;

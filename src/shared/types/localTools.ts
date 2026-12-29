@@ -42,9 +42,11 @@ export interface PluginExtension {
   ai: boolean;
 }
 
-export function toolViews(extension?:PluginExtension) {
+export type {ToolView, ViewContext} from '../../../sdk/index';
+export function toolViews(extension:PluginExtension|undefined,slot?:ToolViews[number]['slot']) {
   const runtime=extension?.runtime;
-  return runtime?.type==='quickjs'||runtime?.type==='wasm' ? runtime.views : undefined;
+  if(runtime?.type!=='quickjs' && runtime?.type!=='wasm')return [];
+  return runtime.views?.filter(item=>!slot || item.slot===slot)??[];
 }
 
 export function connectionBindings(ext?:PluginExtension):ToolBinding[] {

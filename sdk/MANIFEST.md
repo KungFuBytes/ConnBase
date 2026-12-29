@@ -39,13 +39,16 @@
 
 ### 工作台标签和结果视图
 
-用 `node cli.cjs init stats --workbench` 创建示例，运行 `node cli.cjs check stats` 查看入口，再用 `node cli.cjs pack stats stats.cbp` 打包。QuickJS 和 Wasm 工具可以在 `extension.runtime` 中声明 `"views": { "workbench": "字符统计", "result": "列值统计" }`。
+用 `node cli.cjs init stats --workbench` 创建[示例](../examples/sdk/workbench/manifest.json)，运行 `node cli.cjs check stats` 查看入口，再用 `node cli.cjs pack stats stats.cbp` 打包。QuickJS 和 Wasm 工具可以在 `extension.runtime` 中声明 `"views": [{"id":"characters","slot":"workbench","label":"字符统计"},{"id":"columns","slot":"result","label":"列值统计"}]`。
 
-- 至少声明一项。每项用一个 1 至 32 字符的名称，可含字母、汉字、数字、空格、下划线、点和短横线，首尾不留空格。宿主按包标识和版本摘要识别工具，名称只用于显示。未知字段和空对象会被拒绝。
-- `workbench` 让工具出现在命令面板和工作台。无连接角色时输入来自文本框。声明了 `bindings` 时，仍须逐个授权，连接和表菜单会将选定目标固定到对应角色。不同目标各自打开标签，授权按工具和角色共享。已授权目标冲突时，须撤销并重新核对。
-- `result` 接收用户核对过的一次选中行快照。输入的 `text` 是包含 `kind: "rows"`、`columns` 和 `rows` 的 JSON 文本。带 `bindings` 的工具不能声明 `result`。同一工具仍可在工具箱处理普通文本，插件必须验证输入格式。
+- `views` 可省略。声明时用数组按显示顺序列出 1 至 8 个入口，每项只含 `id`、`slot` 和 `label`。对象形式、空数组、额外字段及重复标识会被拒绝。
+- `id` 在包内唯一，符合 `^[a-z][a-z0-9_-]{0,31}$`。`label` 在同一 `slot` 内唯一，允许 1 至 32 个字母、汉字、数字、空格、下划线、点或短横线，首尾不留空格。请用标识判断入口，名称只用于显示。
+- `workbench` 在命令面板和工具箱中按名称打开工作台。每个视图和目标各自保留输入与输出。声明 `bindings` 时，连接、表或例程菜单会固定发起菜单的角色和目标。每个角色都得授权。同一窗口和连接会话中，同一工具的同一角色共用授权。目标冲突时，须撤销并重新核对。
+- `result` 接收用户核对过的一次选中行快照。输入的 `text` 是包含 `kind: "rows"`、`columns` 和 `rows` 的 JSON 文本。每次发送须单独授权。带 `bindings` 的工具只能声明工作台。
 
-两个入口复用包内计算入口和现有文本、JSON、表格输出。页面由宿主渲染。声明入口不增加权限，不会触发后台运行。独立 HTML 面板另行声明 `ui: true` 和 `ui:panel`，只能在隔离窗口加载。更新时不得变更已安装包的扩展声明。
+QuickJS 在 `run({text, view})` 中用 `view.id` 和 `view.slot` 区分入口。Wasm 从原有的指针和长度读取 UTF-8 编码的 `{"text":"示例","view":{"id":"characters","slot":"workbench"}}`。普通运行时 QuickJS 不含 `view`，Wasm 直接接收 `text` 的 UTF-8 字节。始终核对输入格式，不要根据文本内容推断授权。
+
+各视图复用包内计算入口和现有输出类型。页面由宿主渲染。声明入口不增加权限，不会触发后台运行。独立 HTML 面板另行声明 `ui: true` 和 `ui:panel`，只能在隔离窗口加载。更新时不得变更已安装包的扩展声明。
 
 ### 需要已有连接的工具
 

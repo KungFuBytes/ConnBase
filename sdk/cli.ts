@@ -9,6 +9,7 @@ import { parsePublishManifest } from '../src/main/tools/localTools';
 import { runScript } from '../src/main/plugins/scriptRunner';
 import { scriptInput } from '../src/main/plugins/scriptInput';
 import { frame } from '../src/main/plugins/protocolFrame';
+import {toolViews} from '../src/shared/types/localTools';
 
 const templates = new Map([
   ['', 'text-stats'], ['--binlog', 'event-stats'], ['--wasm', 'uppercase'], ['--panel', 'word-panel'],
@@ -93,8 +94,15 @@ async function main() {
       if (phase==='decode') requireValid(/^(?:[0-9a-f]{2})+$/i.test(text),'decode 需要完整应答的十六进制字节串');
       data={text:phase==='decode' ? text.toLowerCase() : text,phase} as const;
     } else {
-      requireValid(Object.keys(input).every(key=>key==='text' || key==='events'),'仅允许 text 和 events');
+      requireValid(Object.keys(input).every(key=>key==='text' || key==='events' || key==='view'),'仅允许 text、events 和已声明的 view');
       data=scriptInput(tool.script,input.text === undefined ? '' : input.text,input.events);
+      if(Object.hasOwn(input,'view')){
+        const view=input.view;
+        requireValid(isRecord(view) && Object.keys(view).length===2,'请核对视图参数');
+        const selected=toolViews(tool.extension).find(v=>v.id===view.id && v.slot===view.slot);
+        requireValid(selected,'找不到声明的视图');
+        data={...data,view:{id:selected.id,slot:selected.slot}};
+      }
     }
     const output=await runScript(join(__dirname,'sandbox.cjs'),runtime==='wasm' ? code : code.toString('utf8'),data);
     if (runtime==='protocol' && input.phase==='encode') frame(output);

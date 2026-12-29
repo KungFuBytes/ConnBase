@@ -14,7 +14,7 @@ interface Props {
   columns: { name: string }[];
   rows: number[];
   table?: string;
-  view?:{revision:string;accept:(result:ScriptResult)=>void};
+  view?:{revision:string;id:string;accept:(result:ScriptResult)=>void};
   onClose(): void;
 }
 
@@ -29,7 +29,7 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose, vi
   const [live, setLive] = useState(false);
   const [limit, setLimit] = useState(20);
   const tools = snapshotTools(installed).filter(t => view
-    ? toolRevision(t)===view.revision && !!toolViews(t.extension)?.result
+    ? toolRevision(t)===view.revision && toolViews(t.extension,'result').some(v=>v.id===view.id)
     : !live || t.extension?.runtime.type !== 'pipeline');
   const [toolId, setToolId] = useState(tools.length === 1 ? tools[0].id : '');
   const tool = tools.find(item => item.id === toolId);
@@ -74,6 +74,7 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose, vi
       const next = live ? await getApi().plugins.previewToolQuery({
         source, tool: ref, limit, columns: columns.flatMap((_, index) => rules.has(index) ? [index] : []),
       }) : await getApi().plugins.previewSnapshot({
+        ...(view && {resultViewId:view.id}),
         source, kind: schema ? 'schema' : 'rows', rows: schema ? [] : rows, includeNames: !schema && includeNames,
         columns: columns.flatMap((_, index) => rules.has(index) ? [{ index, rule: rules.get(index)! }] : []),
         tool: ref,
@@ -145,7 +146,7 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose, vi
       </> : !source ? <Alert tone="danger">当前结果缺少有效来源，请重新查询并确保列名唯一。</Alert>
         : !tools.length && !live ? <Alert>请先在扩展中心安装并启用 QuickJS、Wasm 或组合工具。</Alert>
         : <>
-          {view && tool ? <p className="break-all">{toolViews(tool.extension)?.result} · {tool.name} · {tool.author} · v{tool.version} · {tool.id}</p>
+          {view && tool ? <p className="break-all">{toolViews(tool.extension,'result').find(v=>v.id===view.id)?.label} · {tool.name} · {tool.author} · v{tool.version} · {tool.id}</p>
           : <Field label="接收工具">
             <Select value={toolId} disabled={busy} onChange={e => { setToolId(e.target.value); setError(''); }}>
               <option value="" disabled>选择工具</option>

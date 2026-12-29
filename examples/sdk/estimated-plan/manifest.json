@@ -3,7 +3,7 @@
   "minAppVersion": "2.0.0-beta.4",
   "kind": "tool",
   "id": "example.estimated-plan",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "执行计划分析",
   "author": "ConnBase SDK",
   "description": "输入一条 SELECT 或只读 WITH 查询。核对估算语句后查看访问路径。",
@@ -13,7 +13,7 @@
     "runtime": {
       "type": "quickjs",
       "entry": "index.mjs",
-      "views": { "workbench": "执行计划分析" },
+      "views": [{ "id": "plan", "slot": "workbench", "label": "执行计划分析" }],
       "bindings": [{
         "role": "planner",
         "label": "估算",

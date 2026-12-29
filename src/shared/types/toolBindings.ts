@@ -5,7 +5,7 @@ import type { LocalTool, ToolBinding } from './localTools';
 
 export interface BindingRef {id:string;version:string;scriptHash:string}
 export type BindingTable=Pick<BindingSelection,'database'|'schema'|'table'>;
-export interface BindingLaunch {id:string;connectionId:string;role:string;table?:BindingTable;routine?:SqlRoutine}
+export interface BindingLaunch {id:string;connectionId:string;role:string;workbenchId?:string;table?:BindingTable;routine?:SqlRoutine}
 export function routineKey(r?:SqlRoutine) {
   return r && JSON.stringify([r.database,r.schema,r.packageName,r.type,r.name,r.signature]);
 }
@@ -34,6 +34,7 @@ export interface BindingGrant extends BindingRequest { token:string }
 export type BindingReview = Pick<LocalTool,'id'|'name'|'version'|'author'> &
   Pick<ToolBinding,'role'|'label'|'access'> & Pick<BindingGrant,'token'|'selection'|'planDatabase'|'routine'>;
 export interface BindingRun {
+  workbenchId?:string;
   tool:BindingRef;
   tokens:string[];
   text:string;

@@ -78,11 +78,12 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   expect(validate({...bound,permissions:[]})).toBe(false);
   expect(validate(runtime(bound,{bindings:[]}))).toBe(false);
   const [panel, wasm, network, pipeline, stdio] = extensionExamples;
-  const views={workbench:'分析工具',result:'列分布'};
+  const views=[{id:'analyze',slot:'workbench',label:'分析工具'},{id:'columns',slot:'result',label:'列分布'}];
   for(const spec of [panel,wasm])expect(validate(runtime(spec,{views}))).toBe(true);
-  expect(validate(runtime(bound,{views:{workbench:'绑定工具'}}))).toBe(true);
+  expect(validate(runtime(bound,{views:[views[0]]}))).toBe(true);
   for(const spec of [network,pipeline,stdio,bound,connector])expect(validate(runtime(spec,{views}))).toBe(false);
-  for(const invalid of [null,{},[],{result:' a'},{workbench:'x\ny'},{result:'x',frame:'y'}]){
+  for(const invalid of [null,{},[],{workbench:'工作页'},{result:' a'},{workbench:'x\ny'},{result:'x',frame:'y'},
+    [...views,views[1]],[{...views[0],slot:'html'}],[{...views[1],id:'Bad'}],[{...views[1],label:' foo'}]]){
     expect(validate(runtime(wasm,{views:invalid}))).toBe(false);
   }
   const documented = [...read('sdk/MANIFEST.md').matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map(m => JSON.parse(m[1]));

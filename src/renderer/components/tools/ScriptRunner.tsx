@@ -29,16 +29,17 @@ export function useScriptRun() {
   }, []);
   useLayoutEffect(() => cancel, [cancel]);
 
-  async function run(tool: LocalTool, text: string, binlog?: BinlogRequest,tokens?:string[]): Promise<ScriptResponse | undefined> {
+  async function run(tool: LocalTool, text: string, binlog?: BinlogRequest,tokens?:string[],workbenchId?:string): Promise<ScriptResponse | undefined> {
     if (active.current) return;
     if (!tool.scriptHash) throw new Error('插件缺少校验摘要，请重新安装。');
     if (textBytes(text) > TEXT_LIMIT) throw new Error('输入文本不能超过 64 KiB。');
     const requestId = crypto.randomUUID();
     active.current = requestId;
     try {
-      const response = tokens ? {result:await getApi().plugins.runBound({tool:bindingRef(tool),requestId,text,tokens})}
+      const route=workbenchId?{workbenchId}:{};
+      const response = tokens ? {result:await getApi().plugins.runBound({tool:bindingRef(tool),requestId,text,tokens,...route})}
         : await getApi().plugins.run({
-        id: tool.id, version: tool.version, scriptHash: tool.scriptHash, requestId, text,
+        id: tool.id, version: tool.version, scriptHash: tool.scriptHash, requestId, text,...route,
         ...(binlog && { binlog }),
       });
       if (active.current === requestId) return response;
@@ -69,11 +70,11 @@ export function ToolWorkbench({tab}:{tab:ToolWorkspaceTab}) {
   const tool=useAppStore(s=>s.localTools.find(t=>t.id===tab.toolId));
   if(!tool || toolRevision(tool)!==tab.revision)return null;
   return <div className="h-full min-w-0 overflow-auto p-3" role="region" aria-label={tab.title}>
-    <ExtensionRunner tool={tool} initial={tab.initial} workspace/>
+    <ExtensionRunner tool={tool} initial={tab.initial} workspace={tab.viewId}/>
   </div>;
 }
 
-export function ExtensionRunner({tool,initial,workspace}: {tool:LocalTool;initial?:BindingLaunch;workspace?:boolean}) {
+export function ExtensionRunner({tool,initial,workspace}: {tool:LocalTool;initial?:BindingLaunch;workspace?:string}) {
   const inputId=useId();
   const runner = useScriptRun();
   const [input, setInput] = useState('');
@@ -95,7 +96,7 @@ export function ExtensionRunner({tool,initial,workspace}: {tool:LocalTool;initia
     setResult(undefined);
     setStatus('running');
     try {
-      const response = await runner.run(tool,input,undefined,count?tokens:undefined);
+      const response = await runner.run(tool,input,undefined,count?tokens:undefined,workspace);
       if (!response) return;
       setResult(response.result);
     } catch (err) {
@@ -123,7 +124,7 @@ export function ExtensionRunner({tool,initial,workspace}: {tool:LocalTool;initia
       <ExtensionInfo extension={tool.extension}/>
       {privileges.controls}
     </div>}
-    {count>0 && <BindingControls tool={tool} busy={busy} onTokens={refresh} initial={initial} anchor={workspace}/>}
+    {count>0 && <BindingControls tool={tool} busy={busy} onTokens={refresh} initial={initial} anchor={!!workspace}/>}
     <div className="qs-columns">
       <div>
         <div className="cb-row qs-label"><label htmlFor={inputId}>输入文本</label>

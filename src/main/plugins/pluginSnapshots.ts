@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { LocalTool } from '../../shared/types/localTools';
+import {toolViews,type LocalTool} from '../../shared/types/localTools';
 import { snapshotTools, snapshotLimits, type SnapshotPreview, type SnapshotRequest, type ToolQueryRequest } from '../../shared/types/pluginSnapshot';
 import { executeToolQuery, planToolQuery } from './toolQuery';
 import { isRecord, requireValid } from '../tools/localToolPackage';
@@ -55,17 +55,23 @@ export class PluginSnapshots {
     this.revoke();
     const owner = this.owner();
     requireValid(owner, expired);
-    const { check: checkSource, preview } = this.sources.prepare(request);
+    const {resultViewId,...snapshot}=request;
+    const { check: checkSource, preview } = this.sources.prepare(snapshot);
     const ref = { ...request.tool };
     const tools = recipients(ref, this.list());
+    const view=toolViews(tools[0].extension,'result').find(v=>v.id===resultViewId);
+    requireValid(!Object.hasOwn(request,'resultViewId') || (request.kind==='rows' && view),
+      '请选择当前插件声明的行结果视图');
     tools.forEach(tool => this.verify(tool));
     const names = tools.map(tool => tool.name + ' · ' + tool.id + ' v' + tool.version + ' · ' + tool.author);
+    if(view)names[0]+=' · 结果视图 '+view.label+' · '+view.id;
     const token = randomUUID();
     const expires = Date.now() + 90_000;
     const check = () => {
       requireValid(this.pending?.token === token && Date.now() < expires && this.owner() === owner, expired);
       checkSource();
       const current = recipients(ref, this.list());
+      requireValid(!view || toolViews(current[0].extension,'result').some(v=>v.id===view.id && v.label===view.label),changed);
       requireValid(current.length === tools.length && current.every((t, i) => identity(t) === identity(tools[i])), changed);
     };
     const action = preview.rowCount
@@ -79,7 +85,8 @@ export class PluginSnapshots {
     timer.unref();
     this.pending = { token, check, message, timer, running: false, run: () => {
       tools.forEach(tool => this.verify(tool));
-      return this.scripts.run({ ...ref, requestId: token, text: preview.text }, check);
+      const input={ ...ref, requestId: token, text: preview.text };
+      return view?this.scripts.run(input,check,view.id):this.scripts.run(input,check);
     } };
     return { ...preview, recipients: names, token };
   }

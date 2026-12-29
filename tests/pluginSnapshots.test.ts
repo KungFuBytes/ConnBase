@@ -47,6 +47,21 @@ function setup() {
   return { state, sources, snapshots, data, table, request, run, cancel, verify, confirm };
 }
 
+it('pins the approved result view and never sends preview data to an undeclared or workbench slot',async()=>{
+  const {state,snapshots,request,confirm,run}=setup();
+  const views=[{id:'a',slot:'result' as const,label:'A'},{id:'b',slot:'result' as const,label:'B'},
+    {id:'c',slot:'workbench' as const,label:'C'}];
+  state.tools=[{...first,extension:{runtime:{...runtimes.quickjs,views},ui:false,ai:false}}];
+  for(const resultViewId of ['','c','unknown'])expect(()=>snapshots.preview({...request,resultViewId})).toThrow();
+  const selected={...request,resultViewId:'b'};
+  const pending=snapshots.preview(selected);
+  selected.resultViewId='a';
+  await snapshots.run(pending.token);
+  expect(confirm.mock.calls[0][0]).toContain('B · b');
+  expect(run).toHaveBeenCalledWith(expect.objectContaining({text:pending.text}),expect.any(Function),'b');
+  await expect(snapshots.run(pending.token)).rejects.toThrow();
+});
+
 afterEach(() => { vi.useRealTimers(); });
 
 it('only uses host-issued positions, ordered and bound to a frozen page, with no query or connection metadata', async () => {

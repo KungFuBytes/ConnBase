@@ -125,15 +125,14 @@ export function RoutineBrowser({connection,choose}:Props & {choose?:(target:SqlR
       </div>}
     </>}
     {menu && !!roles.length && page?.items.includes(menu.item) && <TableActionMenu anchor={menu} dismiss={dismiss}
-      caption={database} table={routineLabel(menu.item)} actions={roles.map(({tool,binding})=>({
-        label:tool.name+' · '+binding.label+(roles.some(r=>r.tool.id!==tool.id && r.tool.name===tool.name &&
-          r.binding.label===binding.label)?' · '+tool.id:''),
+      caption={database} table={routineLabel(menu.item)} actions={roles.map(({tool,binding,label,workbenchId})=>({
+        label,
         icon:<Blocks size={14}/>,
         run:()=>{
           const current=useAppStore.getState();
           if(session!==current.statuses[connectionId] || current.plugins!==plugins ||
             current.connections.find(c=>c.id===connectionId)!==connection)return;
-          current.launchBinding({connectionId,id:tool.id,role:binding.role,routine:menu.item});
+          current.launchBinding({connectionId,id:tool.id,role:binding.role,workbenchId,routine:menu.item});
         },
       }))}/>}
   </div>;

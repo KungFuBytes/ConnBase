@@ -5,6 +5,7 @@ import { pluginCatalog } from '../plugins/catalog';
 export const snapshotLimits = { rows: 200, columns: 32, bytes: scriptLimits.maxTextBytes };
 
 export interface SnapshotRequest {
+  resultViewId?:string;
   source: string;
   kind: 'rows' | 'schema';
   rows: number[];
@@ -41,7 +42,8 @@ export interface SnapshotApi {
 }
 
 export function resultViews(installed:LocalTool[]) {
-  return snapshotTools(installed).filter(tool=>toolViews(tool.extension)?.result);
+  return snapshotTools(installed).flatMap(tool=>toolViews(tool.extension,'result')
+    .map(view=>({tool,view,key:tool.id+'/'+view.id})));
 }
 
 export function snapshotTools(installed: LocalTool[]) {

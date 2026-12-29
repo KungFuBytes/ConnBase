@@ -139,14 +139,27 @@ try {
   cli('init','surface','--workbench');
   cli('pack','surface','surface.cbp');
   const surface=JSON.parse(cli('check','surface.cbp'));
-  assert.deepEqual(surface.views,{workbench:'字符统计',result:'列值统计'});
+  assert.deepEqual(surface.views,[
+    {id:'characters',slot:'workbench',label:'字符统计'},
+    {id:'lines',slot:'workbench',label:'文本行数'},
+    {id:'columns',slot:'result',label:'列值统计'},
+    {id:'size',slot:'result',label:'快照大小'},
+  ]);
   assert.deepEqual(surface.permissions,[]);
-  writeFileSync(join(tmp,'sample-text.json'),JSON.stringify({text:'Hello世界'}));
+  writeFileSync(join(tmp,'sample-text.json'),JSON.stringify({text:'Hello世界',view:{id:'characters',slot:'workbench'}}));
   assert.equal(JSON.parse(cli('run','surface.cbp','sample-text.json')).text,'字符数 7');
-  writeFileSync(join(tmp,'snapshot.json'),JSON.stringify({text:JSON.stringify({kind:'rows',
-    columns:['c1','c2'],rows:[['***',null],['***',11]]})}));
+  writeFileSync(join(tmp,'sample-text.json'),JSON.stringify({text:'a\nb',view:{id:'lines',slot:'workbench'}}));
+  assert.equal(JSON.parse(cli('run','surface.cbp','sample-text.json')).text,'文本行数 2');
+  const text=JSON.stringify({kind:'rows',columns:['c1','c2'],rows:[['***',null],['***',11]]});
+  writeFileSync(join(tmp,'snapshot.json'),JSON.stringify({text,view:{id:'columns',slot:'result'}}));
   assert.deepEqual(JSON.parse(cli('run','surface.cbp','snapshot.json')).rows,[['c1',2,0,2],['c2',2,1,0]]);
-  console.log('PASS workbench and result view template, plain text and masked snapshot');
+  writeFileSync(join(tmp,'snapshot.json'),JSON.stringify({text,view:{id:'size',slot:'result'}}));
+  assert.equal(JSON.parse(cli('run','surface.cbp','snapshot.json')).text,'2 行，2 列');
+  for(const view of [{id:'size',slot:'workbench'},{id:'missing',slot:'result'},{id:'size',slot:'result',label:'extra'}]){
+    writeFileSync(join(tmp,'snapshot.json'),JSON.stringify({text,view}));
+    assert.throws(()=>cli('run','surface.cbp','snapshot.json'),/视图/);
+  }
+  console.log('PASS two workbench and two result views with explicit routing');
   cli('init','estimate','--estimated-plan');
   cli('pack','estimate','estimate.cbp');
   assert.deepEqual(JSON.parse(cli('check','estimate.cbp')).permissions,['connections:bind','plans:read']);
@@ -208,6 +221,15 @@ try {
   }
   writeFileSync(join(tmp,'params.json'),JSON.stringify({text:'abc XYZ 一'}));
   assert.deepEqual(JSON.parse(cli('run','uppercase.cbp','params.json')),{type:'text',text:'ABC XYZ 一'});
+  const wasmManifest=join(tmp,'uppercase','manifest.json');
+  const wasmSpec=JSON.parse(readFileSync(wasmManifest,'utf8'));
+  wasmSpec.extension.runtime.views=[{id:'tab',slot:'workbench',label:'转换'}];
+  writeFileSync(wasmManifest,JSON.stringify(wasmSpec));
+  cli('pack','uppercase','view-wasm.cbp');
+  writeFileSync(join(tmp,'wasm-view.json'),JSON.stringify({text:'hello',view:{id:'tab',slot:'workbench'}}));
+  const packed=JSON.parse(cli('run','view-wasm.cbp','wasm-view.json')).text;
+  assert.deepEqual(JSON.parse(packed),{TEXT:'HELLO',VIEW:{ID:'TAB',SLOT:'WORKBENCH'}});
+  console.log('PASS Wasm view envelope');
   assert.deepEqual(JSON.parse(cli('run','word-panel','params.json')).value,{words:3,characters:9,lines:1});
   assert.throws(()=>cli('run','protocol','params.json'),/phase/);
   writeFileSync(join(tmp,'params.json'),JSON.stringify({phase:'encode',text:'hello'}));

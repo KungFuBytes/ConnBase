@@ -37,6 +37,24 @@ beforeEach(async ()=>{
 });
 afterEach(()=>rmSync(dir,{recursive:true,force:true}));
 
+it('routes workbench input and refuses to impersonate a result view from ordinary runs',async()=>{
+  const review=await tools.preview(join(process.cwd(),'examples/sdk/workbench.cbp'));
+  tools.install(review.token);
+  const tool=tools.list().find(p=>p.id==='example.cell-stats')!;
+  const base={id:tool.id,version:tool.version,scriptHash:tool.scriptHash!,text:'abc\ndef',requestId:randomUUID()};
+  expect((await owner.run({...base,workbenchId:'lines'})).result).toEqual({type:'text',text:'文本行数 2'});
+  expect((await owner.run({...base,workbenchId:'characters'})).result).toEqual({type:'text',text:'字符数 7'});
+  for(const invalid of [{workbenchId:'columns'},{workbenchId:'absent'},{resultViewId:'size'},
+    {view:{id:'size',slot:'result'}},{workbenchId:undefined}]){
+    await expect(owner.run({...base,...invalid})).rejects.toThrow();
+  }
+  await expect(owner.run(base,undefined,'size')).rejects.toThrow();
+  await expect(owner.run({...base,workbenchId:'lines'},()=>{},'columns')).rejects.toThrow();
+  await expect(owner.run(base,()=>{},'lines')).rejects.toThrow();
+  const text=JSON.stringify({kind:'rows',columns:['c1'],rows:[['***']]});
+  expect((await owner.run({...base,text},()=>{},'size')).result).toEqual({type:'text',text:'1 行，1 列'});
+});
+
 it('runs the installed release only and rejects stale references, caller-supplied data and revoked permissions',async()=>{
   expect((await owner.run(req)).result).toEqual({type:'table',columns:['词','次数'],rows:[['one',2],['two',1]]});
   await expect(owner.run({...req,version:'0.1.0'})).rejects.toThrow();

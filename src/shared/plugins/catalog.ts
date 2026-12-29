@@ -3,7 +3,7 @@ import { BINLOG_READER } from '../types/binlog';
 import type { ConnectionConfig, DbType } from '../types/connection';
 import type { LocalTool, PluginExtension, DriverDescriptor } from '../types/localTools';
 import { driverLabel } from './labels';
-import { bindingTargets, connectionBindings, type ToolBinding } from '../types/localTools';
+import { bindingTargets, connectionBindings, toolViews, type ToolBinding } from '../types/localTools';
 
 type ToolRuntime = 'extension' | 'quickjs' | 'binlog-filter';
 
@@ -88,9 +88,17 @@ export function isBinlogTool(plugin:Plugin|undefined):boolean {
 export function boundToolsFor(plugins:Plugin[],config:ConnectionConfig) {
   const provider=connectorFor(plugins,config);
   if(!provider?.available)return [];
-  return plugins.flatMap(tool=>tool.kind==='tool' && tool.available?
-    connectionBindings(tool.extension).filter(role=>supportsRequirements(provider,role))
-      .map(binding=>({tool,binding})):[]);
+  const entries=plugins.flatMap(tool=>{
+    if(tool.kind!=='tool' || !tool.available)return [];
+    const views=toolViews(tool.extension,'workbench');
+    return connectionBindings(tool.extension).filter(role=>supportsRequirements(provider,role))
+      .flatMap(binding=>(views.length?views:[undefined]).map(view=>({
+        tool,binding,workbenchId:view?.id,
+        label:[tool.name,binding.label,views.length>1?view?.label:undefined].filter(Boolean).join(' · '),
+      })));
+  });
+  return entries.map(entry=>entries.some(e=>e!==entry && e.label===entry.label)
+    ?{...entry,label:entry.label+' · '+entry.tool.id}:entry);
 }
 
 export function matchingConnectors(plugins: Plugin[], tool: ToolPlugin,role?:string): ConnectorPlugin[] {

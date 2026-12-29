@@ -122,8 +122,9 @@ export function ExtensionInfo({ extension }: { extension: PluginExtension }) {
       {!permissions.length && <span>未申请额外权限</span>}
     </div>
     {connectionBindings(extension).length>0 && <BindingRequirements extension={extension}/>}
-      {views?.workbench && <div>工作台标签 · {views.workbench}</div>}
-      {views?.result && <div>结果视图 · {views.result}（每次单独确认快照）</div>}
+      {views.map(v=><div className="break-all" key={v.id}>
+        {v.slot==='workbench'?'工作台标签':'结果视图'} · {v.label} · {v.id}{v.slot==='result'?'（每次单独确认快照）':''}
+      </div>)}
     {runtime.type === 'protocol' && runtime.deviceModels && <div>声明适配 · {runtime.deviceModels.join('、')}</div>}
     {runtime.type === 'pipeline' && <code>{runtime.steps.map(step => step.id + ' v' + step.version).join(' → ')}</code>}
     <div className={runtime.type === 'stdio' ? 'px-warning' : undefined}>{extensionScope(extension)}</div>

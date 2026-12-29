@@ -129,11 +129,11 @@ function JumpDialog() {
       });
     }
     for(const plugin of connectorList) {
-      const label=toolViews(plugin.extension)?.workbench;
-      if(plugin.kind==='tool' && plugin.available && label)list.push({
-        id:'workbench-'+plugin.id,group:'插件工作台',label,sublabel:plugin.name+' · '+plugin.id,
-        keywords:plugin.name+' '+plugin.id,icon:<Blocks/>,
-        run:()=>useAppStore.getState().openToolWorkbench(plugin.id),
+      if(plugin.kind!=='tool' || !plugin.available)continue;
+      for(const view of toolViews(plugin.extension,'workbench'))list.push({
+        id:'workbench-'+plugin.id+'/'+view.id,group:'插件工作台',label:view.label,sublabel:plugin.name+' · '+plugin.id,
+        keywords:plugin.name+' '+plugin.id+' '+view.id,icon:<Blocks/>,
+        run:()=>useAppStore.getState().openToolWorkbench(plugin.id,view.id),
       });
     }
     for (const plugin of enabledConnectors(connectorList)) {
