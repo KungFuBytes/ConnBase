@@ -2,11 +2,12 @@ import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {BrowserWindow,WebContentsView,session,type IpcMainInvokeEvent,type WebContents,type WebPreferences} from 'electron';
 import {windowIcon} from '../windowIcon';
-import {identity} from './extensionGrants';
+import {identity,type ExtensionGrants} from './extensionGrants';
+import {PanelEvents,type EventSubscription} from './panelEvents';
 import {reportPluginFailure} from '../diagnostics/capture';
 import type {ScriptHost} from './scriptHost';
 import {storageFailure,type PanelStorage} from './panelStorage';
-import {panelServices} from '../../shared/types/localTools';
+import {isEventService,panelServices,type EventService} from '../../shared/types/localTools';
 import type {LocalTool} from '../../shared/types/localTools';
 import type {AppSettings} from '../../shared/types/workspace';
 import type {PanelAction} from '../../shared/types/pluginScript';
@@ -34,15 +35,17 @@ interface Panel {
   tool:LocalTool;
   contents:WebContents;
   view?:WebContentsView;
+  subscriptions:Map<EventService,EventSubscription>;
   close():void;
 }
 
 export class PluginPanels {
+  readonly events=new PanelEvents();
   private panels=new Map<string,Panel>();
   constructor(private scripts:ScriptHost,private lookup:(id:string)=>LocalTool,
     private theme:AppSettings['theme'],
     private confirmNative:(owner:BrowserWindow,tool:LocalTool)=>Promise<boolean>,
-    private storage:Pick<PanelStorage,'request'>) {}
+    private storage:Pick<PanelStorage,'request'>,private grants:Pick<ExtensionGrants,'pin'>) {}
 
   setTheme(theme:AppSettings['theme']) {
     if(theme===this.theme)return;
@@ -121,6 +124,7 @@ export class PluginPanels {
     }
     win?.setMenu(null);
     const contents=target.webContents;
+    const subscriptions=new Map<EventService,EventSubscription>();
     let requestId:string|undefined;
     let closed=false,reported=false;
     const current=()=>!owner.isDestroyed() && !parent.isDestroyed() && parent.mainFrame===frame;
@@ -131,6 +135,9 @@ export class PluginPanels {
       if(closed)return;
       closed=true;
       this.panels.delete(key);
+      for(const sub of subscriptions.values())sub.close();
+      subscriptions.clear();
+      this.events.plugin('stopped');
       owner.off('closed',close);
       parent.off('did-start-navigation',navigate);
       parent.off('render-process-gone',close);
@@ -143,7 +150,7 @@ export class PluginPanels {
     const navigate=(event:Electron.WebContentsDidStartNavigationEventParams)=>{
       if(event.isMainFrame && !event.isSameDocument)close();
     };
-    this.panels.set(key,{tool,owner,contents,view,close});
+    this.panels.set(key,{tool,owner,contents,view,close,subscriptions});
     owner.once('closed',close);
     parent.on('did-start-navigation',navigate);
     parent.once('render-process-gone',close);
@@ -164,6 +171,7 @@ export class PluginPanels {
     const fault=(code:'panel_failed'|'panel_crashed')=>{
       if(reported || closed || owner.isDestroyed())return;
       reported=true;
+      this.events.plugin('activate_failed');
       reportPluginFailure(code,tool);
     };
     contents.once('preload-error',()=>{fault('panel_failed');close();});
@@ -178,9 +186,34 @@ export class PluginPanels {
       requireValid(!closed && current() && event.sender===contents && event.senderFrame===contents.mainFrame &&
         identity(this.lookup(id))===identity(tool),expired);
     };
-    const storage=panelServices(tool.extension).includes('storage:local');
-    contents.ipc.handle('panels:load',event=>{check(event);return {html,theme:this.theme,storage};});
-    if(storage){
+    const services=panelServices(tool.extension);
+    contents.ipc.handle('panels:load',event=>{check(event);return {html,theme:this.theme,services};});
+    if(services.some(isEventService)){
+      contents.ipc.handle('panels:observe',(event,service:unknown,enabled:unknown)=>{
+        check(event);
+        requireValid(isEventService(service) && services.includes(service) && typeof enabled==='boolean','无效的事件订阅');
+        const prior=subscriptions.get(service);
+        if(!enabled){
+          prior?.close();
+          subscriptions.delete(service);
+          return {subscription:null};
+        }
+        requireValid(view?view.getVisible():win?.isVisible(),'请先切换到插件面板');
+        const granted=this.grants.pin(tool,service);
+        if(!granted())return {error:'请先在调用权限中授权此类事件'};
+        if(prior)return {subscription:prior.token};
+        const subscription=this.events.subscribe(service,
+          ()=>!closed && current() && !contents.isDestroyed() && granted() && identity(this.lookup(id))===identity(tool),
+          batch=>contents.send('panels:events',batch));
+        subscriptions.set(service,subscription);
+        return {subscription:subscription.token};
+      });
+      contents.ipc.on('panels:ack',(event,token:unknown,batch:unknown)=>{
+        if(closed || event.sender!==contents || event.senderFrame!==contents.mainFrame || typeof batch!=='string')return;
+        for(const sub of subscriptions.values())if(sub.token===token)sub.ack(batch);
+      });
+    }
+    if(services.includes('storage:local')){
       contents.ipc.handle('panels:storage',(event,data:unknown)=>{
         check(event);
         requireValid(view?view.getVisible():win?.isVisible(),'请先切换到插件面板');
@@ -208,7 +241,19 @@ export class PluginPanels {
       await contents.loadURL(shell);
       requireValid(!closed && current(),expired);
       if(win){win.show(); contents.send('panels:visible');}
+      this.events.plugin('activated');
     }catch(error){fault('panel_failed');close();throw error;}
+  }
+
+  revokeEvent(id:string,service:EventService){
+    for(const {tool,contents,subscriptions} of this.panels.values()){
+      if(tool.id!==id)continue;
+      const sub=subscriptions.get(service);
+      if(!sub)continue;
+      sub.close();
+      subscriptions.delete(service);
+      if(!contents.isDestroyed())contents.send('panels:events',{type:'connbase.revoked',service,subscription:sub.token});
+    }
   }
 
   closeTool(id:string){

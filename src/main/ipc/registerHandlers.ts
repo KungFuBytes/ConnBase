@@ -41,6 +41,7 @@ import type { AgentOrchestrator } from '../agent/orchestrator';
 import { ConnectionRegistry } from '../drivers/registry';
 import { exportDatasetToFile, handleImportRequest, publishFile } from '../io/importExport';
 import { IoJobs } from '../io/jobs';
+import type {PanelEvents} from '../plugins/panelEvents';
 import { CsvImports } from '../io/csvImports';
 import { LargeComparisons } from '../io/comparisonReports';
 import { ComparisonError } from '../../shared/utils/comparisonRows';
@@ -82,6 +83,7 @@ import { manageObjectPins } from './objectPins';
 import type { ObjectPinRequest } from '../../shared/types/objectPins';
 
 export function registerIpcHandlers(params: {
+  events:PanelEvents;
   snapshots: PluginSnapshots;
   access: WorkspaceAccess;
   getMainWindow: () => BrowserWindow | null;
@@ -472,7 +474,7 @@ export function registerIpcHandlers(params: {
       let count:number|undefined;
       let errorMessage:string|undefined;
       try {
-        const result=await temporary.execute(event,req,signal);
+        const result=await params.events.query('temporary',signal,()=>temporary.execute(event,req,signal));
         state=result.hasError?'error':'success';
         count=result.results[0]?.affectedRows;
         return result;
@@ -543,7 +545,7 @@ export function registerIpcHandlers(params: {
     return bindParameters(template,config.type,parameters);
   }
   handle('sql:executeTransaction', (event,token:string,template:string,requestId:string,parameters?:SqlParameter[]) =>
-    cancellable(event, requestId, async signal => {
+    cancellable(event, requestId, signal => params.events.query('transaction',signal,async()=>{
       const source = transactions.source(event.sender, token);
       const bound=compile(source.session.config.id,template,parameters);
       const sql=bound?.sql??template;
@@ -553,7 +555,7 @@ export function registerIpcHandlers(params: {
       const result = await transactions.execute(event.sender, token, sql, signal,protectedWrite,bound?.values)
         .catch(error=>{throw bound?Error('绑定语句未完成，请核对事务状态。'):error;});
       return params.snapshots.sources.query(source.session, source.database, bound?hideParameterDetails(result,template):result, source.active);
-    }));
+    })));
   async function runQuery(connectionId: string, template: string, database?: string, signal?: AbortSignal,
       parameters?:SqlParameter[],plan=false) {
     const session = registry.getSession(connectionId);
@@ -576,9 +578,9 @@ export function registerIpcHandlers(params: {
     return bound?hideParameterDetails(page,template):page;
   }
   handle('sql:executeQuery', (event,connectionId:string,sql:string,database?:string,requestId?:string,parameters?:SqlParameter[]) =>
-    cancellable(event,requestId,signal=>runQuery(connectionId,sql,database,signal,parameters)));
+    cancellable(event,requestId,signal=>params.events.query('editor',signal,()=>runQuery(connectionId,sql,database,signal,parameters))));
   handle('sql:explainQuery', (event,connectionId:string,sql:string,database?:string,requestId?:string,parameters?:SqlParameter[]) =>
-    cancellable(event,requestId,signal=>runQuery(connectionId,sql,database,signal,parameters,true)));
+    cancellable(event,requestId,signal=>params.events.query('explain',signal,()=>runQuery(connectionId,sql,database,signal,parameters,true))));
 
   handle('sql:applyMutations', async (_e, req: ApplyMutationsRequest) => {
     await reviewWrite(req.connectionId,{database:req.database,table:req.table,action:'提交表格变更'});
@@ -911,7 +913,7 @@ export function registerIpcHandlers(params: {
   });
 
   // ─── Data Import / Export ────────────────────────────────────
-  const jobs=new IoJobs();
+  const jobs=new IoJobs(params.events);
   const comparisons = new LargeComparisons(registry, async format => {
     const win = getMainWindow();
     if (!win || win.isDestroyed()) throw new ComparisonError('请返回主窗口导出。');
@@ -1177,8 +1179,10 @@ export function registerIpcHandlers(params: {
   handle('agent:releaseTargets', (_e, grant: string) => orchestrator.releaseTargets(grant));
   handle('agent:run', async (_e, req: AgentRunRequest) => {
     const revision = params.access.epoch;
+    const report=params.events.agent();
     void orchestrator.run(req, (ev) => {
       if (revision !== params.access.epoch) return;
+      report(ev);
       const win = getMainWindow();
       if (win && !win.isDestroyed()) {
         win.webContents.send('agent:stream', ev);
@@ -1186,6 +1190,7 @@ export function registerIpcHandlers(params: {
     }).catch(() => {
       const win = getMainWindow();
       if (win && !win.isDestroyed() && revision === params.access.epoch) {
+        report({type:'error'});
         win.webContents.send('agent:stream', { runId: req.runId, type: 'error', message: '无法读取模型配置或启动请求。' });
       }
     });

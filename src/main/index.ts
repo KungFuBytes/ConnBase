@@ -111,6 +111,7 @@ app.whenReady().then(async () => {
     mcpBridge = bridge;
     registerIpcHandlers({
       access, getMainWindow: activeWindow, store, registry, snapshots, agentStore, orchestrator, mcpBridge: bridge,
+      events:panels.events,
       onThemeChanged: theme => panels.setTheme(theme),
     });
     return { store, agentStore, bridge, orchestrator, shutdown };

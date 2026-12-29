@@ -2,8 +2,8 @@ import { appVersionIssue, requireAppVersion } from '../../shared/utils/pluginCom
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, join, isAbsolute, extname } from 'node:path';
 import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
-import type { LocalTool } from '../../shared/types/localTools';
-import { supportsGrant, type ExtensionAccess, type PluginChannel, type PluginGrant } from '../../shared/types/pluginScript';
+import {isPanelService,panelServices,type LocalTool} from '../../shared/types/localTools';
+import { supportsGrant, type ExtensionAccess, type PluginGrant } from '../../shared/types/pluginScript';
 import { isRecord, requireValid } from '../tools/localToolPackage';
 import { isPluginId } from '../tools/localToolExtension';
 
@@ -35,7 +35,7 @@ function decode(source:string):Grant[] {
         isAbsolute(program.path) && typeof program.sha256==='string' && digest.test(program.sha256),invalid);
       rows.push({key,id,program:{path:program.path,sha256:program.sha256}});
     } else {
-      requireValid(channel==='ai' || channel==='mcp' || channel==='cli' || channel==='storage:local',invalid);
+      requireValid(channel==='ai' || channel==='mcp' || channel==='cli' || isPanelService(channel),invalid);
       rows.push({key,id,channel});
     }
   }
@@ -95,9 +95,9 @@ export class ExtensionGrants {
     if(this.rows.some(row=>row.id===id)) this.save(this.rows.filter(row=>row.id!==id));
   }
   /** Each channel retains its own row identity until revoked, even if another channel changes. */
-  pin(tool:LocalTool,channel:PluginChannel) {
+  pin(tool:LocalTool,channel:PluginGrant) {
     const grant=this.get(tool,channel);
-    return () => !!grant && grant===this.get(tool,channel) && this.state(tool)[channel];
+    return () => !!grant && grant===this.get(tool,channel) && this.state(tool)[channel]===true;
   }
   state(tool:LocalTool):ExtensionAccess {
     const allowed=(channel:PluginGrant)=>!appVersionIssue(tool.minAppVersion) && supportsGrant(tool,channel) && tool.enabled && !!this.get(tool,channel);
@@ -105,7 +105,7 @@ export class ExtensionGrants {
     const slug=tool.id.replace(/[^a-z0-9]/g,'_').slice(0,39);
     const program=this.get(tool)?.program;
     return {ai,mcp,cli,name:ai||mcp||cli?'cb_'+slug+'_'+identity(tool).slice(0,16):undefined,
-      ...(supportsGrant(tool,'storage:local') && {'storage:local':allowed('storage:local')}),
+      ...Object.fromEntries(panelServices(tool.extension).map(key=>[key,allowed(key)])),
       program:program?basename(program.path):undefined};
   }
   grant(tool:LocalTool,channel:PluginGrant,enabled:boolean) {

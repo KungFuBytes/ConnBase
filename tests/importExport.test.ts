@@ -73,6 +73,24 @@ describe('Import / Export CSV, JSON, SQL', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('reports buffered exports including zero rows before replacing the destination', async () => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, 'export.json');
+    const registry = new ConnectionRegistry();
+    const req = { ...io, format: 'json', scope: 'selected' } as const;
+    const controller = new AbortController();
+    const progress = vi.fn();
+    const job = { signal: controller.signal, progress };
+    await exportDatasetToFile(file, { ...req, rows: [] }, registry, job);
+    expect(progress.mock.calls).toEqual([['export', 0, 0]]);
+    progress.mockImplementationOnce(() => controller.abort());
+    await expect(exportDatasetToFile(file, { ...req, rows: [{ id: 1 }] }, registry, job))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(progress).toHaveBeenLastCalledWith('export', 1, 1);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual([]);
+    expect(fs.readdirSync(dir)).toEqual(['export.json']);
+  });
+
   it('preserves the previous file and cleans up the temp file on publish failure', async () => {
     const dir = makeTmpDir();
     const file = path.join(dir, 'previous.csv');

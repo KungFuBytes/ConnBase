@@ -1,4 +1,4 @@
-import { connectionBindings, type ToolBinding, type ExtensionRuntime, type PluginExtension } from '../../shared/types/localTools';
+import { connectionBindings,validPanelServices, type ToolBinding, type ExtensionRuntime, type PluginExtension } from '../../shared/types/localTools';
 import { isToolVersion } from '../../shared/utils/toolVersion';
 import { isRecord, requireValid } from './localToolPackage';
 
@@ -81,12 +81,10 @@ function runtimeConfig(runtime: Record<string, unknown>, id: string): ExtensionR
       const declared=Object.hasOwn(runtime,'views');
       const services=Object.hasOwn(runtime,'services');
       exact(runtime, 'type', 'entry',...(bound?['bindings']:[]),...(declared?['views']:[]),...(services?['services']:[]));
-      if(services){
-        requireValid(Array.isArray(runtime.services) && runtime.services.length===1 && runtime.services[0]==='storage:local',
-          '面板服务只接受明确声明的 storage:local');
-      }
+      const requested=services?runtime.services:undefined;
+      requireValid(!services || validPanelServices(requested),'面板服务必须为非空、不重复且受支持的服务列表');
       const options={...(bound && {bindings:bindings(runtime.bindings)}),...(declared && {views:viewConfig(runtime.views,bound)}),
-        ...(services && {services:['storage:local' as const]})};
+        ...(validPanelServices(requested) && {services:[...requested]})};
       if(type==='quickjs'){
         requireValid(entry === 'index.mjs', 'QuickJS 入口必须为 index.mjs');
         return {type,entry,...options};

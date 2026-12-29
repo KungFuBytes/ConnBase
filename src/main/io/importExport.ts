@@ -129,6 +129,14 @@ export async function publishFile(filePath: string, content: string | Uint8Array
   }
 }
 
+async function publishExport(filePath: string, content: string | Uint8Array, rowCount: number, job?: IoJob) {
+  await publishFile(filePath, async handle => {
+    await handle.writeFile(content);
+    job?.progress('export', rowCount, rowCount);
+  }, job?.signal);
+  return { rowCount };
+}
+
 async function streamExport(filePath:string, req:Extract<DatasetExportRequest,{scope:'matching'|'table'}>,
   registry:ConnectionRegistry, job?:IoJob) {
   const {connectionId,tableOrCollection:table,dbType,database,schema,format}=req;
@@ -163,6 +171,7 @@ async function streamExport(filePath:string, req:Extract<DatasetExportRequest,{s
     },signal);
     if (format==='json') await handle.writeFile(']\n');
     if (format==='sql' && count===0) await handle.writeFile('-- No rows exported\n');
+    if (count===0) job?.progress('export', 0, filter?.totalRows);
   },signal);
   return {rowCount:count};
 }
@@ -185,8 +194,7 @@ export async function exportDatasetToFile(
     if (destination.toLowerCase() === (await fs.promises.realpath(source)).toLowerCase()) {
       throw new Error('差异报告不能覆盖源文件，请另选路径。');
     }
-    await publishFile(filePath, reviewWorkbook(review, req.selection),job?.signal);
-    return { rowCount: review.rows.length };
+    return publishExport(filePath, reviewWorkbook(review, req.selection), review.rows.length, job);
   }
   if (!['csv', 'json', 'sql'].includes(req.format) || (req.format === 'sql' && !isSqlDb(req.dbType))) {
     throw new Error('不支持的导出格式。');
@@ -205,6 +213,5 @@ export async function exportDatasetToFile(
   job?.signal.throwIfAborted();
   const dialect: SqlDialect = isSqlDb(req.dbType) ? req.dbType : 'sqlite';
   const content = serializeExportContent({ ...req, rows, dialect });
-  await publishFile(filePath, content, job?.signal);
-  return { rowCount: rows.length };
+  return publishExport(filePath, content, rows.length, job);
 }

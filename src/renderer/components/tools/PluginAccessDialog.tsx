@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ShieldCheck } from 'lucide-react';
 import type { LocalTool } from '../../../shared/types/localTools';
-import {storagePermission,type ExtensionAccess,type PluginGrant} from '../../../shared/types/pluginScript';
+import {type ExtensionAccess,type PluginGrant} from '../../../shared/types/pluginScript';
+import {isEventService,isPanelService,serviceInfo} from '../../../shared/types/localTools';
 import { Alert, Button, Dialog, DialogBody, DialogFooter } from '../../design-system';
 import { useAppStore } from '../../store/useAppStore';
 
-export const grantLabel=(channel:PluginGrant)=>channel==='storage:local'?storagePermission.label:channel.toUpperCase();
+export const grantLabel=(channel:PluginGrant)=>isPanelService(channel)?serviceInfo[channel].label:channel.toUpperCase();
 
 interface Props {
   tool: LocalTool;
@@ -45,6 +46,9 @@ export function PluginAccessDialog({tool, channels, access, busy, disabled, erro
     description={tool.name + ' · ' + tool.id + ' · v' + tool.version} onClose={onClose}>
     <DialogBody>
       <div className="px-channels">
+        {channels.some(isEventService) && <p className="text-xs text-[var(--cb-secondary)]">
+          事件覆盖当前工作区。面板打开期间可在后台接收已授权事件，关闭后停止。各项可单独撤销。
+        </p>}
         {access && channels.map(channel => {
           const enabled = !!access[channel];
           const label = grantLabel(channel);
@@ -53,7 +57,7 @@ export function PluginAccessDialog({tool, channels, access, busy, disabled, erro
               <b>{channel === 'ai' ? 'ConnBase AI' : label}</b>
               <span role="status" data-granted={enabled}>{enabled ? '已授权' : '未授权'}</span>
               {channel === 'ai' && <p>当前模型可以向插件发送文本并读取结果。</p>}
-              {channel === 'storage:local' && <p>{storagePermission.detail}撤销时将关闭此插件的面板。</p>}
+              {isPanelService(channel) && <p>{serviceInfo[channel].detail}</p>}
               {channel === 'mcp' && (enabled ? <code>{access.name}</code> : <p>允许外部 MCP 客户端发现并调用此工具。</p>)}
               {channel === 'cli' && (enabled ? <code>{command}</code> : <p>允许通过 connbase 命令行调用此工具。</p>)}
             </div>

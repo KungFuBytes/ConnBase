@@ -61,6 +61,7 @@ const sources={
   'routine-info':['index.mjs'],
   uppercase:['index.wasm','uppercase.wat'], 'word-panel':['index.mjs','panel.html'],
   'panel-state':['index.mjs','panel.html'],
+  observe:['index.mjs','panel.html'],
   protocol:['index.mjs'], pipeline:[], stdio:['main.go'],
 };
 for (const [name,files] of Object.entries(sources)) {

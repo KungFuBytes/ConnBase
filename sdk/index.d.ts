@@ -97,10 +97,10 @@ export type ProtocolManifest = Manifest<ProtocolRuntime, ['network:connection']>
 export type StdioManifest =
   | Manifest<StdioRuntime, ['process:local']>
   | Manifest<StdioRuntime, ['process:local', 'ui:panel'], true>;
-type StorageRuntime = Extract<ComputeRuntime,{type:'quickjs'|'wasm'}> & {services:['storage:local']};
+type ServiceRuntime = Extract<ComputeRuntime,{type:'quickjs'|'wasm'}> & {services:[PanelService,...PanelService[]]};
 export type ComputeManifest =
-  | Manifest<StorageRuntime, ['ui:panel','storage:local'], true>
-  | Manifest<StorageRuntime, ['ui:panel','storage:local','ai:tool'], true, true>
+  | Manifest<ServiceRuntime, ['ui:panel',PanelService,...PanelService[]], true>
+  | Manifest<ServiceRuntime, ['ui:panel',PanelService,...PanelService[],'ai:tool'], true, true>
   | Manifest<ComputeRuntime, []>
   | Manifest<ComputeRuntime, ['ui:panel'], true>
   | Manifest<ComputeRuntime, ['ai:tool'], false, true>
@@ -207,7 +207,30 @@ export type ProtocolRequest = { type: 'json'; value: { hex: string } &
   ({ untilHex: string; length?: never } | { length: number; untilHex?: never }) };
 export type ProtocolRun = (input: ProtocolInput) => ProtocolRequest | ScriptResult;
 export type PanelRequest = { type: 'connbase.run'; id: string; text: string };
-export type PanelReady = {type:'connbase.ready'};
+export type PanelReady = {type:'connbase.ready';services:PanelService[]};
+export type EventService='events:connections'|'events:queries'|'events:ai'|'events:transfers'|'events:plugins';
+export type PanelService='storage:local'|EventService;
+export type PanelObserveRequest={type:'connbase.observe';id:string;service:EventService;enabled:boolean};
+export type PanelObserveReply={type:'connbase.observed';id:string} &
+  ({subscription:string|null;error?:never}|{error:string;subscription?:never});
+export type PanelUnsubscribed={type:'connbase.revoked';service:EventService;subscription:string};
+export type PanelEventAck={type:'connbase.ack';subscription:string;batch:string};
+export type QueryObservationStatus='ok'|'error'|'cancelled';
+export type QueryObservationMode='editor'|'transaction'|'temporary'|'explain';
+export type PanelObservation={id:number;tsMs:number;task?:string} & (
+  | {kind:'connection.opened'|'connection.liveness_lost'|'connection.closed';payload:{session:string}}
+  | {kind:'connection.open_failed';payload:Record<string,never>}
+  | {kind:'query.started';task:string;payload:{scope:'batch';mode:QueryObservationMode}}
+  | {kind:'query.message';task:string;payload:{statementIndex:number}}
+  | {kind:'query.finished';task:string;payload:{scope:'statement';statementIndex:number;status:QueryObservationStatus;durationMs:number}
+    | {scope:'batch';status:QueryObservationStatus;durationMs:number;completedStatements:number;failedStatements:number}}
+  | {kind:'transfer.progress';task:string;payload:{phase:'preview'|'write'|'commit'|'export';rows:number;total?:number;tableIndex?:number}}
+  | {kind:'ai.started'|'ai.tool_started'|'ai.approval_required'|'ai.tool_finished'|'ai.finished'|'ai.error';task:string;payload:Record<string,never>}
+  | {kind:'plugin.installed'|'plugin.enabled'|'plugin.disabled'|'plugin.removed'|'plugin.activated'|'plugin.activate_failed'|'plugin.stopped';payload:Record<string,never>}
+);
+export interface PanelEventBatch{
+  type:'connbase.events';service:EventService;subscription:string;batch:string;skipped:number;events:PanelObservation[];
+}
 export type PanelStorageRequest = {type:'connbase.storage';id:string;key:string} &
   ({op:'get'|'delete';value?:never}|{op:'set';value:string});
 export type PanelStorageReply = {type:'connbase.storageResult';id:string} &

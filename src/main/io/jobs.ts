@@ -1,5 +1,6 @@
 import type { WebContents } from 'electron';
 import type { IoProgress } from '../../shared/types/transfer';
+import type {PanelEvents} from '../plugins/panelEvents';
 
 export interface IoJob {
   signal: AbortSignal;
@@ -8,6 +9,7 @@ export interface IoJob {
 }
 
 export class IoJobs {
+  constructor(private readonly events?:PanelEvents){}
   private active = new Map<string,{owner: WebContents; stop: () => void}>();
 
   cancel(owner: WebContents,id: string) {
@@ -29,6 +31,7 @@ export class IoJobs {
     owner.once('render-process-gone',stop);
     owner.once('did-navigate',stop);
     this.active.set(id,{owner,stop});
+    const report=this.events?.transfer();
     try {
       return await work({signal: controller.signal,nextTable() {
         committing=false;
@@ -36,6 +39,7 @@ export class IoJobs {
       },progress(phase,rows,total,tableIndex) {
         controller.signal.throwIfAborted();
         if (phase === 'commit') committing = true;
+        report?.(phase,rows,total,tableIndex);
         if (!owner.isDestroyed()) owner.send('io:progress',{requestId:id,phase,rows,total,tableIndex});
       }});
     } catch (error) {

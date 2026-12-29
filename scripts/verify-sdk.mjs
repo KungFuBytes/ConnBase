@@ -200,6 +200,7 @@ try {
     wasm: ['uppercase',['index.wasm','uppercase.wat']],
     panel: ['word-panel',['index.mjs','panel.html']],
     'panel-state':['panel-state',['index.mjs','panel.html']],
+    observe:['observe',['index.mjs','panel.html']],
     protocol: ['protocol',['index.mjs']],
     pipeline: ['pipeline',[]],
     stdio: ['stdio',['main.go']],
@@ -217,6 +218,10 @@ try {
       writeFileSync(file,JSON.stringify(spec));
     }
     const dir = JSON.parse(cli('check',folder));
+    if(runtime==='observe'){
+      assert.deepEqual(dir.services,['events:connections','events:queries','events:transfers','events:ai','events:plugins']);
+      assert.deepEqual(dir.permissions,['ui:panel',...dir.services]);
+    }
     if(runtime==='panel-state'){
       assert.deepEqual(dir.services,['storage:local']);
       assert.deepEqual(dir.permissions,['ui:panel','storage:local']);

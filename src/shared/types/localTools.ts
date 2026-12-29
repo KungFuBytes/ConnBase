@@ -29,7 +29,26 @@ export interface ToolBinding {
   access:'summary'|'schema'|'rows'|'plan'|'routine';
 }
 
-export type PanelService='storage:local';
+import type {PanelService,EventService} from '../../../sdk';
+export type {PanelService,EventService} from '../../../sdk';
+export const serviceInfo:Record<PanelService,{label:string;detail:string}>={
+  'storage:local':{label:'面板存储',detail:'允许这个版本的面板在本机保存和读取最多 16 KiB 的设置。仅此插件包可用，撤销会关闭面板并保留已存内容。'},
+  'events:connections':{label:'连接事件',detail:'连接打开、失败、断开和隧道中断，只含临时会话编号。'},
+  'events:queries':{label:'查询事件',detail:'SQL 工作台的执行状态、语句序号和耗时，不含 SQL、参数、结果或报错原文。'},
+  'events:transfers':{label:'传输事件',detail:'桌面数据任务的阶段和进度数字，不含路径、表名或数据。'},
+  'events:ai':{label:'模型事件',detail:'模型任务的启停、工具调用和审批状态，不含对话内容、参数或结果。'},
+  'events:plugins':{label:'插件事件',detail:'插件安装、启停、移除和面板开关状态，不含插件名称或标识。'},
+};
+export function isPanelService(value:unknown):value is PanelService{
+  return typeof value==='string' && Object.hasOwn(serviceInfo,value);
+}
+export function isEventService(value:unknown):value is EventService{
+  return isPanelService(value) && value.startsWith('events:');
+}
+export function validPanelServices(items:unknown):items is PanelService[]{
+  return Array.isArray(items) && items.length>0 && items.length<=Object.keys(serviceInfo).length &&
+    new Set(items).size===items.length && Array.from(items).every(isPanelService);
+}
 export function panelServices(ext?:PluginExtension):PanelService[]{
   const runtime=ext?.runtime;
   if(!ext?.ui || (runtime?.type!=='quickjs' && runtime?.type!=='wasm') || runtime.bindings)return [];

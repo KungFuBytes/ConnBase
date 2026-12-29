@@ -1,6 +1,6 @@
 import type { BinlogPage, BinlogRequest, BinlogEvent } from './binlog';
 import type { BindingApi } from './toolBindings';
-import {connectionBindings,panelServices,type PanelService,type LocalTool} from './localTools';
+import {connectionBindings,panelServices,isPanelService,type PanelService,type LocalTool} from './localTools';
 
 export type ScriptEvent = Pick<BinlogEvent, 'position' | 'endPosition' | 'serverId' | 'eventType' | 'operation' | 'database' | 'table'>;
 export type ScriptInput = { text: string; events?: ScriptEvent[]; view?: import('./localTools').ViewContext };
@@ -19,13 +19,9 @@ export interface ProtocolProfile {
 }
 export type PluginChannel = 'ai' | 'mcp' | 'cli';
 export type PluginGrant = PluginChannel | PanelService;
-export const storagePermission={
-  label:'面板存储',
-  detail:'允许这个版本的面板在本机保存和读取最多 16 KiB 的设置。仅此插件包可用，撤销后保留已存内容。'
-};
 
 export function supportsGrant(tool:LocalTool,grant:PluginGrant){
-  if(grant==='storage:local')return tool.script==='extension' && !!tool.scriptHash && !tool.connector &&
+  if(isPanelService(grant))return tool.script==='extension' && !!tool.scriptHash && !tool.connector &&
     panelServices(tool.extension).includes(grant);
   return supportsChannel(tool,grant);
 }

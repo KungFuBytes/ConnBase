@@ -1,5 +1,6 @@
 import { ipcRenderer } from 'electron';
 import { scriptLimits } from '../../shared/types/pluginScript';
+import type {PanelEventBatch,PanelUnsubscribed,PanelService} from '../../../sdk';
 import type { AppSettings } from '../../shared/types/workspace';
 import styles from '../../../design-system/connbase.css';
 
@@ -43,10 +44,17 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
     });
     let visible=false,loaded=false;
     const ready=()=>{
-      if(loaded && visible && storage)frame.contentWindow?.postMessage({type:'connbase.ready'},'*');
+      if(loaded && visible && services.length)frame.contentWindow?.postMessage({type:'connbase.ready',services},'*');
     };
     ipcRenderer.on('panels:visible',()=>{visible=true;ready();});
-    const {html,theme,storage}:{html:string;theme:Theme;storage:boolean}=await ipcRenderer.invoke('panels:load');
+    const {html,theme,services}:{html:string;theme:Theme;services:PanelService[]}=await ipcRenderer.invoke('panels:load');
+    const storage=services.includes('storage:local');
+    const outstanding=new Map<string,{subscription:string;batch:string}>();
+    ipcRenderer.on('panels:events',(_event,data:PanelEventBatch|PanelUnsubscribed)=>{
+      if(data.type==='connbase.events')outstanding.set(data.service,{subscription:data.subscription,batch:data.batch});
+      else outstanding.delete(data.service);
+      frame.contentWindow?.postMessage(data,'*');
+    });
     current ??= theme === 'dark' ? 'dark' : 'light';
     frame.addEventListener('load', syncTheme);
     frame.addEventListener('load',()=>{loaded=true;ready();});
@@ -54,12 +62,40 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
       '<meta http-equiv="Content-Security-Policy" content="'+policy+'">'+
       '<style>'+styles+'</style>'+panelBridge+html;
     let busy=false,saving=false,started=0,count=0;
+    let observeStart=0,observeCount=0;
     window.addEventListener('message',async event=>{
       if (event.source!==frame.contentWindow || event.origin!=='null') return;
       if (event.data?.type==='connbase.panelFailed') return reportFailure();
-      if (event.data?.type!=='connbase.run' && event.data?.type!=='connbase.storage') return;
+      if(event.data?.type==='connbase.ack'){
+        const {subscription,batch}=event.data;
+        for(const [service,pending] of outstanding){
+          if(pending.subscription===subscription && pending.batch===batch){
+            outstanding.delete(service);
+            ipcRenderer.send('panels:ack',subscription,batch);
+            break;
+          }
+        }
+        return;
+      }
+      if(!['connbase.run','connbase.storage','connbase.observe'].includes(event.data?.type))return;
       const {id,text}=event.data;
       if (typeof id!=='string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) return;
+      if(event.data.type==='connbase.observe'){
+        const respond=(out:object)=>frame.contentWindow?.postMessage({type:'connbase.observed',id,...out},'*');
+        const {service,enabled}=event.data;
+        if(!services.includes(service) || !service.startsWith('events:') || typeof enabled!=='boolean' ||
+          Object.keys(event.data).length!==4)return respond({error:'此面板没有声明该事件或请求无效'});
+        const now=performance.now();
+        if(now-observeStart>=1000){observeStart=now;observeCount=0;}
+        if(++observeCount>32)return respond({error:'订阅操作过于频繁'});
+        try{
+          const result=await ipcRenderer.invoke('panels:observe',service,enabled);
+          if(!enabled)outstanding.delete(service);
+          respond(result);
+        }
+        catch{respond({error:'无法更新事件订阅，请检查插件状态'});}
+        return;
+      }
       if(event.data.type==='connbase.storage'){
         const respond=(out:object)=>frame.contentWindow?.postMessage({type:'connbase.storageResult',id,...out},'*');
         if(!storage)return respond({error:'插件未声明面板存储'});

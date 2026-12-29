@@ -4,6 +4,7 @@ import {useAppStore} from '../../store/useAppStore';
 import { BINLOG_READER } from '../../../shared/types/binlog';
 import { binlogRequirement, driverLabel, extensionLabel as runtimeLabel } from '../../../shared/plugins/labels';
 import { supportsChannel } from '../../../shared/types/pluginScript';
+import {isPanelService,serviceInfo} from '../../../shared/types/localTools';
 import {routineLabel,type BindingSelection,type SqlRoutine} from '../../../shared/types/toolBindings';
 import { Fragment } from 'react';
 import { DbIcon } from '../common/DbIcon';
@@ -83,7 +84,6 @@ const permissionText: Record<string, string> = {
   'network:connection': '连接指定主机',
   'process:local': '启动本机程序',
   'ui:panel': '自定义面板',
-  'storage:local': '可授权面板保存本机设置',
   'ai:tool': '可授权 AI 调用',
 };
 
@@ -119,7 +119,7 @@ export function ExtensionInfo({ extension }: { extension: PluginExtension }) {
   return <div className="px-info">
     <div className="cb-row ex-line">
       <span className="ex-tag" data-kind="active">{extensionLabel(extension)}</span>
-      {permissions.map(p => <span key={p} title={p} className="ex-tag">{permissionText[p] ?? p}</span>)}
+      {permissions.map(p => <span key={p} title={p} className="ex-tag">{isPanelService(p)?serviceInfo[p].label:permissionText[p] ?? p}</span>)}
       {!permissions.length && <span>未申请额外权限</span>}
     </div>
     {connectionBindings(extension).length>0 && <BindingRequirements extension={extension}/>}

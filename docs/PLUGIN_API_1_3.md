@@ -129,7 +129,7 @@ ScriptResult 序列化后上限 256 KiB。text 结果只有 type 和字符串 te
 
 示例用 `node cli.cjs init settings --panel-state` 生成。QuickJS 或 Wasm 工具需要 `ui: true`、`runtime.services: ["storage:local"]` 和顺序一致的 `permissions: ["ui:panel", "storage:local"]`。如需 AI，将 `ai:tool` 加在末尾。禁止同时声明连接绑定。面板存储默认为关闭，用户在「调用权限」中确认后生效。
 
-面板首次显示或重新可见时，宿主会向声明本服务的面板发送 `{type:"connbase.ready"}`。这只表示面板可以发起请求。首次读取时要检查最近的用户输入，避免重复通知覆盖尚未保存的改动。依次发送请求，每次都等待对应的 `connbase.storageResult`。
+面板首次显示或重新可见时，宿主会向声明服务的面板发送 `{type:"connbase.ready",services}`。`services` 列出清单中的服务，实际授权以每次请求的检查结果为准。首次读取时要检查最近的用户输入，避免重复通知覆盖尚未保存的改动。依次发送请求，每次都等待对应的 `connbase.storageResult`。
 
 ```js
 parent.postMessage({type:"connbase.storage", id:"load", op:"get", key:"indent"}, "*")
@@ -140,6 +140,46 @@ parent.postMessage({type:"connbase.storage", id:"reset", op:"delete", key:"inden
 以上为三条独立消息的格式示例。响应须核对 `event.source === parent`、类型和请求 id。成功时携带 `value`，读取返回字符串，未设置或写入、删除成功返回 `null`。失败时仅携带 `error` 说明原因。读取出错时要提示用户并保留原值。请求 id 与运行协议相同。键名匹配 `^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$`。单个值须为不含 NUL 的 UTF-8 字符串，最多 4 KiB。每包最多 32 项，全部键值对以 JSON 数组编码后最多 16 KiB。一个面板一次只允许一个存储请求，每秒最多 16 次。
 
 宿主从当前包推导存储范围。工作台和独立窗口在获授权后共享同一包的已保存设置，输入和运行结果仍各自保留。未授权、隐藏、停用、锁定、换包时无法继续访问。撤销会关闭面板，保留已保存的设置。数据由本机系统安全存储加密。仅用于界面偏好，禁止保存凭据或业务数据。该服务不会开放任意文件访问、网络、跨包读取或外部调用。
+
+### 订阅工作区事件
+
+使用 `node cli.cjs init monitor --observe` 生成[工作区动态](../examples/sdk/observe/panel.html)。仅限无连接绑定的 QuickJS 和 Wasm 面板。只观察查询时，在 `extension.runtime` 设置 `services: ["events:queries"]`，并声明 `ui: true` 和 `permissions: ["ui:panel","events:queries"]`。申请多项服务时，按[清单顺序](../sdk/MANIFEST.md)逐一列出。每一类默认关闭，用户在「调用权限」单独授权，范围为整个工作区。
+
+| 服务 | 可见信息 |
+| --- | --- |
+| `events:connections` | 正式连接、失败、隧道中断和断开。用随机会话标识关联同一次连接，连接失败无标识，重连生成新标识。 |
+| `events:queries` | 编辑器、手动事务、临时写入及预计执行计划的任务状态。查询按整批和逐语句返回耗时与成功、失败或取消状态。语句序号从 0 开始，消息只报告序号。 |
+| `events:transfers` | 导入导出任务的预览、写入、提交或导出进度，包含已处理行数，可选总行数与表序号。写入临时文件后仍可能取消或失败。 |
+| `events:ai` | 模型任务开始、工具调用、等待审批、工具结束、任务完成或失败。此权限不会开放 AI 调用工具的入口。 |
+| `events:plugins` | 安装、启用、停用、移除和面板启动、启动失败或关闭。 |
+
+每个事件包含 `id`、`tsMs`、`kind` 和 `payload`。查询、传输和模型任务另有随机 `task`。字段见 [PanelObservation](../sdk/index.d.ts)。宿主只发送表中的状态，不附带 SQL、参数、结果、错误正文、连接配置、插件标识、文件路径、模型输入输出和工具参数。
+
+```js
+let token
+window.addEventListener('message', ({ source, data }) => {
+  if (source !== parent) return
+  if (data?.type === 'connbase.observed' && data.id === 'watch-1') {
+    if (data.error) return console.warn(data.error)
+    token = data.subscription
+  }
+  if (!token || data?.service !== 'events:queries' || data.subscription !== token) return
+  if (data.type === 'connbase.revoked') token = null
+  if (data.type !== 'connbase.events') return
+  try {
+    if (data.skipped) console.warn('遗漏条数', data.skipped)
+    for (const event of data.events) console.log(event.kind, event.payload)
+  } finally {
+    parent.postMessage({type:'connbase.ack', subscription:token, batch:data.batch}, '*')
+  }
+})
+// 在可见面板中由用户触发。
+parent.postMessage({type:'connbase.observe', id:'watch-1', service:'events:queries', enabled:true}, '*')
+```
+
+请求 id 格式与运行协议相同。每个实例每秒最多 32 次订阅操作。同类重复订阅返回原标识。使用新的请求 id 和 `enabled:false` 停止订阅，收到 `connbase.observed` 后按对应 id 清除标识，成功时 `subscription` 为 `null`。撤销授权会收到 `connbase.revoked`，同一面板的其他类别继续生效。
+
+切换标签后已有订阅继续接收事件。每个面板每类同时最多有一个未确认批次，每批最多 32 条。确认前最多缓存最近 128 条，溢出时丢弃最早的记录，在下一批的 `skipped` 报告遗漏数。过期确认无效。面板关闭、插件停用或替换、工作区锁定时清理订阅和队列。重新订阅不会重放历史或补发旧任务的完成通知。
 
 ### 工作台与结果视图
 

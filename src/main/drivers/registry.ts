@@ -69,6 +69,7 @@ export class ConnectionRegistry {
 
   onTunnelLost?: (id: string, connectedAt?:string) => void;
   onSessionClosed?: (id: string) => void;
+  onSessionEvent?: (action:'opened'|'failed'|'lost'|'closed',session?:object)=>void;
   private readonly closeListeners = new Set<(id: string) => void>();
 
   subscribeSessionClosed(listener: (id: string) => void) {
@@ -137,7 +138,7 @@ export class ConnectionRegistry {
       }
       const session = this.sessions.get(id);
       if (!session || !task.tunnel || session.tunnel !== task.tunnel) return;
-      void this.closeSession(id);
+      void this.closeSession(id,true);
       this.onTunnelLost?.(id, session.state.connectedAt);
     };
   }
@@ -366,9 +367,11 @@ export class ConnectionRegistry {
       };
       this.sessions.set(config.id, { config:task.config, driver:task.driver, jump:task.jump, adapter,
         tunnelSource:task.tunnelSource, tunnel:task.tunnel, state });
+      this.onSessionEvent?.('opened',state);
       return state;
     } catch (err) {
       await closeResources(task);
+      if(!task.cancelled)this.onSessionEvent?.('failed');
       const {message,diagnostic}=connectionFailure(task.tunnel?.failure ?? err,task.step,config);
       return {
         connectionId: config.id,
@@ -381,10 +384,12 @@ export class ConnectionRegistry {
     }
   }
 
-  private async closeSession(id: string) {
+  private async closeSession(id: string,lost=false) {
     const session = this.sessions.get(id);
     if (!session) return;
     this.sessions.delete(id);
+    if(lost)this.onSessionEvent?.('lost',session.state);
+    this.onSessionEvent?.('closed',session.state);
     for (const listener of this.closeListeners) {
       try { listener(id); } catch { /* Always finish disconnecting the remaining resources. */ }
     }
@@ -412,7 +417,7 @@ export class ConnectionRegistry {
     }
     await Promise.all([...this.sessions].map(async ([id, session]) => {
       if (id !== source && session.tunnelSource !== source) return;
-      const closing = this.closeSession(id);
+      const closing = this.closeSession(id,id!==source);
       if (id !== source) this.onTunnelLost?.(id,session.state.connectedAt);
       await closing;
     }));

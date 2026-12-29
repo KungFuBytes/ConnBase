@@ -1,4 +1,5 @@
 import {EventEmitter} from 'node:events';
+import {setImmediate as tick} from 'node:timers/promises';
 import type {BrowserWindow} from 'electron';
 import {expect,it,vi} from 'vitest';
 import {PluginPanels} from '../src/main/plugins/panels';
@@ -33,14 +34,15 @@ function deferred<T>(){
   return {promise,resolve};
 }
 const bounds={x:100,y:100,width:600,height:400};
-async function fixture(native=false){
+async function fixture(native=false,observe=false){
   const tool:LocalTool={...extensionBase,author:'Example',enabled:true,filter:{},scriptHash:'a'.repeat(64),
-    extension:{runtime:native?runtimes.stdio:runtimes.quickjs,ui:true,ai:false}};
+    extension:{runtime:native?runtimes.stdio:observe?{...runtimes.quickjs,services:['events:queries','events:plugins']}:runtimes.quickjs,ui:true,ai:false}};
   const done=deferred<{result:string}>(),answer=deferred<boolean>();
   const scripts={run:vi.fn((_request:{requestId:string})=>done.promise),cancel:vi.fn()};
   const lookup=vi.fn(()=>tool);
   const confirm=vi.fn(()=>answer.promise);
-  const panels=new PluginPanels(scripts as unknown as ScriptHost,lookup,'light',confirm,{request:vi.fn()});
+  const pin=vi.fn(():()=>boolean=>()=>true);
+  const panels=new PluginPanels(scripts as unknown as ScriptHost,lookup,'light',confirm,{request:vi.fn()},{pin});
   const parent=Object.assign(new EventEmitter(),{mainFrame:{},isDestroyed:()=>false,getZoomFactor:()=>1,send:vi.fn(),focus:vi.fn()});
   const window=Object.assign(new EventEmitter(),{webContents:parent,isDestroyed:()=>false,
     getContentBounds:()=>({width:1000,height:800}),
@@ -50,12 +52,41 @@ async function fixture(native=false){
   const token=await mount();
   const view=window.contentView.addChildView.mock.calls[0][0];
   const sender=view.webContents;
-  const handlers=new Map<string,(event:object,text?:string)=>Promise<unknown>>(sender.ipc.handle.mock.calls);
+  const handlers=new Map<string,(event:object,...args:unknown[])=>Promise<unknown>>(sender.ipc.handle.mock.calls);
   const run=(frame=sender.mainFrame)=>handlers.get('panels:run')!({sender,senderFrame:frame},'input');
   const show=()=>panels.place(owner,token,bounds);
   const hide=()=>panels.place(owner,token,null);
-  return {panels,tool,lookup,scripts,confirm,answer,done,window,parent,owner,token,mount,view,sender,run,show,hide};
+  return {panels,tool,lookup,scripts,confirm,answer,done,window,parent,owner,token,mount,view,sender,run,show,hide,handlers,pin};
 }
+
+it('requires declared service, visible panel, current grant and the owning frame for a subscription',async()=>{
+  const f=await fixture(false,true);
+  const observe=f.handlers.get('panels:observe')!;
+  const event={sender:f.sender,senderFrame:f.sender.mainFrame};
+  const start=()=>observe(event,'events:plugins',true);
+  expect(start).toThrow();
+  f.show();
+  expect(()=>observe(event,'events:connections',true)).toThrow();
+  expect(()=>observe({...event,senderFrame:{}},'events:plugins',true)).toThrow();
+  f.pin.mockReturnValueOnce(()=>false);
+  expect(start()).toHaveProperty('error');
+  const initial=start();
+  expect(start()).toEqual(initial);
+  observe(event,'events:queries',true);
+  f.panels.events.plugin('installed');
+  f.panels.revokeEvent(f.tool.id,'events:plugins');
+  await f.panels.events.query('editor',undefined,async()=>({hasError:false,totalDurationMs:0,results:[]}));
+  await tick();
+  const sent=()=>f.sender.send.mock.calls.filter(([channel]:string[])=>channel==='panels:events').map((args:unknown[])=>args[1]);
+  expect(sent()).toMatchObject([{type:'connbase.revoked',service:'events:plugins'},
+    {type:'connbase.events',service:'events:queries'}]);
+  expect(start()).not.toEqual(initial);
+  f.panels.events.plugin('enabled');
+  f.panels.closeAll();
+  await tick();
+  expect(sent()).toHaveLength(2);
+  expect(start).toThrow();
+});
 
 it('restricts guest calls to the selected view, sender frame and owning window',async()=>{
   const f=await fixture();

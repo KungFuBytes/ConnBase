@@ -1,0 +1,110 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+body.cbui-panel { min-height:100vh; gap:var(--cb-space-3); font-size:var(--cb-font-body) }
+header,.topics { flex-wrap:wrap }
+header output { margin-right:auto }
+small,output,time,th { color:var(--cb-secondary); font-size:var(--cb-font-sm) }
+button[aria-pressed=true] { color:var(--cb-accent); border-color:currentColor }
+table { width:100%; border-collapse:collapse; text-align:left; font-variant-numeric:tabular-nums }
+td,th { padding:var(--cb-space-2); border-bottom:1px solid var(--cb-border); overflow-wrap:anywhere }
+th { font-weight:500 }
+td:nth-child(2) { font-weight:600 }
+[role=alert] { color:var(--cb-danger) }
+[hidden] { display:none }
+</style></head><body class="cbui-panel cbui-stack">
+<header class="cbui-row">
+  <h1 class="cbui-title">工作区动态</h1>
+  <output id="summary">未订阅</output>
+  <button class="cbui-button" id="clear" data-variant="ghost">清空记录</button>
+</header>
+<section class="cbui-row topics" aria-label="事件订阅"></section>
+<small>在「调用权限」授权后，点击类别开始或停止接收。仅保留最近 100 条。</small>
+<div id="warning" role="alert" hidden></div>
+<table aria-label="事件记录">
+  <thead><tr><th>时间</th><th>事件</th><th>详情</th></tr></thead>
+  <tbody></tbody>
+</table>
+<small id="empty">订阅后，打开连接或运行一条 SQL 即可查看动态。</small>
+<script>
+const topics={'events:connections':'连接事件','events:queries':'查询事件','events:transfers':'传输事件',
+  'events:ai':'模型事件','events:plugins':'插件事件'}
+const names={
+  'connection.opened':'已连接','connection.closed':'已断开','connection.open_failed':'连接失败',
+  'connection.liveness_lost':'隧道中断','query.started':'查询开始','query.message':'语句消息',
+  'query.finished':'查询结束','transfer.progress':'传输进度','ai.started':'模型任务开始',
+  'ai.tool_started':'工具调用','ai.approval_required':'等待审批','ai.tool_finished':'工具完成',
+  'ai.finished':'模型任务结束','ai.error':'模型任务失败','plugin.activated':'面板打开',
+  'plugin.activate_failed':'面板加载失败','plugin.stopped':'面板关闭','plugin.installed':'安装插件',
+  'plugin.enabled':'启用插件','plugin.disabled':'停用插件','plugin.removed':'卸载插件'
+}
+const states={ok:'完成',error:'失败',cancelled:'已取消'}
+const phases={write:'写入',commit:'提交',preview:'预览',export:'导出'}
+const modes={editor:'SQL 编辑器',transaction:'手动事务',temporary:'临时写入',explain:'预计执行计划'}
+const active=new Map(), pending=new Map(), controls=new Map()
+const el=id=>document.getElementById(id)
+const list=document.querySelector('tbody')
+let seq=0, skipped=0
+function refresh(){
+  el('summary').textContent=(active.size?'已订阅 '+active.size+' 类':'未订阅')+(skipped?' · 已遗漏 '+skipped+' 条':'')
+  el('empty').hidden=!!list.children.length
+  for(const [key,button] of controls){
+    button.setAttribute('aria-pressed',String(active.has(key)))
+    button.textContent=(active.has(key)?'停止':'订阅')+topics[key]
+  }
+}
+for(const key of Object.keys(topics)){
+  const button=document.createElement('button')
+  button.className='cbui-button'
+  button.onclick=()=>{
+    const id='observe-'+(++seq)
+    pending.set(id,key)
+    button.disabled=true
+    parent.postMessage({type:'connbase.observe',id,service:key,enabled:!active.has(key)},'*')
+  }
+  controls.set(key,button)
+  document.querySelector('.topics').append(button)
+}
+function warn(text){
+  el('warning').textContent=text
+  el('warning').hidden=!text
+}
+function add(event){
+  const p=event.payload, row=document.createElement('tr')
+  row.dataset.kind=event.kind
+  const title=p.scope==='statement'?'语句 '+(p.statementIndex+1):names[event.kind]
+  const details=p.status?states[p.status]+' · '+p.durationMs+' ms':
+    p.phase?phases[p.phase]+' · '+p.rows+' 行':p.mode?modes[p.mode]:
+    p.session?'会话 '+p.session.slice(0,8):event.task?'任务 '+event.task.slice(0,8):'—'
+  for(const value of [new Date(event.tsMs).toLocaleTimeString('zh-CN',{hour12:false}),title,details]){
+    const cell=document.createElement('td')
+    cell.textContent=value
+    row.append(cell)
+  }
+  list.prepend(row)
+  while(list.children.length>100)list.lastChild.remove()
+}
+window.addEventListener('message',event=>{
+  if(event.source!==parent)return
+  const reply=event.data
+  if(reply?.type==='connbase.observed' && pending.has(reply.id)){
+    const key=pending.get(reply.id)
+    pending.delete(reply.id)
+    controls.get(key).disabled=false
+    if(reply.subscription)active.set(key,reply.subscription)
+    else active.delete(key)
+    warn(reply.error||'')
+  }else if(reply?.type==='connbase.revoked' && active.get(reply.service)===reply.subscription){
+    active.delete(reply.service)
+    warn(topics[reply.service]+'权限已撤销')
+  }else if(reply?.type==='connbase.events'){
+    const {subscription,batch}=reply
+    try{
+      if(active.get(reply.service)!==subscription)return
+      skipped+=reply.skipped
+      reply.events.forEach(add)
+    }finally{parent.postMessage({type:'connbase.ack',subscription,batch},'*')}
+  }else return
+  refresh()
+})
+el('clear').onclick=()=>{list.replaceChildren();skipped=0;refresh()}
+refresh()
+</script></body></html>

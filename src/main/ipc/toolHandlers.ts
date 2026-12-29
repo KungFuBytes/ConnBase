@@ -14,7 +14,8 @@ import {toolRevision} from '../../shared/utils/binlogAnalysis';
 import { ProtocolHost } from '../plugins/protocolHost';
 import { requireValid } from '../tools/localToolPackage';
 import { resolveMembers } from '../plugins/extensionProgram';
-import { storagePermission, supportsGrant, type PluginGrant, type ProtocolProfile, type ScriptRequest } from '../../shared/types/pluginScript';
+import { supportsGrant, type PluginGrant, type ProtocolProfile, type ScriptRequest } from '../../shared/types/pluginScript';
+import {isEventService,isPanelService,serviceInfo} from '../../shared/types/localTools';
 import { pluginCatalog } from '../../shared/plugins/catalog';
 import { app, dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import type { ConnectionRegistry } from '../drivers/registry';
@@ -111,7 +112,8 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     return tool;
   },theme,(owner,tool)=>
     confirm(owner,'允许面板启动本机程序？',tool.name+'\n'+grants.executable(tool)+'\n该程序以当前用户权限运行。','运行'),
-    new PanelStorage(directory,vault,grants));
+    new PanelStorage(directory,vault,grants),grants);
+  registry.onSessionEvent=(action,session)=>panels.events.connection(action,session);
   function invalidate() {
     bindings.invalidate();
     snapshots.tasks.invalidate();
@@ -160,6 +162,10 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     if (!enabled) {
       pendingAccess.delete(id);
       grants.grant(tool,channel,false);
+      if(isEventService(channel)){
+        panels.revokeEvent(id,channel);
+        return;
+      }
       if(channel==='storage:local'){
         panels.closeTool(id);
         return;
@@ -187,19 +193,21 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     };
     try {
       verify();
-      const label={ai:'ConnBase AI',mcp:'MCP 客户端',cli:'ConnBase CLI','storage:local':storagePermission.label}[channel];
-      const detail=channel==='storage:local'?storagePermission.detail:channel==='ai'
+      const label=isPanelService(channel)?serviceInfo[channel].label:{ai:'ConnBase AI',mcp:'MCP 客户端',cli:'ConnBase CLI'}[channel];
+      const detail=isPanelService(channel)?serviceInfo[channel].detail:channel==='ai'
         ? '模型可传入文本，执行结果会返回给当前模型。请先确认模型和插件可信。'
         : '持有本机桥接令牌的调用方可通过此入口传入文本并获取执行结果，无需逐次确认。';
       const scope=tool.script==='mysql-binlog'
         ? '\n插件还可读取桥接允许的 MySQL 连接中指定页的 Binlog 事件元数据，包括库表名、操作和位置。'
         : members.length ? '\n将按顺序调用 '+members.map(p=>p.id+' v'+p.version).join('、')+'。' : '';
-      const title=channel==='storage:local'?'允许插件在本机保存面板设置？':'允许 '+label+' 调用此插件？';
+      const title=isEventService(channel)?'允许此插件订阅'+label+'？':
+        channel==='storage:local'?'允许插件在本机保存面板设置？':'允许 '+label+' 调用此插件？';
+      const notice=isEventService(channel)?'\n授权范围为本工作区所有连接。面板打开期间可在后台接收，关闭即停止。':'';
       if (!await confirm(window()!,title,
-        tool.name+' · '+tool.id+' v'+tool.version+'\n'+detail+scope,'确认授权')) return;
+        tool.name+' · '+tool.id+' v'+tool.version+'\n'+detail+scope+notice,'确认授权')) return;
       verify();
       grants.grant(tool,channel,true);
-      if(channel!=='storage:local')snapshots.revoke();
+      if(!isPanelService(channel))snapshots.revoke();
     } finally {
       if (pendingAccess.get(id)===pending) pendingAccess.delete(id);
     }
@@ -316,6 +324,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     protocols.requireIdle(pending.id);
     const rows = tools.install(token);
     reset(pending.id);
+    panels.events.plugin('installed');
     return rows;
   });
   handle('tools:setEnabled', (id: string, enabled: boolean) => {
@@ -324,6 +333,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     tools.setEnabled(id, enabled);
     if (!enabled) reset(id);
     else invalidate();
+    panels.events.plugin(enabled?'enabled':'disabled');
     return tools.list();
   });
   handle('tools:uninstall', (id: string) => {
@@ -331,6 +341,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     protocols.requireIdle(id);
     tools.uninstall(id);
     reset(id);
+    panels.events.plugin('removed');
     return tools.list();
   });
   handle('binlog:check', (id: string, ref: Pick<LocalTool,'id'|'version'>) => binlog.check(id,ref));
