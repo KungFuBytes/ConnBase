@@ -6,7 +6,7 @@ import { PluginSnapshots } from '../plugins/pluginSnapshots';
 import {ToolBindings} from '../plugins/toolBindings';
 import type {BindingRef,BindingRequest,BindingRun} from '../../shared/types/toolBindings';
 import { SnapshotSources } from '../plugins/snapshotSources';
-import type { SnapshotRequest, ToolQueryRequest } from '../../shared/types/pluginSnapshot';
+import type { SnapshotRequest, TaskViewRequest, ToolQueryRequest } from '../../shared/types/pluginSnapshot';
 import { ExtensionGrants, identity, fingerprint } from '../plugins/extensionGrants';
 import { PluginPanels } from '../plugins/panels';
 import { ProtocolHost } from '../plugins/protocolHost';
@@ -107,6 +107,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     confirm(owner,'允许面板启动本机程序？',tool.name+'\n'+grants.executable(tool)+'\n该程序以当前用户权限运行。','运行'));
   function invalidate() {
     bindings.invalidate();
+    snapshots.tasks.invalidate();
     snapshots.revoke();
     scripts.invalidate();
     protocols.invalidate();
@@ -139,6 +140,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     resetPreview();
     snapshots.revoke();
     snapshots.sources.clear();
+    snapshots.tasks.clear();
     pendingAccess.clear(); panels.closeAll(); scripts.cancelAll(); protocols.close(); binlog.cancelAll();
   }
   app.on('before-quit',shutdown);
@@ -229,6 +231,11 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   handle('protocol:disconnect',(id:string)=>protocols.disconnect(id));
   handle('protocol:delete',(id:string)=>protocols.remove(id));
   handle('protocol:send',(id:string,text:string,requestId:string)=>protocols.send(id,text,requestId));
+  handle('plugins:previewTask',(request:TaskViewRequest)=>snapshots.previewTask(request));
+  handle('plugins:forgetTask',(source:string)=>{
+    snapshots.tasks.forget(source);
+    snapshots.invalidate();
+  });
   handle('plugins:previewSnapshot', (request: SnapshotRequest) => snapshots.preview(request));
   handle('plugins:previewToolQuery', (request: ToolQueryRequest) => snapshots.previewQuery(request));
   handle('plugins:runSnapshot', (token: string) => snapshots.run(token));
@@ -236,9 +243,28 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   handle('plugins:listBindings',(tool:BindingRef)=>bindings.list(tool));
   handle('plugins:listConnectionBindings',(id:string)=>bindings.forConnection(id));
   handle('plugins:grantBinding',(request:BindingRequest)=>bindings.grant(request));
-  handle('plugins:revokeBinding',(token:string)=>bindings.revoke(token));
-  handle('plugins:runBound',(request:BindingRun)=>bindings.run(request));
-  handle('plugins:run',(request: ScriptRequest)=>scripts.run(request));
+  handle('plugins:revokeBinding',(token:string)=>{
+    bindings.revoke(token);
+    snapshots.invalidate();
+  });
+  handle('plugins:runBound',async(request:BindingRun)=>{
+    const result=await bindings.run(request);
+    const {tool,tokens}=request;
+    const taskSource=snapshots.tasks.capture(tool,result,()=>{
+      const live=bindings.list(tool);
+      requireValid(tokens.every(t=>live.some(g=>g.token===t)),'来源工具授权已撤销');
+    });
+    return {result,taskSource};
+  });
+  handle('plugins:run',async(request:ScriptRequest)=>{
+    const response=await scripts.run(request);
+    const connection=request.binlog?.connectionId;
+    const session=connection && registry.getSession(connection);
+    const taskSource=snapshots.tasks.capture(request,response.result,()=>{
+      if(connection)requireValid(registry.getSession(connection)===session,'来源连接已断开');
+    });
+    return {...response,taskSource};
+  });
   handle('plugins:cancel',(id: string)=>{ bindings.cancel(id);scripts.cancel(id); protocols.cancel(id); });
   registry.plugins.attach(tools);
   handle('tools:list', () => tools.list());

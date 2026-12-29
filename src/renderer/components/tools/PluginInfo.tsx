@@ -123,7 +123,9 @@ export function ExtensionInfo({ extension }: { extension: PluginExtension }) {
     </div>
     {connectionBindings(extension).length>0 && <BindingRequirements extension={extension}/>}
       {views.map(v=><div className="break-all" key={v.id}>
-        {v.slot==='workbench'?'工作台标签':'结果视图'} · {v.label} · {v.id}{v.slot==='result'?'（每次单独确认快照）':''}
+        {v.slot==='workbench'?'工作台标签':v.slot==='task'?'任务视图':'结果视图'} · {v.label} · {v.id}
+        {v.slot==='task' && ' · '+v.source+' · '+v.output}
+        {v.slot!=='workbench' && '（每次单独确认快照）'}
       </div>)}
     {runtime.type === 'protocol' && runtime.deviceModels && <div>声明适配 · {runtime.deviceModels.join('、')}</div>}
     {runtime.type === 'pipeline' && <code>{runtime.steps.map(step => step.id + ' v' + step.version).join(' → ')}</code>}

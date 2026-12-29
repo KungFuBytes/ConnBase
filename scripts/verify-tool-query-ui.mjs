@@ -111,9 +111,10 @@ try {
       const review=page.getByRole('dialog',{name:'核对工具与权限'});
       await review.getByText(key,{exact:true}).waitFor();
       const {views}=JSON.parse(await readFile(join(folder,'manifest.json'),'utf8')).extension.runtime;
-      assert.equal(await review.getByText(/^(工作台标签|结果视图) · /).count(),views.length);
-      for(const {id,slot,label} of views){
+      assert.equal(await review.getByText(/^(工作台标签|结果视图|任务视图) · /).count(),views.length);
+      for(const {id,slot,label,source,output} of views){
         const expected=slot==='workbench'?'工作台标签 · '+label+' · '+id:
+          slot==='task'?'任务视图 · '+label+' · '+id+' · '+source+' · '+output+'（每次单独确认快照）':
           '结果视图 · '+label+' · '+id+'（每次单独确认快照）';
         await review.getByText(expected,{exact:true}).waitFor();
       }

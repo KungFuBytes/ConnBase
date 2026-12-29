@@ -123,9 +123,11 @@ ui 为 true 时必须包含 panel.html。由独立窗口中的隔离 iframe 承�
 
 ### 工作台与结果视图
 
-QuickJS 和 Wasm 可在 `extension.runtime.views` 数组中按顺序注册 1 至 8 个入口。每项声明包内唯一的 `id`、类型 `slot`（`workbench` 或 `result`）和同类中唯一的显示名 `label`。带连接角色的工具只可注册工作台。注册本身不分配查询、面板、文件或网络权限。详见[清单约束](../sdk/MANIFEST.md#工作台标签和结果视图)和[可运行示例](../examples/sdk/workbench/manifest.json)。
+QuickJS 和 Wasm 可在 `extension.runtime.views` 数组中按顺序注册 1 至 8 个入口。每项声明包内唯一的 `id`、类型 `slot`（`workbench`、`result` 或 `task`）和同类中唯一的显示名 `label`。带连接角色的工具只可注册工作台。注册本身不分配查询、面板、文件或网络权限。详见[清单约束](../sdk/MANIFEST.md#工作台标签和结果视图)和[可运行示例](../examples/sdk/workbench/manifest.json)。
 
 运行时通过 `view.id` 和 `view.slot` 区分入口。QuickJS 读取 `{text, view}`，Wasm 读取同一对象的 UTF-8 JSON 字节。没有视图时，QuickJS 不含 `view`，Wasm 只接收文本字节。工作台的标签实例、连接凭据和会话标识留在客户端。结果视图逐次确认[单次行快照](插件数据快照.md#在原表中查看插件结果)，不传 SQL、连接配置或页面句柄。页面使用现有输出类型，HTML 按文本显示。
+
+[任务结果视图](插件数据快照.md#查看任务结果)额外声明 `source`（来源工具标识）和 `output`（`text`、`json` 或 `table`）。主进程按成功运行时的工具版本和当前授权核对来源，确认后交付 `TaskViewInput` 的 JSON 文本。该视图不继承来源的连接权限。来源输出不会自动送到 AI、MCP、CLI 或其他视图。
 
 ### 工具连接角色
 

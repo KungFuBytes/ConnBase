@@ -41,10 +41,13 @@
 
 用 `node cli.cjs init stats --workbench` 创建[示例](../examples/sdk/workbench/manifest.json)，运行 `node cli.cjs check stats` 查看入口，再用 `node cli.cjs pack stats stats.cbp` 打包。QuickJS 和 Wasm 工具可以在 `extension.runtime` 中声明 `"views": [{"id":"characters","slot":"workbench","label":"字符统计"},{"id":"columns","slot":"result","label":"列值统计"}]`。
 
-- `views` 可省略。声明时用数组按显示顺序列出 1 至 8 个入口，每项只含 `id`、`slot` 和 `label`。对象形式、空数组、额外字段及重复标识会被拒绝。
+- `views` 可省略。声明时用数组按显示顺序列出 1 至 8 个入口，每项都要提供 `id`、`slot` 和 `label`，只有任务视图另需 `source` 和 `output`。对象形式、空数组、额外字段及重复标识会被拒绝。
 - `id` 在包内唯一，符合 `^[a-z][a-z0-9_-]{0,31}$`。`label` 在同一 `slot` 内唯一，允许 1 至 32 个字母、汉字、数字、空格、下划线、点或短横线，首尾不留空格。请用标识判断入口，名称只用于显示。
 - `workbench` 在命令面板和工具箱中按名称打开工作台。每个视图和目标各自保留输入与输出。声明 `bindings` 时，连接、表或例程菜单会固定发起菜单的角色和目标。每个角色都得授权。同一窗口和连接会话中，同一工具的同一角色共用授权。目标冲突时，须撤销并重新核对。
 - `result` 接收用户核对过的一次选中行快照。输入的 `text` 是包含 `kind: "rows"`、`columns` 和 `rows` 的 JSON 文本。每次发送须单独授权。带 `bindings` 的工具只能声明工作台。
+- `task` 接收桌面工具在一次成功运行后生成的[完整输出](../docs/插件数据快照.md#查看任务结果)。例如 `{"id":"report","slot":"task","label":"统计报告","source":"example.cell-stats","output":"text"}`。`source` 是确切的来源工具标识，不允许通配符。`output` 取 `text`、`json` 或 `table`。两者同时匹配时才显示入口。接收方不能声明连接角色，来源工具可以有自己的连接授权。
+
+任务视图的 `text` 是 `TaskViewInput` 的 JSON，例如 `{"kind":"task","source":"example.cell-stats","result":{"type":"text","text":"字符数 7"}}`。完整快照最多 64 KiB。每次都要预览并授权，用户取消、关闭来源、撤权或插件失效后不能继续交付。交付的是工具输出，宿主不会额外附上输入、连接配置、原始事件页或角色令牌。输出本身可能包含原值，发布工具前请先检查。
 
 QuickJS 在 `run({text, view})` 中用 `view.id` 和 `view.slot` 区分入口。Wasm 从原有的指针和长度读取 UTF-8 编码的 `{"text":"示例","view":{"id":"characters","slot":"workbench"}}`。普通运行时 QuickJS 不含 `view`，Wasm 直接接收 `text` 的 UTF-8 字节。始终核对输入格式，不要根据文本内容推断授权。
 

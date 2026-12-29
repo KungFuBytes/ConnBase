@@ -48,11 +48,20 @@ it('routes workbench input and refuses to impersonate a result view from ordinar
     {view:{id:'size',slot:'result'}},{workbenchId:undefined}]){
     await expect(owner.run({...base,...invalid})).rejects.toThrow();
   }
-  await expect(owner.run(base,undefined,'size')).rejects.toThrow();
-  await expect(owner.run({...base,workbenchId:'lines'},()=>{},'columns')).rejects.toThrow();
-  await expect(owner.run(base,()=>{},'lines')).rejects.toThrow();
+  await expect(owner.run(base,undefined,{slot:'result',id:'size'})).rejects.toThrow();
+  await expect(owner.run({...base,workbenchId:'lines'},()=>{},{slot:'result',id:'columns'})).rejects.toThrow();
+  await expect(owner.run(base,()=>{},{slot:'task',id:'columns'})).rejects.toThrow();
+  await expect(owner.run(base,()=>{},{slot:'workbench',id:'lines'})).rejects.toThrow();
   const text=JSON.stringify({kind:'rows',columns:['c1'],rows:[['***']]});
-  expect((await owner.run({...base,text},()=>{},'size')).result).toEqual({type:'text',text:'1 行，1 列'});
+  expect((await owner.run({...base,text},()=>{},{slot:'result',id:'size'})).result).toEqual({type:'text',text:'1 行，1 列'});
+  const task={slot:'task' as const,id:'report'};
+  const body={kind:'task',source:tool.id,result:{type:'text',text:'字符数 7'}};
+  const report=(value:unknown)=>owner.run({...base,text:JSON.stringify(value)},()=>{},task);
+  expect((await report(body)).result).toEqual({type:'table',columns:['统计项','数量'],rows:[['字符数',7]]});
+  for(const input of [{...body,source:'other'},{...body,result:{type:'json',value:7}},
+    {...body,result:{type:'text',text:7}},{...body,input:'secret'}]){
+    await expect(report(input)).rejects.toThrow(/任务视图输入/);
+  }
 });
 
 it('runs the installed release only and rejects stale references, caller-supplied data and revoked permissions',async()=>{

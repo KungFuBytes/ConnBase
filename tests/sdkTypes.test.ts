@@ -80,6 +80,11 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   const [panel, wasm, network, pipeline, stdio] = extensionExamples;
   const views=[{id:'analyze',slot:'workbench',label:'分析工具'},{id:'columns',slot:'result',label:'列分布'}];
   for(const spec of [panel,wasm])expect(validate(runtime(spec,{views}))).toBe(true);
+  const task={slot:'task',id:'report',label:'统计报告',source:'demo.first',output:'table'};
+  expect(validate(runtime(wasm,{views:[task]}))).toBe(true);
+  for(const illegal of [{...task,source:'*'},{...task,slot:'result'},{...task,output:'rows'},
+    {...views[0],slot:'task'}])expect(validate(runtime(wasm,{views:[illegal]}))).toBe(false);
+  expect(validate(runtime(bound,{views:[task]}))).toBe(false);
   expect(validate(runtime(bound,{views:[views[0]]}))).toBe(true);
   for(const spec of [network,pipeline,stdio,bound,connector])expect(validate(runtime(spec,{views}))).toBe(false);
   for(const invalid of [null,{},[],{workbench:'工作页'},{result:' a'},{workbench:'x\ny'},{result:'x',frame:'y'},

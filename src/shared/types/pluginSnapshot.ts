@@ -34,11 +34,25 @@ export interface ToolQueryRequest {
   tool: SnapshotRequest['tool'];
 }
 
+export interface TaskViewRequest {
+  source:string;
+  tool:SnapshotRequest['tool'];
+  viewId:string;
+}
+export type TaskPreview=Pick<SnapshotPreview,'token'|'target'|'recipients'|'text'|'bytes'>;
 export interface SnapshotApi {
+  previewTask(request:TaskViewRequest):Promise<TaskPreview>;
+  forgetTask(source:string):Promise<void>;
   previewToolQuery(request: ToolQueryRequest): Promise<SnapshotPreview>;
   previewSnapshot(request: SnapshotRequest): Promise<SnapshotPreview>;
   runSnapshot(token: string): Promise<ScriptResult>;
   revokeSnapshot(token: string): Promise<void>;
+}
+
+export function taskViews(installed:LocalTool[],source:string,output:ScriptResult['type']){
+  return snapshotTools(installed).flatMap(tool=>toolViews(tool.extension,'task')
+    .filter(view=>view.slot==='task' && view.source===source && view.output===output)
+    .map(view=>({tool,view,key:tool.id+'/'+view.id})));
 }
 
 export function resultViews(installed:LocalTool[]) {

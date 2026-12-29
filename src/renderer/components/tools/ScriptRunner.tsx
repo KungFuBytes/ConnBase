@@ -13,6 +13,7 @@ import { formatError } from '../../../shared/utils/formatters';
 import { getApi } from '../../services/api';
 import { ExtensionInfo } from './PluginInfo';
 import { useExtensionActions } from './ExtensionActions';
+import { TaskOutput } from './TaskOutput';
 import './scriptRunner.css';
 
 export const textBytes = (value: string) => new TextEncoder().encode(value).length;
@@ -22,11 +23,17 @@ export const TEXT_LIMIT = scriptLimits.maxTextBytes;
 // Clearing the id before cancellation also discards a completion already in the IPC queue.
 export function useScriptRun() {
   const active = useRef<string | null>(null);
+  const source=useRef<string|undefined>(undefined);
+  const forget=useCallback(()=>{
+    if(source.current)void getApi().plugins.forgetTask(source.current).catch(()=>{});
+    source.current=undefined;
+  },[]);
   const cancel = useCallback(() => {
+    forget();
     const id = active.current;
     active.current = null;
     if (id) void getApi().plugins.cancel(id).catch(() => {});
-  }, []);
+  }, [forget]);
   useLayoutEffect(() => cancel, [cancel]);
 
   async function run(tool: LocalTool, text: string, binlog?: BinlogRequest,tokens?:string[],workbenchId?:string): Promise<ScriptResponse | undefined> {
@@ -34,22 +41,27 @@ export function useScriptRun() {
     if (!tool.scriptHash) throw new Error('插件缺少校验摘要，请重新安装。');
     if (textBytes(text) > TEXT_LIMIT) throw new Error('输入文本不能超过 64 KiB。');
     const requestId = crypto.randomUUID();
+    forget();
     active.current = requestId;
     try {
       const route=workbenchId?{workbenchId}:{};
-      const response = tokens ? {result:await getApi().plugins.runBound({tool:bindingRef(tool),requestId,text,tokens,...route})}
+      const response = tokens ? await getApi().plugins.runBound({tool:bindingRef(tool),requestId,text,tokens,...route})
         : await getApi().plugins.run({
         id: tool.id, version: tool.version, scriptHash: tool.scriptHash, requestId, text,...route,
         ...(binlog && { binlog }),
       });
-      if (active.current === requestId) return response;
+      if (active.current === requestId){
+        source.current=response.taskSource;
+        return response;
+      }
+      if(response.taskSource)void getApi().plugins.forgetTask(response.taskSource).catch(()=>{});
     } catch (error) {
       if (active.current === requestId) throw error;
     } finally {
       if (active.current === requestId) active.current = null;
     }
   }
-  return { run, cancel };
+  return { run, cancel, forget };
 }
 
 export function ScriptOutput({ value }: { value: ScriptResult }) {
@@ -78,7 +90,8 @@ export function ExtensionRunner({tool,initial,workspace}: {tool:LocalTool;initia
   const inputId=useId();
   const runner = useScriptRun();
   const [input, setInput] = useState('');
-  const [result, setResult] = useState<ScriptResult>();
+  const [response,setResult]=useState<ScriptResponse>();
+  const result=response?.result;
   const [error, setError] = useState('');
   const [status, setStatus] = useState<'idle' | 'running' | 'stopped'>('idle');
   const busy = status === 'running';
@@ -98,7 +111,7 @@ export function ExtensionRunner({tool,initial,workspace}: {tool:LocalTool;initia
     try {
       const response = await runner.run(tool,input,undefined,count?tokens:undefined,workspace);
       if (!response) return;
-      setResult(response.result);
+      setResult(response);
     } catch (err) {
       setError(formatError(err).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''));
     }
@@ -133,7 +146,7 @@ export function ExtensionRunner({tool,initial,workspace}: {tool:LocalTool;initia
           </span></div>
         <textarea id={inputId} value={input} readOnly={busy} autoComplete="off" spellCheck={false}
           placeholder="输入要处理的文本，请勿填写密码或密钥。" aria-invalid={bytes > TEXT_LIMIT}
-          onChange={e => {setInput(e.target.value);setStatus('idle');setError('');setResult(undefined);}}/>
+          onChange={e => {runner.forget();setInput(e.target.value);setStatus('idle');setError('');setResult(undefined);}}/>
       </div>
       <div>
         <div className="cb-row qs-label"><b>运行结果</b>
@@ -141,7 +154,7 @@ export function ExtensionRunner({tool,initial,workspace}: {tool:LocalTool;initia
         </div>
         <div className="qs-result" aria-live="polite">
           {error ? <p role="alert" className="ct-error">{error}</p>
-            : result ? <ScriptOutput value={result}/>
+            : response ? <TaskOutput key={response.taskSource} producer={tool.id} response={response} render={ScriptOutput}/>
             : <div className="qs-wait" role="status">{busy ? <><Loader2 className="animate-spin"/>正在运行…</>
               : <><Braces/>{status === 'stopped' ? '已停止，本次结果已丢弃。' : '点击「运行」后在这里查看结果。'}</>}</div>}
         </div>

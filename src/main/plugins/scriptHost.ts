@@ -8,7 +8,7 @@ import { readBinlog } from '../tools/binlog';
 import { requireValid, isRecord } from '../tools/localToolPackage';
 import { runScript } from './scriptRunner';
 import { reportPluginFailure } from '../diagnostics/capture';
-import { scriptInput } from './scriptInput';
+import { checkViewInput,scriptInput } from './scriptInput';
 import { scriptLimits as limits, type ScriptRequest, type ScriptResponse } from '../../shared/types/pluginScript';
 import {connectionBindings,toolViews,type LocalTool,type ViewContext} from '../../shared/types/localTools';
 
@@ -56,8 +56,8 @@ export class ScriptHost {
     requireValid(members.length===job.members.length && members.every((p,i)=>identity(p)===identity(job.members[i])),changed);
   }
 
-  async run(request: ScriptRequest, checkAccess?: () => void,resultViewId?:string): Promise<ScriptResponse> {
-    return this.execute(request,false,checkAccess,resultViewId);
+  async run(request: ScriptRequest, checkAccess?: () => void,snapshot?:ViewContext): Promise<ScriptResponse> {
+    return this.execute(request,false,checkAccess,snapshot);
   }
 
   // Only the main-process binding authority calls this entry after validating all roles.
@@ -66,7 +66,7 @@ export class ScriptHost {
     return this.execute(request,true,checkAccess);
   }
 
-  private async execute(request:ScriptRequest,bound:boolean,checkAccess?:()=>void,resultViewId?:string):Promise<ScriptResponse> {
+  private async execute(request:ScriptRequest,bound:boolean,checkAccess?:()=>void,snapshot?:ViewContext):Promise<ScriptResponse> {
     requireValid(isRecord(request) && Object.keys(request).every(key => allowed.has(key)) &&
       typeof request.requestId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(request.requestId) &&
       typeof request.scriptHash === 'string' && typeof request.text === 'string' &&
@@ -77,12 +77,14 @@ export class ScriptHost {
     requireValid(!!connectionBindings(tool.extension).length===bound,'请先在工具箱选择并授权匹配的连接');
     // A result view can only be selected by the main-process snapshot authority.
     let view:ViewContext|undefined;
-    if(resultViewId!==undefined || Object.hasOwn(request,'workbenchId')){
-      const result=resultViewId!==undefined;
-      requireValid(!result || (checkAccess && !Object.hasOwn(request,'workbenchId')),'结果视图需要独立的快照授权');
-      const id=result?resultViewId:request.workbenchId;
-      const slot=result?'result':'workbench';
-      requireValid(typeof id==='string' && toolViews(tool.extension,slot).some(v=>v.id===id),'插件未声明此视图');
+    if(snapshot || Object.hasOwn(request,'workbenchId')){
+      requireValid(!snapshot || (checkAccess && snapshot.slot!=='workbench' &&
+        !Object.hasOwn(request,'workbenchId')),'结果视图需要独立的快照授权');
+      const id=snapshot?snapshot.id:request.workbenchId;
+      const slot=snapshot?snapshot.slot:'workbench';
+      const selected=toolViews(tool.extension,slot).find(v=>v.id===id);
+      requireValid(typeof id==='string' && selected,'插件未声明此视图');
+      checkViewInput(selected,request.text);
       view={id,slot};
     }
     const controller = new AbortController();

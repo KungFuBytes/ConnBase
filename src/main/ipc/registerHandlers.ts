@@ -1155,6 +1155,7 @@ export function registerIpcHandlers(params: {
     if ('schemaOnlyPrivacy' in patch && previous !== patch.schemaOnlyPrivacy) {
       params.snapshots.revoke();
       params.snapshots.sources.clear();
+      params.snapshots.tasks.clear();
     }
     return agentStore.publicConfig();
   });

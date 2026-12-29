@@ -1,6 +1,6 @@
 import type { SqlRoutine } from '../../../sdk/adapter';
 export type { SqlRoutine };
-import type { ScriptResult } from './pluginScript';
+import type { ScriptResponse } from './pluginScript';
 import type { LocalTool, ToolBinding } from './localTools';
 
 export interface BindingRef {id:string;version:string;scriptHash:string}
@@ -45,5 +45,5 @@ export interface BindingApi {
   listConnectionBindings(connectionId:string):Promise<BindingReview[]>;
   grantBinding(request:BindingRequest):Promise<BindingGrant>;
   revokeBinding(token:string):Promise<void>;
-  runBound(request:BindingRun):Promise<ScriptResult>;
+  runBound(request:BindingRun):Promise<ScriptResponse>;
 }

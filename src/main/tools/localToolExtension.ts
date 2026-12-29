@@ -56,13 +56,18 @@ function viewConfig(input:unknown, bound:boolean) {
   const ids=new Set<string>(),labels=new Set<string>();
   return Array.from(input,(item:unknown):import('../../shared/types/localTools').ToolView=>{
     requireValid(isRecord(item),'每个视图需声明 id、slot 和 label');
-    exact(item,'id','slot','label');
-    const {id,slot,label}=item;
+    const {id,slot,label,source,output}=item;
+    exact(item,'id','slot','label',...(slot==='task'?['source','output']:[]));
     requireValid(typeof id==='string' && /^[a-z][a-z0-9_-]{0,31}$/.test(id) && !ids.has(id) &&
-      (slot==='workbench'||(!bound && slot==='result')) && typeof label==='string' &&
+      (slot==='workbench'||(!bound && (slot==='result'||slot==='task'))) && typeof label==='string' &&
       /^[\p{L}\p{N}_ .-]{1,32}$/u.test(label) && label.trim()===label && !labels.has(slot+'/'+label),
       '请核对视图标识、类型和名称。标识及同类名称不得重复，绑定连接的工具仅支持工作台');
     ids.add(id);labels.add(slot+'/'+label);
+    if(slot==='task'){
+      requireValid(typeof source==='string' && isPluginId(source,false) &&
+        (output==='text'||output==='json'||output==='table'),'任务视图须指定来源工具和输出类型');
+      return {id,slot,label,source,output};
+    }
     return {id,slot,label};
   });
 }

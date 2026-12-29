@@ -22,8 +22,17 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   }
   await author('workbench',other,'独立审阅',[
     {id:'review',slot:'workbench',label:'内容审阅'},{id:'prices',slot:'result',label:'价格核算'},
+    {id:'fields',slot:'task',label:'字段清单',source:bound,output:'table'},
   ],`
     export function run({text,view}) {
+      if(view.slot==='task' && view.id==='fields'){
+        const input=JSON.parse(text);
+        if(input.kind!=='task' || input.source!=='independent.fields' ||
+          Object.keys(input).length!==3 || input.result.type!=='table' || !input.result.rows.length ||
+          /sqlite|localhost|private-pq|never-send|验收|quotes|password|username/.test(text))
+          throw Error('unexpected task data');
+        return {type:'text',text:'已核对字段 '+input.result.rows[0][0]};
+      }
       if(view.id!==(text==='台账'?'review':'prices'))throw Error('Wrong view');
       if(text==='台账')return {type:'text',text:'审阅成功'};
       const snapshot=JSON.parse(text);
@@ -56,7 +65,8 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
       return {response:checks.approved?1:0};
     };
   });
-  const prompts=()=>desktop.evaluate(()=>globalThis.viewsChecks.messages);
+  const prompts=()=>desktop.evaluate(()=>globalThis.viewsChecks.messages.filter(m=>!m.includes(' · 任务视图 ')));
+  const taskPrompts=()=>desktop.evaluate(()=>globalThis.viewsChecks.messages.filter(m=>m.includes(' · 任务视图 ')));
   const button=(name,ctx=page)=>ctx.getByRole('button',{name,exact:true});
   const goto=async name=>{
     await page.keyboard.press('Control+k');
@@ -68,6 +78,14 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   const first=page.getByRole('checkbox',{name:'选择第 1 行',exact:true});
   const picker=page.getByRole('combobox',{name:'插件结果视图',exact:true});
   const dialog=page.getByRole('dialog');
+  const taskPicker=ctx=>ctx.getByRole('combobox',{name:'任务结果视图',exact:true});
+  const taskDialog=page.getByRole('dialog',{name:'核对任务结果'});
+  async function taskPreview(ctx,key){
+    const options=await taskPicker(ctx).locator('option').evaluateAll(items=>items.map(o=>o.value).filter(Boolean));
+    assert.deepEqual(options,[key]);
+    await taskPicker(ctx).selectOption(key);
+    return JSON.parse(await taskDialog.locator('pre').innerText());
+  }
   async function preview(id,plain=false) {
     await picker.selectOption(id);
     assert.equal(await dialog.getByLabel('接收工具').count(),0);
@@ -128,6 +146,50 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   await text.getByLabel('输入文本').fill('Hello世界');
   await button('运行',text).click();
   await text.getByText('字符数 7',{exact:true}).waitFor();
+  const originalBounds=await desktop.evaluate(({BrowserWindow})=>{
+    const [win]=BrowserWindow.getAllWindows();
+    const before=win.getBounds();
+    win.setSize(1024,660);
+    return before;
+  });
+  const initialTheme=await page.locator('html').getAttribute('data-cb-theme');
+  const toggle=async target=>{
+    await page.locator('button[title="'+(target==='dark'?'切换深色主题':'切换浅色主题')+'"]').click();
+    await page.locator('html[data-cb-theme="'+target+'"]').waitFor();
+  };
+  await toggle(initialTheme==='dark'?'light':'dark');
+  const report=sample+'/report';
+  assert.deepEqual(await taskPreview(text,report),
+    {kind:'task',source:sample,result:{type:'text',text:'字符数 7'}});
+  const within=await taskDialog.evaluate(el=>{
+    const bounds=el.getBoundingClientRect();
+    return bounds.left>=0 && bounds.right<=innerWidth && bounds.top>=0 && bounds.bottom<=innerHeight &&
+      el.contains(document.activeElement);
+  });
+  assert.ok(within,'task preview must fit and receive focus');
+  await taskDialog.getByRole('button',{name:'取消',exact:true}).click();
+  await taskDialog.waitFor({state:'hidden'});
+  assert.equal((await taskPrompts()).length,0);
+  await taskPreview(text,report);
+  await desktop.evaluate(()=>{globalThis.viewsChecks.approved=false;});
+  await button('确认本次授权',taskDialog).click();
+  await taskDialog.getByText(/已取消本次授权/).waitFor();
+  await page.keyboard.press('Escape');
+  await taskDialog.waitFor({state:'hidden'});
+  assert.equal(await text.getByRole('table').count(),0);
+  await desktop.evaluate(()=>{globalThis.viewsChecks.approved=true;});
+  await taskPreview(text,report);
+  await button('确认本次授权',taskDialog).click();
+  await text.getByRole('cell',{name:'7',exact:true}).waitFor();
+  await toggle(initialTheme);
+  await text.getByRole('cell',{name:'7',exact:true}).waitFor();
+  assert.equal(await text.getByLabel('输入文本').inputValue(),'Hello世界');
+  await desktop.evaluate(({BrowserWindow},bounds)=>BrowserWindow.getAllWindows()[0].setBounds(bounds),originalBounds);
+  console.log('PASS 1024x660 task preview focus and retained result on both theme switches');
+  await button('返回任务结果',text).click();
+  await text.getByText('字符数 7',{exact:true}).waitFor();
+  assert.equal((await taskPrompts()).length,2);
+  console.log('PASS task view preview, cancel, native denial, approval, output and return to original');
   await goto('文本行数');
   const lines=page.getByRole('region',{name:'文本行数',exact:true});
   assert.equal(await lines.getByLabel('输入文本').inputValue(),'');
@@ -146,6 +208,7 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   await second.getByLabel('输入文本').fill('台账');
   await button('运行',second).click();
   await second.getByText('审阅成功',{exact:true}).waitFor();
+  assert.equal(await taskPicker(second).count(),0);
   await button('切换标签页 字符统计').press('Enter');
   assert.equal(await text.getByLabel('输入文本').inputValue(),'Hello世界');
   await text.getByText('字符数 7',{exact:true}).waitFor();
@@ -167,13 +230,22 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   await button('授权来源',fields).click();
   await button('运行',fields).click();
   await fields.getByRole('cell',{name:'price',exact:true}).waitFor();
+  assert.deepEqual(await taskPreview(fields,other+'/fields'),{kind:'task',source:bound,
+    result:{type:'table',columns:['字段'],rows:[['price']]}});
+  await button('确认本次授权',taskDialog).click();
+  await fields.getByText('已核对字段 price',{exact:true}).waitFor();
+  const taskLogs=await taskPrompts();
+  assert.equal(taskLogs.length,3);
+  for(const expected of [bound,other,'字段清单','独立作者乙'])assert.ok(taskLogs[2].includes(expected));
+  assert.doesNotMatch(taskLogs[2],/price|quotes|password|localhost|private-pq|never-send/);
   await page.getByRole('button',{name:/^打开 .*quotes/}).first().press('Shift+F10');
   await page.getByRole('menuitem',{name:'元数据审阅 · 来源 · 字段数量',exact:true}).click();
   const count=page.getByRole('region',{name:/^字段数量 · 来源 .*quotes$/});
   await button('运行',count).click();
   await count.getByText('字段数量 1',{exact:true}).waitFor();
+  assert.equal(await taskPicker(count).count(),0);
   await page.getByRole('button',{name:/^切换标签页 字段审阅 · 来源 .*quotes$/}).click();
-  await fields.getByRole('cell',{name:'price',exact:true}).waitFor();
+  await fields.getByText('已核对字段 price',{exact:true}).waitFor();
   await search.fill('');
   await page.getByText('插件查询验收',{exact:true}).first().click({button:'right'});
   await button('本连接工具授权',page.locator('.ct-menu')).click();
@@ -183,6 +255,9 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   await button('授权来源',fields).waitFor();
   assert.ok(await button('运行',fields).isDisabled());
   assert.equal(await fields.getByRole('table').count(),0);
+  assert.equal(await fields.getByText('已核对字段 price',{exact:true}).count(),0);
+  assert.equal(await button('返回任务结果',fields).count(),0);
+  console.log('PASS cross-package task view, source and shape requirements, revocation clears derived output');
   await page.getByRole('button',{name:/^切换标签页 字段数量 · 来源 .*quotes$/}).click();
   await button('授权来源',count).waitFor();
   assert.equal(await count.getByText('字段数量 1',{exact:true}).count(),0);

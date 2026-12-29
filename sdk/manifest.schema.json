@@ -200,9 +200,14 @@
       "type": "object", "required": ["id","slot","label"], "additionalProperties": false,
       "properties": {
         "id": { "type":"string", "pattern":"^[a-z][a-z0-9_-]{0,31}$" },
-        "slot": { "enum": ["workbench","result"] },
+        "slot": { "enum": ["workbench","result","task"] },
+        "source": { "$ref": "#/properties/id" },
+        "output": { "enum": ["text","json","table"] },
         "label": { "$ref": "#/definitions/role/properties/label" }
-      }
+      },
+      "if": { "properties": { "slot": { "const": "task" } } },
+      "then": { "properties":{"source":true,"output":true}, "required": ["source","output"] },
+      "else": { "properties": { "source": false, "output": false } }
     },
     "views": {
       "type":"array", "minItems":1, "maxItems":8, "uniqueItems":true, "items":{"$ref":"#/definitions/view"}

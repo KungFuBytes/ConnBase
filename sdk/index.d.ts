@@ -63,7 +63,11 @@ export type PipelineSteps = [
   PipelineStep, PipelineStep, PipelineStep?, PipelineStep?, PipelineStep?, PipelineStep?, PipelineStep?, PipelineStep?,
 ];
 /** Host-rendered surfaces. Declaring a view grants no data access. */
-export interface ToolView {id:string;slot:'workbench'|'result';label:string}
+export type ToolView = {id:string;label:string} & (
+  | {slot:'workbench'|'result'}
+  | {slot:'task';source:string;output:ScriptResult['type']}
+);
+export interface TaskViewInput {kind:'task';source:string;result:ScriptResult}
 export type ToolViews = ToolView[];
 export type ViewContext = Pick<ToolView,'id'|'slot'>;
 export type ComputeRuntime =

@@ -7,7 +7,7 @@ import { MAX_DRIVER, packageEntry, parseCbpBytes, parseManifestBytes, readCbpByt
 import { requireAppVersion } from '../src/shared/utils/pluginCompatibility';
 import { parsePublishManifest } from '../src/main/tools/localTools';
 import { runScript } from '../src/main/plugins/scriptRunner';
-import { scriptInput } from '../src/main/plugins/scriptInput';
+import { checkViewInput,scriptInput } from '../src/main/plugins/scriptInput';
 import { frame } from '../src/main/plugins/protocolFrame';
 import {toolViews} from '../src/shared/types/localTools';
 
@@ -101,6 +101,7 @@ async function main() {
         requireValid(isRecord(view) && Object.keys(view).length===2,'请核对视图参数');
         const selected=toolViews(tool.extension).find(v=>v.id===view.id && v.slot===view.slot);
         requireValid(selected,'找不到声明的视图');
+        checkViewInput(selected,data.text);
         data={...data,view:{id:selected.id,slot:selected.slot}};
       }
     }

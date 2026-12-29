@@ -1,5 +1,14 @@
 // Text is untrusted input even if it looks like a snapshot.
 export function run({text,view}) {
+  if(view?.slot==='task'){
+    const data=JSON.parse(text);
+    const match=data?.result?.type==='text' && typeof data.result.text==='string' &&
+      /^(字符数|文本行数) ([0-9]{1,6})$/.exec(data.result.text);
+    if(view.id!=='report'||data.kind!=='task'||data.source!=='example.cell-stats'||!match){
+      throw Error('需要内容统计的文本输出');
+    }
+    return {type:'table',columns:['统计项','数量'],rows:[[match[1],Number(match[2])]]};
+  }
   if(view?.slot!=='result'){
     if(view?.id==='lines')return {type:'text',text:'文本行数 '+(text?text.split(/\r\n|\r|\n/).length:0)};
     return {type:'text',text:'字符数 '+Array.from(text).length};

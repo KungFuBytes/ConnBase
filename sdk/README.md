@@ -69,6 +69,8 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 
 执行 `node cli.cjs init stats --workbench` 和 `node cli.cjs pack stats stats.cbp`。将 `{"text":"第一行\n第二行","view":{"id":"lines","slot":"workbench"}}` 保存为 `input.json`，执行 `node cli.cjs run stats.cbp input.json`，应返回「文本行数 2」。改用 `characters` 可统计字符数。`view` 的标识和类型必须同时匹配[清单](MANIFEST.md#工作台标签和结果视图)。命令行只使用提供的样本，桌面端每次向结果视图发送数据都要确认。
 
+再将 `{"text":"{\"kind\":\"task\",\"source\":\"example.cell-stats\",\"result\":{\"type\":\"text\",\"text\":\"字符数 7\"}}","view":{"id":"report","slot":"task"}}` 写入 `input.json` 并运行同一条命令，输出为两列、一行的表格。此示例接收自己的结果。修改插件标识时，一并更新 `source` 和 `index.mjs` 中的来源检查。
+
 ## 试跑计划工具
 
 运行 `node cli.cjs init planner --estimated-plan` 和 `node cli.cjs pack planner planner.cbp`。用 `node cli.cjs check planner.cbp` 核对 `plans:read` 和角色能力。安装后在工作台按 Ctrl+K 搜索「执行计划分析」，选择连接和默认库，授权后输入查询并运行。宿主会列出实际提交的估算语句。只在确认后获取计划。

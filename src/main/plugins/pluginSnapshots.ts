@@ -7,6 +7,8 @@ import { resolveMembers } from './extensionProgram';
 import { identity } from './extensionGrants';
 import type { ScriptHost } from './scriptHost';
 import type { SnapshotSources } from './snapshotSources';
+import {TaskSources} from './taskSources';
+import {taskViews,type TaskPreview,type TaskViewRequest} from '../../shared/types/pluginSnapshot';
 
 interface Approval {
   token: string;
@@ -31,10 +33,13 @@ function recipients(tool: SnapshotRequest['tool'], installed: LocalTool[]) {
 /** Exactly one pending or running grant per workspace. Confirmation consumes it even on failure. */
 export class PluginSnapshots {
   private pending?: Approval;
+  readonly tasks:TaskSources;
 
   constructor(readonly sources: SnapshotSources, private scripts: Pick<ScriptHost, 'run' | 'cancel'>,
     private list: () => LocalTool[], private verify: (tool: LocalTool) => void,
-    private owner: () => object | undefined, private confirm: (detail: string,query?:boolean) => Promise<boolean>) {}
+    private owner: () => object | undefined, private confirm: (detail: string,query?:boolean) => Promise<boolean>) {
+    this.tasks=new TaskSources(list,owner);
+  }
 
   revoke(token?: string) {
     const current = this.pending;
@@ -46,8 +51,46 @@ export class PluginSnapshots {
   }
 
   invalidate() {
+    this.tasks.invalidate();
     try { this.pending?.check(); }
     catch { this.revoke(); }
+  }
+
+  previewTask(request:TaskViewRequest):TaskPreview {
+    requireValid(!this.pending?.running,'请等待或撤销当前快照任务。');
+    this.revoke();
+    requireValid(isRecord(request) && Object.keys(request).length===3 && typeof request.source==='string' &&
+      typeof request.viewId==='string' && isRecord(request.tool),'任务结果参数无效。');
+    const {producer,type,text,check:checkSource}=this.tasks.read(request.source);
+    const ref={...request.tool},id=request.viewId;
+    const resolve=()=>{
+      const all=this.list(),[tool]=recipients(ref,all);
+      const match=taskViews(all,producer.id,type).find(item=>item.tool.id===tool.id && item.view.id===id);
+      requireValid(match,'该视图不接受此任务来源或输出类型。');
+      return match;
+    };
+    const {tool,view}=resolve(),revision=identity(tool);
+    this.verify(tool);
+    const describe=(item:LocalTool)=>item.name+' · '+item.id+' v'+item.version+' · '+item.author;
+    const target='来源工具 '+describe(producer);
+    const recipient='接收工具 '+describe(tool)+' · 任务视图 '+view.label+' · '+id;
+    const bytes=Buffer.byteLength(text);
+    const message=[target,recipient,'',type+' · '+bytes+' 字节',
+      '只发送本次预览中的完整输出。请确认输出中没有密码或私人信息。'].join('\n');
+    const token=randomUUID(),expires=Date.now()+90_000;
+    const check=()=>{
+      requireValid(this.pending?.token===token && Date.now()<expires,expired);
+      checkSource();
+      const current=resolve();
+      requireValid(identity(current.tool)===revision && current.view.label===view.label,changed);
+    };
+    const timer=setTimeout(()=>this.revoke(token),90_000);
+    timer.unref();
+    this.pending={token,check,message,timer,running:false,run:()=>{
+      this.verify(tool);
+      return this.scripts.run({...ref,requestId:token,text},check,{slot:'task',id});
+    }};
+    return {target,recipients:[recipient],token,text,bytes};
   }
 
   preview(request: SnapshotRequest): SnapshotPreview {
@@ -86,7 +129,7 @@ export class PluginSnapshots {
     this.pending = { token, check, message, timer, running: false, run: () => {
       tools.forEach(tool => this.verify(tool));
       const input={ ...ref, requestId: token, text: preview.text };
-      return view?this.scripts.run(input,check,view.id):this.scripts.run(input,check);
+      return view?this.scripts.run(input,check,{slot:'result',id:view.id}):this.scripts.run(input,check);
     } };
     return { ...preview, recipients: names, token };
   }

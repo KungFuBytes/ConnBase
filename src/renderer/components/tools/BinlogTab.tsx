@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Braces, Copy, FileClock, Loader2, RefreshCw, Search, ShieldAlert, ShieldCheck, MessagesSquare, X } from 'lucide-react';
 import type { BinlogCheck, BinlogEvent, BinlogFile, BinlogPage } from '../../../shared/types/binlog';
 import type { LocalTool } from '../../../shared/types/localTools';
-import type { ScriptResult } from '../../../shared/types/pluginScript';
+import type { ScriptResponse } from '../../../shared/types/pluginScript';
+import {TaskOutput} from './TaskOutput';
 import type { ConnectionConfig } from '../../../shared/types/connection';
 import type { WorkspaceTab } from '../../../shared/types/workspace';
 import { isBinlogTool, connectorFor, matchingConnections, matchingConnectors, toolRequirements, type ToolPlugin } from '../../../shared/plugins/catalog';
@@ -107,7 +108,7 @@ function Events({conn,tool,tab,plugin}: {conn: ConnectionConfig; tool: LocalTool
   const script = tool.script === 'mysql-binlog';
   const runner = useScriptRun();
   const [text, setText] = useState('');
-  const [report, setReport] = useState<ScriptResult>();
+  const [report, setReport] = useState<Pick<ScriptResponse,'result'|'taskSource'>>();
   const [running, setRunning] = useState(false);
   const [stopped, setStopped] = useState(false);
   const tooLong = script && textBytes(text) > TEXT_LIMIT;
@@ -131,7 +132,7 @@ function Events({conn,tool,tab,plugin}: {conn: ConnectionConfig; tool: LocalTool
 
   function clear() {
     setPrev([]); setResult(undefined); select(undefined); setError('');
-    setReport(undefined); setStopped(false);
+    runner.forget();setReport(undefined); setStopped(false);
     scan.clear();
   }
   async function loadFiles() {
@@ -158,7 +159,7 @@ function Events({conn,tool,tab,plugin}: {conn: ConnectionConfig; tool: LocalTool
     const id = ++seq.current;
     scan.clear();
     setBusy(true); setError(''); select(undefined); setPos(String(position)); setResult(undefined);
-    setReport(undefined); setStopped(false); setRunning(script);
+    runner.forget();setReport(undefined); setStopped(false); setRunning(script);
     const start = performance.now();
     const entry = {
       connectionId: conn.id, connectionName: conn.name, dbType: conn.type,
@@ -173,7 +174,7 @@ function Events({conn,tool,tab,plugin}: {conn: ConnectionConfig; tool: LocalTool
         if (!response || id !== seq.current) return;
         if (!response.page) throw new Error('未收到分析对应的事件页，请重新读取。');
         page = {...response.page, scanned: response.page.events.length};
-        setReport(response.result);
+        setReport({result:response.result,taskSource:response.taskSource});
       } else {
         page = await getApi().tools.readBinlog(request, { id: tool.id, version: tool.version });
       }
@@ -279,7 +280,7 @@ function Events({conn,tool,tab,plugin}: {conn: ConnectionConfig; tool: LocalTool
       <div className="cb-row">
         <label htmlFor={'qs-page-' + tab.id}>分析参数</label>
         <textarea id={'qs-page-' + tab.id} rows={1} placeholder="可选文本，请勿输入密码或密钥" aria-invalid={tooLong}
-          readOnly={busy} value={text} spellCheck={false} onChange={e => {setText(e.target.value); setReport(undefined);}}/>
+          readOnly={busy} value={text} spellCheck={false} onChange={e => {runner.forget();setText(e.target.value); setReport(undefined);}}/>
         {running ? <Button onClick={stop}>停止</Button>
           : result && <Button disabled={busy || tooLong} onClick={() => void read(result.position, prev)}>
             <RefreshCw/>重新分析当前页</Button>}
@@ -288,7 +289,7 @@ function Events({conn,tool,tab,plugin}: {conn: ConnectionConfig; tool: LocalTool
       <p>读取或翻页时运行脚本，仅提供输入文本和当前页的事件元数据，不含 Info、SQL 正文或连接凭据。禁止访问网络和文件。</p>
       {result && <p>重新分析将按原位置读取整页。下方筛选仅影响事件列表。</p>}
       {report && <details open={!target}><summary>{target ? '整页脚本分析（含其他库表）' : '分析结果'} · {result?.events.length} 个事件</summary>
-        <div className="qs-report"><ScriptOutput value={report}/></div></details>}
+        <div className="qs-report"><TaskOutput key={report.taskSource} producer={tool.id} response={report} render={ScriptOutput}/></div></details>}
     </section>}
     {failure && <div className="ct-error bl-error-actions" role="alert"><span>{failure}</span>
       <button className="ct-link" disabled={busy} onClick={() => void loadFiles()}>刷新文件</button>

@@ -12,11 +12,13 @@ import mysql from 'mysql2/promise';
 import { startIsolatedMysql } from '../tests/fixtures/isolatedMysql.mjs';
 import { startBinlogServer } from '../tests/fixtures/mysql-binlog.cjs';
 import { installBinlogPackage } from './binlog-packages.mjs';
+import {installTaskView,verifyTaskReport} from './verify-binlog-task.mjs';
 
 const { createOfflineProfile } = offlineProfile;
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const packaged=process.env.CONNBASE_TEST_EXE;
 const real=process.argv.includes('--mysql8');
+const taskView=process.argv.includes('--task-view');
 // For release testing use the packages seeded by the actual executable, without an offline seed profile.
 const bundled=!!packaged && real;
 const profile=await mkdtemp(join(tmpdir(),'connbase-range-test-'));
@@ -213,6 +215,7 @@ async function seed() {
       });
     },{id,port:account.port,user:account.user,password:account.password,connector,caPath:fixture.caPath});
   }
+  if(taskView)await installTaskView({root,profile,app,page,env});
   await page.reload();
   await page.locator('.cb-saved').waitFor();
 }
@@ -276,6 +279,7 @@ try {
   await reader().locator('aside').filter({hasText:'shop.orders'}).waitFor();
   await reader().locator('tr[aria-selected=true] [data-op=UPDATE]').waitFor();
   console.log('PASS — scan cap, complete range, sanitized report and Table_map to first UPDATE');
+  if(taskView)await verifyTaskReport({app,page});
   await app.close();
   app=undefined;
   await launch();

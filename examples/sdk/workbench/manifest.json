@@ -3,10 +3,10 @@
   "minAppVersion": "2.0.0-beta.4",
   "kind": "tool",
   "id": "example.cell-stats",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "name": "内容统计",
   "author": "ConnBase SDK",
-  "description": "工作台统计字符和行数，在授权的结果中核对列值或快照大小。",
+  "description": "统计字符和行数，将统计结果整理成表格，或核对所选行的列值和快照大小。",
   "targets": [],
   "permissions": [],
   "extension": {
@@ -17,7 +17,8 @@
         { "id": "characters", "slot": "workbench", "label": "字符统计" },
         { "id": "lines", "slot": "workbench", "label": "文本行数" },
         { "id": "columns", "slot": "result", "label": "列值统计" },
-        { "id": "size", "slot": "result", "label": "快照大小" }
+        { "id": "size", "slot": "result", "label": "快照大小" },
+        { "id": "report", "slot": "task", "label": "统计报告", "source": "example.cell-stats", "output": "text" }
       ]
     },
     "ui": false,

@@ -3,7 +3,7 @@ import {buildToolPackage} from '../src/main/tools/buildPackage';
 import {parseCbpBytes} from '../src/main/tools/localToolPackage';
 import {parsePublishManifest} from '../src/main/tools/localTools';
 import {validateExtension} from '../src/main/tools/localToolExtension';
-import {resultViews} from '../src/shared/types/pluginSnapshot';
+import {resultViews,taskViews} from '../src/shared/types/pluginSnapshot';
 import type {ConnectionConfig} from '../src/shared/types/connection';
 import type {LocalTool} from '../src/shared/types/localTools';
 import {useAppStore} from '../src/renderer/store/useAppStore';
@@ -44,6 +44,23 @@ it('limits view declarations to supported slots and keeps snapshot and role inpu
   expect(resultViews([a,b]).map(t=>t.key)).toEqual([a.id+'/columns',a.id+'/fields',b.id+'/columns',b.id+'/fields']);
   expect(resultViews([{...a,enabled:false},{...b,minAppVersion:'999.0.0'},
     fixture('demo.bound',true)])).toEqual([]);
+});
+
+it('matches a task view only for its declared source and output shape',()=>{
+  const task={id:'report',label:'概览',slot:'task' as const,source:'demo.alpha',output:'table' as const};
+  const check=(item:unknown)=>validate({...compute,views:[item]});
+  const extension=check(task);
+  const consumer={...fixture('demo.beta'),extension};
+  expect(taskViews([consumer],task.source,'table').map(v=>v.key)).toEqual(['demo.beta/report']);
+  expect(taskViews([consumer],'demo.other','table')).toEqual([]);
+  expect(taskViews([consumer],task.source,'text')).toEqual([]);
+  expect(taskViews([{...consumer,enabled:false}],task.source,'table')).toEqual([]);
+  expect(resultViews([consumer])).toEqual([]);
+  for(const invalid of [{...task,source:'*'},{...task,source:'builtin.test'},{...task,output:'csv'},
+    {...task,slot:'result'},{...task,slot:'workbench'},{...task,role:'hidden'},{...views[0],slot:'task'}]){
+    expect(()=>check(invalid)).toThrow();
+  }
+  expect(()=>validate({...compute,views:[task],bindings:[binding]})).toThrow();
 });
 
 it('keeps distinct plugins with identical titles apart, and retires only obsolete tabs',()=>{

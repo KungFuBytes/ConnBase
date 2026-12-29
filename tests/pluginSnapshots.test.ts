@@ -58,8 +58,86 @@ it('pins the approved result view and never sends preview data to an undeclared 
   selected.resultViewId='a';
   await snapshots.run(pending.token);
   expect(confirm.mock.calls[0][0]).toContain('B · b');
-  expect(run).toHaveBeenCalledWith(expect.objectContaining({text:pending.text}),expect.any(Function),'b');
+  expect(run).toHaveBeenCalledWith(expect.objectContaining({text:pending.text}),expect.any(Function),{slot:'result',id:'b'});
   await expect(snapshots.run(pending.token)).rejects.toThrow();
+});
+
+function taskFixture() {
+  const f=setup();
+  const views=[{id:'report',slot:'task' as const,label:'任务摘要',source:first.id,output:'json' as const},
+    {id:'wrong',slot:'task' as const,label:'其他任务',source:'demo.other',output:'json' as const}];
+  f.state.tools=[first,{...last,extension:{runtime:{...runtimes.wasm,views},ui:false,ai:false}}];
+  const result={type:'json' as const,value:{count:3}};
+  const grant={valid:true};
+  const source=f.snapshots.tasks.capture(ref(first),result,()=>{if(!grant.valid)throw Error('已撤销');})!;
+  return {...f,grant,result,input:{source,tool:ref(last),viewId:'report'}};
+}
+
+it('previews only a frozen task output and pins the receiver, without allowing renderer-supplied data',async()=>{
+  const {snapshots,run,result,input,confirm}=taskFixture();
+  expect(input.source).toBeTruthy();
+  result.value.count=8;
+  for(const invalid of [{...input,source:'unknown'},{...input,viewId:'wrong'},{...input,text:'fake'},
+    {...input,tool:ref(first)}])expect(()=>snapshots.previewTask(invalid)).toThrow();
+  expect(snapshots.tasks.capture(ref(first),{type:'text',text:'x'},()=>{})).toBeUndefined();
+  expect(snapshots.tasks.capture(ref(first),{type:'json',value:'x'.repeat(65536)},()=>{})).toBeUndefined();
+  const preview=snapshots.previewTask(input);
+  expect(JSON.parse(preview.text)).toEqual({kind:'task',source:first.id,result:{type:'json',value:{count:3}}});
+  expect(run).not.toHaveBeenCalled();
+  input.viewId='wrong';
+  await snapshots.run(preview.token);
+  const message=confirm.mock.calls[0][0];
+  for(const name of [first.id,last.id,'任务摘要','report'])expect(message).toContain(name);
+  expect(message).not.toContain('count');
+  expect(run).toHaveBeenCalledWith({...ref(last),requestId:preview.token,text:preview.text},
+    expect.any(Function),{slot:'task',id:'report'});
+  await expect(snapshots.run(preview.token)).rejects.toThrow();
+});
+
+it('bounds task sources per workspace and discards an evicted preview without affecting the latest',async()=>{
+  const {snapshots,input,result,run}=taskFixture();
+  const firstPreview=snapshots.previewTask(input);
+  const recent=Array.from({length:32},()=>snapshots.tasks.capture(ref(first),result,()=>{})!);
+  await expect(snapshots.run(firstPreview.token)).rejects.toThrow();
+  expect(()=>snapshots.previewTask(input)).toThrow();
+  const newest=snapshots.previewTask({...input,source:recent[31]});
+  snapshots.tasks.forget(recent[0]);
+  snapshots.invalidate();
+  await snapshots.run(newest.token);
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it('rejects expired tasks, denial, lost grants, changed recipients and other windows',async()=>{
+  for(const reason of ['denial','revoke','source','target','owner','close','lock','timeout']){
+    vi.useFakeTimers();
+    const {snapshots,state,grant,input,confirm,run}=taskFixture();
+    const preview=snapshots.previewTask(input);
+    if(reason==='denial')confirm.mockResolvedValueOnce(false);
+    if(reason==='revoke')confirm.mockImplementationOnce(async()=>{grant.valid=false;return true;});
+    if(reason==='source')state.tools[0]={...first,enabled:false};
+    if(reason==='target')state.tools[1]={...state.tools[1],scriptHash:'e'.repeat(64)};
+    if(reason==='owner')state.owner={};
+    if(reason==='close')snapshots.tasks.forget(input.source);
+    if(reason==='lock')snapshots.tasks.clear();
+    if(reason==='timeout')vi.advanceTimersByTime(91_000);
+    await expect(snapshots.run(preview.token)).rejects.toThrow();
+    expect(run).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  }
+});
+
+it('cancels in-flight task views on revoke and discards late output',async()=>{
+  const {snapshots,grant,run,cancel,input}=taskFixture();
+  const preview=snapshots.previewTask(input);
+  run.mockImplementationOnce(async()=>{
+    grant.valid=false;
+    snapshots.invalidate();
+    return {result:{type:'text',text:'late'}};
+  });
+  await expect(snapshots.run(preview.token)).rejects.toThrow();
+  expect(cancel).toHaveBeenCalledWith(preview.token);
+  grant.valid=true;
+  expect(()=>snapshots.previewTask(input)).toThrow();
 });
 
 afterEach(() => { vi.useRealTimers(); });

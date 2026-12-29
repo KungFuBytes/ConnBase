@@ -57,6 +57,7 @@ export interface ScriptRequest {
 }
 export interface ScriptResponse {
   result: ScriptResult;
+  taskSource?:string;
   page?: BinlogPage;
 }
 

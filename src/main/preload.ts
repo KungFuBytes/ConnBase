@@ -52,6 +52,8 @@ const api: NexusApi = {
     clearCredentials: password => ipcRenderer.invoke('security:clearCredentials', password),
   },
   plugins: {
+    previewTask: request => ipcRenderer.invoke('plugins:previewTask',request),
+    forgetTask: source => ipcRenderer.invoke('plugins:forgetTask',source),
     previewSnapshot: request => ipcRenderer.invoke('plugins:previewSnapshot', request),
     previewToolQuery: request => ipcRenderer.invoke('plugins:previewToolQuery', request),
     runSnapshot: token => ipcRenderer.invoke('plugins:runSnapshot', token),

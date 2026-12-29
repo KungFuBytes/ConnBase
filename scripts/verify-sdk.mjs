@@ -144,6 +144,7 @@ try {
     {id:'lines',slot:'workbench',label:'文本行数'},
     {id:'columns',slot:'result',label:'列值统计'},
     {id:'size',slot:'result',label:'快照大小'},
+    {id:'report',slot:'task',label:'统计报告',source:'example.cell-stats',output:'text'},
   ]);
   assert.deepEqual(surface.permissions,[]);
   writeFileSync(join(tmp,'sample-text.json'),JSON.stringify({text:'Hello世界',view:{id:'characters',slot:'workbench'}}));
@@ -159,7 +160,13 @@ try {
     writeFileSync(join(tmp,'snapshot.json'),JSON.stringify({text,view}));
     assert.throws(()=>cli('run','surface.cbp','snapshot.json'),/视图/);
   }
-  console.log('PASS two workbench and two result views with explicit routing');
+  const task={kind:'task',source:'example.cell-stats',result:{type:'text',text:'字符数 7'}};
+  const taskView={id:'report',slot:'task'};
+  writeFileSync(join(tmp,'task.json'),JSON.stringify({text:JSON.stringify(task),view:taskView}));
+  assert.deepEqual(JSON.parse(cli('run','surface.cbp','task.json')).rows,[['字符数',7]]);
+  writeFileSync(join(tmp,'task.json'),JSON.stringify({text:JSON.stringify({...task,source:'wrong'}),view:taskView}));
+  assert.throws(()=>cli('run','surface.cbp','task.json'),/任务视图输入/);
+  console.log('PASS two workbench and two row views, task output and source checks');
   cli('init','estimate','--estimated-plan');
   cli('pack','estimate','estimate.cbp');
   assert.deepEqual(JSON.parse(cli('check','estimate.cbp')).permissions,['connections:bind','plans:read']);
