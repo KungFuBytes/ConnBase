@@ -3,6 +3,7 @@ import {connectorFor,pluginCatalog,supportsRequirements} from '../../shared/plug
 import {connectionBindings,type LocalTool,type ToolBinding} from '../../shared/types/localTools';
 import {scriptLimits,type ScriptResult} from '../../shared/types/pluginScript';
 import {planScope} from './toolPlans';
+import {routineInput} from './routineInput';
 import type {BindingGrant,BindingRef,BindingRequest,BindingReview,BindingRun,BindingSelection} from '../../shared/types/toolBindings';
 import type {ConnectionRegistry} from '../drivers/registry';
 import {inspectTable} from '../ipc/schemaPlan';
@@ -34,7 +35,7 @@ function shape(item:unknown,keys:string[]) {
 function selection(role:ToolBinding,s:BindingSelection|undefined,session:Session) {
   const engine=session.config.type;
   const rows=role.access==='rows';
-  if(role.access==='summary'||role.access==='plan') {requireValid(s===undefined,invalid);return;}
+  if(role.access==='summary'||role.access==='plan'||role.access==='routine') {requireValid(s===undefined,invalid);return;}
   requireValid(s && (engine==='mysql'||engine==='postgresql'||engine==='sqlite') && session.adapter.kind==='sql',mismatch);
   shape(s,['database','table','columns',...(engine==='postgresql'?['schema']:[]),...(rows?['limit']:[])]);
   // The signed schema session resolves its own catalog name and checks the file
@@ -139,7 +140,7 @@ export class ToolBindings {
   async grant(input:BindingRequest):Promise<BindingGrant> {
     requireValid(isRecord(input),invalid);
     shape(input,['tool','role','connectionId',...(input.selection!==undefined?['selection']:[]),
-      ...(input.planDatabase!==undefined?['planDatabase']:[])]);
+      ...(input.planDatabase!==undefined?['planDatabase']:[]),...(input.routine!==undefined?['routine']:[])]);
     const request=structuredClone(input);
     const {tool:ref,connectionId}=request;
     const tool=this.tool(ref),signature=identity(tool),owner=this.owner();
@@ -147,6 +148,7 @@ export class ToolBindings {
     requireValid(owner && role && typeof connectionId==='string' && connectionId.length>0 && connectionId.length<=128,invalid);
     const session=this.session(connectionId);
     const plans=role.access==='plan';
+    requireValid(role.access==='routine'?isRecord(request.routine):request.routine===undefined,invalid);
     requireValid(plans?identifier(request.planDatabase):request.planDatabase===undefined,invalid);
     const {config,driver,adapter}=session;
     const label=()=>JSON.stringify([config.name,config.env,config.type,config.readOnly===true]);
@@ -173,7 +175,8 @@ export class ToolBindings {
     try {
       await this.verify(tool);
       active();
-      const data=scope?await tableInput(session,scope,signal,active):undefined;
+      const data=scope?await tableInput(session,scope,signal,active):
+        request.routine?await routineInput(session,request.routine,signal,active):undefined;
       const planner=plans?await planScope(session,request.planDatabase!,signal,active):undefined;
       active();
       const recipient=[tool.name+' · '+tool.id+' v'+tool.version+' · '+tool.author,
@@ -189,7 +192,7 @@ export class ToolBindings {
       const info={...request,token:randomUUID()};
       const review:BindingReview={id:tool.id,name:tool.name,author:tool.author,version:tool.version,
         role:role.role,label:role.label,access:role.access,token:info.token,selection:scope,
-        ...(planner && {planDatabase:request.planDatabase})};
+        ...(planner && {planDatabase:request.planDatabase}),...(request.routine && {routine:request.routine})};
       const grant:Grant={info,review,check,payload:async(signal,validate,text,propose)=>{
         const plan=planner && await planner.read(signal,validate,planner.request(role.role,text),propose,
           message=>this.confirm(recipient+'\n'+message,true));

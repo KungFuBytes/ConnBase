@@ -1,6 +1,6 @@
 import { isBinlogTool, connectorFor, matchingConnectors, matchingConnections, toolRequirements, enabledConnectors, pluginCatalog, type Plugin, type ToolPlugin } from '../../shared/plugins/catalog';
 import {connectionBindings,toolViews,type LocalTool} from '../../shared/types/localTools';
-import type {BindingLaunch} from '../../shared/types/toolBindings';
+import {routineKey,routineLabel,type BindingLaunch} from '../../shared/types/toolBindings';
 import type {ToolWorkspaceTab} from '../../shared/types/workspace';
 import type { BinlogLocation } from '../../shared/types/workspace';
 import type { BinlogTable } from '../components/tools/binlogScope';
@@ -275,14 +275,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const connection=initial && connections.find(c=>c.id===initial.connectionId);
     const role=connectionBindings(tool.extension).find(r=>r.role===initial?.role);
     const table=initial?.table;
+    const routine=initial?.routine;
+    if(routine && (role?.access!=='routine' || table))return;
     if(initial && (initial.id!==id || !connection || !role || (table && role.access!=='schema' && role.access!=='rows') ||
       !matchingConnections(plugins,plugin,[connection],role.role).length))return;
     const revision=toolRevision(tool);
     const existing=tabs.find(t=>t.kind==='plugin' && t.revision===revision &&
       t.connectionId===connection?.id && t.initial?.role===initial?.role &&
       t.initial?.table?.database===table?.database && t.initial?.table?.schema===table?.schema &&
-      t.initial?.table?.table===table?.table);
-    const title=[label,role?.label,connection?.name,table?.database,table?.schema,table?.table].filter(Boolean).join(' · ');
+      t.initial?.table?.table===table?.table && routineKey(t.initial?.routine)===routineKey(routine));
+    const title=[label,role?.label,connection?.name,table?.database,table?.schema,table?.table,
+      routine && routineLabel(routine)].filter(Boolean).join(' · ');
     const tab:ToolWorkspaceTab={kind:'plugin',id:existing?.id??uuidv4(),toolId:id,title,revision,
       ...(connection && {connectionId:connection.id,dbType:connection.type,initial})};
     set({page:'workbench',bindingLaunch:undefined,agentPanelOpen:false,dependency:undefined,

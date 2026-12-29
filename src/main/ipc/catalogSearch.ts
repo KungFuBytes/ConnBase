@@ -2,6 +2,7 @@ import type {WebContents} from 'electron';
 import type {SqlCatalogItem,SqlCatalogRequest,SqlCatalogResult} from '../../../sdk/adapter';
 import type {CatalogRequest,CatalogResult,ReferenceRequest} from '../../shared/types/catalog';
 import {readReferences} from './viewReferences';
+import {readRoutines} from '../plugins/routineInput';
 import type {ConnectionRegistry} from '../drivers/registry';
 
 type Registry=Pick<ConnectionRegistry,'getSession'|'getSqlAdapter'>;
@@ -95,10 +96,18 @@ export class CatalogSearch {
       const session=this.registry.getSession(connectionId);
       const {type,database}=session.config;
       const pg=type==='postgresql';
-      verify(pg || type==='mysql' || type==='sqlite','此连接暂不支持在线查找。');
       const fixed=type==='sqlite'?undefined:database;
-      validate(req,pg,fixed);
+      if(req.action==='routines') {
+        only(req,['action','database','query','limit','offset']);
+        verify(label(req.database) && (!database || database===req.database) &&
+          (req.query==='' || label(req.query)) && req.query.length<=128 &&
+          Number.isSafeInteger(req.limit) && req.limit>=1 && req.limit<=100 &&
+          Number.isSafeInteger(req.offset) && req.offset>=0 && req.offset<=1_000_000);
+      } else validate(req,pg,fixed);
       const adapter=this.registry.getSqlAdapter(connectionId);
+      verify(pg || type==='mysql' || type==='sqlite' ||
+        ((req.action==='routines' || req.action==='databases') && typeof adapter.capabilities?.['sql.routines']==='function'),
+        '此连接暂不支持在线查找。');
       const search=adapter.capabilities?.['sql.catalog-search'];
       verify(typeof search==='function','连接器缺少在线查找能力，请更新连接器后重连。');
       const controller=new AbortController();
@@ -127,6 +136,14 @@ export class CatalogSearch {
           guard();
           verify(session===this.registry.getSession(connectionId),'连接已更换，请重新查找。');
         }
+        if(req.action==='routines') {
+          const result=await Promise.race([readRoutines(adapter,req,signal),ended]);
+          signal.throwIfAborted();
+          guard();
+          verify(!owner.isDestroyed() && session===this.registry.getSession(connectionId) &&
+            adapter===this.registry.getSqlAdapter(connectionId),'连接已更换，请重新查找。');
+          return result;
+        }
         const lookup:SqlCatalogRequest=req.action==='references'?
           {action:'resolve',database:req.database,schema:req.schema,name:req.name,type:req.type}:req;
         const result=await Promise.race([search(structuredClone(lookup),signal),ended]);
@@ -135,6 +152,7 @@ export class CatalogSearch {
         verify(!owner.isDestroyed() && session===this.registry.getSession(connectionId),'连接已更换，请重新查找。');
         const checked=checkedResult(lookup,result,pg,fixed);
         if(req.action!=='references')return checked;
+        verify(type==='postgresql' || type==='mysql' || type==='sqlite');
         const execute=adapter.capabilities?.['sql.bound-query'];
         verify(typeof execute==='function','连接器无法核对视图依赖，请更新后重连。');
         const current=()=>{

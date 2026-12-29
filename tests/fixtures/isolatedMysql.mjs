@@ -21,7 +21,7 @@ async function ephemeralPort() {
   return port;
 }
 
-export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls=false,activity=false,slowLog=false,secondDatabase=false,foreignTarget=false,limitedTriggerTarget=false,partialRevokes=false,nonStrict=false,replacement=false}={}){
+export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls=false,activity=false,slowLog=false,secondDatabase=false,foreignTarget=false,limitedTriggerTarget=false,partialRevokes=false,nonStrict=false,replacement=false,routines=false}={}){
   if (!['FULL','MINIMAL'].includes(rowImage)) throw Error('Unsupported test row image.');
   const home=process.env.CONNBASE_TEST_MYSQL_HOME;
   if (!home) throw Error('Set CONNBASE_TEST_MYSQL_HOME to the local MySQL 8 distribution.');
@@ -90,6 +90,7 @@ export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls
       ] : []),
       ...(secondDatabase ? [
         'CREATE DATABASE shopmirror CHARACTER SET utf8mb4;',
+        ...(routines?["GRANT CREATE ROUTINE ON shopmirror.* TO 'cb_test'@'127.0.0.1';"]:[]),
         "GRANT SELECT, INSERT, UPDATE, CREATE ON shopmirror.* TO 'cb_test'@'127.0.0.1';"
       ] : []),
       ...(activity ? [
@@ -101,7 +102,7 @@ export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls
     ].join('\n')+'\n',{mode:0o600});
     start(...certArgs,'--bind-address='+host,'--port='+port,'--mysqlx=0','--skip-name-resolve',
        ...(slowLog ? ['--slow-query-log=ON','--slow-query-log-file=slow-test.log','--long-query-time=0.02','--log-output=FILE'] : []),
-       ...(limitedTriggerTarget ? ['--log-bin-trust-function-creators=1'] : []),
+       ...(limitedTriggerTarget || routines ? ['--log-bin-trust-function-creators=1'] : []),
        ...(partialRevokes ? ['--partial-revokes=ON'] : []),
        ...(nonStrict ? ['--sql-mode=NO_ENGINE_SUBSTITUTION','--innodb-strict-mode=OFF'] : []),
        ...(logging ? ['--log-bin=cb-test-bin','--binlog-format=ROW','--binlog-row-image='+rowImage] : ['--skip-log-bin']),

@@ -149,6 +149,19 @@ export type CycleResult={kind:'ready'}|
   {kind:'partial';statuses:('applied'|'unknown'|'not-run'|'failed'|'rolled-back')[]};
 export type SqlSchemaCycle=(input:CycleRequest,signal:AbortSignal)=>Promise<CycleResult>;
 
+export interface SqlRoutine {
+  database: string;
+  schema?: string;
+  packageName?: string;
+  name: string;
+  type: 'function' | 'procedure';
+  signature?: string;
+}
+export type SqlRoutineList = {action:'routines'; database:string; query:string; offset:number; limit:number};
+export type SqlRoutineRequest = SqlRoutineList | {action:'resolveRoutine'; routine:SqlRoutine};
+export type SqlRoutineResult = {kind:'routines'; items:SqlRoutine[]; hasMore:boolean};
+export type SqlRoutines = (request:SqlRoutineRequest, signal:AbortSignal) => Promise<SqlRoutineResult>;
+
 export type SqlCatalogItem = {
   database:string; schema?:string; name:string; type:'table'|'view'; column?:string;
 };
@@ -180,6 +193,7 @@ export interface SqlAdapter extends BaseAdapter {
     'sql.schema-create'?: SqlSchemaCreate;
     'sql.schema-cycle'?: SqlSchemaCycle;
     'sql.catalog-search'?: SqlCatalogSearch;
+    'sql.routines'?: SqlRoutines;
   }>;
   readonly kind: 'sql';
   getSchemaTree(): Promise<DatabaseTree>;

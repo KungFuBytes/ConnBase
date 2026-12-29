@@ -20,6 +20,13 @@ try {
     declare const driver: DriverModule;
     declare const adapter: SqlAdapter;
     declare const reader: BinlogReader;
+    const routines:NonNullable<NonNullable<SqlAdapter['capabilities']>['sql.routines']>=async (req,signal)=>{
+      signal.throwIfAborted();
+      if(req.action==='resolveRoutine')return {kind:'routines',items:[req.routine],hasMore:false};
+      return {kind:'routines',items:[{database:req.database,name:'run',type:'procedure'}],hasMore:false};
+    };
+    // @ts-expect-error Routine identities cannot be table targets.
+    const wrongRoutine:import('./sdk').SqlRoutine={database:'demo',name:'info',type:'table'};
     const connect:SqlAdapter['connect']=async (signal,host)=>{
       if(!host || signal?.aborted)throw Error();
       const answer:string=await host.requestInput({kind:'secret',prompt:'Verification code',timeoutMs:60000});
@@ -116,6 +123,19 @@ try {
   })}));
   assert.deepEqual(JSON.parse(cli('run','connected.cbp','connection.json')).rows,[['price','integer','否']]);
   console.log('PASS bound tool template, permissions, explicit offline fixture and packaged execution');
+  cli('init','routine','--routine-info');
+  cli('pack','routine','routine.cbp');
+  const routine=JSON.parse(cli('check','routine.cbp'));
+  assert.deepEqual(routine.permissions,['connections:bind','schema:read']);
+  assert.equal(routine.bindings[0].access,'routine');
+  writeFileSync(join(tmp,'routine-input.json'),JSON.stringify({text:JSON.stringify({
+    kind:'connections',text:'',connections:[{role:'routine',driver:'postgresql',readOnly:true,
+      capabilities:['sql.catalog-search','sql.routines'],
+      routine:{database:'app',schema:'app',name:'tax',type:'function',signature:'(integer)'}}],
+  })}));
+  assert.deepEqual(JSON.parse(cli('run','routine.cbp','routine-input.json')).rows,
+    [['app','app','—','函数','tax','(integer)']]);
+  console.log('PASS routine metadata example and explicit overloaded function identity');
   cli('init','surface','--workbench');
   cli('pack','surface','surface.cbp');
   const surface=JSON.parse(cli('check','surface.cbp'));

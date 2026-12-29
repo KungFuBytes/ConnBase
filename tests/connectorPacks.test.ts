@@ -1,3 +1,4 @@
+import {checkRoutineDirectory} from './fixtures/routineContract';
 import { checkSelectedDelete } from './fixtures/selectedDeleteContract';
 import { once } from 'node:events';
 import { checkTransfers } from './fixtures/transferContract';
@@ -106,6 +107,23 @@ async function withPostgres(run:(directory:string,port:number,password:string)=>
     await rm(directory,{recursive:true,force:true,maxRetries:10,retryDelay:150});
   }
 }
+
+it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 签名包核对函数重载和存储过程',async()=>{
+  await withPostgres(async(_directory,port,password)=>{
+    await exercise('postgresql',undefined,checkRoutineDirectory,{port,username:'postgres',password,database:'postgres'});
+  });
+},150000);
+
+it.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME || !process.env.CONNBASE_TEST_DEV_CBP_DIR)(
+  'MySQL 签名包核对跨库例程与类型',async()=>{
+    const path='./fixtures/isolatedMysql.mjs';
+    const db=await (await import(path)).startIsolatedMysql({secondDatabase:true,routines:true});
+    try {
+      await exercise('mysql',undefined,checkRoutineDirectory,{
+        port:db.options.port,username:db.options.user,password:db.options.password,database:'',
+      });
+    } finally {await db.close();}
+  },150000);
 
 it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 工作台和插件预计执行计划使用独立临时库',async()=>{
   await withPostgres(async(_directory,port,password)=>{

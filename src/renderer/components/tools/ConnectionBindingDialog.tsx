@@ -58,7 +58,7 @@ export function ConnectionBindingDialog({id,onClose}:{id:string;onClose:()=>void
               <div className="min-w-0 flex-1 basis-64 break-all select-text" id={'binding-scope-'+index}>
                 <strong>{item.name} · {item.label}</strong>
                 <p className="text-xs text-[var(--cb-muted)]">{item.id} v{item.version} · {item.author}</p>
-                <p>{bindingScope(item.access,item.selection,item.planDatabase)}</p>
+                <p className="break-all">{bindingScope(item.access,item.selection,item.planDatabase,item.routine)}</p>
               </div>
               <Button size="sm" disabled={pending} aria-describedby={'binding-scope-'+index}
                 onClick={()=>void refresh(item)}>撤销授权</Button>

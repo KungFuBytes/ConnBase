@@ -42,6 +42,7 @@
 | binlog | binlog:read:mysql | 读取所选 MySQL 事件页的指定字段 |
 | quickjs、wasm 声明 runtime.bindings | connections:bind | 从桌面授权指定角色的连接摘要 |
 | 包含 schema 角色 | schema:read | 取所选列名与基础结构 |
+| 包含 routine 角色 | schema:read | 只取所选函数或存储过程的标识 |
 | 包含 rows 角色 | data:read | 取所选列的结构和受限行值 |
 | 包含 plan 角色 | plans:read | 按次确认预计执行计划 |
 | protocol | network:connection | 用户创建和连接的单一 TCP 或 TLS 端点 |
@@ -131,6 +132,16 @@ QuickJS 和 Wasm 可用 `extension.runtime.views` 注册工作台标签和结果
 工具使用 `runtime.bindings` 声明 1 至 4 个角色，字段为 `role`、`label`、`targets`、`capabilities` 和 `access`。同角色可在多种驱动中任选一种。各角色都要有匹配的连接器和有效授权，未连接时先在工作台建连。当前通道限桌面工具箱，`ui`、`ai` 均须为 `false`，不允许通过面板、组合、其他快照、MCP、CLI 或 AI 继承授权。下表中关于计算工具的外部调用权限仅适用于无连接角色的工具。
 
 底座只交付按角色授权的文本数据。可在本机 SDK 运行 `node cli.cjs init field-check --bound-tool` 查看示例。授权绑定到当前窗口、插件版本及包摘要、角色和在线会话。每次运行重新核对驱动和读取范围。连接断开、工作台锁定、换包、停用、手动撤销会使相应授权失效。
+
+### 函数和存储过程
+
+用 [例程核对示例](../examples/sdk/routine-info/manifest.json) 声明 `access: "routine"`。连接器需提供 `sql.catalog-search` 和 `sql.routines`，工具声明 `["connections:bind","schema:read"]`。在角色输入的 `routine` 字段读取库名、名称和类型，以及该驱动返回的命名空间、包名和参数类型签名。宿主保留连接标识，在授权前和每次运行前核对全部字段。无法核实或有歧义时停止，不调用该函数或过程。按名称和签名核验无法识别同标识下的函数体变更。
+
+示例输入中的一个角色如下。
+
+```json
+{"role":"routine","driver":"postgresql","readOnly":true,"capabilities":["sql.catalog-search","sql.routines"],"routine":{"database":"shop","schema":"sales","name":"tax","type":"function","signature":"(integer)"}}
+```
 
 ### 预计执行计划
 

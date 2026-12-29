@@ -102,7 +102,7 @@ export interface ToolBinding {
   label:string;
   targets:string[];
   capabilities:string[];
-  access:'summary'|'schema'|'rows'|'plan';
+  access:'summary'|'schema'|'rows'|'plan'|'routine';
 }
 type BoundRuntime=Extract<ComputeRuntime,{type:'wasm'|'quickjs'}> & {
   bindings:[ToolBinding,...ToolBinding[]]; views?:{workbench:string;result?:never};
@@ -127,6 +127,14 @@ export type EstimatedPlan = {
 } & ({format:'text';rawPlan:string}|{format:'table';rawPlan:{
   columns:string[];rows:(string|number|boolean|null)[][];
 }});
+export interface SqlRoutine {
+  database: string;
+  schema?: string;
+  packageName?: string;
+  name: string;
+  type: 'function' | 'procedure';
+  signature?: string;
+}
 export interface BoundToolInput {
   kind:'connections';
   text:string;
@@ -136,6 +144,7 @@ export interface BoundToolInput {
     capabilities:string[];
     readOnly:boolean;
     plan?:EstimatedPlan;
+    routine?:SqlRoutine;
     columns?:Array<{name:string;type:string;nullable:boolean;primaryKey:boolean}>;
     rows?:(string|number|boolean|null)[][];
   }>;

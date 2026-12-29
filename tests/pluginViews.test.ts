@@ -59,6 +59,32 @@ it('keeps distinct plugins with identical titles apart, and retires only obsolet
   expect(state().activeTabId).toBeNull();
 });
 
+it('routes routine launches by exact signature, database, namespace, package and type',()=>{
+  const role={...binding,access:'routine' as const,capabilities:['sql.catalog-search','sql.routines']};
+  const tool=fixture('demo.routines',true);
+  if(tool.extension?.runtime.type!=='quickjs')throw Error('fixture');
+  tool.extension.runtime.bindings=[role];
+  const driver={id:'drivers.pg',version:'1.0.0',minAppVersion:'2.0.0-beta.4',enabled:true,
+    connector:{driver:'postgresql',defaultPort:5432,profile:{kind:'sql',capabilities:role.capabilities}}} as LocalTool;
+  const conn={id:'live',name:'dev',type:'postgresql',connectorSource:'local',connectorId:driver.id} as ConnectionConfig;
+  useAppStore.setState({connections:[conn]});
+  state().setLocalTools([driver,tool]);
+  const routine={database:'db',schema:'one',name:'tax',type:'function',signature:'(integer)'} as const;
+  const input={id:tool.id,role:role.role,connectionId:conn.id,routine};
+  state().launchBinding(input);
+  const first=state().activeTabId;
+  for(const target of [{database:'other'},{schema:'other'},{packageName:'a'},{type:'procedure' as const},{signature:'(text)'}]){
+    state().launchBinding({...input,routine:{...routine,...target}});
+  }
+  state().launchBinding({...input,table:{database:'db',table:'tax'}});
+  state().launchBinding(input);
+  expect(state().tabs).toHaveLength(6);
+  expect(state().tabs[0].title).toContain('tax(integer)');
+  expect(state().activeTabId).toBe(first);
+  state().setLocalTools([{...driver,enabled:false},tool]);
+  expect(state().tabs).toEqual([]);
+});
+
 it('opens a distinct tab per exact connection, role and table, without recording credentials',()=>{
   const tool=fixture('demo.bound',true);
   const driver={id:'drivers.pg',version:'1.0.0',minAppVersion:'2.0.0-beta.4',enabled:true,

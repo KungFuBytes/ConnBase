@@ -58,6 +58,7 @@ const sources={
   'event-stats':['index.mjs'], 'text-stats':['index.mjs'], 'query-data':['index.mjs'],
   'bound-tool':['index.mjs'],workbench:['index.mjs'],
   'estimated-plan':['index.mjs'],
+  'routine-info':['index.mjs'],
   uppercase:['index.wasm','uppercase.wat'], 'word-panel':['index.mjs','panel.html'],
   protocol:['index.mjs'], pipeline:[], stdio:['main.go'],
 };

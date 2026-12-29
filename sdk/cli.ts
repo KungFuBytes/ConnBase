@@ -15,9 +15,10 @@ const templates = new Map([
   ['--protocol', 'protocol'], ['--pipeline', 'pipeline'], ['--stdio', 'stdio'], ['--query-data', 'query-data'],
   ['--bound-tool', 'bound-tool'], ['--workbench','workbench'],
   ['--estimated-plan','estimated-plan'],
+  ['--routine-info','routine-info'],
 ]);
 const usage = `ConnBase SDK 1.3
-  node cli.cjs init <目录> [--binlog|--wasm|--panel|--protocol|--pipeline|--stdio|--query-data|--bound-tool|--workbench|--estimated-plan]
+  node cli.cjs init <目录> [--binlog|--wasm|--panel|--protocol|--pipeline|--stdio|--query-data|--bound-tool|--workbench|--estimated-plan|--routine-info]
   node cli.cjs check <目录或 .cbp>
   node cli.cjs pack <目录> <输出.cbp>
   node cli.cjs run <目录或 .cbp> [输入.json]`;

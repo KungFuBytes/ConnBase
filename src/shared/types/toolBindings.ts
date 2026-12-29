@@ -1,9 +1,17 @@
+import type { SqlRoutine } from '../../../sdk/adapter';
+export type { SqlRoutine };
 import type { ScriptResult } from './pluginScript';
 import type { LocalTool, ToolBinding } from './localTools';
 
 export interface BindingRef {id:string;version:string;scriptHash:string}
 export type BindingTable=Pick<BindingSelection,'database'|'schema'|'table'>;
-export interface BindingLaunch {id:string;connectionId:string;role:string;table?:BindingTable}
+export interface BindingLaunch {id:string;connectionId:string;role:string;table?:BindingTable;routine?:SqlRoutine}
+export function routineKey(r?:SqlRoutine) {
+  return r && JSON.stringify([r.database,r.schema,r.packageName,r.type,r.name,r.signature]);
+}
+export function routineLabel(r:SqlRoutine) {
+  return [r.database,r.schema,r.packageName,r.type==='procedure'?'存储过程':'函数',r.name+(r.signature??'')].filter(Boolean).join(' / ');
+}
 export function sameBindingTable(left:BindingTable|undefined,right:BindingTable) {
   return left?.database===right.database && left.schema===right.schema && left.table===right.table;
 }
@@ -20,10 +28,11 @@ export interface BindingRequest {
   connectionId:string;
   selection?:BindingSelection;
   planDatabase?:string;
+  routine?:SqlRoutine;
 }
 export interface BindingGrant extends BindingRequest { token:string }
 export type BindingReview = Pick<LocalTool,'id'|'name'|'version'|'author'> &
-  Pick<ToolBinding,'role'|'label'|'access'> & Pick<BindingGrant,'token'|'selection'|'planDatabase'>;
+  Pick<ToolBinding,'role'|'label'|'access'> & Pick<BindingGrant,'token'|'selection'|'planDatabase'|'routine'>;
 export interface BindingRun {
   tool:BindingRef;
   tokens:string[];

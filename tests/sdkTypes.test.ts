@@ -9,10 +9,10 @@ import { extensionExamples } from './fixtures/toolPackage';
 
 const read = (file: string) => readFileSync(resolve(file), 'utf8');
 const examples = ['../plugins/connectors/mysql/manifest.json', 'orders-delete.json', 'sdk/text-stats/manifest.json', 'sdk/event-stats/manifest.json',
-  'orders-insert.json', 'orders-update.json', ...['uppercase','word-panel','protocol','pipeline','stdio','query-data','workbench','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
+  'orders-insert.json', 'orders-update.json', ...['uppercase','word-panel','protocol','pipeline','stdio','query-data','workbench','routine-info','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
 ].map(path => JSON.parse(read('examples/' + path)));
 
-it.each(['estimated-plan', 'workbench', 'bound-tool', 'query-data'])('示例包 %s 与公开的源码一致', name => {
+it.each(['routine-info', 'estimated-plan', 'workbench', 'bound-tool', 'query-data'])('示例包 %s 与公开的源码一致', name => {
   const base = 'examples/sdk/' + name;
   const pkg = parseCbpBytes(readFileSync(resolve(base + '.cbp')));
   expect(pkg.manifest).toEqual(JSON.parse(read(base + '/manifest.json')));
@@ -62,6 +62,11 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   }
   expect(validate(runtime(connector, { driver: 'customdb', defaultPort: 0, profile:{...connector.extension.runtime.profile,transport:'file',capabilities:[]} }))).toBe(true);
   const bound=examples.at(-1);
+  const routine=examples.find(spec=>spec.id==='example.routine-info');
+  expect(validate({...routine,permissions:['connections:bind']})).toBe(false);
+  for(const capabilities of [['sql.catalog-search'],['sql.routines']]) {
+    expect(validate(runtime(routine,{bindings:[{...routine.extension.runtime.bindings[0],capabilities}]}))).toBe(false);
+  }
   const planner=examples.at(-2);
   const role=planner.extension.runtime.bindings[0];
   expect(validate({...planner,permissions:['connections:bind']})).toBe(false);

@@ -11,12 +11,28 @@ import type {ColumnMeta} from '../../../shared/types/database';
 import {bindingScope} from './PluginInfo';
 import {pluginError} from './ExtensionActions';
 import {useCatalogDatabases} from '../workbench/useCatalogDatabases';
+import {routineKey,routineLabel,type SqlRoutine} from '../../../shared/types/toolBindings';
+import {RoutineBrowser} from '../layout/RoutineBrowser';
 
 export function bindingRef(tool:LocalTool):BindingRef {
   return {id:tool.id,version:tool.version,scriptHash:tool.scriptHash!};
 }
 
-type GrantAction=(target?:BindingSelection,planDatabase?:string)=>Promise<void>;
+type GrantAction=(target?:BindingSelection,planDatabase?:string,routine?:SqlRoutine)=>Promise<void>;
+
+function RoutineScope({config,initial,role,busy,onGrant}:{
+  config:ConnectionConfig;initial?:SqlRoutine;role:ToolBinding;busy:boolean;onGrant:GrantAction;
+}){
+  const [selected,select]=useState<SqlRoutine>();
+  const target=initial??selected;
+  return target?<div className="grid gap-2">
+    <span className="break-all">{routineLabel(target)}</span>
+    <div className="flex flex-wrap gap-2">
+      <Button size="sm" disabled={busy} onClick={()=>void onGrant(undefined,undefined,target)}>授权{role.label}</Button>
+      {!initial && <Button size="sm" disabled={busy} onClick={()=>select(undefined)}>重新选择</Button>}
+    </div>
+  </div>:<RoutineBrowser connection={config} choose={select}/>;
+}
 
 function PlanDatabase({id,role,onGrant,busy}:{id:string;role:ToolBinding;onGrant:GrantAction;busy:boolean}) {
   const session=useAppStore(s=>s.statuses[id]);
@@ -127,10 +143,10 @@ function RoleChoice({tool,plugin,role,busy,grant,update,initial,fixed}:{
   const status=config && statuses[config.id];
   const scope=grant?.selection;
   const provider=matches[0];
-  const approve:GrantAction=async (selection,planDatabase)=>{
+  const approve:GrantAction=async (selection,planDatabase,routine)=>{
     if(!config)return;
     await update(()=>getApi().plugins.grantBinding({tool:bindingRef(tool),role:role.role,connectionId:config.id,
-      ...(selection && {selection}),...(planDatabase && {planDatabase})}));
+      ...(selection && {selection}),...(planDatabase && {planDatabase}),...(routine && {routine})}));
   };
   return <fieldset className="min-w-0 grid gap-2 py-2 border-t border-[var(--cb-border)]" aria-label={role.label}>
     <div className="flex flex-wrap items-end gap-2">
@@ -147,9 +163,12 @@ function RoleChoice({tool,plugin,role,busy,grant,update,initial,fixed}:{
           {role:role.role,created:setCurrent})}>新建{role.label}连接</Button>}
       </>}
     </div>
-    {grant?<p className="break-all">已授权 · {bindingScope(role.access,scope,grant.planDatabase)}</p>
+    {grant?<p className="break-all">已授权 · {bindingScope(role.access,scope,grant.planDatabase,grant.routine)}</p>
       :config && status?.status==='connected' && (role.access==='summary'
         ? <div><Button size="sm" disabled={busy} onClick={()=>void approve()}>授权{role.label}</Button></div>
+        : role.access==='routine'
+        ? <RoutineScope key={JSON.stringify([config.id,status.connectedAt,routineKey(initial?.routine)])}
+            config={config} role={role} busy={busy} onGrant={approve} initial={initial?.routine}/>
         : role.access==='plan'
         ? <PlanDatabase key={config.id+'/'+status.connectedAt} id={config.id} role={role} busy={busy} onGrant={approve}/>
         : <TableScope key={config.id+'/'+status.connectedAt} config={config} role={role} busy={busy} onGrant={approve} fixed={fixed}
@@ -182,10 +201,12 @@ export function BindingControls({tool,busy,onTokens,initial,anchor}:{
       if(seq.current!==ticket)return;
       setGrants(approved);
       const different=initial && approved.some(g=>g.role===initial.role &&
-        (g.connectionId!==initial.connectionId || (initial.table && !sameBindingTable(g.selection,initial.table))));
+        (g.connectionId!==initial.connectionId || (initial.table && !sameBindingTable(g.selection,initial.table)) ||
+          (initial.routine && routineKey(initial.routine)!==routineKey(g.routine))));
       if(!different)accepted.current=initial;
-      if(different && (anchor || accepted.current!==initial)) {
-        setProblem('当前入口与已授权连接或数据表不同。请先撤销原授权，再核对新目标。');
+      if(different && (anchor || initial?.routine || accepted.current!==initial)) {
+        setProblem(initial?.routine?'当前入口与已授权连接或例程不同。请先撤销原授权，再核对新目标。':
+          '当前入口与已授权连接或数据表不同。请先撤销原授权，再核对新目标。');
         return;
       }
       const tokens=roles.flatMap(role=>approved.filter(item=>item.role===role.role).map(item=>item.token));
@@ -204,7 +225,7 @@ export function BindingControls({tool,busy,onTokens,initial,anchor}:{
   if(plugin?.kind!=='tool'||!plugin.available)return null;
   return <div className="grid gap-2 px-3 py-2 text-sm">
     {roles.map(role=><RoleChoice key={role.role} role={role} tool={tool} plugin={plugin}
-      fixed={anchor && initial?.role===role.role}
+      fixed={(anchor || !!initial?.routine) && initial?.role===role.role}
       initial={initial?.role===role.role?initial:undefined}
       busy={waiting||busy} grant={grants.find(g=>g.role===role.role)} update={update}/>)}
     <div className="flex flex-wrap items-center gap-2">

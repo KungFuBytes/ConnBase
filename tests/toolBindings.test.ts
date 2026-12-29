@@ -84,8 +84,8 @@ import {ToolBindings} from '../src/main/plugins/toolBindings';
 import type {ConnectionRegistry} from '../src/main/drivers/registry';
 import type {ScriptHost} from '../src/main/plugins/scriptHost';
 
-function fixture(){
-  const tool=installed(),db=driver('postgresql',rows.capabilities),ssh=driver('ssh');
+function fixture(tool=installed(),capabilities=rows.capabilities){
+  const db=driver('postgresql',capabilities),ssh=driver('ssh');
   const list=[tool,db,ssh];
   const ref={id:tool.id,version:tool.version,scriptHash:tool.scriptHash!};
   const config=(p:LocalTool)=>({id:p.id+'-id',type:p.connector!.driver,connectorId:p.id,connectorSource:'local',
@@ -113,6 +113,48 @@ function fixture(){
   const request=(...tokens:string[])=>({tool:ref,requestId:'task',text:'ok',tokens});
   return {host,source,serverGrant,run,request,ref,first,second,state,sessions,list,read,confirm,cancel};
 }
+
+const role={...rows,access:'routine',capabilities:['sql.catalog-search','sql.routines']};
+const forRoutines=(binding=role,permissions=['connections:bind','schema:read'])=>installed({
+  targets:role.targets,permissions,extension:{...spec.extension,runtime:{...runtime,bindings:[binding]}}});
+const target={database:'db',schema:'sales',type:'function',name:'tax',signature:'(integer)'} as const;
+
+it('requires the routine capability and the metadata permission together',()=>{
+  expect(forRoutines().extension?.runtime).toMatchObject({bindings:[role]});
+  expect(()=>forRoutines({...role,capabilities:['sql.schema-session']})).toThrow();
+  expect(()=>forRoutines({...role,capabilities:['sql.routines']})).toThrow();
+  expect(()=>forRoutines({...role,capabilities:['sql.catalog-search']})).toThrow();
+  expect(()=>forRoutines(role,['connections:bind'])).toThrow();
+  expect(()=>forRoutines(role,['connections:bind','data:read'])).toThrow();
+});
+
+it('resolves the exact routine for review and again before sharing only its identity',async()=>{
+  const f=fixture(forRoutines(),role.capabilities);
+  const resolve=vi.fn(async()=>({kind:'routines',items:[target],hasMore:false}));
+  Object.assign(f.first.adapter.capabilities,{'sql.routines':resolve});
+  const request={tool:f.ref,role:role.role,connectionId:f.source.connectionId,routine:target};
+  for(const bad of [{routine:undefined},{routine:{...target,body:'hidden'}},{selection:f.source.selection},
+    {planDatabase:'db'},{routine:{...target,name:'tax\n'}},{routine:{...target,type:'table'}}]) {
+    await expect(f.host.grant({...request,...bad} as typeof request)).rejects.toThrow();
+  }
+  expect(f.confirm).not.toHaveBeenCalled();
+  const grant=await f.host.grant(request);
+  expect(f.confirm.mock.calls[0][0]).toMatch(/sales.*tax.*integer/);
+  expect(f.host.forConnection(request.connectionId)[0].routine).toEqual(target);
+  await f.host.run(f.request(grant.token));
+  expect(resolve).toHaveBeenCalledTimes(2);
+  expect(resolve).toHaveBeenCalledWith({action:'resolveRoutine',routine:target},expect.any(AbortSignal));
+  const delivered=JSON.parse(f.run.mock.calls[0][0].text);
+  expect(delivered.connections).toEqual([{driver:'postgresql',role:role.role,readOnly:true,
+    capabilities:role.capabilities,routine:target}]);
+  for(const wrong of [{schema:'archive'},{database:'else'},{packageName:'other'},{signature:'(text)'},{type:'procedure'}]){
+    resolve.mockResolvedValueOnce({kind:'routines',items:[{...target,...wrong} as typeof target],hasMore:false});
+    await expect(f.host.run(f.request(grant.token))).rejects.toThrow();
+  }
+  expect(f.run).toHaveBeenCalledOnce();
+  f.host.revoke(grant.token);
+  await expect(f.host.run(f.request(grant.token))).rejects.toThrow();
+});
 
 it('reviews only the selected connection in the current window and revokes exactly the reviewed grant',async()=>{
   const f=fixture();

@@ -26,7 +26,7 @@ export interface ToolBinding {
   label:string;
   targets:DbType[];
   capabilities:string[];
-  access:'summary'|'schema'|'rows'|'plan';
+  access:'summary'|'schema'|'rows'|'plan'|'routine';
 }
 
 export type ExtensionRuntime =
@@ -60,7 +60,7 @@ export function extensionPermissions(ext: PluginExtension): string[] {
   const permissions: string[] = [];
   const roles=connectionBindings(ext);
   if (roles.length) permissions.push('connections:bind');
-  if (roles.some(r=>r.access==='schema')) permissions.push('schema:read');
+  if (roles.some(r=>r.access==='schema'||r.access==='routine')) permissions.push('schema:read');
   if (roles.some(r=>r.access==='rows')) permissions.push('data:read');
   if (roles.some(r=>r.access==='plan')) permissions.push('plans:read');
   if (ext.runtime.type === 'protocol') permissions.push('network:connection');

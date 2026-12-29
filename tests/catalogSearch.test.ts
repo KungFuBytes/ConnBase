@@ -53,6 +53,25 @@ it('checks the view scope before reading metadata and discards source on reconne
   expect(JSON.stringify(stale)).not.toContain('protected definition');
 });
 
+it('checks routine bounds and preserves separate overloads without mixing in credentials or definitions',async()=>{
+  const f=fixture();
+  const req={...base,action:'routines',database:'orders',query:'',limit:2,offset:0} as const;
+  const target={database:'orders',schema:'s',type:'function',name:'f',signature:'(integer)'};
+  const result={kind:'routines',items:[target,{...target,signature:'(text)'}],hasMore:true};
+  const list=vi.fn(async()=>result);
+  Object.assign(f.session.adapter.capabilities,{'sql.routines':list});
+  for(const bad of [{database:'other'},{limit:101},{offset:-1},{query:'\n'},{sql:'select 1'}]){
+    expect(await f.run({...req,...bad})).toMatchObject({kind:'error'});
+  }
+  expect(list).not.toHaveBeenCalled();
+  expect(await f.run(req)).toEqual(result);
+  for(const extra of [{},{schema:'\n'},{database:'other'},{password:'hidden'},{definition:'hidden'}]){
+    list.mockResolvedValueOnce({...result,items:[target,{...target,...extra}]});
+    expect(await f.run(req)).toMatchObject({kind:'error'});
+  }
+  expect(f.search).not.toHaveBeenCalled();
+});
+
 it('keeps catalog names literal, strips connection fields and projects only verified metadata',async()=>{
   const f=fixture(async()=>({...result,items:[{...item,debug:'private path'}]}));
   expect(await f.run(search)).toEqual(result);

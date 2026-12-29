@@ -4,7 +4,7 @@ import {useAppStore} from '../../store/useAppStore';
 import { BINLOG_READER } from '../../../shared/types/binlog';
 import { binlogRequirement, driverLabel, extensionLabel as runtimeLabel } from '../../../shared/plugins/labels';
 import { supportsChannel } from '../../../shared/types/pluginScript';
-import type { BindingSelection } from '../../../shared/types/toolBindings';
+import {routineLabel,type BindingSelection,type SqlRoutine} from '../../../shared/types/toolBindings';
 import { Fragment } from 'react';
 import { DbIcon } from '../common/DbIcon';
 
@@ -46,6 +46,7 @@ export function capabilityLabel({ driver, profile }: DriverDescriptor) {
     if (cap === 'sql.schema-create') return '核实目标缺表并创建空表';
     if (cap === 'sql.schema-cycle') return '成组创建循环引用的空表并核对外键';
     if (cap === 'sql.catalog-search') return '按库、Schema、对象名或列名在线查找';
+    if (cap === 'sql.routines') return '查找并核对函数和存储过程';
     return cap;
   });
   const labels = capabilities.length ? ['提供 ' + capabilities.join('、')] : [];
@@ -76,7 +77,7 @@ export function extensionScope({ runtime }: PluginExtension) {
 
 const permissionText: Record<string, string> = {
   'connections:bind':'连接摘要',
-  'schema:read':'字段结构',
+  'schema:read':'字段结构或例程标识',
   'data:read':'字段结构和原值',
   'plans:read':'预计执行计划（逐次确认）',
   'network:connection': '连接指定主机',
@@ -85,9 +86,10 @@ const permissionText: Record<string, string> = {
   'ai:tool': '可授权 AI 调用',
 };
 
-export const accessLabel={summary:'仅连接摘要',schema:'指定字段结构',rows:'指定字段结构和原值',plan:'预计执行计划（逐次确认）'};
+export const accessLabel={summary:'仅连接摘要',schema:'指定字段结构',rows:'指定字段结构和原值',plan:'预计执行计划（逐次确认）',routine:'指定函数或存储过程的标识'};
 
-export function bindingScope(access:keyof typeof accessLabel,scope?:BindingSelection,planDatabase?:string) {
+export function bindingScope(access:keyof typeof accessLabel,scope?:BindingSelection,planDatabase?:string,routine?:SqlRoutine) {
+  if(access==='routine' && routine)return accessLabel.routine+' · '+routineLabel(routine);
   if(access==='plan' && planDatabase)return accessLabel.plan+' · 默认库 '+JSON.stringify(planDatabase);
   if(!scope)return accessLabel[access];
   const path=[scope.database,scope.schema,scope.table].filter(Boolean).map(s=>JSON.stringify(s)).join(' / ');

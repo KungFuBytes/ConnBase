@@ -33,6 +33,7 @@ import { TableStructureDiffDialog } from '../workbench/TableStructureDiffDialog'
 import type { DiffTable } from '../workbench/tableStructureDiff';
 import { ObjectBrowser, useObjectCatalog } from './ObjectBrowser';
 import { useObjectTransfer } from './ObjectTransfer';
+import { RoutineFolder } from './RoutineBrowser';
 import { supportsOnlineSearch } from './OnlineObjectSearch';
 import { filterObjects, objectId, type CatalogEntry } from './sqlObjects';
 import { Button } from '../../design-system';
@@ -334,6 +335,7 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({ connection, filter }) =>
           {!!catalog.local.pins.length && <Button size="sm" variant="ghost" title="管理加密工作区中的固定对象"
             onClick={()=>setBrowser({saved:true})}>本机固定 · {catalog.local.pins.length}</Button>}
         </div>
+        <RoutineFolder connection={connection}/>
         {!q && pinned.slice(0,5).map(t=><button key={t.id} className="cb-object-shortcut"
           title={t.label} aria-label={'打开固定项 '+t.label} onClick={()=>openTable(t)}>
           <Pin size={12}/><span className="truncate">{t.label}</span>

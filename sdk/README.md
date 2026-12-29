@@ -53,6 +53,7 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 | `node cli.cjs init words` | QuickJS 词频统计 | `node cli.cjs run words input.json` |
 | `node cli.cjs init sampling --query-data` | 当前表单次只读抽样 | 打包导入后在「工具快照」选择「实时只读查询」，勾选一列 |
 | `node cli.cjs init field-check --bound-tool` | 绑定到指定连接的字段核对 | 在工具箱选择或新建连接，选择表和列后授权 |
+| `node cli.cjs init inspector --routine-info` | 函数和存储过程标识 | 在侧栏右击例程，核对库、命名空间和参数类型后授权 |
 | `node cli.cjs init planner --estimated-plan` | 预计执行计划 | 在工作台选择连接和默认库，输入只读 SELECT 并逐次核对 SQL |
 | `node cli.cjs init stats --workbench` | 工作台标签和结果视图 | 打包导入后按 Ctrl+K 搜索「字符统计」，或勾选查询结果行，在「插件视图」选择「列值统计」 |
 | `node cli.cjs init event-count --binlog` | MySQL 事件分析 | 使用下文的 events.json |

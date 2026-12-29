@@ -57,9 +57,11 @@
 | `label` | 不重复的界面名称，1 至 32 个字母、数字、空格、下划线、点或短横线，无首尾空格 |
 | `targets` | 1 至 8 个不重复的驱动标识，使用 `postgresql` 等稳定标识 |
 | `capabilities` | 0 至 16 个不重复的能力标识。选中的连接器必须全部具备。声明能力用于筛选，无法直接调用驱动方法 |
-| `access` | `summary` 只收角色标识、驱动类型、要求的能力和连接的只读标志。`schema` 增加指定列名、基础类型、可空和主键标志。`rows` 同时增加所选列的原值。`plan` 增加单次确认后的预计执行计划 |
+| `access` | `summary` 只收角色标识、驱动类型、要求的能力和连接的只读标志。`schema` 增加指定列名、基础类型、可空和主键标志。`rows` 同时增加所选列的原值。`plan` 增加单次确认后的预计执行计划。`routine` 增加指定函数或存储过程的标识 |
 
-权限列表以 `connections:bind` 开头。按 `schema:read`、`data:read`、`plans:read` 的顺序追加存在的 `schema`、`rows`、`plan` 角色所需权限，每种只写一次。三种读取范围均支持 MySQL、PostgreSQL、SQLite。`schema` 和 `rows` 需要 `sql.schema-session`，`rows` 还需 `sql.stream-rows`。用户在本机确认库、表、字段和行数。结构保护开启后禁止交付行值和执行计划。
+权限列表以 `connections:bind` 开头。按顺序追加 `schema:read`（`schema` 或 `routine`）、`data:read`（`rows`）、`plans:read`（`plan`），每种只写一次。MySQL、PostgreSQL、SQLite 均支持 `schema`、`rows` 和 `plan`。`schema` 和 `rows` 需要 `sql.schema-session`，`rows` 还需 `sql.stream-rows`。用户在本机确认库、表、字段和行数。结构保护开启后禁止交付行值和执行计划。
+
+`routine` 需要 `sql.catalog-search` 和 `sql.routines`。宿主按角色生成函数和存储过程的右键菜单。运行时对应角色的 `routine` 包含 `database`、`type`（`function` 或 `procedure`）、`name`，可含 `schema`、`packageName` 和 `signature`。允许重载的连接器必须用参数类型签名区分目标。授权前和每次运行前精确核对。禁止返回定义、参数名、默认值、连接标识和凭据。该角色只读标识，不获得执行权限。
 
 `plan` 需要 `sql.catalog-search`，由宿主核对默认库。用户先授权连接和默认库，再逐次核对 SQL。用 `node cli.cjs init planner --estimated-plan` 创建示例。首次调用收到 `planRequest` 和资源上限。插件只提出原始只读查询和 `estimated` 模式。宿主生成具体语句，确认后仅在已打开的连接上获取估算信息。正式调用的 `connections` 中，对应角色含 `plan`。详见 SDK 所附 `PLUGIN_API_1_3.md` 的「预计执行计划」一节。
 
@@ -258,6 +260,7 @@ async function connect(signal, host) {
 | `sql.stream-rows` | 函数 `SqlRowStream`。以一次只读查询读取宿主指定的字段，按列顺序校验，分批调用并等待 `push`，每批最多 128 行。取消、连接关闭、批处理或读取失败时停止并释放游标。 |
 | `sql.verified-append` | 函数 `SqlVerifiedAppend`。仅可写会话使用，独占目标事务，校验主键和目标基表，等待 `produce(push)`。每批通过绑定参数追加并按主键回读比较。生产数据、写入、核验失败或在提交前取消均放弃整笔写入。提交失联时明确报告结果未知。 |
 | `sql.catalog-search` | 函数 `SqlCatalogSearch(req, signal)`，只读和可写会话均需提供。`databases`、`schemas` 返回可见名称。`search` 只查系统目录，按库、可选 Schema、表或视图、对象名或列名筛选，每个命中列单独返回。按确定顺序分页，offset 为 0 到 1,000,000，limit 为 1 到 100，按多读一条计算 hasMore。关键词最多 128 个字符，按字面子串匹配，禁止原始 SQL 和筛选表达式。`resolve` 在打开之前精确复核名称和类型，PostgreSQL 必须指定 Schema。未授权的请求范围、查询失败或取消不得伪装成无匹配。遵循固定库范围和当前账号权限，处理 AbortSignal 并释放查询。 |
+| `sql.routines` | 函数 `SqlRoutines(request, signal)`，配合 `sql.catalog-search` 的库名列表。按 `{action:"routines", database, query, offset, limit}` 查找可见的函数和存储过程。分页与关键词上限同表目录。按 `{action:"resolveRoutine", routine}` 核对完整标识。两者均返回 `{kind:"routines", items, hasMore}`。精确复核须返回唯一且完全匹配的标识并将 `hasMore` 设为 `false`，查无或歧义时报错。具体字段见上方 `routine` 角色。 |
 | `sql.schema-session` | 函数 `SqlSchemaSession`。对已限定的单张基表调用并等待一次 `work(session)`，只读连接必须拒绝 `write:true`。范围仅含 database、schema、table 和 write。每次 `inspect()` 返回结构、对象身份和结构修订摘要（各 64 位小写十六进制 SHA-256）、可追加列与普通索引名称。身份在同表变更中稳定，修订覆盖列顺序、索引和约束，不随行值变化。`statement(step)` 与 `execute(step)` 仅接收结构化列或有序非唯一索引，必须生成同一条限定范围的语句。拒绝原始 SQL、跨表操作、并发调用和回调结束后的操作。禁止自动重试。PostgreSQL 和 SQLite 在回调完成后才提交单表，MySQL 逐步生效。 |
 | `sql.schema-create` | 函数 `SqlSchemaCreate`。范围固定为 database、可选 schema、table。接受 `source`、`reference`、`probe`、`create` 四种动作，分别返回 `source`、`reference`、`missing`、`created`。创建空表需独立声明此能力。只读端只用作来源。 |
 | `sql.schema-cycle` | 函数 `SqlSchemaCycle`。可写目标端按组创建互相引用的空表，详见[循环外键建表契约](#循环外键建表契约)。 |

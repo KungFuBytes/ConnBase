@@ -31,12 +31,15 @@ function bindings(input:unknown):ToolBinding[] {
     const {role,label,access}=item;
     requireValid(typeof role==='string' && /^[a-z][a-z0-9_-]{0,31}$/.test(role) && !ids.has(role) &&
       typeof label==='string' && /^[\p{L}\p{N}_ .-]{1,32}$/u.test(label) && label.trim()===label &&
-      !labels.has(label) && (access==='summary'||access==='schema'||access==='rows'||access==='plan'),
+      !labels.has(label) && (access==='summary'||access==='schema'||access==='rows'||access==='plan'||access==='routine'),
       '请核对工具连接角色、显示名和读取范围');
     ids.add(role);labels.add(label);
     const targets=names(item.targets,8,/^[a-z][a-z0-9_]{0,31}$/);
     const capabilities=names(item.capabilities,16,/^[a-z][a-z0-9.-]{0,63}$/,true);
-    if(access==='plan') {
+    if(access==='routine') {
+      requireValid(capabilities.includes('sql.catalog-search') && capabilities.includes('sql.routines'),
+        '读取例程标识需要 sql.catalog-search 和 sql.routines');
+    } else if(access==='plan') {
       requireValid(targets.every(driver=>['mysql','postgresql','sqlite'].includes(driver)) &&
         capabilities.includes('sql.catalog-search'),'预计执行计划需要支持 sql.catalog-search 的 MySQL、PostgreSQL 或 SQLite 连接器');
     } else if (access!=='summary') {

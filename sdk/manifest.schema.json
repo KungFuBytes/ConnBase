@@ -38,6 +38,17 @@
   "oneOf": [
     {
       "title": "需要连接的工具",
+      "allOf": [{
+        "if": { "properties": { "extension": { "type": "object", "properties": {
+          "runtime": { "type": "object", "properties": {
+            "bindings": { "type": "array", "contains": { "type": "object", "properties": {
+              "access": { "enum": ["routine","schema"] }
+            } } }
+          } }
+        } } } },
+        "then": { "properties": { "permissions": { "type": "array", "contains": { "const": "schema:read" } } } },
+        "else": { "properties": { "permissions": { "type": "array", "not": { "contains": { "const": "schema:read" } } } } }
+      }],
       "if": { "properties": { "extension": { "type": "object", "properties": {
         "runtime": { "type": "object", "properties": {
           "bindings": { "type": "array", "contains": { "type": "object", "properties": {
@@ -216,7 +227,7 @@
         "label": { "type": "string", "pattern": "^(?! )(?!.* $)[\\p{L}\\p{N}_ .-]{1,32}$" },
         "targets": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "$ref": "#/definitions/driver" } },
         "capabilities": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z][a-z0-9.-]{0,63}$" } },
-        "access": { "enum": ["summary", "schema", "rows", "plan"] }
+        "access": { "enum": ["summary", "schema", "rows", "plan", "routine"] }
       },
       "allOf": [
         {
@@ -224,6 +235,15 @@
           "then": { "properties": {
             "targets": { "type": "array", "items": { "enum": ["mysql","postgresql","sqlite"] } },
             "capabilities": { "type": "array", "contains": { "const": "sql.schema-session" } }
+          } }
+        },
+        {
+          "if": { "properties": { "access": { "const": "routine" } } },
+          "then": { "properties": {
+            "capabilities": { "type": "array", "allOf": [
+              { "type": "array", "contains": { "const": "sql.routines" } },
+              { "type": "array", "contains": { "const": "sql.catalog-search" } }
+            ] }
           } }
         },
         {
