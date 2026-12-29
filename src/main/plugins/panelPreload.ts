@@ -41,19 +41,44 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
       current = value;
       syncTheme();
     });
-    const {html, theme}: {html:string; theme:Theme} = await ipcRenderer.invoke('panels:load');
+    let visible=false,loaded=false;
+    const ready=()=>{
+      if(loaded && visible && storage)frame.contentWindow?.postMessage({type:'connbase.ready'},'*');
+    };
+    ipcRenderer.on('panels:visible',()=>{visible=true;ready();});
+    const {html,theme,storage}:{html:string;theme:Theme;storage:boolean}=await ipcRenderer.invoke('panels:load');
     current ??= theme === 'dark' ? 'dark' : 'light';
     frame.addEventListener('load', syncTheme);
+    frame.addEventListener('load',()=>{loaded=true;ready();});
     frame.srcdoc = '<!DOCTYPE html><html data-cb-theme="'+current+'">'+
       '<meta http-equiv="Content-Security-Policy" content="'+policy+'">'+
       '<style>'+styles+'</style>'+panelBridge+html;
-    let busy=false;
+    let busy=false,saving=false,started=0,count=0;
     window.addEventListener('message',async event=>{
       if (event.source!==frame.contentWindow || event.origin!=='null') return;
       if (event.data?.type==='connbase.panelFailed') return reportFailure();
-      if (event.data?.type!=='connbase.run') return;
+      if (event.data?.type!=='connbase.run' && event.data?.type!=='connbase.storage') return;
       const {id,text}=event.data;
       if (typeof id!=='string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) return;
+      if(event.data.type==='connbase.storage'){
+        const respond=(out:object)=>frame.contentWindow?.postMessage({type:'connbase.storageResult',id,...out},'*');
+        if(!storage)return respond({error:'插件未声明面板存储'});
+        const {op,key,value}=event.data;
+        if(!['get','set','delete'].includes(op) || typeof key!=='string' || key.length>64 ||
+          Object.keys(event.data).length!==(op==='set'?5:4) ||
+          (op==='set' && (typeof value!=='string' || value.length>4096)))return respond({error:'面板存储请求无效'});
+        const now=performance.now();
+        if(now-started>=1000){started=now;count=0;}
+        if(saving || ++count>16)return respond({error:'面板存储繁忙，请稍后重试'});
+        saving=true;
+        try{
+          const data=op==='set'?{op,key,value}:{op,key};
+          respond(await ipcRenderer.invoke('panels:storage',data));
+        }catch{
+          respond({error:'面板存储请求失败'});
+        }finally{saving=false;}
+        return;
+      }
       const send=(out:object)=>frame.contentWindow?.postMessage({type:'connbase.result',id,...out},'*');
       if (busy) return send({error:'请等待当前任务完成'});
       if (typeof text!=='string' || new TextEncoder().encode(text).length>scriptLimits.maxTextBytes)

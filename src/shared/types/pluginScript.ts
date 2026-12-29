@@ -1,6 +1,6 @@
 import type { BinlogPage, BinlogRequest, BinlogEvent } from './binlog';
 import type { BindingApi } from './toolBindings';
-import {connectionBindings,type LocalTool} from './localTools';
+import {connectionBindings,panelServices,type PanelService,type LocalTool} from './localTools';
 
 export type ScriptEvent = Pick<BinlogEvent, 'position' | 'endPosition' | 'serverId' | 'eventType' | 'operation' | 'database' | 'table'>;
 export type ScriptInput = { text: string; events?: ScriptEvent[]; view?: import('./localTools').ViewContext };
@@ -18,6 +18,17 @@ export interface ProtocolProfile {
   connected:boolean;
 }
 export type PluginChannel = 'ai' | 'mcp' | 'cli';
+export type PluginGrant = PluginChannel | PanelService;
+export const storagePermission={
+  label:'面板存储',
+  detail:'允许这个版本的面板在本机保存和读取最多 16 KiB 的设置。仅此插件包可用，撤销后保留已存内容。'
+};
+
+export function supportsGrant(tool:LocalTool,grant:PluginGrant){
+  if(grant==='storage:local')return tool.script==='extension' && !!tool.scriptHash && !tool.connector &&
+    panelServices(tool.extension).includes(grant);
+  return supportsChannel(tool,grant);
+}
 
 /** Eligibility is determined by the host. It does not confer permission to run. */
 export function supportsChannel(tool:LocalTool, channel:PluginChannel): boolean {
@@ -29,13 +40,14 @@ export function supportsChannel(tool:LocalTool, channel:PluginChannel): boolean 
     (channel!=='ai' || tool.extension.ai===true);
 }
 
-export interface ExtensionAccess { ai:boolean; mcp:boolean; cli:boolean; name?:string; program?:string }
+export type ExtensionAccess = {ai:boolean; mcp:boolean; cli:boolean; name?:string; program?:string} &
+  Partial<Record<PanelService,boolean>>;
 export type PanelBounds={x:number;y:number;width:number;height:number};
 export type PanelAction='palette'|'return'|'closed';
 
 export interface ExtensionApi extends BindingApi {
   getAccess(id:string): Promise<ExtensionAccess>;
-  setAccess(id:string,channel:PluginChannel,enabled:boolean): Promise<void>;
+  setAccess(id:string,channel:PluginGrant,enabled:boolean): Promise<void>;
   bindProgram(id:string): Promise<void>;
   unbindProgram(id:string): Promise<void>;
   openPanel(id:string): Promise<void>;

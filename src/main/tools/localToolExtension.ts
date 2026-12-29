@@ -79,8 +79,14 @@ function runtimeConfig(runtime: Record<string, unknown>, id: string): ExtensionR
     case 'quickjs':
     case 'wasm': {
       const declared=Object.hasOwn(runtime,'views');
-      exact(runtime, 'type', 'entry',...(bound?['bindings']:[]),...(declared?['views']:[]));
-      const options={...(bound && {bindings:bindings(runtime.bindings)}),...(declared && {views:viewConfig(runtime.views,bound)})};
+      const services=Object.hasOwn(runtime,'services');
+      exact(runtime, 'type', 'entry',...(bound?['bindings']:[]),...(declared?['views']:[]),...(services?['services']:[]));
+      if(services){
+        requireValid(Array.isArray(runtime.services) && runtime.services.length===1 && runtime.services[0]==='storage:local',
+          '面板服务只接受明确声明的 storage:local');
+      }
+      const options={...(bound && {bindings:bindings(runtime.bindings)}),...(declared && {views:viewConfig(runtime.views,bound)}),
+        ...(services && {services:['storage:local' as const]})};
       if(type==='quickjs'){
         requireValid(entry === 'index.mjs', 'QuickJS 入口必须为 index.mjs');
         return {type,entry,...options};
@@ -131,6 +137,7 @@ export function validateExtension(input: unknown, id: string): PluginExtension {
   const { ui, ai } = input;
   requireValid(typeof ui === 'boolean' && typeof ai === 'boolean' && isRecord(input.runtime), '扩展配置无效');
   const runtime = runtimeConfig(input.runtime, id);
+  requireValid(ui || !('services' in runtime),'面板服务需要声明自定义面板');
   requireValid(!connectionBindings({runtime,ui,ai}).length || (!ui && !ai),
     '需绑定连接的工具须通过桌面授权运行，不能声明独立面板或 AI 调用');
   requireValid(runtime.type !== 'protocol' || (!ui && !ai), '协议连接器不允许申请面板和 AI 权限');

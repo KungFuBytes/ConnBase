@@ -17,9 +17,10 @@ const templates = new Map([
   ['--bound-tool', 'bound-tool'], ['--workbench','workbench'],
   ['--estimated-plan','estimated-plan'],
   ['--routine-info','routine-info'],
+  ['--panel-state','panel-state'],
 ]);
 const usage = `ConnBase SDK 1.3
-  node cli.cjs init <目录> [--binlog|--wasm|--panel|--protocol|--pipeline|--stdio|--query-data|--bound-tool|--workbench|--estimated-plan|--routine-info]
+  node cli.cjs init <目录> [--binlog|--wasm|--panel|--panel-state|--protocol|--pipeline|--stdio|--query-data|--bound-tool|--workbench|--estimated-plan|--routine-info]
   node cli.cjs check <目录或 .cbp>
   node cli.cjs pack <目录> <输出.cbp>
   node cli.cjs run <目录或 .cbp> [输入.json]`;
@@ -116,6 +117,7 @@ async function main() {
     runtime, targets:manifest.targets, permissions:manifest.permissions,
     bindings:tool.extension && 'bindings' in tool.extension.runtime?tool.extension.runtime.bindings:undefined,
     views:tool.extension && 'views' in tool.extension.runtime?tool.extension.runtime.views:undefined,
+    services:tool.extension && 'services' in tool.extension.runtime?tool.extension.runtime.services:undefined,
     driver:tool.connector?.driver, capabilities:tool.connector?.profile.capabilities,
     fields:tool.connector?.profile.fields?.map(({key,type,label})=>({key,type,label})),
     actions:tool.connector?.profile.actions,

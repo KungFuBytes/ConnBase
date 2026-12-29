@@ -83,6 +83,7 @@ const permissionText: Record<string, string> = {
   'network:connection': '连接指定主机',
   'process:local': '启动本机程序',
   'ui:panel': '自定义面板',
+  'storage:local': '可授权面板保存本机设置',
   'ai:tool': '可授权 AI 调用',
 };
 

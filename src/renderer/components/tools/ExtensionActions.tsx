@@ -1,13 +1,13 @@
 import { Button } from '../../design-system';
 import { useEffect, useRef, useState } from 'react';
 import { AppWindow, FolderOpen, PanelTop, RefreshCw, ShieldCheck, Unlink } from 'lucide-react';
-import type { LocalTool } from '../../../shared/types/localTools';
+import {panelServices,type LocalTool} from '../../../shared/types/localTools';
 import type { ExtensionAccess } from '../../../shared/types/pluginScript';
 import { formatError } from '../../../shared/utils/formatters';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { invocationChannels } from './PluginInfo';
-import { PluginAccessDialog } from './PluginAccessDialog';
+import { grantLabel, PluginAccessDialog } from './PluginAccessDialog';
 import './capabilities.css';
 
 export const pluginError = (error: unknown) => formatError(error)
@@ -20,7 +20,7 @@ export function useExtensionActions(tool: LocalTool, disabled: boolean) {
   const ext = tool.extension;
   const stdio = ext?.runtime.type === 'stdio';
   const pipeline = ext?.runtime.type === 'pipeline';
-  const channels = invocationChannels(tool);
+  const channels = [...invocationChannels(tool),...panelServices(ext)];
   const requested = stdio || channels.length > 0;
   const [open, setOpen] = useState(false);
   const [access, setAccess] = useState<ExtensionAccess>();
@@ -99,7 +99,7 @@ export function useExtensionActions(tool: LocalTool, disabled: boolean) {
           onClick={() => { setOpen(true); void perform(); }}>
           <ShieldCheck/>调用权限</Button>
         <span className="px-channel-summary" data-granted={!!granted.length}>
-          {granted.length ? '已授权 ' + granted.join('、').toUpperCase() : channels.join(' · ').toUpperCase() + ' 未授权'}
+          {granted.length ? '已授权 ' + granted.map(grantLabel).join('、') : channels.map(grantLabel).join(' · ') + ' 未授权'}
         </span>
       </>}
       {stdio && access && <>

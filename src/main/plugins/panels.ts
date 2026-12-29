@@ -5,6 +5,8 @@ import {windowIcon} from '../windowIcon';
 import {identity} from './extensionGrants';
 import {reportPluginFailure} from '../diagnostics/capture';
 import type {ScriptHost} from './scriptHost';
+import {storageFailure,type PanelStorage} from './panelStorage';
+import {panelServices} from '../../shared/types/localTools';
 import type {LocalTool} from '../../shared/types/localTools';
 import type {AppSettings} from '../../shared/types/workspace';
 import type {PanelAction} from '../../shared/types/pluginScript';
@@ -39,7 +41,8 @@ export class PluginPanels {
   private panels=new Map<string,Panel>();
   constructor(private scripts:ScriptHost,private lookup:(id:string)=>LocalTool,
     private theme:AppSettings['theme'],
-    private confirmNative:(owner:BrowserWindow,tool:LocalTool)=>Promise<boolean>) {}
+    private confirmNative:(owner:BrowserWindow,tool:LocalTool)=>Promise<boolean>,
+    private storage:Pick<PanelStorage,'request'>) {}
 
   setTheme(theme:AppSettings['theme']) {
     if(theme===this.theme)return;
@@ -83,7 +86,10 @@ export class PluginPanels {
       if(panel.owner===owner && panel.view && panel.view!==view)panel.view.setVisible(false);
     }
     view.setBounds(rect);
-    view.setVisible(true);
+    if(!view.getVisible()){
+      view.setVisible(true);
+      view.webContents.send('panels:visible');
+    }
   }
 
   focus(owner:BrowserWindow,token:string){
@@ -172,7 +178,16 @@ export class PluginPanels {
       requireValid(!closed && current() && event.sender===contents && event.senderFrame===contents.mainFrame &&
         identity(this.lookup(id))===identity(tool),expired);
     };
-    contents.ipc.handle('panels:load',event=>{check(event);return {html,theme:this.theme};});
+    const storage=panelServices(tool.extension).includes('storage:local');
+    contents.ipc.handle('panels:load',event=>{check(event);return {html,theme:this.theme,storage};});
+    if(storage){
+      contents.ipc.handle('panels:storage',(event,data:unknown)=>{
+        check(event);
+        requireValid(view?view.getVisible():win?.isVisible(),'请先切换到插件面板');
+        try{return {value:this.storage.request(tool,data)};}
+        catch(error){return {error:storageFailure(error)};}
+      });
+    }
     contents.ipc.handle('panels:run',async(event,text:unknown)=>{
       check(event);
       requireValid(!view || view.getVisible(),'请先切换到插件面板');
@@ -192,8 +207,12 @@ export class PluginPanels {
     try{
       await contents.loadURL(shell);
       requireValid(!closed && current(),expired);
-      win?.show();
+      if(win){win.show(); contents.send('panels:visible');}
     }catch(error){fault('panel_failed');close();throw error;}
+  }
+
+  closeTool(id:string){
+    for(const panel of this.panels.values())if(panel.tool.id===id)panel.close();
   }
 
   closeAll(){

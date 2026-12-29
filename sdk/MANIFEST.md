@@ -35,7 +35,9 @@
 | `pipeline` | `steps` 指定 2 至 8 个标识唯一、版本精确的独立计算插件 | 无 | 检查同来源的组合成员 |
 | `stdio` | `service` 为服务标识 | `process:local` | 用户单独绑定本机程序 |
 
-`connector`、`protocol`、`binlog`、`binlog-filter` 的 `ui` 和 `ai` 必须为 `false`。`stdio` 禁止开启 AI。其余允许设置的功能启用时，按顺序在基础权限之后追加 `ui:panel`、`ai:tool`。面板需要 `panel.html`，AI 调用还需用户授权。
+`connector`、`protocol`、`binlog`、`binlog-filter` 的 `ui` 和 `ai` 必须为 `false`。`stdio` 禁止开启 AI。按启用的功能在基础权限后依次追加 `ui:panel`、`storage:local`、`ai:tool`。面板需要 `panel.html`，存储和 AI 调用分别由用户授权。
+
+只有带面板、无连接绑定的 QuickJS 或 Wasm 工具可以声明 `extension.runtime.services: ["storage:local"]`。此时 `permissions` 必须在 `ui:panel` 后紧跟 `storage:local`。不需要存储时省略 `services` 和对应权限。空数组、重复值、未知服务、缺少面板或权限顺序不符均会被拒绝。可用 `node cli.cjs init settings --panel-state` 生成完整示例。
 
 ### 工作台标签和结果视图
 

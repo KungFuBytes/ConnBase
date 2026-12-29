@@ -17,7 +17,7 @@ vi.mock('electron',async()=>{
     setBounds=vi.fn();
     webContents=Object.assign(new EventEmitter(),{
       mainFrame:{},ipc:Object.assign(new EventEmitter(),{handle:vi.fn()}),
-      isFocused:()=>false,focus:vi.fn(),loadURL:vi.fn(),setWindowOpenHandler:vi.fn(),
+      isFocused:()=>false,focus:vi.fn(),send:vi.fn(),loadURL:vi.fn(),setWindowOpenHandler:vi.fn(),
       isDestroyed:()=>this.closed,close:()=>{this.closed=true;this.webContents.emit('destroyed');},
     });
     closed=false;
@@ -40,7 +40,7 @@ async function fixture(native=false){
   const scripts={run:vi.fn((_request:{requestId:string})=>done.promise),cancel:vi.fn()};
   const lookup=vi.fn(()=>tool);
   const confirm=vi.fn(()=>answer.promise);
-  const panels=new PluginPanels(scripts as unknown as ScriptHost,lookup,'light',confirm);
+  const panels=new PluginPanels(scripts as unknown as ScriptHost,lookup,'light',confirm,{request:vi.fn()});
   const parent=Object.assign(new EventEmitter(),{mainFrame:{},isDestroyed:()=>false,getZoomFactor:()=>1,send:vi.fn(),focus:vi.fn()});
   const window=Object.assign(new EventEmitter(),{webContents:parent,isDestroyed:()=>false,
     getContentBounds:()=>({width:1000,height:800}),

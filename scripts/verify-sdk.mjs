@@ -199,6 +199,7 @@ try {
   const fixtures = {
     wasm: ['uppercase',['index.wasm','uppercase.wat']],
     panel: ['word-panel',['index.mjs','panel.html']],
+    'panel-state':['panel-state',['index.mjs','panel.html']],
     protocol: ['protocol',['index.mjs']],
     pipeline: ['pipeline',[]],
     stdio: ['stdio',['main.go']],
@@ -216,6 +217,10 @@ try {
       writeFileSync(file,JSON.stringify(spec));
     }
     const dir = JSON.parse(cli('check',folder));
+    if(runtime==='panel-state'){
+      assert.deepEqual(dir.services,['storage:local']);
+      assert.deepEqual(dir.permissions,['ui:panel','storage:local']);
+    }
     if (runtime==='protocol') assert.deepEqual(dir.deviceModels,['ESP32','ESP32-S3']);
     const cbp = folder+'.cbp';
     cli('pack',folder,cbp);

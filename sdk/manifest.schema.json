@@ -193,9 +193,33 @@
           "ui": { "const": true }, "ai": { "const": true }
         } }
       }
+    },
+    {
+      "title": "可保存本机设置的面板",
+      "properties": {
+        "kind": { "const": "tool" }, "targets": { "const": [] },
+        "extension": { "type": "object", "properties": {
+          "runtime": { "$ref": "#/definitions/storageRuntime" }, "ui": { "const": true }
+        } }
+      },
+      "if": { "properties": { "extension": { "type": "object", "properties": { "ai": { "const": true } } } } },
+      "then": { "properties": { "permissions": { "const": ["ui:panel","storage:local","ai:tool"] } } },
+      "else": { "properties": { "permissions": { "const": ["ui:panel","storage:local"] } } }
     }
   ],
   "definitions": {
+    "storageRuntime": {
+      "type": "object", "required": ["type","entry","services"], "additionalProperties": false,
+      "properties": {
+        "type": { "enum": ["quickjs","wasm"] },
+        "entry": { "enum": ["index.mjs","index.wasm"] },
+        "views": { "$ref": "#/definitions/views" },
+        "services": { "const": ["storage:local"] }
+      },
+      "if": { "properties": { "type": { "const": "quickjs" } } },
+      "then": { "properties": { "entry": { "const": "index.mjs" } } },
+      "else": { "properties": { "entry": { "const": "index.wasm" } } }
+    },
     "view": {
       "type": "object", "required": ["id","slot","label"], "additionalProperties": false,
       "properties": {

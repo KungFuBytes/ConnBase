@@ -97,7 +97,10 @@ export type ProtocolManifest = Manifest<ProtocolRuntime, ['network:connection']>
 export type StdioManifest =
   | Manifest<StdioRuntime, ['process:local']>
   | Manifest<StdioRuntime, ['process:local', 'ui:panel'], true>;
+type StorageRuntime = Extract<ComputeRuntime,{type:'quickjs'|'wasm'}> & {services:['storage:local']};
 export type ComputeManifest =
+  | Manifest<StorageRuntime, ['ui:panel','storage:local'], true>
+  | Manifest<StorageRuntime, ['ui:panel','storage:local','ai:tool'], true, true>
   | Manifest<ComputeRuntime, []>
   | Manifest<ComputeRuntime, ['ui:panel'], true>
   | Manifest<ComputeRuntime, ['ai:tool'], false, true>
@@ -204,6 +207,11 @@ export type ProtocolRequest = { type: 'json'; value: { hex: string } &
   ({ untilHex: string; length?: never } | { length: number; untilHex?: never }) };
 export type ProtocolRun = (input: ProtocolInput) => ProtocolRequest | ScriptResult;
 export type PanelRequest = { type: 'connbase.run'; id: string; text: string };
+export type PanelReady = {type:'connbase.ready'};
+export type PanelStorageRequest = {type:'connbase.storage';id:string;key:string} &
+  ({op:'get'|'delete';value?:never}|{op:'set';value:string});
+export type PanelStorageReply = {type:'connbase.storageResult';id:string} &
+  ({value:string|null;error?:never}|{error:string;value?:never});
 export type PanelReply = { type: 'connbase.result'; id: string } &
   ({ result: ScriptResult; error?: never } | { result?: never; error: string });
 export type StdioRequest = { jsonrpc: '2.0'; id: string; method: 'run'; params: { text: string } };

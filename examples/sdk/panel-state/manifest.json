@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "1.3",
+  "minAppVersion": "2.0.0-beta.4",
+  "id": "example.json-indent",
+  "kind": "tool",
+  "name": "JSON 缩进",
+  "description": "在本机格式化 JSON。可单独授权面板记住缩进宽度。",
+  "version": "1.0.0",
+  "targets": [],
+  "permissions": ["ui:panel", "storage:local"],
+  "extension": {
+    "runtime": {"type": "quickjs", "entry": "index.mjs", "services": ["storage:local"]},
+    "ui": true,
+    "ai": false
+  }
+}

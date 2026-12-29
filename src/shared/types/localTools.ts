@@ -29,9 +29,16 @@ export interface ToolBinding {
   access:'summary'|'schema'|'rows'|'plan'|'routine';
 }
 
+export type PanelService='storage:local';
+export function panelServices(ext?:PluginExtension):PanelService[]{
+  const runtime=ext?.runtime;
+  if(!ext?.ui || (runtime?.type!=='quickjs' && runtime?.type!=='wasm') || runtime.bindings)return [];
+  return runtime.services??[];
+}
+
 export type ExtensionRuntime =
-  | { type: 'quickjs'; entry: 'index.mjs'; bindings?:ToolBinding[]; views?:ToolViews }
-  | { type: 'wasm'; entry: 'index.wasm'; bindings?:ToolBinding[]; views?:ToolViews }
+  | { type: 'quickjs'; entry: 'index.mjs'; bindings?:ToolBinding[]; views?:ToolViews; services?:PanelService[] }
+  | { type: 'wasm'; entry: 'index.wasm'; bindings?:ToolBinding[]; views?:ToolViews; services?:PanelService[] }
   | { type: 'protocol'; entry: 'index.mjs'; defaultPort: number; tls: boolean; deviceModels?: string[] }
   | { type: 'pipeline'; steps: { id: string; version: string }[] }
   | { type: 'stdio'; service: string };
@@ -68,6 +75,7 @@ export function extensionPermissions(ext: PluginExtension): string[] {
   if (ext.runtime.type === 'protocol') permissions.push('network:connection');
   if (ext.runtime.type === 'stdio') permissions.push('process:local');
   if (ext.ui) permissions.push('ui:panel');
+  permissions.push(...panelServices(ext));
   if (ext.ai) permissions.push('ai:tool');
   return permissions;
 }

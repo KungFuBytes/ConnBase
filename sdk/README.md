@@ -59,6 +59,7 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 | `node cli.cjs init event-count --binlog` | MySQL 事件分析 | 使用下文的 events.json |
 | `node cli.cjs init upper --wasm` | WebAssembly 英文大写转换，提供 WAT 和已编译模块 | `node cli.cjs run upper input.json` |
 | `node cli.cjs init panel --panel` | QuickJS 字词统计，附 panel.html | `node cli.cjs run panel input.json` 试算，桌面端查看面板 |
+| `node cli.cjs init settings --panel-state` | JSON 格式化，可保存缩进宽度 | 在桌面端单独授权「面板存储」，重启验证设置 |
 | `node cli.cjs init echo --protocol` | RESP 消息编解码 | 使用下文的离线样本 |
 | `node cli.cjs init pipeline --pipeline` | 英文大写转换后统计词频 | 在桌面端安装同来源、指定版本的 upper 和 words，再运行组合 |
 | `node cli.cjs init service --stdio` | 通过本机 Go 程序倒序文本 | 审查 main.go 后自行编译，在桌面端绑定可信程序 |
@@ -113,6 +114,12 @@ connbase plugin run example.uppercase --text "hello" --json
 ```
 
 Binlog 分析脚本可通过 MCP 或 CLI 分析已连接 MySQL 的一页事件元数据。参数和权限限制见[底座调用权限](../docs/PLUGIN_API_1_3.md#底座调用权限)。
+
+## 让面板记住设置
+
+执行 `node cli.cjs init settings --panel-state`，再执行 `node cli.cjs pack settings settings.cbp`。导入后，在「JSON 缩进 → 调用权限」中授权「面板存储」。选择 4 个空格，点击「保存设置」并重启。再次打开时应恢复缩进宽度，输入和结果均为空白。点击「删除设置」恢复 2 个空格并移除已存值。
+
+示例的 `panel.html` 演示了就绪通知、读取、写入和删除。仅存放必要的显示偏好。不要保存连接凭据、令牌、查询内容或用户数据。撤销存储权限会关闭面板，已保存的偏好会保留。更换包或版本后必须重新授权，新版本不能读取原包设置。
 
 ## 让面板跟随桌面主题
 

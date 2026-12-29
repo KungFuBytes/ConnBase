@@ -9,11 +9,12 @@ import { SnapshotSources } from '../plugins/snapshotSources';
 import type { SnapshotRequest, TaskViewRequest, ToolQueryRequest } from '../../shared/types/pluginSnapshot';
 import { ExtensionGrants, identity, fingerprint } from '../plugins/extensionGrants';
 import { PluginPanels } from '../plugins/panels';
+import {PanelStorage} from '../plugins/panelStorage';
 import {toolRevision} from '../../shared/utils/binlogAnalysis';
 import { ProtocolHost } from '../plugins/protocolHost';
 import { requireValid } from '../tools/localToolPackage';
 import { resolveMembers } from '../plugins/extensionProgram';
-import { supportsChannel, type PluginChannel, type ProtocolProfile, type ScriptRequest } from '../../shared/types/pluginScript';
+import { storagePermission, supportsGrant, type PluginGrant, type ProtocolProfile, type ScriptRequest } from '../../shared/types/pluginScript';
 import { pluginCatalog } from '../../shared/plugins/catalog';
 import { app, dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import type { ConnectionRegistry } from '../drivers/registry';
@@ -109,7 +110,8 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     resolveMembers(tool,tools.list());
     return tool;
   },theme,(owner,tool)=>
-    confirm(owner,'允许面板启动本机程序？',tool.name+'\n'+grants.executable(tool)+'\n该程序以当前用户权限运行。','运行'));
+    confirm(owner,'允许面板启动本机程序？',tool.name+'\n'+grants.executable(tool)+'\n该程序以当前用户权限运行。','运行'),
+    new PanelStorage(directory,vault,grants));
   function invalidate() {
     bindings.invalidate();
     snapshots.tasks.invalidate();
@@ -151,13 +153,17 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   app.on('before-quit',shutdown);
   app.on('window-all-closed',shutdown);
   handle('extensions:access',(id:string)=>grants.state(accessTarget(id)));
-  handle('extensions:setAccess',async (id:string,channel:PluginChannel,enabled:boolean)=>{
+  handle('extensions:setAccess',async (id:string,channel:PluginGrant,enabled:boolean)=>{
     requireValid(typeof enabled==='boolean','授权状态无效');
     const tool=accessTarget(id);
-    requireValid(supportsChannel(tool,channel),'该插件不支持此调用方式');
+    requireValid(supportsGrant(tool,channel),'该插件不支持此授权');
     if (!enabled) {
       pendingAccess.delete(id);
       grants.grant(tool,channel,false);
+      if(channel==='storage:local'){
+        panels.closeTool(id);
+        return;
+      }
       snapshots.revoke();
       scripts.invalidate();
       return;
@@ -181,18 +187,19 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     };
     try {
       verify();
-      const label={ai:'ConnBase AI',mcp:'MCP 客户端',cli:'ConnBase CLI'}[channel];
-      const detail=channel==='ai'
+      const label={ai:'ConnBase AI',mcp:'MCP 客户端',cli:'ConnBase CLI','storage:local':storagePermission.label}[channel];
+      const detail=channel==='storage:local'?storagePermission.detail:channel==='ai'
         ? '模型可传入文本，执行结果会返回给当前模型。请先确认模型和插件可信。'
         : '持有本机桥接令牌的调用方可通过此入口传入文本并获取执行结果，无需逐次确认。';
       const scope=tool.script==='mysql-binlog'
         ? '\n插件还可读取桥接允许的 MySQL 连接中指定页的 Binlog 事件元数据，包括库表名、操作和位置。'
         : members.length ? '\n将按顺序调用 '+members.map(p=>p.id+' v'+p.version).join('、')+'。' : '';
-      if (!await confirm(window()!,'允许 '+label+' 调用此插件？',
+      const title=channel==='storage:local'?'允许插件在本机保存面板设置？':'允许 '+label+' 调用此插件？';
+      if (!await confirm(window()!,title,
         tool.name+' · '+tool.id+' v'+tool.version+'\n'+detail+scope,'确认授权')) return;
       verify();
       grants.grant(tool,channel,true);
-      snapshots.revoke();
+      if(channel!=='storage:local')snapshots.revoke();
     } finally {
       if (pendingAccess.get(id)===pending) pendingAccess.delete(id);
     }

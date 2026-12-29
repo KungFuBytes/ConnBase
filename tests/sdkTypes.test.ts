@@ -9,15 +9,16 @@ import { extensionExamples } from './fixtures/toolPackage';
 
 const read = (file: string) => readFileSync(resolve(file), 'utf8');
 const examples = ['../plugins/connectors/mysql/manifest.json', 'orders-delete.json', 'sdk/text-stats/manifest.json', 'sdk/event-stats/manifest.json',
-  'orders-insert.json', 'orders-update.json', ...['uppercase','word-panel','protocol','pipeline','stdio','query-data','workbench','routine-info','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
+  'orders-insert.json', 'orders-update.json', ...['uppercase','word-panel','panel-state','protocol','pipeline','stdio','query-data','workbench','routine-info','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
 ].map(path => JSON.parse(read('examples/' + path)));
 
-it.each(['routine-info', 'estimated-plan', 'workbench', 'bound-tool', 'query-data'])('示例包 %s 与公开的源码一致', name => {
+it.each(['panel-state','routine-info', 'estimated-plan', 'workbench', 'bound-tool', 'query-data'])('示例包 %s 与公开的源码一致', name => {
   const base = 'examples/sdk/' + name;
   const pkg = parseCbpBytes(readFileSync(resolve(base + '.cbp')));
   expect(pkg.manifest).toEqual(JSON.parse(read(base + '/manifest.json')));
   expect(pkg.code?.toString('utf8').replaceAll('\r\n', '\n')).toBe(read(base + '/index.mjs').replaceAll('\r\n', '\n'));
-  expect(pkg.panel).toBeUndefined();
+  if(name==='panel-state')expect(pkg.panel?.toString('utf8').replaceAll('\r\n','\n')).toBe(read(base+'/panel.html').replaceAll('\r\n','\n'));
+  else expect(pkg.panel).toBeUndefined();
 });
 
 it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱动配置', () => {
@@ -27,6 +28,15 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   const Ajv = createRequire(builder.resolve('app-builder-lib'))('ajv');
   const validate = new Ajv({ strict: true }).compile(JSON.parse(read('sdk/manifest.schema.json')));
   const [connector, filter, text, mysql] = examples;
+  for(const entry of [{type:'quickjs',entry:'index.mjs'},{type:'wasm',entry:'index.wasm'}]){
+    const stored={...text,permissions:['ui:panel','storage:local'],
+      extension:{ui:true,ai:false,runtime:{...entry,services:['storage:local']}}};
+    expect(validate(stored)).toBe(true);
+    expect(validate({...stored,permissions:['ui:panel']})).toBe(false);
+    expect(validate({...stored,extension:{...stored.extension,ui:false}})).toBe(false);
+    expect(validate({...stored,extension:{...stored.extension,runtime:entry}})).toBe(false);
+    expect(validate({...stored,extension:{...stored.extension,ai:true},permissions:[...stored.permissions,'ai:tool']})).toBe(true);
+  }
   const runtime = (spec: typeof connector, patch: object) => ({
     ...spec, extension: { ...spec.extension, runtime: { ...spec.extension.runtime, ...patch } },
   });

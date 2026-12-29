@@ -103,6 +103,7 @@ pnpm build
 | `node scripts/verify-plugins.mjs` | 源码开发模式首次启动的空列表、手动导入连接器和工具、新建连接、启停和重启后的状态。 |
 | `node scripts/verify-script-ui.mjs` | 从 CBP 导入词频工具，输入样本文本并核对表格。 |
 | `node scripts/verify-extensions-ui.mjs` | WebAssembly、组合、AI 授权和撤销、独立窗口和工作台面板、主题与焦点切换、隐藏和关闭、本机回环协议测试及绑定程序。找不到示例程序时需安装 Go。 |
+| `node scripts/verify-panel-storage-ui.mjs` | 两个独立工具包、单独授权、重启恢复、后台拒绝、撤销、独立窗口删除设置和损坏文件保护。可设置 `CONNBASE_TEST_EXE` 指向 Windows 开发包。 |
 | `pnpm demo:binlog` | 启动本机模拟 MySQL 服务和临时桌面配置，供手动检查文件、分页和筛选。 |
 
 自动化检查会替代部分系统文件选择器和确认弹窗，实际分发前应人工核对原生确认内容。请勿使用共享业务库运行自动化测试。

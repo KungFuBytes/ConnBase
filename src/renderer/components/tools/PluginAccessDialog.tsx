@@ -2,18 +2,20 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ShieldCheck } from 'lucide-react';
 import type { LocalTool } from '../../../shared/types/localTools';
-import type { ExtensionAccess, PluginChannel } from '../../../shared/types/pluginScript';
+import {storagePermission,type ExtensionAccess,type PluginGrant} from '../../../shared/types/pluginScript';
 import { Alert, Button, Dialog, DialogBody, DialogFooter } from '../../design-system';
 import { useAppStore } from '../../store/useAppStore';
 
+export const grantLabel=(channel:PluginGrant)=>channel==='storage:local'?storagePermission.label:channel.toUpperCase();
+
 interface Props {
   tool: LocalTool;
-  channels: PluginChannel[];
+  channels: PluginGrant[];
   access?: ExtensionAccess;
   busy: boolean;
   disabled: boolean;
   error: string;
-  onChange: (channel: PluginChannel, enabled: boolean) => Promise<void>;
+  onChange: (channel: PluginGrant, enabled: boolean) => Promise<void>;
   onRetry: () => void;
   onClose: () => void;
 }
@@ -22,14 +24,14 @@ export function PluginAccessDialog({tool, channels, access, busy, disabled, erro
   const refresh = useAppStore(s => s.refreshMcpStatus);
   const bridge = useAppStore(s => s.mcpStatus);
   const settings = useAppStore(s => s.setAgentModalOpen);
-  const [pending, setPending] = useState<PluginChannel>();
+  const [pending, setPending] = useState<PluginGrant>();
   const binlog = tool.script === 'mysql-binlog';
   const command = 'connbase plugin run ' + tool.id + (binlog
     ? ' --connection "连接名称" --file "mysql-bin.000001" --position 4 --limit 100'
     : ' --stdin');
 
   useEffect(() => { void refresh(); }, [refresh]);
-  async function change(channel: PluginChannel, enabled: boolean) {
+  async function change(channel: PluginGrant, enabled: boolean) {
     setPending(channel);
     try {
       await onChange(channel, enabled);
@@ -44,13 +46,14 @@ export function PluginAccessDialog({tool, channels, access, busy, disabled, erro
     <DialogBody>
       <div className="px-channels">
         {access && channels.map(channel => {
-          const enabled = access[channel];
-          const label = channel.toUpperCase();
+          const enabled = !!access[channel];
+          const label = grantLabel(channel);
           return <div className="px-channel" key={channel}>
             <div>
               <b>{channel === 'ai' ? 'ConnBase AI' : label}</b>
               <span role="status" data-granted={enabled}>{enabled ? '已授权' : '未授权'}</span>
               {channel === 'ai' && <p>当前模型可以向插件发送文本并读取结果。</p>}
+              {channel === 'storage:local' && <p>{storagePermission.detail}撤销时将关闭此插件的面板。</p>}
               {channel === 'mcp' && (enabled ? <code>{access.name}</code> : <p>允许外部 MCP 客户端发现并调用此工具。</p>)}
               {channel === 'cli' && (enabled ? <code>{command}</code> : <p>允许通过 connbase 命令行调用此工具。</p>)}
             </div>

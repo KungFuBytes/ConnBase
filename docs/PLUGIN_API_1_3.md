@@ -125,6 +125,22 @@ ScriptResult 序列化后上限 256 KiB。text 结果只有 type 和字符串 te
 
 桌面切换标签或打开弹窗时，工作台面板保留已有输入和结果，隐藏期间拒绝新调用。按 Esc 把键盘焦点还给桌面，按 Ctrl+K 打开快速跳转。关闭标签或独立窗口、停用或替换插件、锁定工作区时，宿主销毁相应实例、取消任务并丢弃迟到的响应。
 
+### 面板的本机存储
+
+示例用 `node cli.cjs init settings --panel-state` 生成。QuickJS 或 Wasm 工具需要 `ui: true`、`runtime.services: ["storage:local"]` 和顺序一致的 `permissions: ["ui:panel", "storage:local"]`。如需 AI，将 `ai:tool` 加在末尾。禁止同时声明连接绑定。面板存储默认为关闭，用户在「调用权限」中确认后生效。
+
+面板首次显示或重新可见时，宿主会向声明本服务的面板发送 `{type:"connbase.ready"}`。这只表示面板可以发起请求。首次读取时要检查最近的用户输入，避免重复通知覆盖尚未保存的改动。依次发送请求，每次都等待对应的 `connbase.storageResult`。
+
+```js
+parent.postMessage({type:"connbase.storage", id:"load", op:"get", key:"indent"}, "*")
+parent.postMessage({type:"connbase.storage", id:"save", op:"set", key:"indent", value:"4"}, "*")
+parent.postMessage({type:"connbase.storage", id:"reset", op:"delete", key:"indent"}, "*")
+```
+
+以上为三条独立消息的格式示例。响应须核对 `event.source === parent`、类型和请求 id。成功时携带 `value`，读取返回字符串，未设置或写入、删除成功返回 `null`。失败时仅携带 `error` 说明原因。读取出错时要提示用户并保留原值。请求 id 与运行协议相同。键名匹配 `^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$`。单个值须为不含 NUL 的 UTF-8 字符串，最多 4 KiB。每包最多 32 项，全部键值对以 JSON 数组编码后最多 16 KiB。一个面板一次只允许一个存储请求，每秒最多 16 次。
+
+宿主从当前包推导存储范围。工作台和独立窗口在获授权后共享同一包的已保存设置，输入和运行结果仍各自保留。未授权、隐藏、停用、锁定、换包时无法继续访问。撤销会关闭面板，保留已保存的设置。数据由本机系统安全存储加密。仅用于界面偏好，禁止保存凭据或业务数据。该服务不会开放任意文件访问、网络、跨包读取或外部调用。
+
 ### 工作台与结果视图
 
 QuickJS 和 Wasm 可在 `extension.runtime.views` 数组中按顺序注册 1 至 8 个入口。每项声明包内唯一的 `id`、类型 `slot`（`workbench`、`result` 或 `task`）和同类中唯一的显示名 `label`。带连接角色的工具只可注册工作台。注册本身不分配查询、面板、文件或网络权限。详见[清单约束](../sdk/MANIFEST.md#工作台标签和结果视图)和[可运行示例](../examples/sdk/workbench/manifest.json)。
