@@ -102,9 +102,27 @@ UPDATE items SET label = :new_label WHERE id >= :minimum AND label IS NOT NULL;
 预览单独读取表结构，再通过一条带窗口计数的 SELECT 同时得到匹配总数和样本。更新显示主键、条件列、旧值与拟写值。删除显示最多 24 列。单值超过 512 个字符会截断，二进制数据仅显示标记。没有 WHERE 会提示整表范围。预览可能扫描整表，大表请先缩小范围。
 
 - 表名和列名限简单英文标识符。PostgreSQL 必须明确写出 Schema，例如 `public.items`。只允许当前库的单个目标。SQLite 在界面选择实际文件或内存库，SQL 中可用 `main.items` 或 `items`。三种预览都要求能核实当前主库与普通表，遇到同名临时表或视图会停止。请使用支持目录查找和参数绑定的 SQLite 连接器。
-- 最多 8 个赋值和 12 个以 AND 连接的条件。支持整数、小数、单引号文本、布尔、NULL、命名参数，以及等值、大小、不等、IS NULL 和 IS NOT NULL 比较。拒绝多语句、注释、函数、子查询、计算表达式、别名、联表、排序和 LIMIT。
+- 最多 8 个赋值和 12 个以 AND 连接的条件。支持整数、小数、单引号文本、布尔、NULL、命名参数，以及等值、大小、不等、IS NULL 和 IS NOT NULL 比较。另支持下方列出的本列数值计算。拒绝多语句、注释、未知函数、子查询、别名、联表、排序和 LIMIT。
 - 只读连接也能预览，仍受数据库读取权限限制。生产环境读取目标表前由主窗口单独确认。历史只记录预览摘要和数量，新增预览不会记录已写入行数。历史中不保存预览 SQL、样本或参数。数据库日志仍可能记录更新或删除的查询条件值。
 - 这是查询时刻的快照。并发修改、行权限、约束、类型转换、触发器和级联可能让最终效果与预览不同。关闭预览后需另行选择「运行」，参数重新填写，生产环境写入确认独立生效。
+
+### 按样本计算拟写值
+
+例如盘点后每行库存减 2，负调整额取绝对值，空的返利数补 1。选中下面这条语句，点击「影响预览」。PostgreSQL 需把表名写为带 Schema 的完整名称，例如 `public.stock`。
+
+```sql
+UPDATE stock
+SET qty = qty - 2, adjustment = ABS(adjustment), rebate = COALESCE(rebate, 1)
+WHERE id >= 1;
+```
+
+查看标有「逐行计算」的列。原库存为 20 的行显示 18，原库存为 NULL 的行仍是 NULL。主进程只查询匹配数量和原值，在本地按列的数值范围推算每条样本的拟写值，不在数据库执行赋值表达式。正式运行仍需原来的生产确认。
+
+- **整数**支持原列加、减、乘一个整数，或对本列使用 `ABS`、`COALESCE`。数值可写成常量或安全整数参数，例如 `qty = qty + :delta`。SQLite 还会检查样本实际存储的是整数或 NULL。出现小数、文本或超出目标范围的值会停止预览。
+- **定点数**支持 MySQL 和 PostgreSQL 明确指定精度的 `DECIMAL(p,s)` 或 `NUMERIC(p,s)`，总精度最多 30 位，小数位最多 12 位。计算使用数字常量。例如 `price = price * 1.10`，当目标为 `DECIMAL(12,2)` 时，12.35 的拟写值为 13.59。按列小数位数舍入，恰好一半时向远离零的方向取整。
+- 不推算浮点数、除法、跨列赋值、嵌套计算、用户函数、序列或有副作用的表达式。每次最多检查 20 条样本，不检查其余行是否溢出或违反约束。生产写入前还要核对完整范围。
+
+本地测试使用 `pnpm exec vitest run tests/dmlCalculation.test.ts tests/dmlPreview.test.ts tests/productionScope.test.ts`。签名包实库测试在 [工作台夹具](../tests/fixtures/workbenchContract.ts) 的独立测试表中先预览并核实未写入，再执行更新逐列回读。Windows 交互使用 `node scripts/verify-insert-preview-ui.mjs <解压版 ConnBase.exe> <签名 sqlite.cbp>`。
 
 ## 看计划与结果
 

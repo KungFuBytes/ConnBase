@@ -1,13 +1,14 @@
 import { bindParameters, type ParameterType, type SqlParameter } from '../../shared/utils/sqlParameters';
 import type { DmlPreviewRequest } from '../../shared/types/dmlPreview';
+import type { DmlCalculation } from './dmlCalculation';
 
 export type Dialect = 'mysql'|'postgresql'|'sqlite';
 type Value = {literal:string; display:string|null; type:ParameterType};
-const unsupported = '仅支持指定列名的单表 INSERT INTO … VALUES、UPDATE 或 DELETE。请使用常量或命名参数，去掉注释、函数、子查询、冲突处理和其他语句。';
+const unsupported = '仅支持指定列名的单表 INSERT INTO … VALUES、UPDATE 或 DELETE。请使用常量或命名参数。更新还支持原列加、减、乘数值以及 ABS 和 COALESCE。不能安全推算其他函数、子查询和多条语句。';
 function reject(): never { throw Error(unsupported); }
 const namePattern=/^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 
-export function parseDml(req:DmlPreviewRequest, dialect:Dialect) {
+export function parseDml(req:DmlPreviewRequest, dialect:Dialect, purpose:'preview'|'scope') {
   const {sql, database, params}=req;
   if (typeof sql!=='string' || sql.length>16384 || /[\ud800-\udfff]/u.test(sql) ||
       !Array.isArray(params) || params.length>32) reject();
@@ -21,11 +22,11 @@ export function parseDml(req:DmlPreviewRequest, dialect:Dialect) {
     variables.set(p.name,p);
   }
   // Sticky scanning: every character must participate in a recognized token.
-  const token=/\s+|'(?:''|[^'\\\x00-\x1f])*'|["\x60][a-z_][a-z0-9_]*["\x60]|:?[a-z_][a-z0-9_]*|-?(?:0|[1-9]\d*)(?:\.\d+)?|!=|<>|<=|>=|[=<>.,;()]/iy;
+  const token=/\s+|'(?:''|[^'\\\x00-\x1f])*'|["\x60][a-z_][a-z0-9_]*["\x60]|:?[a-z_][a-z0-9_]*|(?:0|[1-9]\d*)(?:\.\d+)?|!=|<>|<=|>=|[=<>.,;()+*-]/iy;
   const input:string[]=[];
   for (let i=0;i<sql.length;) {
     const next=token.exec(sql)?.[0];
-    if (!next || input.length>5200) reject();
+    if (!next || input.length>5200 || (next==='-' && sql[i+1]==='-')) reject();
     if (/^\s/.test(next) && /[^ \t\r\n]/.test(next)) reject();
     if (i && /[a-z0-9_]/i.test(sql[i-1]) && /^[a-z0-9_]/i.test(next)) reject();
     if (!/^\s/.test(next)) input.push(next);
@@ -46,7 +47,7 @@ export function parseDml(req:DmlPreviewRequest, dialect:Dialect) {
     return dialect==='postgresql' ? raw.toLowerCase() : raw;
   }
   function value():Value {
-    const raw=pop();
+    const raw=take('-')?'-'+pop():pop();
     if (raw.startsWith(':')) {
       const name=raw.slice(1);
       const p=variables.get(name);
@@ -102,14 +103,41 @@ export function parseDml(req:DmlPreviewRequest, dialect:Dialect) {
     finish();
     return {kind,table,schema,names,rows} as const;
   }
-  const assignments=new Map<string,Value>();
+  function calculation(name:string):DmlCalculation {
+    const fn=input[cursor+1]==='(';
+    let op:DmlCalculation['op'];
+    if(fn) {
+      const routine=pop().toUpperCase();
+      if(routine!=='ABS' && routine!=='COALESCE')reject();
+      requireWord('(');
+      if(identifier()!==name)reject();
+      if(routine==='ABS'){requireWord(')');return {op:'ABS'}}
+      requireWord(',');
+      op='COALESCE';
+    } else {
+      if(identifier()!==name)reject();
+      const arithmetic=pop();
+      if(arithmetic!=='+' && arithmetic!=='-' && arithmetic!=='*')reject();
+      op=arithmetic;
+    }
+    const operand=value();
+    if(operand.type!=='number' || typeof operand.display!=='string')reject();
+    if(fn)requireWord(')');
+    return {op,value:operand.display,bound:operand.literal.startsWith(':')};
+  }
+  const assignments=new Map<string,Value|{calculation:DmlCalculation}>();
   if (kind==='UPDATE') {
     requireWord('SET');
     do {
       const name=identifier();
       if (assignments.size>=8 || assignments.has(name)) reject();
       requireWord('=');
-      assignments.set(name,value());
+      // Only the preview evaluator may interpret arithmetic. A wider preview grammar
+      // must not turn an arbitrary production statement into an exempt write.
+      const next=input[cursor]??'';
+      if(purpose==='preview' && /^[a-z_"\x60]/i.test(next) && !/^(TRUE|FALSE|NULL)$/i.test(next)) {
+        assignments.set(name,{calculation:calculation(name)});
+      } else assignments.set(name,value());
     } while (take(','));
   }
   const conditions:Array<{name:string;operator:string;literal:string}>=[];

@@ -85,7 +85,9 @@ describe('read-only DML impact checks',()=>{
     expect(f.executeQuery).not.toHaveBeenCalled();
   });
   it.each([
-    'UPDATE items SET val=val+1 WHERE id=1', 'UPDATE items SET val=NOW()', 'UPDATE items SET val=1 LIMIT 5',
+    'UPDATE items SET val=other+1 WHERE id=1', 'UPDATE items SET val=NOW()', 'UPDATE items SET val=1 LIMIT 5',
+    'UPDATE items SET val=val--1 WHERE id=1', 'UPDATE items SET val=val+1+2',
+    'UPDATE items SET val=COALESCE(other,0)', 'UPDATE items SET val=ABS(nextval())',
     'UPDATE items SET val=(SELECT 1)', 'DELETE FROM items WHERE id IN (SELECT id FROM other)',
     'DELETE FROM items WHERE id=1 OR 1=1', 'UPDATE items SET val=1 WHERE flag()', 'DELETE FROM items WHERE id=:unset',
     'DELETE FROM items WHERE id=1; DELETE FROM items', 'DELETE FROM items /*test*/', 'DELETE FROM other.items',
@@ -110,7 +112,7 @@ describe('read-only DML impact checks',()=>{
     expect(sql).not.toMatch(/UPDATE|DELETE|Neil/);
     expect(sql).toContain('WHERE');
     expect(result).toMatchObject({kind:'UPDATE',matched:1,unfiltered:false,readOnly:true,rows:[['1','old']]});
-    expect(result.columns[1]).toMatchObject({name:'val',proposed:"O'Neil"});
+    expect(result.columns[1]).toMatchObject({name:'val',proposed:["O'Neil"]});
     expect(JSON.stringify(f.audit.mock.calls)).not.toContain('Neil');
     expect(f.audit.mock.calls[0][0].statement).toMatch(/^-- /);
   });

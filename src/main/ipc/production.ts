@@ -25,7 +25,7 @@ export function needsProductionReview(config:ConnectionConfig,database?:string,s
   // An INSERT input preview does not prove the effects of defaults or triggers.
   if (config.type==='mysql'||config.type==='postgresql') {
     try {
-      const {kind}=parseDml({database,sql,params:[],connectionId:config.id,requestId:'scope'},config.type);
+      const {kind}=parseDml({database,sql,params:[],connectionId:config.id,requestId:'scope'},config.type,'scope');
       return kind==='INSERT';
     } catch {return true;}
   }

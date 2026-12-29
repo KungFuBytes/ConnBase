@@ -85,11 +85,16 @@ try {
       await sql.finishTransaction(boundTx,false);
       const impact = sqlText=>sql.previewDml({connectionId,database:'shop',requestId:crypto.randomUUID(),sql:sqlText,params:[]});
       const sample = await impact("UPDATE ipc_data SET label='future' WHERE id=1");
+      const nestedRefused = await impact('UPDATE ipc_data SET id=ABS(id-10) WHERE id=1').then(()=>false,()=>true);
+      const absolute = await impact('UPDATE ipc_data SET id=ABS(id) WHERE id=1');
+      const calculated = await impact('UPDATE ipc_data SET id=id-10 WHERE id=1');
       const refused = await impact('DELETE FROM ipc_data; DELETE FROM ipc_data').then(()=>false,()=>true);
       const unchanged = await run(read);
       const last = (await window.nexusApi.workspace.getHistory())[0];
-      if (sample.matched!==1 || sample.rows[0][1]!=='before' || sample.columns[1].proposed!=='future' ||
-          !refused || unchanged[0]?.label!=='before' || last.rowCount!==1 || !last.statement.startsWith('-- ') ||
+      if (sample.matched!==1 || sample.rows[0][1]!=='before' || sample.columns[1].proposed?.[0]!=='future' ||
+          !nestedRefused || absolute.columns[0].proposed?.[0]!=='1' ||
+          !calculated.columns[0].computed || calculated.columns[0].proposed?.[0]!=='-9' ||
+          !refused || unchanged[0]?.id!==1 || unchanged[0]?.label!=='before' || last.rowCount!==1 || !last.statement.startsWith('-- ') ||
           JSON.stringify(last).includes('future')) throw Error('DML impact preview failed');
       const plan=await sql.explainQuery(connectionId,read,'shop',crypto.randomUUID());
       const rejected=await sql.explainQuery(connectionId,read+'; DELETE FROM ipc_data','shop').then(()=>false,()=>true);

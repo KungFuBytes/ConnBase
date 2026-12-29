@@ -50,7 +50,7 @@ const fixture = await build({
         previewDml:async req=>{
           window.impact=req;
           return {kind:'UPDATE',target:req.database+'.items',production:true,readOnly:true,matched:1,rows:[['1','old']],
-            columns:[{name:'id',primaryKey:true},{name:'two',proposed:req.params[0].value}],omittedColumns:0,unfiltered:false};
+            columns:[{name:'id',primaryKey:true},{name:'two',primaryKey:false,proposed:[req.params[0].value],computed:false}],omittedColumns:0,unfiltered:false};
         },
         beginTransaction:async()=>'unique-token',
         finishTransaction:async(token,commit)=>{

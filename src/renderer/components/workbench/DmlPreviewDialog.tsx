@@ -46,6 +46,7 @@ export function DmlPreviewDialog({preview,sql,onClose}:{preview:DmlPreview;sql:s
           </p>
         </> : <>
           <p>仅读取当前快照，未执行{remove?'删除':'更新'}。并发修改、权限、触发器、级联和类型转换都可能改变实际影响。</p>
+          {preview.columns.some(c=>c.computed) && <p>计算列按每条样本的原值在本地推算。未执行表达式，也未检查样本之外的溢出或约束。</p>}
           {preview.matched>0 && <p className="text-[var(--cb-secondary)]">显示 {preview.rows.length} 行样本{preview.omittedColumns ? '，省略 '+preview.omittedColumns+' 列' : ''}。单值最多 512 个字符，二进制内容不展开。</p>}
         </>}
         {(insert || preview.matched>0) &&
@@ -55,13 +56,15 @@ export function DmlPreviewDialog({preview,sql,onClose}:{preview:DmlPreview;sql:s
                 <th className="text-left p-2">{remove?'拟删除':'行'}</th>
                 {preview.columns.map(c=><th key={c.name} className="text-left p-2 min-w-32 max-w-80 break-all">
                   {c.name}{c.primaryKey?' · 主键':''}
-                  {c.proposed!==undefined && <div className="font-normal text-[var(--cb-accent)] mt-1">旧值 → 拟写值</div>}
+                  {c.proposed!==undefined && <div className="font-normal text-[var(--cb-accent)] mt-1">
+                    旧值 → 拟写值{c.computed?' · 逐行计算':''}
+                  </div>}
                 </th>)}
               </tr></thead>
               <tbody>{rows.map((row,i)=><tr key={i} className="border-t border-[var(--cb-border)]">
                 <td className="p-2 tabular-nums">{i+1}</td>
                 {row.map((v,j)=>{
-                  const proposed=preview.columns[j].proposed;
+                  const proposed=preview.columns[j].proposed?.[i];
                   return <td key={j} className="p-2 align-top font-mono-code max-w-80">
                     {display(v)}
                     {proposed!==undefined && <div className="mt-1 text-[var(--cb-accent)]">→ {display(proposed)}</div>}

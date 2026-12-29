@@ -12,7 +12,7 @@ interface PreviewTarget {
   target:string;
   production:boolean;
   readOnly:boolean;
-  columns:Array<{name:string; primaryKey:boolean; proposed?:string|null}>;
+  columns:Array<{name:string; primaryKey:boolean; proposed?:(string|null)[]; computed?:boolean}>;
   omittedColumns:number;
 }
 export interface InsertInput {

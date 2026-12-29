@@ -153,12 +153,42 @@ export async function checkWorkbench(registry:ConnectionRegistry, connectionId:s
   expect((await execute(buildExplainStatement(bound.sql,dialect),bound.values,database)).results[0].rows.length).toBeGreaterThan(0);
   const dmlTarget=dialect==='postgresql'?'public.drafts':'drafts';
   const guard={check:()=>{},approve:async()=>true,audit:()=>{}};
+  // Compare the local projection with a real UPDATE on a disposable table only.
+  const stock=dialect==='postgresql'?'public.cb_preview_stock':'cb_preview_stock';
+  const money=dialect!=='sqlite';
+  await query('CREATE TABLE '+stock+' (id INT NOT NULL PRIMARY KEY, qty INT, adjustment INT, rebate INT'+
+    (money?', price DECIMAL(12,2)':'')+')');
+  try {
+    await query('INSERT INTO '+stock+' VALUES '+(money?'(1,-7,-3,NULL,12.35),(2,20,-1,4,-12.35),(3,NULL,0,0,1.25)':
+      '(1,-7,-3,NULL),(2,20,-1,4),(3,NULL,0,0)'));
+    const read=()=>query('SELECT * FROM '+stock+' ORDER BY id');
+    const before=await read();
+    const sql='UPDATE '+stock+' SET qty=qty-2, adjustment=ABS(adjustment), rebate=COALESCE(rebate, 1)'+
+      (money?', price=price*1.10':'')+' WHERE id>=1';
+    const preview=await previewDml(registry,{connectionId,database,requestId:'local',sql,params:[]},guard);
+    if(preview.kind!=='UPDATE')throw Error('expected update preview');
+    expect(preview.matched).toBe(3);
+    expect(preview.columns.filter(c=>c.computed).map(c=>c.name)).toEqual(money?
+      ['qty','adjustment','rebate','price']:['qty','adjustment','rebate']);
+    if(money)expect(preview.columns[4].proposed).toEqual(['13.59','-13.59','1.38']);
+    expect(await read()).toEqual(before);
+    await query(sql);
+    const after=await read();
+    for(const column of preview.columns.filter(c=>c.computed)) {
+      expect(column.proposed).toEqual(after.map(row=>row[column.name]===null?null:String(row[column.name])));
+    }
+    if(!money) {
+      await query("UPDATE "+stock+" SET qty='12kg' WHERE id=1");
+      await expect(previewDml(registry,{connectionId,database,requestId:'bad-scalar',sql,params:[]},guard))
+        .rejects.toThrow('无法无损');
+    }
+  } finally {await query('DROP TABLE '+stock)}
   const preview=await previewDml(registry,{connectionId,database,requestId:'sample',
     sql:'UPDATE '+dmlTarget+' SET label=:label WHERE id>=:id AND label IS NOT NULL',
     params:[{name:'label',type:'text',value},{name:'id',type:'number',value:'1'}],
   },guard);
   expect(preview).toMatchObject({kind:'UPDATE',matched:1,rows:[['1','A']]});
-  expect(preview.columns[1].proposed).toEqual(value);
+  expect(preview.columns[1].proposed).toEqual([value]);
   const remove=await previewDml(registry,{connectionId,database,requestId:'remove',
     sql:'DELETE FROM '+dmlTarget,params:[]},guard);
   expect(remove).toMatchObject({unfiltered:true,matched:2,rows:[['1','A'],['2',null]]});

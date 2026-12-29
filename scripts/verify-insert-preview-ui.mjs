@@ -179,8 +179,15 @@ try {
     if(sql.startsWith('UPDATE')) assert.match(matched,/未写更新值/);
     await close();
   }
+  await preview("UPDATE main.drafts SET id=id+17 WHERE id=77");
+  await impact.getByText('匹配 1 行',{exact:true}).waitFor();
+  const change=impact.getByRole('table',{name:'匹配样本',exact:true});
+  assert.match(await change.innerText(),/逐行计算/);
+  assert.match(await change.innerText(),/77\s*→\s*94/);
+  await close();
+  console.log('PASS computed the per-row value locally and kept the source untouched');
   const finalHistory=await history();
-  assert.equal(finalHistory.length,baseline.length+3);
+  assert.equal(finalHistory.length,baseline.length+4);
   assert.doesNotMatch(JSON.stringify(finalHistory),/fixture-private|Neil|:name|原始记录|未写更新值/);
   const closeQuery=page.getByRole('button',{name:/关闭标签页 查询/});
   await closeQuery.click();

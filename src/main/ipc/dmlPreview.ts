@@ -4,6 +4,7 @@ import type { HistoryEntry } from '../../shared/types/workspace';
 import { qualifyTable, quoteIdent } from '../../shared/utils/sqlUtils';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { parseDml } from './dmlStatement';
+import { calculateColumn } from './dmlCalculation';
 import { sqliteDmlTarget, verifySqliteDmlTable } from './sqliteDmlTarget';
 import { bindParameters, type ParameterType } from '../../shared/utils/sqlParameters';
 import { isProduction } from '../../shared/utils/production';
@@ -39,7 +40,7 @@ export async function previewDml(registry:ConnectionRegistry, req:DmlPreviewRequ
   const dialect=config.type;
   if (dialect!=='mysql' && dialect!=='postgresql' && dialect!=='sqlite') throw Error('当前连接器不支持单表影响预览。');
   const adapter=registry.getSqlAdapter(connectionId);
-  const parsed=parseDml(req,dialect);
+  const parsed=parseDml(req,dialect,'preview');
   const {kind,table,schema}=parsed;
   const abort=signal??new AbortController().signal;
   const start=Date.now();
@@ -93,15 +94,23 @@ export async function previewDml(registry:ConnectionRegistry, req:DmlPreviewRequ
       }
     }
     const q=(n:string)=>quoteIdent(n,dialect);
-    const columns=names.map(name=>({
-      name,primaryKey:pk.includes(name),
-      ...(assignments.has(name) ? {proposed:trimValue(assignments.get(name)!.display)} : {}),
+    const evaluators=names.map(name=>{
+      const assignment=assignments.get(name);
+      if(!assignment)return undefined;
+      return 'calculation' in assignment
+        ? {computed:true,evaluate:calculateColumn(dialect,meta.get(name)!.type,assignment.calculation)}
+        : {computed:false,evaluate:()=>trimValue(assignment.display)};
+    });
+    const columns:DmlPreview['columns']=names.map((name,i)=>({
+      name,primaryKey:pk.includes(name),...(evaluators[i] && {proposed:[],computed:evaluators[i]!.computed}),
     }));
     const projections=columns.map(({name},idx)=>{
       const type=meta.get(name)!.type;
       const col=q(name);
       const plain='SUBSTR(CAST('+col+' AS '+(dialect==='mysql'?'CHAR':'TEXT')+'), 1, 513)';
-      const projected=dialect==='sqlite' ? "CASE WHEN typeof("+col+") = 'blob' THEN '[binary]' ELSE "+plain+' END'
+      const projected=dialect==='sqlite' && evaluators[idx]?.computed ?
+        "CASE WHEN typeof("+col+") NOT IN ('integer','null') THEN '[unsupported]' ELSE "+plain+' END'
+        : dialect==='sqlite' ? "CASE WHEN typeof("+col+") = 'blob' THEN '[binary]' ELSE "+plain+' END'
         : /\b(?:blob|longblob|mediumblob|tinyblob|binary|varbinary|bytea)\b/i.test(type)
           ? "CASE WHEN "+col+" IS NULL THEN NULL ELSE '[binary]' END" : plain;
       return projected+' AS cb_'+idx;
@@ -127,7 +136,11 @@ export async function previewDml(registry:ConnectionRegistry, req:DmlPreviewRequ
     if (!Number.isSafeInteger(total) || total<0 || result.rows.length!==Math.min(total,20)) throw Error(failed);
     const rows=result.rows.map(r=>{
       if (Number(r.cb_total)!==total) throw Error(failed);
-      return names.map((_,i)=>trimValue(r['cb_'+i]));
+      return names.map((_,i)=>{
+        const old=trimValue(r['cb_'+i]);
+        if(evaluators[i])columns[i].proposed!.push(evaluators[i]!.evaluate(old));
+        return old;
+      });
     });
     status='success';
     matched=total;

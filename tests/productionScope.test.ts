@@ -16,6 +16,15 @@ it('protects the single SQLite target even after the live session drops the loca
   expect(isProduction({...live,productionDatabases:[]},'main')).toBe(false);
 });
 describe('指定库生产写入保护',()=>{
+  it('本地表达式预览不扩大生产审批的例外范围',()=>{
+    for(const type of ['mysql','postgresql'] as const) {
+      const name=type==='mysql'?'stock':'public.stock';
+      for(const rhs of ['qty+2','ABS(qty)','COALESCE(qty, 0)']) {
+        expect(needsProductionReview({...config,type},'scratch','UPDATE '+name+' SET qty='+rhs+' WHERE id=1')).toBe(true);
+      }
+      expect(needsProductionReview({...config,type},'scratch','UPDATE '+name+' SET qty=2 WHERE id=1')).toBe(false);
+    }
+  });
   it('新增预览能力不扩大未经确认的写入范围，SQLite 的显示名不能证明实际目标',()=>{
     for (const type of ['mysql','postgresql','sqlite'] as const) {
       const target=type==='postgresql'?'public.items':'items';
