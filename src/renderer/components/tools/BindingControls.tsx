@@ -4,7 +4,7 @@ import {getApi} from '../../services/api';
 import {useAppStore} from '../../store/useAppStore';
 import {matchingConnections,matchingConnectors,type ToolPlugin} from '../../../shared/plugins/catalog';
 import {connectionBindings,type LocalTool,type ToolBinding} from '../../../shared/types/localTools';
-import type {BindingGrant,BindingRef,BindingSelection} from '../../../shared/types/toolBindings';
+import {sameBindingTable,type BindingLaunch,type BindingTable,type BindingGrant,type BindingRef,type BindingSelection} from '../../../shared/types/toolBindings';
 import type {ConnectionConfig} from '../../../shared/types/connection';
 import type {ColumnMeta} from '../../../shared/types/database';
 import {accessLabel} from './PluginInfo';
@@ -16,8 +16,8 @@ export function bindingRef(tool:LocalTool):BindingRef {
 
 type GrantAction=(target?:BindingSelection)=>Promise<void>;
 
-function TableScope({config,role,onGrant,busy}:{
-  config:ConnectionConfig;role:ToolBinding;onGrant:GrantAction;busy:boolean;
+function TableScope({config,role,onGrant,busy,initial}:{
+  config:ConnectionConfig;role:ToolBinding;onGrant:GrantAction;busy:boolean;initial?:BindingTable;
 }) {
   const id=config.id;
   const tree=useAppStore(s=>s.sqlTrees[id]);
@@ -29,7 +29,11 @@ function TableScope({config,role,onGrant,busy}:{
     return objects.map(t=>({database:db.name,table:t.table,
       ...(config.type==='postgresql' && {schema:t.schema??'public'})}));
   });
-  const [key,setKey]=useState('');
+  const [key,setKey]=useState(()=>{
+    if(!initial)return '';
+    const exact=tables.filter(t=>sameBindingTable(t,initial));
+    return exact.length===1?JSON.stringify(exact[0]):'';
+  });
   const [columns,setColumns]=useState<ColumnMeta[]>([]);
   const [selected,setSelected]=useState<string[]>([]);
   const [limit,setLimit]=useState(20);
@@ -87,12 +91,12 @@ function TableScope({config,role,onGrant,busy}:{
 
 function RoleChoice({tool,plugin,role,busy,grant,update,initial}:{
   tool:LocalTool;plugin:ToolPlugin;role:ToolBinding;busy:boolean;grant?:BindingGrant;
-  update:(action:()=>Promise<unknown>)=>Promise<void>;initial?:string;
+  update:(action:()=>Promise<unknown>)=>Promise<void>;initial?:BindingLaunch;
 }) {
   const {plugins,connections,statuses,connect,newConnection,selectedConnectionId}=useAppStore();
   const options=matchingConnections(plugins,plugin,connections,role.role);
   const matches=matchingConnectors(plugins,plugin,role.role);
-  const preferred=initial??selectedConnectionId;
+  const preferred=initial?.connectionId??selectedConnectionId;
   const [current,setCurrent]=useState(()=>options.find(c=>c.id===preferred)?.id??(options.length===1?options[0].id:''));
   const config=options.find(c=>c.id===(grant?.connectionId??current));
   const status=config && statuses[config.id];
@@ -123,12 +127,13 @@ function RoleChoice({tool,plugin,role,busy,grant,update,initial}:{
       (scope.limit?' · 最多 '+scope.limit+' 行':'')}</p>
       :config && status?.status==='connected' && (role.access==='summary'
         ? <div><Button size="sm" disabled={busy} onClick={()=>void approve()}>授权{role.label}</Button></div>
-        : <TableScope key={config.id+'/'+status.connectedAt} config={config} role={role} busy={busy} onGrant={approve}/>)}
+        : <TableScope key={config.id+'/'+status.connectedAt} config={config} role={role} busy={busy} onGrant={approve}
+            initial={initial?.connectionId===config.id?initial.table:undefined}/>)}
   </fieldset>;
 }
 
 export function BindingControls({tool,busy,onTokens,initial}:{
-  tool:LocalTool;busy:boolean;onTokens:(tokens:string[])=>void;initial?:{connectionId:string;role:string};
+  tool:LocalTool;busy:boolean;onTokens:(tokens:string[])=>void;initial?:BindingLaunch;
 }) {
   const roles=connectionBindings(tool.extension);
   const plugins=useAppStore(s=>s.plugins);
@@ -150,10 +155,11 @@ export function BindingControls({tool,busy,onTokens,initial}:{
       const approved=await getApi().plugins.listBindings(bindingRef(tool));
       if(seq.current!==ticket)return;
       setGrants(approved);
-      const different=initial && approved.some(g=>g.role===initial.role && g.connectionId!==initial.connectionId);
+      const different=initial && approved.some(g=>g.role===initial.role &&
+        (g.connectionId!==initial.connectionId || (initial.table && !sameBindingTable(g.selection,initial.table))));
       if(!different)accepted.current=initial;
       if(different && accepted.current!==initial) {
-        setProblem('当前入口与已授权连接不同。请先撤销原授权，再核对新连接。');
+        setProblem('当前入口与已授权连接或数据表不同。请先撤销原授权，再核对新目标。');
         return;
       }
       const tokens=roles.flatMap(role=>approved.filter(item=>item.role===role.role).map(item=>item.token));
@@ -171,7 +177,7 @@ export function BindingControls({tool,busy,onTokens,initial}:{
   if(plugin?.kind!=='tool'||!plugin.available)return null;
   return <div className="grid gap-2 px-3 py-2 text-sm">
     {roles.map(role=><RoleChoice key={role.role} role={role} tool={tool} plugin={plugin}
-      initial={initial?.role===role.role?initial.connectionId:undefined}
+      initial={initial?.role===role.role?initial:undefined}
       busy={waiting||busy} grant={grants.find(g=>g.role===role.role)} update={update}/>)}
     <div className="flex flex-wrap items-center gap-2">
       <span>连接断开或工作台锁定后需重新授权。</span>

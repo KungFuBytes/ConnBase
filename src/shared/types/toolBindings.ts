@@ -1,6 +1,11 @@
 import type { ScriptResult } from './pluginScript';
 
 export interface BindingRef {id:string;version:string;scriptHash:string}
+export type BindingTable=Pick<BindingSelection,'database'|'schema'|'table'>;
+export interface BindingLaunch {id:string;connectionId:string;role:string;table?:BindingTable}
+export function sameBindingTable(left:BindingTable|undefined,right:BindingTable) {
+  return left?.database===right.database && left.schema===right.schema && left.table===right.table;
+}
 export interface BindingSelection {
   database:string;
   schema?:string;

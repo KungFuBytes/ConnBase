@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useState, type KeyboardEvent, type MouseEvent } from 'react';
-import { ArrowLeftRight, ClipboardPaste, Copy, X } from 'lucide-react';
+import { ArrowLeftRight, Blocks, ClipboardPaste, Copy, X } from 'lucide-react';
+import {boundToolsFor} from '../../../shared/plugins/catalog';
 import { create } from 'zustand';
 import type { ActiveConnectionState, ConnectionConfig } from '../../../shared/types/connection';
 import type { ColumnMeta, DatabaseTree } from '../../../shared/types/database';
@@ -105,7 +106,8 @@ export function useObjectTransfer(connection: ConnectionConfig, session?: Active
   const supported = transferEngine(connection.type);
   const stamp = supported && session && tree ? captureCatalog(connection,session,tree) : undefined;
   const copied = useClipboard(s=>menu ? s.copied : undefined);
-  useEffect(dismiss,[dismiss,tree,session,connection.id,connection.updatedAt]);
+  const plugins=useAppStore(s=>s.plugins);
+  useEffect(dismiss,[dismiss,tree,session,connection.id,connection.updatedAt,plugins]);
 
   function actions(node: TransferTable, compare?: () => void): TableAction[] {
     const items: TableAction[] = [];
@@ -135,6 +137,26 @@ export function useObjectTransfer(connection: ConnectionConfig, session?: Active
       });
     }
     if (compare) items.push({label:'对比表结构',icon:<ArrowLeftRight size={14}/>,run:compare});
+    if (compare && stamp && current && validSource(tree,node,connection.type)) {
+      const roles=boundToolsFor(plugins,connection).filter(item=>item.binding.access!=='summary');
+      for(const {tool,binding} of roles) {
+        const duplicate=roles.some(other=>other.tool.id!==tool.id &&
+          other.tool.name===tool.name && other.binding.label===binding.label);
+        items.push({
+          label:tool.name+' · '+binding.label+(duplicate?' · '+tool.id:''),
+          icon:<Blocks size={14}/>,
+          run:()=>{
+            const latest=useAppStore.getState();
+            if(latest.plugins!==plugins || !currentCatalog(stamp,latest) || !validSource(tree,node,connection.type)) {
+              return warn('连接、目录或工具已变化，请重新选择。');
+            }
+            const {connectionId,database,table,schema}=node;
+            latest.launchBinding({connectionId,id:tool.id,role:binding.role,
+              table:{database,table,...(connection.type==='postgresql' && {schema:schema??'public'})}});
+          },
+        });
+      }
+    }
     return items;
   }
 

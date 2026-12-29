@@ -124,7 +124,8 @@ try {
   for(const target of [file,secondFile]) {
     const db=new DatabaseSync(target);
     try {
-      db.exec("CREATE TABLE orders(id INTEGER PRIMARY KEY,price INTEGER NOT NULL,private_note TEXT);"+
+      db.exec("CREATE TABLE archive(id INTEGER PRIMARY KEY,price INTEGER NOT NULL);"+
+        "CREATE TABLE orders(id INTEGER PRIMARY KEY,price INTEGER NOT NULL,private_note TEXT);"+
         "INSERT INTO orders VALUES(1,18,'secret'),(2,24,'未授权');");
     } finally {db.close();}
   }
@@ -167,6 +168,17 @@ try {
       return {response:checks.approved?1:0};
     };
   });
+  await button('扩展中心').click();
+  const driverRow=page.locator('[data-plugin="drivers.sqlite"]');
+  const pairRow=page.locator('[data-plugin="'+other+'"]');
+  await button('停用',driverRow).click();
+  await pairRow.getByRole('button',{name:/启用 .* · 订单/}).waitFor();
+  assert.equal(await button('打开',pairRow).count(),0);
+  await pairRow.getByRole('button',{name:/启用 .* · 订单/}).click();
+  await button('启用',driverRow).click();
+  await button('返回原任务').click();
+  await button('打开',pairRow).waitFor();
+  console.log('PASS disabled connector blocks the tool, resolve dependency and return to the same task');
   await button('工具箱').click();
   if(!await page.locator('#qs-select').count())await button('连接与独立工具').click();
   await pick(spec.id);
@@ -188,7 +200,39 @@ try {
   await output.getByText('price',{exact:true}).waitFor();
   assert.doesNotMatch(await output.innerText(),/18|24|private_note|secret/);
   console.log('PASS create, test, connect, decline, approve and receive schema only');
+  const tableMenu=async (table,keyboard=false)=>{
+    await button('工作台').click();
+    await get('搜索数据源').fill(table);
+    const opener=page.getByRole('button',{name:new RegExp('^打开 .*'+table+'$')}).first();
+    if(keyboard)await opener.press('Shift+F10');
+    else await opener.click({button:'right'});
+    const menu=page.getByRole('menu',{name:'对象操作'});
+    await menu.waitFor();
+    assert.equal(await menu.getByRole('menuitem',{name:'核对两端 · 核对'}).count(),0);
+    return menu;
+  };
+  const firstMenu=await tableMenu('orders',true);
+  await firstMenu.getByRole('menuitem',{name:'连接字段核对 · 来源',exact:true}).click();
+  await button('撤销来源授权').waitFor();
+  await button('运行').click();
+  await output.getByText('price',{exact:true}).waitFor();
+  const nextMenu=await tableMenu('archive');
+  await nextMenu.getByRole('menuitem',{name:'连接字段核对 · 来源',exact:true}).click();
+  await page.getByText(/当前入口与已授权/).first().waitFor();
+  assert.ok(await button('运行').isDisabled());
+  await button('撤销来源授权').click();
+  await get('来源 · 数据表').waitFor();
+  assert.equal(JSON.parse(await get('来源 · 数据表').inputValue()).table,'archive');
+  await page.getByRole('checkbox',{name:'price',exact:true}).waitFor();
+  assert.equal(await page.getByRole('checkbox',{name:'price',exact:true}).isChecked(),false);
+  assert.ok(await button('运行').isDisabled());
+  await page.getByRole('checkbox',{name:'price',exact:true}).check();
+  await button('授权来源').click();
+  await button('撤销来源授权').waitFor();
+  assert.equal((await grants(refs[0]))[0].selection.table,'archive');
+  console.log('PASS table menu by keyboard and mouse, no implicit grant or selection across tables');
   await button('工作台').click();
+  await get('搜索数据源').fill('');
   await page.getByText(name,{exact:true}).first().click({button:'right'});
   await button('核对两端 · 订单',page.locator('.ct-menu')).click();
   await get('订单 · 连接').waitFor();
@@ -213,14 +257,14 @@ try {
   await button('运行').click();
   await page.getByText('两行合计 42',{exact:true}).waitFor();
   const details=await desktop.evaluate(()=>globalThis.bindChecks.messages);
-  assert.equal(details.length,4);
-  assert.match(details[2],/SELECT .*price.* FROM .*orders.*LIMIT 20/);
+  assert.equal(details.length,5);
+  assert.match(details[3],/SELECT .*price.* FROM .*orders.*LIMIT 20/);
   assert.doesNotMatch(details.join(''),/private_note|secret|未授权|localhost|password/);
   console.log('PASS context menu, no inherited access, two live connections and selected values only');
   await button('工作台').click();
   await page.getByText('本地样例乙',{exact:true}).first().click({button:'right'});
   await button('核对两端 · 订单',page.locator('.ct-menu')).click();
-  await page.getByText(/当前入口与已授权连接不同/).first().waitFor();
+  await page.getByText(/当前入口与已授权连接或数据表不同/).first().waitFor();
   assert.ok(await button('运行').isDisabled());
   assert.equal(await get('订单 · 连接').inputValue(),id);
   console.log('PASS opening the same role from another connection cannot run with the previous grant');

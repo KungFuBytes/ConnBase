@@ -63,7 +63,7 @@ export function TableActionMenu({anchor, actions, caption, table, dismiss}: {
     {actions.map(({label,icon,blocked,shortcut,run})=><button key={label} type="button" role="menuitem"
       aria-label={label} disabled={!!blocked} title={blocked} onClick={()=>{close();run();}}
       className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left enabled:hover:bg-[var(--cb-hover)] focus-visible:bg-[var(--cb-active)] disabled:text-[var(--cb-muted)]">
-      {icon}<span className="min-w-0 flex-1">{label}
+      {icon}<span className="min-w-0 flex-1 break-all">{label}
         {blocked && <span className="block text-[11px]">{blocked}</span>}
       </span>
       {shortcut && !blocked && <kbd aria-hidden className="text-[11px] text-[var(--cb-muted)]">{shortcut}</kbd>}

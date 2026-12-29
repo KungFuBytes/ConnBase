@@ -4,6 +4,7 @@ import { Braces, FileCode2, Loader2, Play, ShieldCheck, Square } from 'lucide-re
 import type { BinlogRequest } from '../../../shared/types/binlog';
 import {connectionBindings,type LocalTool} from '../../../shared/types/localTools';
 import {BindingControls,bindingRef} from './BindingControls';
+import type {BindingLaunch} from '../../../shared/types/toolBindings';
 import { scriptLimits, type ScriptResponse, type ScriptResult } from '../../../shared/types/pluginScript';
 import { formatError } from '../../../shared/utils/formatters';
 import { getApi } from '../../services/api';
@@ -61,7 +62,7 @@ export function ScriptOutput({ value }: { value: ScriptResult }) {
   return content ? <pre className="qs-output">{content}</pre> : <p className="qs-none">本次运行返回了空文本。</p>;
 }
 
-export function ExtensionRunner({tool,initial}: {tool:LocalTool;initial?:{connectionId:string;role:string}}) {
+export function ExtensionRunner({tool,initial}: {tool:LocalTool;initial?:BindingLaunch}) {
   const runner = useScriptRun();
   const [input, setInput] = useState('');
   const [result, setResult] = useState<ScriptResult>();

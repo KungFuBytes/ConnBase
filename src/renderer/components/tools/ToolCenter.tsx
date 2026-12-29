@@ -38,8 +38,7 @@ export function ConnectionTools({ connectionId, menu, close }: {
     {bound.map(({tool,binding})=><button key={tool.id+'/'+binding.role} title={tool.description}
       onClick={()=>{
         close?.();
-        navigate('tools');
-        useAppStore.setState({bindingLaunch:{id:tool.id,connectionId,role:binding.role}});
+        useAppStore.getState().launchBinding({id:tool.id,connectionId,role:binding.role});
       }}><Blocks/>{tool.name} · {binding.label}</button>)}
     {visible.length>0 && <small>MySQL 专项工具</small>}
     {visible.map(p => {

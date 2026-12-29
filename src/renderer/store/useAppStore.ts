@@ -45,7 +45,8 @@ export type DesktopPage = 'workbench' | 'tools' | 'extensions';
 interface AppStoreState {
   page: DesktopPage;
   protocolPluginId:string|null;
-  bindingLaunch?:{id:string;connectionId:string;role:string};
+  bindingLaunch?:import('../../shared/types/toolBindings').BindingLaunch;
+  launchBinding:(target:import('../../shared/types/toolBindings').BindingLaunch)=>void;
   openProtocol:(id:string)=>void;
   dependency?: DependencyTask;
   focusPlugin?: string;
@@ -256,6 +257,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   mcpStatus: null,
   page: 'workbench',
   protocolPluginId:null,
+  launchBinding:bindingLaunch=>{
+    get().navigate('tools');
+    set({bindingLaunch});
+  },
   openProtocol: id => {
     if (!get().plugins.some(p=>p.kind==='protocol' && p.id===id && p.available)) {
       get().navigate('extensions');
