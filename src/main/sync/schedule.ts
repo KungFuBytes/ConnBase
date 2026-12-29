@@ -12,6 +12,7 @@ export interface StoredSchedule {
   target:string;
   location:string;
   s3?:S3Profile;
+  davProfileId?:string;
   minutes:SyncInterval;
   scope:SyncScope;
   lastUpload:number;
@@ -40,8 +41,8 @@ export function loginApproval(data:Snapshot){
       data.routes[c.id]?.map(n=>endpoints.get(n)),data.connectionSecrets[c.id]]);
   const profiles=data.profiles.filter(p=>data.profileSecrets[p.id]).map(p=>[endpoints.get(p.id),data.profileSecrets[p.id]]);
   const models=data.models.filter(m=>data.modelSecrets[m.id]).map(m=>[m.kind,m.baseUrl,m.model,data.modelSecrets[m.id]]);
-  if(!connections.length&&!profiles.length&&!models.length)return undefined;
-  return checksum(JSON.stringify([connections,profiles,models]));
+  if(!connections.length&&!profiles.length&&!models.length&&!data.serviceSecrets.length)return undefined;
+  return checksum(JSON.stringify([connections,profiles,models,data.serviceSecrets]));
 }
 
 // The envelope salt and creation time change even for identical workspace content.
@@ -53,9 +54,11 @@ export function validSchedule(job?:StoredSchedule){
   if(job===undefined)return true;
   try{
     return !!job && Object.keys(job).every(k=>['id','target','location','minutes','scope','lastUpload',
-      'content','credential','paused','s3'].includes(k)) &&
+      'content','credential','paused','s3','davProfileId'].includes(k)) &&
       uuid(job.id) && syncIntervals.includes(job.minutes) && validScope(job.scope) &&
+      job.scope.serviceSecrets.every(id=>/^[dst]:/.test(id)) &&
       typeof job.credential==='string' && /^enc:safe:[a-zA-Z0-9+/]+={0,2}$/.test(job.credential) &&
+      (job.davProfileId===undefined||(!job.s3&&uuid(job.davProfileId)))&&
       validLocation(job) && [job.content,job.target].every(key=>typeof key==='string' && /^[a-f0-9]{64}$/.test(key)) &&
       Number.isSafeInteger(job.lastUpload) && job.lastUpload>0 && Number.isFinite(new Date(job.lastUpload).getTime()) &&
       (job.paused===undefined || ['restored','remote','verify','credentials','snapshot','scope'].includes(job.paused));
@@ -63,13 +66,13 @@ export function validSchedule(job?:StoredSchedule){
 }
 
 export function sealSchedule(crypto:CryptoStore,dest:ScheduledDestination,password:string,minutes:SyncInterval,
-  scope:SyncScope,data:Snapshot):StoredSchedule{
+  scope:SyncScope,data:Snapshot,davProfileId?:string):StoredSchedule{
   const s3=dest.kind==='s3'?{...s3Target(dest),id:dest.profileId}:undefined;
   const credentials=dest.kind==='s3'?{accessKeyId:dest.accessKeyId,secret:dest.secret,
     sessionToken:dest.sessionToken,target:targetKey(dest),password}:{username:dest.username,secret:dest.secret,password};
   const credential=crypto.encrypt(JSON.stringify({...credentials,approval:loginApproval(data)}));
   if(!credential)throw Error('无法加密定时上传凭据。');
-  return {id:randomUUID(),...(s3?{s3}:{}),location:dest.kind==='s3'?s3Url(dest):davUrl(dest),target:targetKey(dest),credential,scope:structuredClone(scope),minutes,
+  return {id:randomUUID(),...(s3?{s3}:{}),...(davProfileId?{davProfileId}:{}),location:dest.kind==='s3'?s3Url(dest):davUrl(dest),target:targetKey(dest),credential,scope:structuredClone(scope),minutes,
     lastUpload:Date.now(),content:contentKey(data)};
 }
 

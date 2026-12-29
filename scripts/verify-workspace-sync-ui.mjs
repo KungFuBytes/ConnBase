@@ -145,6 +145,153 @@ async function state(){
   });
 }
 
+async function services(){
+  for(const name of ['source','target']){
+    const home=join(work,name);
+    await mkdir(home);
+    offlineProfile.createOfflineProfile(home,{},name==='source'?[connection]:[]);
+  }
+  const confirm=response=>app.evaluate(({dialog},response)=>{
+    dialog.showMessageBox=async(_owner,options)=>{
+      if(options.title!=='确认工作台同步'||options.cancelId!==0||options.defaultId!==0||
+        !options.detail.includes('含 1 项同步服务凭据'))throw Error('Expected one service credential');
+      return {response};
+    };
+  },response);
+  const profiles=()=>page.evaluate(()=>window.nexusApi.workspace.syncDavProfiles());
+  const status=()=>page.evaluate(()=>window.nexusApi.workspace.syncStatus());
+  const choose=async()=>{
+    await dialog().locator('summary').filter({hasText:'同步服务凭据'}).click();
+    const item=dialog().getByRole('checkbox',{name:/WebDAV/});
+    assert.equal(await item.isChecked(),false);
+    await item.focus();
+    await page.keyboard.press('Space');
+    assert.equal(await item.isChecked(),true);
+  };
+  const useSaved=async send=>{
+    await click('同步工作台');
+    if(!send)await field('操作').selectOption('receive');
+    await field('位置').selectOption('webdav');
+    await field('本机 WebDAV 账号').selectOption({index:1});
+    assert.equal(await field('应用密码').count(),0);
+    assert.equal(await field('WebDAV 文件地址').inputValue(),url);
+    assert.equal(await field('WebDAV 文件地址').isEditable(),false);
+    await field('同步口令').fill(phrase);
+    if(send){
+      await field('再次输入同步口令').fill(phrase);
+      await field('包含收藏的 SQL').check();
+    }
+  };
+  await boot('source');
+  await ready(true,true);
+  await click('加密保存 WebDAV 账号');
+  await field('本机 WebDAV 账号').waitFor();
+  assert.equal(requests,0);
+  assert.equal(await field('应用密码').count(),0);
+  const [saved]=await profiles();
+  assert.equal(saved.url,url);
+  assert.ok(!JSON.stringify(saved).includes(secret));
+  await field('定时上传').selectOption('60');
+  await click('选择保存内容');
+  await choose();
+  await click('使用所选内容');
+  await preview('预览上传');
+  await dialog().getByText(/选中的同步服务凭据将写入远端加密快照/).waitFor();
+  assert.ok(!(await dialog().innerText()).includes('应用密码和同步口令仅加密保存在本机'));
+  await shot('remote-warning');
+  await click('取消');
+  await dialog().waitFor({state:'hidden'});
+  assert.equal(creates,0);
+  assert.equal(await status(),null);
+  await useSaved(true);
+  console.log('PASS scheduled preview warns about selected service credentials, cancellation left remote and timer untouched');
+  await preview('预览上传');
+  await apply('确认上传');
+  assert.equal(creates,1);
+  assert.equal(await status(),null);
+  await app.close();
+  const initial=requests;
+  await boot('source');
+  await page.locator('button[title="切换深色主题"]').click();
+  await ready(true,false);
+  await click('选择保存内容');
+  for(const name of ['连接','收藏 SQL','界面设置'])await click('清空'+name);
+  await choose();
+  await shot('services-dark');
+  await click('使用所选内容');
+  await confirm(0);
+  await preview('选择文件并预览');
+  await click('确认保存');
+  await dialog().getByText(/已取消敏感内容/).waitFor();
+  await assert.rejects(readFile(file),{code:'ENOENT'});
+  await confirm(1);
+  await preview('选择文件并预览');
+  await apply('确认保存');
+  const raw=await readFile(file,'utf8');
+  assert.equal(JSON.parse(raw).version,5);
+  for(const value of [url,user,secret,phrase,auth,saved.id])assert.ok(!raw.includes(value));
+  console.log('PASS independent WebDAV profile, real authenticated HTTPS, restart, keyboard selection, native denial and encrypted v5 file');
+  await app.close();
+  await boot('target');
+  await confirm(1);
+  await ready(false,false);
+  await preview('选择文件并预览');
+  assert.ok(await button('确认恢复').isDisabled());
+  await shot('unchecked');
+  await click('选择恢复内容');
+  await choose();
+  await click('更新预览');
+  await dialog().getByText(/同步服务 · WebDAV/).waitFor();
+  await shot('review-light');
+  await apply('确认恢复');
+  assert.equal(requests,initial);
+  assert.equal(await status(),null);
+  assert.deepEqual((await state()).names,[]);
+  const [restored]=await profiles();
+  assert.notEqual(restored.id,saved.id);
+  assert.ok(!JSON.stringify(restored).includes(secret));
+  await app.close();
+  await boot('target');
+  await useSaved(false);
+  assert.equal(requests,initial);
+  await shot('saved-account');
+  const rejected=await page.evaluate(async({url,profileId,phrase})=>{
+    const scope={models:'all',modelSecrets:[],serviceSecrets:[],panels:[],connections:'all',profiles:'all',
+      connectionSecrets:[],profileSecrets:[],snippets:'all',settings:'all',pins:true};
+    try{
+      await window.nexusApi.workspace.syncPreview({direction:'receive',destination:{kind:'savedDav',url,profileId},scope,password:phrase});
+      return false;
+    }catch(e){return String(e).includes('地址不符');}
+  },{url:url.replace('workspace','other'),profileId:restored.id,phrase});
+  assert.ok(rejected);
+  assert.equal(requests,initial);
+  await preview('预览恢复');
+  await apply('确认恢复');
+  assert.deepEqual((await state()).names,[connection.name]);
+  assert.ok(requests>initial);
+  console.log('PASS no default import, no service traffic, changed local ID, no password in UI, wrong path rejected before GET, restart and HTTPS restore');
+  await useSaved(true);
+  await field('定时上传').selectOption('60');
+  await preview('预览上传');
+  await apply('上传并开启定时任务');
+  assert.equal((await status()).minutes,60);
+  const last=requests;
+  await useSaved(false);
+  await click('移除 WebDAV 账号');
+  await click('确认移除 WebDAV 账号');
+  await field('应用密码').waitFor();
+  assert.equal(await status(),null);
+  assert.equal(requests,last);
+  assert.deepEqual(await profiles(),[]);
+  await app.close();
+  await boot('target');
+  assert.deepEqual(await profiles(),[]);
+  assert.equal(await status(),null);
+  assert.equal(updates,1);
+  assert.deepEqual(errors,[]);
+  console.log('PASS explicit scheduled update, account removal closed dependent task only, restart without stored password or timer');
+}
+
 async function credentials(){
   for(const name of ['sender','receiver']){
     const home=join(work,name);
@@ -190,7 +337,7 @@ async function credentials(){
   await click('立即检查');
   await dialog().getByText('已上传并核对。').waitFor();
   assert.equal(updates,1);
-  assert.equal(JSON.parse(remote).version,4);
+  assert.equal(JSON.parse(remote).version,5);
   assert.ok([dbSecret,phrase,secret,connection.host].every(s=>!remote.includes(s)));
   await click('取消');
   const before=remote,traffic=requests;
@@ -221,7 +368,7 @@ async function credentials(){
   const local=join(work,'receiver','nexusdb-store.json');
   const saved=await readFile(local,'utf8');
   assert.ok(!saved.includes(dbSecret));
-  const old=JSON.stringify({...JSON.parse(remote),version:3});
+  const old=JSON.stringify({...JSON.parse(remote),version:4});
   await writeFile(file,old);
   await ready(false,false);
   await click('选择文件并预览');
@@ -229,7 +376,7 @@ async function credentials(){
   assert.ok((await readFile(local,'utf8'))===saved);
   assert.ok((await readFile(file,'utf8'))===old);
   assert.deepEqual(errors,[]);
-  console.log('PASS credentials unchecked on receive, later account has metadata only, v3 rejected with source and target preserved');
+  console.log('PASS credentials unchecked on receive, later account has metadata only, v4 rejected with source and target preserved');
 }
 
 async function selection(){
@@ -461,7 +608,7 @@ async function complete(){
   mode='normal';
   const old=await page.evaluate(async ({url,user,secret,phrase})=>{
     const req={direction:'receive',destination:{kind:'webdav',url,username:user,secret},password:phrase,
-      scope:{models:'all',modelSecrets:[],panels:[],connections:'all',profiles:'all',connectionSecrets:[],profileSecrets:[],snippets:'all',settings:'all',pins:true}};
+      scope:{models:'all',modelSecrets:[],serviceSecrets:[],panels:[],connections:'all',profiles:'all',connectionSecrets:[],profileSecrets:[],snippets:'all',settings:'all',pins:true}};
     return (await window.nexusApi.workspace.syncPreview(req)).id;
   },{url,user,secret,phrase});
   async function lockAndUnlock(){
@@ -475,7 +622,7 @@ async function complete(){
   await lockAndUnlock();
   mode='normal';
   await assert.rejects(page.evaluate(({url,user,secret,phrase,old})=>window.nexusApi.workspace.syncApply({
-    direction:'receive',destination:{kind:'webdav',url,username:user,secret},password:phrase,scope:{models:'all',modelSecrets:[],panels:[],connections:'all',profiles:'all',connectionSecrets:[],profileSecrets:[],snippets:'all',settings:'all',pins:true},
+    direction:'receive',destination:{kind:'webdav',url,username:user,secret},password:phrase,scope:{models:'all',modelSecrets:[],serviceSecrets:[],panels:[],connections:'all',profiles:'all',connectionSecrets:[],profileSecrets:[],snippets:'all',settings:'all',pins:true},
   },old),{url,user,secret,phrase,old}),/预览已失效/);
   assert.deepEqual(await state(),kept);
   const cut=stopped;
@@ -609,6 +756,7 @@ try{
   await mkdir(evidence,{recursive:true});
   await serve();
   if(process.argv.includes('--selection'))await selection();
+  else if(process.argv.includes('--services'))await services();
   else if(process.argv.includes('--credentials'))await credentials();
   else await complete();
 }catch(e){

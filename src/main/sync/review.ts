@@ -1,3 +1,4 @@
+import {serviceLabel} from './serviceAccounts';
 import type {Snapshot} from './snapshot';
 import type {SyncRequest} from '../../shared/types/sync';
 import {loginLabel} from './network';
@@ -9,6 +10,7 @@ export interface SensitiveReview {
   logins:string[];
   pins:string[];
   panelCount:number;
+  serviceCount:number;
 }
 const safe=(s:string)=>s.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g,'�');
 const endpoint=(c:{name:string;host:string;port:number;env:string})=>
@@ -30,5 +32,9 @@ export function sensitiveReview(data:Snapshot,req:SyncRequest,location:string):S
   for(const p of data.models){
     if(data.modelSecrets[p.id])logins.push('模型 · '+safe(p.name)+' · '+safe(p.baseUrl)+' · API Key');
   }
-  return {panelCount:data.panels.length,direction:req.direction,location:safe(location),recurring:!!req.scheduleMinutes,logins,pins};
+  for(const d of data.serviceSecrets){
+    const {name,detail}=serviceLabel(d);
+    logins.push('同步服务 · '+name+' · '+safe(detail));
+  }
+  return {serviceCount:data.serviceSecrets.length,panelCount:data.panels.length,direction:req.direction,location:safe(location),recurring:!!req.scheduleMinutes,logins,pins};
 }

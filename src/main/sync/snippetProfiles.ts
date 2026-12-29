@@ -25,7 +25,7 @@ export function validId(provider:SnippetProvider,id:string){
   return provider==='github'?/^[a-f0-9]{5,64}$/.test(id):/^[a-zA-Z0-9_-]{1,128}$/.test(id);
 }
 
-const tokenOk=(token:string)=>typeof token==='string'&&/^[!-~]{1,4096}$/.test(token);
+export const tokenOk=(token:string)=>typeof token==='string'&&/^[!-~]{1,4096}$/.test(token);
 export const sameSite=(a:SnippetRef,b:SnippetRef)=>a.provider===b.provider&&a.instance===b.instance;
 export const snippetKey=(s:SnippetRef)=>checksum(JSON.stringify(['snippet',s.provider,s.instance,s.id]));
 export function validSnippetProfiles(items?:StoredSnippet[]){

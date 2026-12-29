@@ -65,9 +65,15 @@ function validCredentials(d:S3Destination){
     (d.sessionToken===''||visible(d.sessionToken,16384));
 }
 
-export function resolveS3(crypto:CryptoStore,items:StoredS3[],req:S3Destination):S3Destination{
+export function validateS3Login(req:S3Destination):S3Destination{
   if(!only(req,requestKeys)||req.kind!=='s3'||typeof req.profileId!=='string')throw Error('S3 配置格式无效。');
   const dest={...req,...s3Target(req)};
+  if(!req.profileId&&!validCredentials(dest))throw Error('请核对 S3 访问密钥和临时会话令牌，不能包含空格或换行。');
+  return dest;
+}
+
+export function resolveS3(crypto:CryptoStore,items:StoredS3[],req:S3Destination):S3Destination{
+  const dest=validateS3Login(req);
   if(req.profileId){
     const profile=items.find(p=>p.id===req.profileId);
     if(!profile||!sameBucket(profile,dest)||req.accessKeyId!==''||req.secret!==''||req.sessionToken!=='')
@@ -78,7 +84,6 @@ export function resolveS3(crypto:CryptoStore,items:StoredS3[],req:S3Destination)
       dest.accessKeyId=saved.accessKeyId;dest.secret=saved.secret;dest.sessionToken=saved.sessionToken;
     }catch{throw Error('无法读取 S3 访问密钥，请重新设置。');}
   }
-  if(!validCredentials(dest))throw Error('请核对 S3 访问密钥和临时会话令牌，不能包含空格或换行。');
   return dest;
 }
 

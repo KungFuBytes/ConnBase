@@ -70,7 +70,7 @@ export function S3Fields({model}:{model:ReturnType<typeof useS3Fields>}){
     {!!profiles.length&&<Field className="col-span-2" label="本机 S3 配置">
       <Select value={d.profileId} onChange={e=>choose(e.target.value)}>
         <option value="">填写新配置</option>
-        {profiles.map(p=><option key={p.id} value={p.id}>{p.bucket} · {p.endpoint} · {p.objectKey}</option>)}
+        {profiles.map((p,i)=><option key={p.id} value={p.id}>{i+1} · {p.bucket} · {p.endpoint} · {p.objectKey}</option>)}
       </Select>
     </Field>}
     <Field className="col-span-2" label="S3 服务地址" hint="留空使用 AWS 区域地址。自建服务请填写 HTTPS 根地址。">

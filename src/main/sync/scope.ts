@@ -1,3 +1,4 @@
+import {validate as uuid} from 'uuid';
 import {createHash} from 'node:crypto';
 import {preferenceKeys,type PreferenceKey,type Selection,type SyncScope} from '../../shared/types/sync';
 
@@ -18,13 +19,15 @@ function explicit(items:string[],within:Selection){
 }
 
 export function validScope(scope:SyncScope){
-  return !!scope && Object.keys(scope).length===10 && typeof scope.pins==='boolean' &&
+  return !!scope && Object.keys(scope).length===11 && typeof scope.pins==='boolean' &&
+    explicit(scope.serviceSecrets,'all')&&scope.serviceSecrets.length<=97&&
+    scope.serviceSecrets.every(id=>/^[dsj]:/.test(id)?uuid(id.slice(2)):/^(?:t:[a-f0-9]{64}|r(?:0|[1-9]\d?))$/.test(id))&&
     list(scope.models)&&explicit(scope.modelSecrets,scope.models)&&explicit(scope.panels,'all')&&
     scope.panels.every(id=>/^[0-9a-f]{64}:[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(id))&&
     list(scope.connections)&&list(scope.profiles)&&list(scope.snippets)&&list(scope.settings)&&
     explicit(scope.connectionSecrets,scope.connections)&&explicit(scope.profileSecrets,scope.profiles)&&
     (scope.settings==='all'||scope.settings.every(k=>preferenceKeys.includes(k))) &&
-    !!(scope.models.length||scope.panels.length||scope.connections.length||scope.profiles.length||scope.snippets.length||scope.settings.length);
+    !!(scope.serviceSecrets.length||scope.models.length||scope.panels.length||scope.connections.length||scope.profiles.length||scope.snippets.length||scope.settings.length);
 }
 
 export function selected<T>(items:T[],ids:Selection,key:(row:T)=>string){
@@ -57,8 +60,8 @@ export function validCoverage(c:Coverage){
 
 export function restoredScope(c:Coverage,connections:string[],snippets:string[],settings:PreferenceKey[],
   profiles:string[],connectionSecrets:string[],profileSecrets:string[],
-  models:string[],modelSecrets:string[],panels:string[]):SyncScope{
-  return {models:c.allModels?'all':models,modelSecrets,panels,
+  models:string[],modelSecrets:string[],panels:string[],serviceSecrets:string[]):SyncScope{
+  return {models:c.allModels?'all':models,modelSecrets,panels,serviceSecrets,
     profiles:c.allProfiles?'all':profiles,profileSecrets,connectionSecrets,
     connections:c.allConnections?'all':connections,snippets:c.allSnippets?'all':snippets,
     settings:c.allSettings?'all':settings,pins:c.pins};
@@ -69,5 +72,5 @@ export function approvedVersion(digest:string,scope:SyncScope){
   const sort=(value:Selection)=>value==='all'?value:value.slice().sort();
   return createHash('sha256').update(JSON.stringify([digest,sort(scope.connections),sort(scope.snippets),
     sort(scope.settings),scope.pins,sort(scope.profiles),sort(scope.connectionSecrets),sort(scope.profileSecrets),
-    sort(scope.models),sort(scope.modelSecrets),sort(scope.panels)])).digest('hex');
+    sort(scope.models),sort(scope.modelSecrets),sort(scope.panels),sort(scope.serviceSecrets)])).digest('hex');
 }

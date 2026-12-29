@@ -86,9 +86,9 @@ it('selects model and key separately, omits panels by default and never includes
   for(const key of [model.id,'mcpBridge','activeProfileId','permissionMode','excluded-text','storage:local','savedApiKey','isBuiltin'])
     expect(JSON.stringify(data)).not.toContain(key);
   const raw=await encodeSnapshot(data,phrase);
-  clean(raw);expect(JSON.parse(raw).version).toBe(4);
+  clean(raw);expect(JSON.parse(raw).version).toBe(5);
   expect(await decodeSnapshot(raw,phrase)).toEqual(data);
-  await expect(decodeSnapshot(JSON.stringify({...JSON.parse(raw),version:3}),phrase)).rejects.toThrow();
+  await expect(decodeSnapshot(JSON.stringify({...JSON.parse(raw),version:4}),phrase)).rejects.toThrow();
 });
 
 it('restores selected settings, preserves other values, never activates a model or transfers MCP access and is repeatable',async()=>{
@@ -173,7 +173,7 @@ it('rejects forged settings, privileged model attributes, invalid key selections
   const data=a.store.syncSnapshot(selected);
   const before=b.disk(),[p]=data.panels,[m]=data.models;
   b.grants.grant(tool,'storage:local',true);
-  for(const patch of [{version:3},{models:undefined},{models:[{...m,isBuiltin:true}]},{models:[{...m,apiKey}]},
+  for(const patch of [{version:4},{models:undefined},{models:[{...m,isBuiltin:true}]},{models:[{...m,apiKey}]},
     {models:[{...m,baseUrl:'https://user@example.test'}]},{models:[{...m,temperature:5}]},
     {modelSecrets:{m1:apiKey}},{modelSecrets:{m0:42}},{modelSecrets:{m0:''}},
     {panels:[p,p]},{panels:[{...p,scope:'../../hidden'}]},{panels:[{...p,key:'../other'}]},

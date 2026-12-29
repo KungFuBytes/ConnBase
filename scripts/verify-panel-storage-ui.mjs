@@ -198,7 +198,7 @@ async function migrate(){
   await dialog().waitFor({state:'hidden'});
   const raw=await readFile(file,'utf8');
   privateOnly(raw);
-  assert.equal(JSON.parse(raw).version,4);
+  assert.equal(JSON.parse(raw).version,5);
   assert.ok(!raw.includes(source)&&!raw.includes(id));
   console.log('PASS dark theme, keyboard, opt-in model/key/panel, native denial and encrypted save');
   await desktop.close();

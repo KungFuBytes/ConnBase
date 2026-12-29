@@ -197,10 +197,10 @@ async function migrate(names,originals,first,last){
   await click('确认保存');
   await dialog().waitFor({state:'hidden'});
   const raw=await readFile(file,'utf8');
-  assert.equal(JSON.parse(raw).version,4);
+  assert.equal(JSON.parse(raw).version,5);
   assert.ok([...secrets,...names,'mysql.internal.test'].every(s=>!raw.includes(s)));
   await desktop.close();
-  console.log('PASS explicit per-hop and connection opt-in, dependent selection cleared, native denial leaves no archive, encrypted v4 file');
+  console.log('PASS explicit per-hop and connection opt-in, dependent selection cleared, native denial leaves no archive, encrypted v5 file');
   await mkdir(work);
   offlineProfile.createOfflineProfile(work);
   await start(work);

@@ -3,6 +3,8 @@ import {describeExtras,panelStamp,type SyncSources} from '../sync/extras';
 import {currentFile,commitRestore,recoverRestore} from '../sync/restoreBatch';
 import {snapshot,merge,localCatalog,archiveCatalog,validReceipts,type SyncReceipt,type Snapshot} from '../sync/snapshot';
 import {validSchedule,openSchedule,sealSchedule,type StoredSchedule} from '../sync/schedule';
+import {validDavProfiles,sealDav,resolveDav,openDav,davProfile,type StoredDav} from '../sync/davProfiles';
+import type {SavedDav,WebDavDestination} from '../../shared/types/sync';
 import {validS3Profiles,resolveS3,sealS3,type StoredS3} from '../sync/s3';
 import {validSnippetProfiles,resolveSnippet,sealSnippet,withSnippet,sameSite,snippetKey,type StoredSnippet} from '../sync/snippetProfiles';
 import type {SnippetDestination,SnippetRef} from '../../shared/types/sync';
@@ -38,6 +40,7 @@ interface PersistedState {
   syncSchedule?:StoredSchedule;
   snippetProfiles?:StoredSnippet[];
   s3Profiles?:StoredS3[];
+  davProfiles?:StoredDav[];
   networkProfiles?:StoredProfile[];
   csvTasks?: StoredCsvTask[];
   objectPins?: StoredObjectPin[];
@@ -151,11 +154,13 @@ export class AppStore {
       const parsed = JSON.parse(this.crypto.openWorkspace(raw)) as PersistedState;
       if (parsed?.version !== STORE_VERSION ||
           !Object.keys(parsed).every(key => ['version', 'connections', 'groups', 'tagNames', 'history', 'snippets',
-            'syncReceipts', 'syncSchedule', 'snippetProfiles', 's3Profiles', 'networkProfiles', 'settings', 'objectPins', 'transferRecoveries', 'activityArchives', 'csvTasks'].includes(key)) ||
+            'syncReceipts', 'syncSchedule', 'snippetProfiles', 's3Profiles', 'davProfiles', 'networkProfiles', 'settings', 'objectPins', 'transferRecoveries', 'activityArchives', 'csvTasks'].includes(key)) ||
           !validReceipts(parsed.syncReceipts) ||
           !validSchedule(parsed.syncSchedule) ||
           !validSnippetProfiles(parsed.snippetProfiles) ||
           !validS3Profiles(parsed.s3Profiles) ||
+          !validDavProfiles(parsed.davProfiles) ||
+          (parsed.syncSchedule?.davProfileId&&!parsed.davProfiles?.some(p=>p.id===parsed.syncSchedule!.davProfileId&&p.url===parsed.syncSchedule!.location)) ||
           !validProfiles(parsed.networkProfiles) ||
           !Array.isArray(parsed.connections) ||
           !parsed.connections.every(isStoredConnection) ||
@@ -257,7 +262,7 @@ export class AppStore {
   clearCredentials(): void {
     const networkProfiles=this.state.networkProfiles?.map(({credential,...p})=>({...p,revision:uuidv4()}));
     const snippetProfiles=this.state.snippetProfiles?.map(({credential,...ref})=>ref);
-    this.commit({ ...this.state,networkProfiles,snippetProfiles,s3Profiles:undefined,syncSchedule:undefined, connections: this.state.connections.map(removeCredentials) });
+    this.commit({ ...this.state,networkProfiles,snippetProfiles,s3Profiles:undefined,davProfiles:undefined,syncSchedule:undefined, connections: this.state.connections.map(removeCredentials) });
   }
 
   getTagNames(): string[] {
@@ -271,8 +276,8 @@ export class AppStore {
     this.changeCount++;
   }
 
-  syncCatalog(){return localCatalog(this.state,this.syncSources);}
-  archiveCatalog(data:Snapshot){return archiveCatalog(data,this.syncSources);}
+  syncCatalog(){return localCatalog(this.state,this.crypto,this.syncSources);}
+  archiveCatalog(data:Snapshot,reading?:StoredSnippet){return archiveCatalog(data,this.state,this.crypto,this.syncSources,reading);}
   describeExtras(data:Snapshot){return describeExtras(data,this.syncSources);}
   panelStamp(scope:SyncScope){return panelStamp(scope.panels,this.syncSources);}
 
@@ -284,6 +289,39 @@ export class AppStore {
     const rows=[receipt,...(this.state.syncReceipts??[]).filter(r=>r.target!==receipt.target)].slice(0,128);
     if(!validReceipts(rows))throw Error('同步记录无效。');
     return rows;
+  }
+
+  davProfiles(){
+    return (this.state.davProfiles??[]).map(p=>davProfile(this.crypto,p));
+  }
+
+  resolveDav(d:SavedDav){
+    return resolveDav(this.crypto,this.state.davProfiles??[],d);
+  }
+
+  saveDav(d:WebDavDestination){
+    const saved=sealDav(this.crypto,d);
+    const rows=this.state.davProfiles??[];
+    for(const p of rows){
+      if(p.url!==saved.url)continue;
+      const existing=openDav(this.crypto,p);
+      if(existing.username!==d.username)continue;
+      if(existing.secret!==d.secret)throw Error('本机已有不同的应用密码，请核对后移除旧记录。');
+      return davProfile(this.crypto,p);
+    }
+    const davProfiles=[saved,...rows];
+    if(!validDavProfiles(davProfiles))throw Error('WebDAV 最多保留 32 个账号，请先移除不用的记录。');
+    const view=davProfile(this.crypto,saved);
+    this.commit({...this.state,davProfiles});
+    return view;
+  }
+
+  forgetDav(id:string){
+    const rows=this.state.davProfiles??[];
+    if(!rows.some(p=>p.id===id))throw Error('WebDAV 账号已变化，请重新打开。');
+    const job=this.state.syncSchedule;
+    this.commit({...this.state,davProfiles:rows.filter(p=>p.id!==id),
+      syncSchedule:job?.davProfileId===id?undefined:job});
   }
 
   s3Profiles(){
@@ -332,8 +370,8 @@ export class AppStore {
 
   get syncSchedule(){return this.state.syncSchedule && {...this.state.syncSchedule};}
 
-  prepareSchedule(dest:ScheduledDestination,password:string,minutes:SyncInterval,scope:SyncScope,data:Snapshot){
-    return sealSchedule(this.crypto,dest,password,minutes,scope,data);
+  prepareSchedule(dest:ScheduledDestination,password:string,minutes:SyncInterval,scope:SyncScope,data:Snapshot,davProfileId?:string){
+    return sealSchedule(this.crypto,dest,password,minutes,scope,data,davProfileId);
   }
 
   openSchedule(id:string){
@@ -357,16 +395,16 @@ export class AppStore {
     this.commit({...this.state,syncSchedule,snippetProfiles,syncReceipts:this.receipts(receipt)});
   }
 
-  previewSnapshot(data:Snapshot){return merge(this.state,data,this.crypto,this.syncSources).plan;}
+  previewSnapshot(data:Snapshot,reading?:StoredSnippet){return merge(this.state,data,this.crypto,this.syncSources,reading).plan;}
 
   mergeSnapshot(data:Snapshot,receipt?:(SyncReceipt & {partial:boolean}),snippet?:StoredSnippet){
-    const {plan,patch,scope,changes}=merge(this.state,data,this.crypto,this.syncSources);
+    const {plan,patch,scope,changes}=merge(this.state,data,this.crypto,this.syncSources,snippet);
     const syncReceipts=!receipt?this.state.syncReceipts:receipt.partial?
       this.state.syncReceipts?.filter(r=>r.target!==receipt.target):
       this.receipts({target:receipt.target,digest:approvedVersion(receipt.digest,scope)});
     // Never automatically forward newly restored data to a previously approved endpoint.
     const previous=this.state.syncSchedule;
-    const snippetProfiles=withSnippet(this.state.snippetProfiles,snippet);
+    const snippetProfiles=withSnippet(patch.snippetProfiles??this.state.snippetProfiles,snippet);
     const next:PersistedState={...this.state,...patch,snippetProfiles,syncReceipts,
       syncSchedule:previous?{...previous,paused:'restored'}:undefined};
     const previousFile=currentFile(this.filePath);

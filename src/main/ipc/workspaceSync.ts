@@ -1,5 +1,5 @@
 import {app,dialog,powerMonitor} from 'electron';
-import type {SyncRequest,SnippetRef,S3Destination} from '../../shared/types/sync';
+import type {SyncRequest,WebDavDestination,SnippetRef,S3Destination} from '../../shared/types/sync';
 import type {WorkspaceAccess} from '../security/access';
 import type {AppStore} from '../storage/appStore';
 import {SyncService} from '../sync/service';
@@ -30,6 +30,7 @@ export function registerWorkspaceSync(store:AppStore,access:WorkspaceAccess,onSe
       (send?'保存到 ':'读取自 ')+review.location,
       send?'知道同步口令并持有快照的人可以读取这些内容。':'只恢复自己信任的快照。已有连接及其凭据将保留。',
       review.panelCount&&(send?'面板设置值可能含敏感信息。':'已选设置会写入相应插件，替换预览中列出的同名设置。'),
+      review.serviceCount>0&&(send?'含 '+review.serviceCount+' 项同步服务凭据。持有者可能读写其他文件或片段。':'含 '+review.serviceCount+' 项同步服务凭据。请确认信任预览中列出的服务。不会自动联网。'),
       review.recurring&&'按此次范围定时上传，包含已选设置的新值。登录凭据变更后暂停。',
       pins&&'请先通过可信渠道逐项核对预览中的 SSH 指纹。',
     ].filter(Boolean).join('\n');
@@ -66,6 +67,9 @@ export function registerWorkspaceSync(store:AppStore,access:WorkspaceAccess,onSe
   app.on('before-quit',()=>{clearInterval(timer);sync.shutdown();});
 
   handle('workspace:syncStatus',()=>sync.status());
+  handle('workspace:syncDavProfiles',()=>store.davProfiles());
+  handle('workspace:syncSaveDav',(_e,d:WebDavDestination)=>sync.saveDav(d));
+  handle('workspace:syncForgetDav',(_e,id:string)=>{sync.forgetDav(id);changed();});
   handle('workspace:syncS3Profiles',()=>store.s3Profiles());
   handle('workspace:syncTestS3',(_e,d:S3Destination,save:boolean)=>sync.testS3(d,save,access.session));
   handle('workspace:syncForgetS3',(_e,id:string)=>{sync.forgetS3(id);changed();});

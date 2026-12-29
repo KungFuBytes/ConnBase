@@ -9,6 +9,7 @@ export type Selection<T extends string=string>='all'|T[];
 export interface SyncScope {
   models:Selection;
   modelSecrets:string[];
+  serviceSecrets:string[];
   panels:string[];
   connections:Selection;
   profiles:Selection;
@@ -18,7 +19,7 @@ export interface SyncScope {
   pins:boolean;
   settings:Selection<PreferenceKey>;
 }
-export const allScope=():SyncScope=>({models:'all',modelSecrets:[],panels:[],connections:'all',profiles:'all',connectionSecrets:[],profileSecrets:[],snippets:'all',settings:'all',pins:true});
+export const allScope=():SyncScope=>({models:'all',modelSecrets:[],serviceSecrets:[],panels:[],connections:'all',profiles:'all',connectionSecrets:[],profileSecrets:[],snippets:'all',settings:'all',pins:true});
 export const initialScope=(send:boolean):SyncScope=>({...allScope(),models:send?[]:'all',profiles:send?[]:'all',snippets:send?[]:'all'});
 
 export interface SyncModelItem {
@@ -36,7 +37,14 @@ export interface SyncPanelItem {
   key:string;
   available:boolean;
 }
+export interface SyncServiceItem {
+  id:string;
+  name:string;
+  detail:string;
+  blocked?:string;
+}
 export interface SyncCatalog {
+  services:SyncServiceItem[];
   models:SyncModelItem[];
   panels:SyncPanelItem[];
   connections:{id:string;name:string;env:string;type:string;host:string;port:number;route?:string[]|'unbound';login?:string}[];
@@ -74,6 +82,8 @@ export interface SyncScheduleStatus {
 }
 export type ScheduleResult='deferred'|'unchanged'|'uploaded'|'paused'|'retry';
 export type WebDavDestination={kind:'webdav';url:string;username:string;secret:string};
+export interface DavProfile {id:string;url:string;account:string}
+export interface SavedDav {kind:'savedDav';profileId:string;url:string}
 
 export interface S3Target {
   endpoint:string;
@@ -112,7 +122,7 @@ export type SyncDestination =
 
 export interface SyncRequest {
   direction:'send'|'receive';
-  destination:SyncDestination;
+  destination:SyncDestination|SavedDav;
   password:string;
   scope:SyncScope;
   scheduleMinutes?:SyncInterval;
@@ -121,6 +131,7 @@ export interface SyncRequest {
 export interface SyncCounts {
   models:number;
   modelSecrets:number;
+  serviceSecrets:number;
   panels:number;
   connections:number;
   profiles:number;

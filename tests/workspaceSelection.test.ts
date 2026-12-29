@@ -208,8 +208,8 @@ it('checks the original endpoint before any re-preview request, including accoun
 it('does not accept data hidden by a selection or an envelope from the previous contract',async()=>{
   const data=source.store.syncSnapshot(subset);
   const raw=await encodeSnapshot(data,password);
-  expect(JSON.parse(raw).version).toBe(4);
-  await expect(decodeSnapshot(JSON.stringify({...JSON.parse(raw),version:3}),password)).rejects.toThrow();
+  expect(JSON.parse(raw).version).toBe(5);
+  await expect(decodeSnapshot(JSON.stringify({...JSON.parse(raw),version:4}),password)).rejects.toThrow();
   const bad=[{...data,tagNames:[...data.tagNames,'stray']},
     {...data,groups:[...data.groups,{...data.groups[0],id:'g1',name:'stray'}]},
     {...data,coverage:{...data.coverage,allSettings:true}}];

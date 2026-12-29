@@ -11,6 +11,7 @@ import {tmpdir} from 'node:os';
 import {basename,dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {_electron} from 'playwright';
+import {transferServices} from './verify-service-transfer.mjs';
 import offlineProfile from '../dist-fixtures/offline-profile.cjs';
 
 const project=resolve(dirname(fileURLToPath(import.meta.url)),'..');
@@ -56,7 +57,7 @@ elif action=='verify':
     for v in [e['S3_TEST_ID'],e['S3_TEST_KEY'],e['S3_TEST_PASSWORD'],'SELECT 37','SELECT 99','S3 report']:
         assert v.encode() not in raw
     envelope=json.loads(raw)
-    assert envelope['format']=='ConnBase Sync' and envelope['version']==4
+    assert envelope['format']=='ConnBase Sync' and envelope['version']==5
     if not os.path.exists('first.bin'):
         with open('first.bin','xb') as f: f.write(data)
     print(result['ETag'])
@@ -258,19 +259,30 @@ try{
   await conditionalWrites(first);
   assert.equal(inspect('verify'),second);
   await closeDialog('取消');
+  const transfer=send=>transferServices({app,page,work,send,phrase,logins:1,secrets:[id,key]});
+  await transfer(true);
+  await app.close();
+  await boot('b');
+  await transfer(false);
+  assert.equal(await job(),null);
+  assert.equal(inspect('verify'),second);
+  assert.deepEqual((await state()).queries,[]);
   await app.close();
   await boot('b');
   await ready();
   await click('预览上传');
   await wait(/另一台设备/);
   await closeDialog('取消');
-  await ready({send:false});
+  await ready({saved:true,send:false});
+  await click('测试存储桶');
+  await wait(/尚未写入对象/);
+  console.log('PASS S3 login imported without SQL or timer, saved key authenticated against MinIO after restart');
   await click('预览恢复');
   await button('确认恢复').waitFor();
   await shot('restore');
   await closeDialog('确认恢复');
   assert.deepEqual((await state()).queries,['SELECT 37','SELECT 99']);
-  await ready();
+  await ready({saved:true});
   await click('预览上传');
   await closeDialog('确认上传');
   const third=inspect('verify');

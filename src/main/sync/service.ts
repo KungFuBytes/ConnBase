@@ -1,7 +1,7 @@
 import {profileItems} from './network';
 import {sensitiveReview,type SensitiveReview} from './review';
 import {randomUUID} from 'node:crypto';
-import type {SnippetDestination,SnippetRef,SyncDestination,SyncScope} from '../../shared/types/sync';
+import type {SnippetDestination,SnippetRef,WebDavDestination,SyncDestination,SyncScope} from '../../shared/types/sync';
 import {s3Url} from './s3';
 import {makeS3Transport,type S3Transport} from './s3Transport';
 import {snippetKey} from './snippetProfiles';
@@ -31,17 +31,19 @@ function remoteChanged(d:SyncDestination){
 
 function inputs(req:SyncRequest){
   if(!req || !['send','receive'].includes(req.direction) || !validScope(req.scope) ||
-     Object.keys(req).some(k=>!['direction','destination','password','scope','scheduleMinutes'].includes(k)) || !['file','webdav','snippet','s3'].includes(req.destination?.kind))throw Error('同步选项无效。');
+     Object.keys(req).some(k=>!['direction','destination','password','scope','scheduleMinutes'].includes(k)) || !['file','webdav','savedDav','snippet','s3'].includes(req.destination?.kind))throw Error('同步选项无效。');
   const password=req.password;
   if(typeof password!=='string'||!password.trim()||password.length>256||Array.from(password).length<10||
     Array.from(password).length>128 || Buffer.from(password).toString()!==password)
     throw Error('同步口令需为 10 至 128 个字符，不能全为空白。');
   const d=req.destination;
   if(d.kind==='webdav')davUrl(d);
-  if(req.scheduleMinutes!==undefined && ((d.kind!=='webdav'&&d.kind!=='s3')||req.direction!=='send'||!syncIntervals.includes(req.scheduleMinutes)))
+  if(req.scheduleMinutes!==undefined && ((d.kind!=='webdav'&&d.kind!=='savedDav'&&d.kind!=='s3')||req.direction!=='send'||!syncIntervals.includes(req.scheduleMinutes)))
     throw Error('定时上传仅支持保存到 WebDAV 或 S3，请核对间隔。');
+  if(req.scheduleMinutes&&req.scope.serviceSecrets.some(id=>id.startsWith('j:')))
+    throw Error('本次将替换原定时任务。请先单独保存服务账号，或改为仅本次上传。');
   return checksum(JSON.stringify([d.kind,req.direction,req.scheduleMinutes,
-    password,d.kind==='webdav'?[d.url,d.username,d.secret]:d.kind==='s3'?[d.endpoint,d.region,d.bucket,
+    password,d.kind==='savedDav'?[d.profileId,d.url]:d.kind==='webdav'?[d.url,d.username,d.secret]:d.kind==='s3'?[d.endpoint,d.region,d.bucket,
       d.objectKey,d.forcePathStyle,d.accessKeyId,d.secret,d.sessionToken,d.profileId]:
       d.kind==='snippet'?[d.provider,d.instance,d.id,d.remember,d.token]:undefined]));
 }
@@ -67,6 +69,7 @@ export class SyncService{
 
   private destination(req:SyncRequest){
     const d=req.destination;
+    if(d.kind==='savedDav')return this.store.resolveDav(d);
     if(d.kind==='s3')return this.store.resolveS3(d);
     return d.kind==='snippet'?this.store.resolveSnippet(d,req.direction==='send'):d;
   }
@@ -89,6 +92,18 @@ export class SyncService{
       if(revision!==this.store.syncRevision)throw Error(stale);
       if(save)return this.store.saveS3(dest);
     });
+  }
+
+  saveDav(d:WebDavDestination){
+    if(this.active)throw Error('请等待当前同步结束。');
+    this.pending=undefined;
+    return this.store.saveDav(d);
+  }
+
+  forgetDav(id:string){
+    if(this.active)throw Error('请等待当前同步结束。');
+    this.store.forgetDav(id);
+    this.pending=undefined;
   }
 
   forgetS3(id:string){
@@ -266,12 +281,14 @@ export class SyncService{
       if(revision!==this.store.syncRevision)throw Error(stale);
       // When the file contains only unselected settings, show its catalog without
       // touching target files. The user must choose a key before Apply is possible.
-      const selectionRequired=!send&&!req.scope.panels.length&&!!remote?.panels.length&&
+      const selectionRequired=!send&&!!remote&&!req.scope.panels.length&&!req.scope.serviceSecrets.length&&
+        !!(remote.panels.length||remote.serviceSecrets.length)&&
         !remote.models.length&&!remote.connections.length&&!remote.snippets.length&&!remote.profiles.length&&
         !remote.groups.length&&!remote.tagNames.length&&(!req.scope.settings.length||!Object.keys(remote.settings).length);
       const {data,partial}=send?{data:this.store.syncSnapshot(req.scope),partial:false}:
-        selectionRequired?{data:{...remote!,panels:[],settings:{}},partial:true}:restoreSelection(remote!,req.scope);
-      const plan=send||selectionRequired?{...counts(data),conflicts:[],skipped:0}:this.store.previewSnapshot(data);
+        selectionRequired?{data:{...remote!,panels:[],serviceSecrets:[],settings:{}},partial:true}:restoreSelection(remote!,req.scope);
+      const reading=!send&&dest.kind==='snippet'?this.store.prepareSnippet(dest):undefined;
+      const plan=send||selectionRequired?{...counts(data),conflicts:[],skipped:0}:this.store.previewSnapshot(data,reading);
       const id=randomUUID();
       const description=sensitiveReview(data,req,path);
       const review=description.logins.length||description.panelCount||(!send&&description.pins.length)?description:undefined;
@@ -285,10 +302,10 @@ export class SyncService{
         items:data.connections.map(c=>({route:data.routes[c.id]?.map(n=>names.get(n)!),name:c.name,env:c.env,type:c.type,host:c.host,port:c.port})),
         titles:data.snippets.map(s=>s.title),
         destinationCounts:send&&remote?counts(remote):undefined,
-        settings:data.settings,partial,catalog:send?undefined:this.store.archiveCatalog(remote!),
+        settings:data.settings,partial,catalog:send?undefined:this.store.archiveCatalog(remote!,reading),
         detached:data.snippets.filter(s=>!s.connectionId).length,
         profiles:profileItems(data),hostKeys:[...description.pins],logins:[...description.logins],
-        availableLogins:send?description.logins.length:Object.keys(remote!.profileSecrets).length+Object.keys(remote!.connectionSecrets).length+Object.keys(remote!.modelSecrets).length,
+        availableLogins:send?description.logins.length:Object.keys(remote!.profileSecrets).length+Object.keys(remote!.connectionSecrets).length+Object.keys(remote!.modelSecrets).length+remote!.serviceSecrets.length,
         unbound:data.connections.filter(c=>c.route==='unbound'&&!data.routes[c.id]).length};
     });
   }
@@ -326,7 +343,8 @@ export class SyncService{
         if(this.store.lastSync(p.target)!==(p.digest?approvedVersion(p.digest,req.scope):undefined))throw remoteChanged(dest);
         if(dest.kind==='snippet')return this.writeSnippet(dest,signal,raw,req.scope,p.digest,check);
         const job=req.scheduleMinutes?
-          this.store.prepareSchedule(dest,req.password,req.scheduleMinutes,req.scope,data):undefined;
+          this.store.prepareSchedule(dest,req.password,req.scheduleMinutes,req.scope,data,
+            req.destination.kind==='savedDav'?req.destination.profileId:undefined):undefined;
         await this.upload(dest,signal,raw,req.scope,file?requireTag(file):undefined,job);
       }else{
         if(!file || !p.digest)throw Error(stale);

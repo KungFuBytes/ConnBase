@@ -10,6 +10,7 @@ import {tmpdir} from 'node:os';
 import {basename,dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {_electron} from 'playwright';
+import {transferServices} from './verify-service-transfer.mjs';
 import offlineProfile from '../dist-fixtures/offline-profile.cjs';
 
 const project=resolve(dirname(fileURLToPath(import.meta.url)),'..');
@@ -187,7 +188,7 @@ async function cancel(){
 try{
   await mkdir(evidence,{recursive:true});
   await serve();
-  for(const folder of ['a','b']){
+  for(const folder of ['a','b','copy']){
     const home=join(work,folder);
     await mkdir(home);
     offlineProfile.createOfflineProfile(home);
@@ -226,6 +227,25 @@ try{
   }
   assert.deepEqual(writes.slice(3),['github PATCH','gitee PATCH','gitlab PUT']);
   console.log('PASS restart, credential isolation between deployments, confirmed updates using protected tokens');
+  const transfer=send=>transferServices({app,page,work,send,phrase,logins:3,secrets:Object.values(fixtures).map(s=>s.token)});
+  const prior=requests;
+  await transfer(true);
+  await app.close();
+  await boot('copy');
+  await transfer(false);
+  assert.equal(requests,prior);
+  assert.deepEqual(await queries(),[]);
+  await app.close();
+  await boot('copy');
+  assert.equal((await profiles()).length,3);
+  for(const provider of Object.keys(fixtures)){
+    await ready(provider,{saved:true,send:false});
+    await click('预览恢复');
+    await button('确认恢复').waitFor();
+    await cancel();
+  }
+  assert.equal(writes.length,6);
+  console.log('PASS three snippet logins migrated without requests or SQL, verified saved tokens via HTTPS after restart');
   await app.close();
   await boot('b');
   await ready('gitlab',{existing:true,send:false});
