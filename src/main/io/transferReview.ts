@@ -3,6 +3,16 @@ import type { SqlBatch, SqlPush } from '../../../sdk/adapter';
 import type { TransferCounts, TransferDecision, TransferMode } from '../../shared/types/transfer';
 
 export class TransferConflict extends Error {}
+
+// Native constraint errors may include credentials, column names or row data.
+export function constraintHint(code:unknown,message:string) {
+  if (code==='23505' || code==='ER_DUP_ENTRY' || message.startsWith('UNIQUE constraint failed:'))
+    return '拟写记录违反目标表的唯一约束。请核对主键、唯一列及排序规则后重新预览。';
+  if (code==='23502' || code==='ER_BAD_NULL_ERROR' || message.startsWith('NOT NULL constraint failed:'))
+    return '拟写记录违反目标表的非空约束。请核对空值和字段映射后重新预览。';
+  if (code==='23514' || code==='ER_CHECK_CONSTRAINT_VIOLATED' || message.startsWith('CHECK constraint failed:'))
+    return '拟写记录违反目标表的 CHECK 约束。请核对字段取值范围后重新预览。';
+}
 export type ObserveTransfer = (row:SqlBatch[number],decision:TransferDecision)=>void;
 /** Created afresh after approval. Never accepted over IPC or kept in a preview. */
 export type TransferRowPlan = {order:number[];before:string[]};

@@ -76,7 +76,7 @@ export interface ParentEvidence {
   child:number; parent:number; needsWrite:boolean; removed:boolean;
 }
 
-export function transferOrder(graph:ReturnType<typeof transferGraph>,evidence:ParentEvidence[]) {
+export function transferOrder(graph:ReturnType<typeof transferGraph>,evidence:ParentEvidence[],atomic=false) {
   const {nodes,reachable}=graph;
   const pending=nodes.map(({index,targetTable,internal,externalParents})=>{
     const dependsOn:string[]=[],satisfiedParents:string[]=[];
@@ -98,6 +98,8 @@ export function transferOrder(graph:ReturnType<typeof transferGraph>,evidence:Pa
     }
     return {index,targetTable,dependsOn:dependsOn.sort(),satisfiedParents:satisfiedParents.sort(),externalParents};
   });
+  // An atomic batch schedules the individual rows, not whole tables.
+  if (atomic) return pending;
   const resolved=new Set<string>();
   const order:typeof pending=[];
   while (pending.length) {

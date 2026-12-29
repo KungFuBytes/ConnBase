@@ -10,12 +10,15 @@ import { processTransfer, recheckTransfers, type ApproveTransfer, type TransferP
 import { TransferConflict, transferMode, written } from './transferReview';
 import { inspectParents } from './transferParents';
 import { dependencySignature } from './transferOrder';
+import { AtomicRows } from './atomicOrder';
+import { checkBatchFiles,type SameFile } from './transferIdentity';
+import { atomicTarget,batchTables,inspectBatch,runAtomic,type AtomicBinding } from './atomicTransfer';
 import { ProductionDeclined } from '../ipc/production';
 import type { CreatedGuard } from '../ipc/deploymentTransfer';
 import { RecoveryError, type TransferRecoveries } from './transferRecovery';
 
 type Saved = {owner:WebContents; release:()=>void; expires:number; created?:CreatedGuard} & (
-  | {kind:'preview'; proofs:TransferProof[]; dependencies:string; recovery?:TransferRecoveryRef; mayPersist:boolean}
+  | {kind:'preview'; proofs:TransferProof[]; dependencies:string; recovery?:TransferRecoveryRef; mayPersist:boolean; atomic?:AtomicBinding}
   | {kind:'report'; report:TransferReport; pending:TransferProof[]; retrying?:boolean}
 );
 const invalid = '请重新选择传输范围和目标表。';
@@ -56,9 +59,9 @@ export class TransferBatches {
   private saved = new Map<string,Saved>();
   constructor(private registry:ConnectionRegistry,private approve?:ApproveTransfer,
     private fromDeployment?:(owner:WebContents,token:string,items:TransferItem[])=>CreatedGuard,
-    private recoveries?:TransferRecoveries) {}
+    private recoveries?:TransferRecoveries,private epoch:()=>number=()=>0,private sameFile?:SameFile) {}
 
-  private remember(owner:WebContents, data:Pick<Extract<Saved,{kind:'preview'}>,'kind'|'proofs'|'dependencies'|'recovery'|'mayPersist'> |
+  private remember(owner:WebContents, data:Pick<Extract<Saved,{kind:'preview'}>,'kind'|'proofs'|'dependencies'|'recovery'|'mayPersist'|'atomic'> |
     Pick<Extract<Saved,{kind:'report'}>,'kind'|'report'|'pending'>,created?:CreatedGuard) {
     const token = data.kind==='report' ? data.report.reportToken : randomUUID();
     if (owner.isDestroyed()) return token;
@@ -87,8 +90,8 @@ export class TransferBatches {
   }
 
   private report(owner:WebContents,checks:TransferCheck[],pending:TransferProof[],created?:CreatedGuard,
-    recovery?:TransferRecoveryRef) {
-    const report={checks,completedAt:new Date().toISOString(),reportToken:randomUUID(),...(recovery && {recovery})};
+    recovery?:TransferRecoveryRef,atomic?:true) {
+    const report={checks,completedAt:new Date().toISOString(),reportToken:randomUUID(),...(recovery && {recovery}),...(atomic && {atomic})};
     this.remember(owner,{kind:'report',report:structuredClone(report),pending},pending.length?created:undefined);
     return report;
   }
@@ -100,26 +103,27 @@ export class TransferBatches {
   exportJson(owner:WebContents,token:string) {
     const entry=this.find(owner,token);
     if (entry.kind!=='report') throw Error(expired);
-    const {completedAt,checks}=entry.report;
+    const {completedAt,checks,atomic}=entry.report;
     // Never serialize a request, connector error, sample, account, filter, digest or authorization token.
-    return JSON.stringify({format:'connbase-transfer-checks',version:2,completedAt,checks},null,2)+'\n';
+    return JSON.stringify({format:'connbase-transfer-checks',version:2,...(atomic && {atomic}),completedAt,checks},null,2)+'\n';
   }
 
   async run(owner:WebContents,input:TransferBatchRequest,job:IoJob,check:()=>void):Promise<TransferBatchResult> {
     check();
-    if (input.action==='preview' && fields(input,['action','requestId','items'])) {
+    if (Object.hasOwn(input,'atomic') && (!('atomic' in input) || input.atomic!==true)) throw Error(invalid);
+    if (input.action==='preview' && fields(input,['action','requestId','items','atomic'])) {
       validate(input.items);
-      return this.preview(owner,input.requestId,structuredClone(input.items),job,check);
+      return this.preview(owner,input.requestId,structuredClone(input.items),job,check,undefined,undefined,undefined,input.atomic);
     }
-    if (input.action==='preview-created' && fields(input,['action','requestId','reportToken','items'])) {
-      validate(input.items,1);
+    if (input.action==='preview-created' && fields(input,['action','requestId','reportToken','items','atomic'])) {
+      validate(input.items,input.atomic?2:1);
       const items=structuredClone(input.items);
       let guard:CreatedGuard;
       try {
         if (!this.fromDeployment) throw Error();
         guard=this.fromDeployment(owner,input.reportToken,items);
       } catch {return {kind:'error',message:changed};}
-      return this.preview(owner,input.requestId,items,job,check,undefined,guard);
+      return this.preview(owner,input.requestId,items,job,check,undefined,guard,undefined,input.atomic);
     }
     if (input.action==='resume' && fields(input,['action','requestId','id','revision'])) {
       const ref={id:input.id,revision:input.revision};
@@ -142,14 +146,25 @@ export class TransferBatches {
         return next;
       } finally { entry.retrying=false; }
     }
-    if (input.action!=='apply' || !fields(input,['action','requestId','token','confirmTables','persist']) ||
+    if (input.action!=='apply' || !fields(input,['action','requestId','token','confirmTables','persist','atomic']) ||
+        (input.atomic && input.persist) ||
         (Object.hasOwn(input,'persist') && input.persist!==true)) throw Error(invalid);
     const entry=this.find(owner,input.token);
     if (entry.kind!=='preview') throw Error(expired);
+    if (!!entry.atomic!==!!input.atomic) throw Error(invalid);
     const {proofs}=entry;
     if (!Array.isArray(input.confirmTables) || input.confirmTables.length!==proofs.length ||
         proofs.some((p,i)=>p.req.target.table!==input.confirmTables[i])) throw Error('请按顺序确认每张目标表。');
     entry.release();
+    if (entry.atomic) {
+      const result=await runAtomic(this.registry,owner,job,check,this.epoch,this.approve,entry.created,
+        proofs,entry.dependencies,entry.atomic);
+      if ('kind' in result) return result;
+      const checks=proofs.map(p=>({...record(p),status:result.status,
+        verifiedRows:result.status==='committed'?written(p.counts):null}));
+      const report=this.report(owner,checks,[],undefined,undefined,true);
+      return {kind:'report',report:result.failure?{...report,failure:result.failure}:report};
+    }
     if (input.persist && !entry.mayPersist)
       return {kind:'error',beforeWrite:true,message:'只能为已有表的整表传输保存新记录。'};
     let journal:ReturnType<TransferRecoveries['start']>|undefined;
@@ -235,7 +250,7 @@ export class TransferBatches {
   }
 
   private async preview(owner:WebContents,requestId:string,items:TransferItem[],job:IoJob,check:()=>void,
-    previous?:TransferProof[],created?:CreatedGuard,recovery?:TransferRecoveryRef):Promise<TransferBatchResult> {
+    previous?:TransferProof[],created?:CreatedGuard,recovery?:TransferRecoveryRef,atomic?:true):Promise<TransferBatchResult> {
     if (created) {
       try {await created.verify(items.map(item=>item.target.table),job.signal,check);}
       catch {job.signal.throwIfAborted();return {kind:'error',message:changed};}
@@ -243,8 +258,22 @@ export class TransferBatches {
     const proofs:TransferProof[]=[];
     const drafts:Omit<TransferBatchPreview['tables'][number],'dependsOn'|'satisfiedParents'|'externalParents'|'verifiedReferences'>[]=[];
     let refs:Awaited<ReturnType<typeof inspectParents>>;
+    const targets=items.map(t=>t.target);
+    const planner=atomic?new AtomicRows(targets,false):undefined;
+    let binding:AtomicBinding|undefined;
     try {
-      refs=await inspectParents(this.registry,items.map(t=>t.target),job.signal,check);
+      if (atomic) {
+        checkBatchFiles(this.registry,items[0].source,targets[0],this.sameFile);
+        binding={...atomicTarget(this.registry,targets[0]),epoch:this.epoch(),digest:'',catalog:'',sameFile:this.sameFile};
+      }
+      refs=await inspectParents(this.registry,targets,job.signal,check,undefined,planner);
+      if (binding) {
+        const requests=items.map(({mode,target:{database,table,schema},mapping},i)=>({
+          database,table,schema,mode,fields:mapping.flatMap(m=>m.target===null?[]:[m.target]),keys:refs.primary[i],
+        }));
+        binding.catalog=await inspectBatch(binding.batch,requests,job.signal);
+        check();
+      }
     } catch (error) {
       job.signal.throwIfAborted();
       const detail=error instanceof TransferConflict?error.message:'无法核实目标表外键和父键，请检查读取权限。';
@@ -259,7 +288,7 @@ export class TransferBatches {
           this.registry.getSqlAdapter(item.target.connectionId)!==old.target)) throw Error(expired);
         const {proof,sample,decisions}=await processTransfer(this.registry,owner,{...item,action:'preview',requestId},
           {signal:job.signal,progress(phase,rows,total){ check(); job.progress(phase,rows,total,i); }},
-          {preflightKeys:true,observeRow:refs.observer(i)});
+          {preflightKeys:true,observeRow:refs.observer(i),atomicTargets:atomic?targets:undefined});
         refs.verify(i,proof);
         if ((old && (proof.signature!==old.signature || proof.source!==old.source || proof.target!==old.target)) ||
             (i && (proof.source!==proofs[0].source || proof.target!==proofs[0].target))) throw Error(expired);
@@ -278,14 +307,21 @@ export class TransferBatches {
     job.signal.throwIfAborted();
     try {
       const {counts,order}=await refs.finish();
+      const schedule=planner?.schedule();
+      if (binding && schedule) {
+        if (binding.catalog!==await inspectBatch(binding.batch,batchTables(proofs),job.signal))
+          throw new TransferConflict('预检期间目标表身份或结构已变化，请重新预检。');
+        check();
+        binding.digest=schedule.digest;
+      }
       if (recovery) this.recoveries!.verify(recovery,proofs);
       const tables=order.map(({index,dependsOn,satisfiedParents,externalParents})=>({
         ...drafts[index],dependsOn,satisfiedParents,externalParents,verifiedReferences:counts[index],
       }));
       const token=this.remember(owner,{kind:'preview',proofs:order.map(t=>proofs[t.index]),
-        dependencies:dependencySignature(order),recovery,
-        mayPersist:!previous && !created && !recovery && proofs.every(p=>p.req.filter===undefined)},created);
-      return {kind:'preview',preview:{token,tables}};
+        dependencies:dependencySignature(order),recovery,atomic:binding,
+        mayPersist:!atomic && !previous && !created && !recovery && proofs.every(p=>p.req.filter===undefined)},created);
+      return {kind:'preview',preview:{token,tables,...(schedule && {atomic:schedule.preview})}};
     } catch (error) {
       job.signal.throwIfAborted();
       const detail=error instanceof TransferConflict || error instanceof RecoveryError?error.message:'无法核实父键，请检查连接和读取权限。';

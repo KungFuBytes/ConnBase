@@ -8,6 +8,7 @@ import { tableReader } from './tableReader';
 import { ascii, targetRelations, transferGraph, transferOrder, type ParentEvidence, type TargetRelations } from './transferOrder';
 import { TransferConflict, type ObserveTransfer } from './transferReview';
 import { TransferTree } from './transferTree';
+import type { AtomicRows } from './atomicOrder';
 
 const invalid='无法核实目标外键与父键，请检查表结构、字段映射和读取权限。';
 const drift='无法确认目标表结构和外键与预检一致，请刷新后重新预检。';
@@ -56,7 +57,7 @@ function tuple(row:Row,columns:ColumnMeta[],update=false,partialNull?:()=>void) 
 // Keep only typed tuple digests during this one scan. No row sets, values or
 // lookup results are saved with the preview token, retry plan or exported report.
 export async function inspectParents(registry:ConnectionRegistry,tables:TransferTable[],signal:AbortSignal,
-  alive:()=>void,expected?:{target:object;relations:TargetRelations}[]) {
+  alive:()=>void,expected?:{target:object;relations:TargetRelations}[],atomic?:AtomicRows) {
   const {connectionId}=tables[0];
   const dst=registry.getSqlAdapter(connectionId);
   const {type}=registry.getSession(connectionId).config;
@@ -143,6 +144,7 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
       if (parent.index>=0) for (const c of columns) checked[parent.index].add(c);
       if (parent.index===i) tree!.link(local,columns);
       const required=new Set<string>(),offered=new Set<string>(),removed=new Set<string>();
+      const link=parent.index>=0?atomic?.link():undefined;
       const need={child:i,constraint,parent,columns,partial:false,required,offered,removed};
       needs.push(need);
       handlers[i].push((row,{action})=>{
@@ -151,12 +153,19 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
         if (digest) {
           counts[i]++;
           remember(required,digest);
+          link?.need(digest);
         }
       });
       if (parent.index>=0) handlers[parent.index].push((row,{action,before})=>{
         if (action!=='update' && action!=='insert') return;
         const digest=tuple(row,columns,action==='update');
         if (digest) remember(offered,digest);
+        if (link) {
+          const old=before?tuple(before,columns,true):undefined;
+          if (old && old!==digest)
+            throw new TransferConflict('整批事务不能修改被本批外键引用的父键值，请保留该键后再预检。');
+          if (digest && old!==digest) link.offer(digest);
+        }
         if (before) {
           const old=tuple(before,columns,true);
           if (old && old!==digest) remember(removed,old);
@@ -166,10 +175,12 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
   }
   check();
   return {
+    primary:structures.map(s=>s.columns.filter(c=>c.primaryKey).map(c=>c.name)),
     observer(index:number):ObserveTransfer|undefined {
       const list=handlers[index];
-      if (!list.length) return;
+      if (!list.length && !atomic) return;
       return (row,entry)=>{
+        atomic?.begin(index,row,entry);
         // Merge keeps the target's original scalar whenever both text forms
         // agree. Never offer a key with a different type from the stored one.
         if (entry.action==='update' && entry.before) for (const {name} of checked[index]) {
@@ -237,7 +248,7 @@ export async function inspectParents(registry:ConnectionRegistry,tables:Transfer
           ' 组父键无法匹配。请核对父表「'+parent.address.table+'」的筛选范围、字段映射和已有数据。');
       }
       check();
-      return {counts,order:transferOrder(graph,evidence),orders:trees.map(tree=>tree?.order())};
+      return {counts,order:transferOrder(graph,evidence,!!atomic),orders:trees.map(tree=>tree?.order())};
     },
   };
 }

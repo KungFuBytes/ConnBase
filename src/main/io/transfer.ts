@@ -6,6 +6,8 @@ import type { ColumnMeta } from '../../shared/types/database';
 import type { ConnectionRegistry } from '../drivers/registry';
 import type { IoJob } from './jobs';
 import { tableReader } from './tableReader';
+import type { AtomicRows } from './atomicOrder';
+import { inspectBatchSource } from './transferIdentity';
 import { checkSqliteSource } from './sqliteComparison';
 import { dependencySignature, targetRelations, type TargetRelations } from './transferOrder';
 import { inspectParents } from './transferParents';
@@ -16,9 +18,10 @@ type Preview = Extract<TransferRequest,{action:'preview'}>;
 export type TransferProof = {
   req: Preview; source: object; target: object; signature: string; relations:TargetRelations;
   digest: string; total: number; counts: TransferCounts; targetDigests: string[];
+  fields:string[]; keys:string[];
 };
 type Plan = TransferProof & { owner: WebContents; release: () => void };
-export type ApproveTransfer = (target:TransferTable,mode:TransferMode,counts:TransferCounts)=>Promise<void>;
+export type ApproveTransfer = (target:TransferTable,mode:TransferMode,counts:TransferCounts,atomic?:true)=>Promise<void>;
 const changed = '连接、结构或源数据已变化，请重新预览。';
 const safeFailures = new Set([
   changed,
@@ -143,15 +146,20 @@ export class TableTransfers {
 // Check all participating tables before the first write, but retain only the
 // current table's permutation and original row digests until its transaction.
 export async function recheckTransfers(registry:ConnectionRegistry,owner:WebContents,proofs:TransferProof[],
-  job:IoJob,check:()=>void,scope:{kind:'single'|'later'}|{kind:'batch';dependencies:string}):Promise<TransferRowPlan|undefined> {
-  const refs=await inspectParents(registry,proofs.map(p=>p.req.target),job.signal,check,proofs);
+  job:IoJob,check:()=>void,scope:{kind:'single'|'later'}|{kind:'batch';dependencies:string;atomic?:AtomicRows}):Promise<TransferRowPlan|undefined> {
+  const atomic=scope.kind==='batch'?scope.atomic:undefined;
+  const targets=proofs.map(p=>p.req.target);
+  const refs=await inspectParents(registry,targets,job.signal,check,proofs,atomic);
   const before:string[]=[];
   for (const [i,old] of proofs.entries()) {
     const observe=refs.observer(i);
     if (!observe) continue;
-    const collect=!i && old.relations.selfReference && old.req.mode!=='append';
-    const {proof}=await processTransfer(registry,owner,old.req,{signal:job.signal,progress:check},{
-      preflightKeys:scope.kind!=='single',observeRow(row,entry){
+    const collect=!atomic && !i && old.relations.selfReference && old.req.mode!=='append';
+    const {proof}=await processTransfer(registry,owner,old.req,{signal:job.signal,progress(_phase,rows){
+      check();
+      if (atomic) job.progress('preview',rows,old.total,i);
+    }},{
+      atomicTargets:atomic?targets:undefined,preflightKeys:scope.kind!=='single',observeRow(row,entry){
         observe(row,entry);
         if (collect) before.push(decisionDigest(row,entry));
       },
@@ -169,7 +177,8 @@ export async function recheckTransfers(registry:ConnectionRegistry,owner:WebCont
 
 // Both workflows recheck the captured adapter identities, column definitions and mapped stream.
 export async function processTransfer(registry:ConnectionRegistry, owner:WebContents, req:Preview, job:IoJob,
-  {plan,preflightKeys,observeRow,single,ordered}:{
+  {plan,preflightKeys,observeRow,single,ordered,atomicTargets}:{
+    atomicTargets?:TransferTable[];
     plan?:TransferProof;preflightKeys?:boolean;observeRow?:ObserveTransfer;single?:boolean;ordered?:TransferRowPlan;
   }): Promise<{proof:TransferProof;sample:SqlBatch;decisions:TransferDecision[];verifiedReferences:number}> {
     const {signal,progress}=job;
@@ -247,7 +256,7 @@ export async function processTransfer(registry:ConnectionRegistry, owner:WebCont
     const produce=async (push?:SqlPush)=>{
       if (produced || ((plan || mode!=='append') && typeof push!=='function')) throw Error('连接器未按约定接收写入批次。');
       produced=true;
-      await read(async batch=>{
+      const collect=()=>read(async batch=>{
         check();
         const rows=map(batch,count);
         for (const row of rows) {
@@ -271,6 +280,13 @@ export async function processTransfer(registry:ConnectionRegistry, owner:WebCont
         count+=rows.length;
         progress(plan && !ordered?'write':'preview',count,plan?.total??filter?.totalRows);
       },signal);
+      if (atomicTargets && origin.config.type!=='sqlite') {
+        await inspectBatchSource(registry,source,atomicTargets,signal,async(identity,revision)=>{
+          check();
+          hash.update(JSON.stringify([identity,revision])+'\n');
+          await collect();
+        });
+      } else await collect();
       check();
       if (!count) throw new TransferConflict('传输范围没有数据。');
       if (plan && (count!==plan.total || hash.digest('hex')!==plan.digest)) throw Error(changed);
@@ -319,6 +335,6 @@ export async function processTransfer(registry:ConnectionRegistry, owner:WebCont
       try { verifiedReferences=(await refs.finish()).counts[0]; }
       catch (error) { safeTransferFailure(error,signal); }
     }
-    return {proof:{req,source:src,target:dst,signature,relations,digest:hash.digest('hex'),total:count,
+    return {proof:{req,source:src,target:dst,signature,relations,fields,keys,digest:hash.digest('hex'),total:count,
       counts:review.counts,targetDigests:review.digests},sample,decisions,verifiedReferences};
 }

@@ -182,7 +182,10 @@ try {
   await click('预检批次');
   await batch.getByRole('alert').filter({hasText:/循环/}).waitFor();
   assert.doesNotMatch(await batch.innerText(),/负责人|研发部|开发工程师|测试工程师/);
-  assert.equal(await batch.getByRole('checkbox').count(),0);
+  assert.equal(await batch.getByRole('checkbox').count(),2);
+  assert.equal(await field(batch,'整批事务').isChecked(),false);
+  assert.equal(await field(batch,'在本机加密保存续做记录').isChecked(),false);
+  assert.equal(await batch.getByRole('checkbox',{name:/^确认/}).count(),0);
   assert.equal(await batch.getByRole('button',{name:/^确认|^复核并生成报告/}).count(),0);
   assert.equal(await batch.getByText('字段映射与预览样本',{exact:true}).count(),0);
   await unchanged();

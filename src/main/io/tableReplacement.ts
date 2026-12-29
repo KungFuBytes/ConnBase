@@ -8,7 +8,9 @@ import { ProductionDeclined } from '../ipc/production';
 import type { IoJob } from './jobs';
 import { checkMapping,checkTable } from './transfer';
 import { tableReader } from './tableReader';
+import { constraintHint } from './transferReview';
 import { checkSqliteSource } from './sqliteComparison';
+import { inspectRelation } from './transferIdentity';
 
 type Draft=Extract<ReplaceRequest,{action:'preview'}>;
 type Binding={req:Draft;src:SqlAdapter;dst:SqlAdapter;epoch:number};
@@ -37,36 +39,6 @@ const diagnostics=new Map([
 const incomplete='表中存在无法无损核对的值或重复主键。';
 const uncertain:ReplaceResult={kind:'error',unknown:true,message:'无法确认整表覆盖的提交结果，请先回查目标表，勿重复执行。'};
 const only=(req:ReplaceRequest,...fields:string[])=>Object.keys(req).every(k=>['action','requestId',...fields].includes(k));
-
-function constraintHint(code:unknown,message:string) {
-  if (code==='23505' || code==='ER_DUP_ENTRY' || message.startsWith('UNIQUE constraint failed:'))
-    return '拟写记录违反目标表的唯一约束。请核对主键、唯一列及排序规则后重新预览。';
-  if (code==='23502' || code==='ER_BAD_NULL_ERROR' || message.startsWith('NOT NULL constraint failed:'))
-    return '拟写记录违反目标表的非空约束。请核对空值和字段映射后重新预览。';
-  if (code==='23514' || code==='ER_CHECK_CONSTRAINT_VIOLATED' || message.startsWith('CHECK constraint failed:'))
-    return '拟写记录违反目标表的 CHECK 约束。请核对字段取值范围后重新预览。';
-}
-
-// Hold PostgreSQL's relation lock during the stream. A successful SELECT alone
-// does not prove that the source has no row-level security policy.
-async function inspectRelation(adapter:SqlAdapter,table:TransferTable,schema:string|undefined,
-  signal:AbortSignal,accept:(identity:string,revision:string)=>Promise<void>,failure:string) {
-  const inspect=adapter.capabilities?.['sql.schema-session'];
-  if (typeof inspect!=='function') throw new Rejected(failure);
-  let seen=false;
-  try {
-    await inspect({database:table.database,schema,table:table.table,write:false},async session=>{
-      const {identity,revision}=await session.inspect();
-      if (seen || !identity || !revision) throw new Rejected(failure);
-      seen=true;
-      await accept(identity,revision);
-    },signal);
-  } catch (error) {
-    if (error instanceof Rejected || seen) throw error;
-    throw new Rejected(failure);
-  }
-  if (!seen) throw new Rejected(failure);
-}
 
 function collector(fields:string[],keys:string[]) {
   const rows:SqlBatch=[],seen=new Set<string>();
@@ -197,7 +169,7 @@ export class TableReplacements {
             a.schema===b.schema && source.table===target.table) {
           await inspectRelation(dst,target,b.schema,job.signal,async other=>{
             if (identity===other) throw new Rejected('来源与目标指向同一张表，请更换目标。');
-          },'无法核实来源与目标是否为同一张表。');
+          },new Rejected('无法核实来源与目标是否为同一张表。'));
           guard();
         }
         await read(async batch=>{
@@ -208,7 +180,7 @@ export class TableReplacements {
       };
       if (left.type==='sqlite') await collect();
       else await inspectRelation(src,source,a.schema,job.signal,collect,
-        '无法核实来源基表。请检查连接器、读取权限、行级安全策略或表结构。');
+        new Rejected('无法核实来源基表。请检查连接器、读取权限、行级安全策略或表结构。'));
       guard();
       const after=incoming.rows,before=existing.rows;
       if (!after.length) throw new Rejected('来源表为空，不能清空目标表。');

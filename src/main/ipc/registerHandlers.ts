@@ -925,24 +925,25 @@ export function registerIpcHandlers(params: {
         '全表对比或导出未完成，请核对连接、读取权限和临时磁盘空间。' };
     }
   });
-  const approveTransfer:import('../io/transfer').ApproveTransfer=async (target,mode,counts)=>{
+  const approveTransfer:import('../io/transfer').ApproveTransfer=async (target,mode,counts,atomic)=>{
     const method={append:'严格追加',skip:'跳过已有主键',update:'仅更新已有行',upsert:'新增或更新'}[mode];
     const table=target.schema ? target.schema+'.'+target.table : target.table;
     await reviewWrite(target.connectionId,{database:target.database,table,
-      action:'传输并写入目标表 · '+method+' · 新增 '+counts.insert+' 行，更新 '+counts.update+' 行'});
+      action:(atomic?'整批事务 · 核准本表':'传输并写入目标表')+' · '+method+' · 新增 '+counts.insert+' 行，更新 '+counts.update+' 行'});
   };
   const recoveries=new TransferRecoveries(store,registry);
-  const replacements=new TableReplacements(registry,async(target,before,after)=>{
-    const table=target.schema ? target.schema+'.'+target.table : target.table;
-    await reviewWrite(target.connectionId,{database:target.database,table,
-      action:'覆盖整表 · 删除全部 '+before+' 行，重新写入 '+after+' 行'});
-  },(left,right)=>{
+  const sameSqliteFile=(left:string,right:string)=>{
     const a=store.getConnectionById(left)?.filePath,b=store.getConnectionById(right)?.filePath;
     if (!a || !b) throw Error();
     if (a===':memory:' || b===':memory:') return false;
     const source=fs.statSync(a,{bigint:true}),target=fs.statSync(b,{bigint:true});
     return source.dev===target.dev && source.ino===target.ino;
-  });
+  };
+  const replacements=new TableReplacements(registry,async(target,before,after)=>{
+    const table=target.schema ? target.schema+'.'+target.table : target.table;
+    await reviewWrite(target.connectionId,{database:target.database,table,
+      action:'覆盖整表 · 删除全部 '+before+' 行，重新写入 '+after+' 行'});
+  },sameSqliteFile);
   handle('io:replaceTable',async (event,req:ReplaceRequest):Promise<ReplaceResult>=>{
     const epoch=params.access.epoch;
     try {
@@ -960,7 +961,7 @@ export function registerIpcHandlers(params: {
     catch {throw Error('无法操作传输记录，请核对两端连接和记录状态。');}
   });
   const batches=new TransferBatches(registry,approveTransfer,(owner,token,items)=>
-    deployments.createdTransfer(owner,()=>params.access.epoch,token,items),recoveries);
+    deployments.createdTransfer(owner,()=>params.access.epoch,token,items),recoveries,()=>params.access.epoch,sameSqliteFile);
   const transfers=new TableTransfers(registry,(owner,proof)=>batches.recordSingle(owner,proof),approveTransfer);
   handle('io:transferBatch',async (event,req:TransferBatchRequest):Promise<TransferBatchResult>=>{
     const epoch=params.access.epoch;

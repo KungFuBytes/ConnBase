@@ -314,7 +314,10 @@ try {
     };
     await action('预检批次').waitFor();
     assert.deepEqual(await headings.allTextContents(),order);
-    assert.equal(await batch.getByRole('checkbox').count(),pairs.length);
+    assert.equal(await batch.getByRole('checkbox').count(),pairs.length+1);
+    assert.equal(await item('整批事务').isChecked(),false);
+    assert.equal(await item('整批事务').isDisabled(),pairs.length<2);
+    assert.equal(await batch.getByRole('checkbox',{name:/^传输目标表 /}).count(),pairs.length);
     assert.equal(await action('移除').count(),0);
     assert.equal(await action('返回单表').count(),0);
     assert.equal(await item('新增目标表').count(),0);

@@ -65,9 +65,9 @@ export interface TransferResult {
 
 export const transferBatchLimit = 8;
 export type TransferBatchRequest = {requestId:string} & (
-  | {action:'preview'; items:TransferItem[]}
-  | {action:'preview-created'; reportToken:string; items:TransferItem[]}
-  | {action:'apply'; token:string; confirmTables:string[]; persist?:true}
+  | {action:'preview'; items:TransferItem[]; atomic?:true}
+  | {action:'preview-created'; reportToken:string; items:TransferItem[]; atomic?:true}
+  | {action:'apply'; token:string; confirmTables:string[]; persist?:true; atomic?:true}
   | ({action:'resume'} & TransferRecoveryRef)
   | {action:'retry'; reportToken:string}
 );
@@ -80,6 +80,8 @@ export interface TransferCheck extends TransferSummary {
   status:'committed'|'failed'|'unknown'|'stopped'|'not-run';
 }
 export interface TransferReport {
+  atomic?:true;
+  failure?:{index:number;message:string};
   reportToken:string;
   completedAt:string;
   checks:TransferCheck[];
@@ -96,7 +98,8 @@ export type TransferRecoveryRequest =
   | ({action:'open'|'remove'} & TransferRecoveryRef);
 export interface TransferBatchPreview {
   token:string;
-  /** Execution order. Parent identifiers are resolved from the target catalog by the main process. */
+  atomic?:{segments:number;first:{table:string;rows:number}[]};
+  /** Confirmation order. Atomic batches may revisit a table across multiple segments. */
   tables:Array<TransferPreview & {
     sourceTable:string; targetTable:string; dependsOn:string[]; externalParents:string[];
     /** In-batch FK parents whose rows need not be written first for this plan. */

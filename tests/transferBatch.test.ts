@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { WebContents } from 'electron';
 import { describe,expect,it,vi } from 'vitest';
-import type { SqlRowStream, SqlVerifiedAppend, SqlVerifiedMerge } from '../sdk/adapter';
+import type { SqlRowStream, SqlVerifiedAppend, SqlVerifiedMerge, SqlVerifiedBatch } from '../sdk/adapter';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
 import { IoJobs } from '../src/main/io/jobs';
 import { TableTransfers } from '../src/main/io/transfer';
@@ -52,7 +52,9 @@ function fixture(approve?:()=>Promise<void>,merge?:SqlVerifiedMerge) {
     existing.set(key,stored);
     if (flags.lost && req.table==='beta') throw Error('提交结果未知：private-error');
   });
-  const src={getTableStructure,capabilities:{'sql.stream-rows':read}};
+  const src={getTableStructure,capabilities:{'sql.stream-rows':read,
+    'sql.schema-session':async({table}:{table:string},work:(session:unknown)=>Promise<void>)=>
+      work({inspect:async()=>({identity:'origin-'+table,revision:'source-v1'})})}};
   const dst={getTableStructure,capabilities:{'sql.stream-rows':stored,'sql.verified-append':append,'sql.verified-merge':merge}};
   const registry={getSession:()=>({config}),getSqlAdapter:(id:string)=>id==='src'?src:flags.changed?{...dst}:dst} as unknown as ConnectionRegistry;
   const jobs=new IoJobs();
@@ -262,6 +264,223 @@ describe('多表传输跨窗口恢复',()=>{
 function fk(referencedTable:string,referencedSchema='copy',column='value') {
   return {name:'fk_'+referencedTable+'_'+column,column,referencedTable,referencedSchema,referencedColumn:'id'};
 }
+
+describe('整批事务',()=>{
+  type Apply=Extract<Parameters<SqlVerifiedBatch>[1],{action:'apply'}>;
+  type Write=(tables:Parameters<SqlVerifiedBatch>[0],work:Apply['work'],verified:Apply['verified'])=>Promise<void>;
+  function driver(write:Write,state={digest:'a'.repeat(64)}) {
+    const call:SqlVerifiedBatch=async(tables,operation)=>{
+      if (operation.action==='inspect') return state.digest;
+      if (operation.action!=='apply' || operation.digest!==state.digest)
+        throw Error('目标表身份或结构已变化，请重新预检。');
+      await write(tables,operation.work,operation.verified);
+      return state.digest;
+    };
+    return call;
+  }
+  function pair() {
+    const approve=vi.fn(async()=>{});
+    const f=fixture(approve);
+    f.relations.set('alpha',[fk('beta')]);
+    f.relations.set('beta',[fk('alpha')]);
+    f.data.set('alpha',[{id:1,value:null},{id:3,value:2}]);
+    f.data.set('beta',[{id:2,value:1}]);
+    const written:number[]=[];
+    const state={digest:'a'.repeat(64)};
+    const batch=vi.fn<Write>(async(tables,work,verified)=>{
+      expect(approve).toHaveBeenCalledTimes(2);
+      expect(tables.map(t=>t.table)).toEqual(['alpha','beta']);
+      await work(async (index,rows)=>{
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows.length).toBeLessThanOrEqual(128);
+        for (const row of rows) {
+          expect(index).toBe(row.id===2?1:0);
+          written.push(Number(row.id));
+        }
+      });
+      verified();
+    });
+    const adapter=f.registry.getSqlAdapter('dst');
+    Object.assign(adapter.capabilities!,{'sql.verified-batch':driver(batch,state)});
+    const preview=()=>f.run({action:'preview',atomic:true,items:items.slice(0,2),requestId:randomUUID()});
+    const token=async()=>{
+      const p=await preview();
+      if (p.kind!=='preview') throw Error(JSON.stringify(p));
+      expect(p.preview.atomic).toEqual({segments:3,first:[
+        {table:'alpha',rows:1},{table:'beta',rows:1},{table:'alpha',rows:1}]});
+      return p.preview.token;
+    };
+    const submit=(token:string,extra:object={})=>f.run({action:'apply',atomic:true,token,
+      confirmTables:['alpha','beta'],requestId:randomUUID(),...extra});
+    return {f,approve,batch,adapter,preview,token,submit,written,state};
+  }
+  it('第二次审批后来源表身份变化，即使行值完全相同也不允许提交',async()=>{
+    const {f,batch,approve,token,submit}=pair();
+    const key=await token();
+    approve.mockImplementationOnce(async()=>{}).mockImplementationOnce(async()=>{
+      Object.assign(f.registry.getSqlAdapter('src').capabilities!,{
+        'sql.schema-session':async({table}:{table:string},work:(s:unknown)=>Promise<void>)=>
+          work({inspect:async()=>({identity:'origin-'+table,revision:table==='beta'?'source-v2':'source-v1'})}),
+      });
+    });
+    expect(await submit(key)).toMatchObject({kind:'error',beforeWrite:true});
+    expect(approve).toHaveBeenCalledTimes(2);
+    expect(batch).not.toHaveBeenCalled();
+  });
+  it('同库同名但身份不同的独立目标可写，无法核实任一目标身份时停止并隐藏原始错误',async()=>{
+    const {f,adapter,batch}=pair();
+    const inputs=items.slice(0,2).map(item=>({...item,source:{...item.source,database:'copy'}}));
+    const preview=()=>f.run({action:'preview',atomic:true,items:inputs,requestId:randomUUID()});
+    let missing=false;
+    Object.assign(adapter.capabilities!,{
+      'sql.schema-session':async({table}:{table:string},work:(s:unknown)=>Promise<void>)=>{
+        if (missing && table==='beta') throw Error('private-account');
+        await work({inspect:async()=>({identity:'different-'+table,revision:'target-v1'})});
+      },
+    });
+    expect(await preview()).toMatchObject({kind:'preview'});
+    missing=true;
+    const result=await preview();
+    expect(result).toMatchObject({kind:'error',message:expect.stringContaining('来源与目标')});
+    expect(JSON.stringify(result)).not.toContain('private-account');
+    expect(batch).not.toHaveBeenCalled();
+  });
+  it('目标摘要异常或确认后同名重建，在驱动工作回调前停止，不信任客户端提供的版本',async()=>{
+    const {batch,state,token,submit,approve,preview}=pair();
+    const key=await token();
+    await expect(submit(key,{digest:state.digest})).rejects.toThrow();
+    approve.mockImplementationOnce(async()=>{state.digest='b'.repeat(64);});
+    expect(await submit(key)).toMatchObject({kind:'error',beforeWrite:true});
+    expect(batch).not.toHaveBeenCalled();
+    state.digest='private-bad-digest';
+    const result=await preview();
+    expect(result.kind).toBe('error');
+    expect(JSON.stringify(result)).not.toContain('private');
+  });
+  it('按行解决逐表无法处理的依赖，全部审批后进入一次事务，报告不包含数据或凭据',async()=>{
+    const {f,token,submit,batch,written}=pair();
+    expect(await f.run({action:'preview',items:items.slice(0,2),requestId:randomUUID()})).toMatchObject({kind:'error'});
+    const key=await token();
+    expect(batch).not.toHaveBeenCalled();
+    const result=await submit(key);
+    expect(result).toMatchObject({kind:'report',report:{atomic:true,checks:[
+      {status:'committed',verifiedRows:2},{status:'committed',verifiedRows:1}]}});
+    if(result.kind!=='report')throw Error();
+    const json=f.batches.exportJson(f.tab,result.report.reportToken);
+    expect(JSON.parse(json).atomic).toBe(true);
+    expect(json).not.toMatch(/value|token|sample|digest|secret/);
+    expect(written).toEqual([1,2,3]);
+    expect(f.append).not.toHaveBeenCalled();
+    await expect(submit(key)).rejects.toThrow();
+    expect(batch).toHaveBeenCalledOnce();
+  });
+  it('真环、缺少能力、非布尔选项和确认阶段偷偷切换模式均拒绝',async()=>{
+    const {f,token,submit,batch,adapter,preview}=pair();
+    const key=await token();
+    await expect(submit(key,{persist:true})).rejects.toThrow();
+    await expect(submit(key,{atomic:false})).rejects.toThrow();
+    await expect(f.run({action:'apply',token:key,confirmTables:['alpha','beta'],requestId:randomUUID()})).rejects.toThrow();
+    f.data.set('alpha',[{id:1,value:2}]);
+    expect(await preview()).toMatchObject({kind:'error',message:expect.stringContaining('循环')});
+    f.data.set('alpha',[{id:1,value:null}]);
+    Reflect.deleteProperty(adapter.capabilities!,'sql.verified-batch');
+    expect(await preview()).toMatchObject({kind:'error',message:expect.stringContaining('连接器')});
+    expect(batch).not.toHaveBeenCalled();
+    expect(f.append).not.toHaveBeenCalled();
+  });
+  it.each(['source','refused','readonly','replace','gone','environment'])('批准过程中范围或权限变动 %s，整组未写',async how=>{
+    const {approve,token,submit,batch,f,adapter}=pair();
+    const key=await token();
+    approve.mockImplementationOnce(async()=>{
+      if (how==='source') f.data.set('beta',[{id:2,value:null}]);
+      if (how==='refused') throw new ProductionDeclined();
+      if (how==='readonly') f.config.readOnly=true;
+      if (how==='environment') Object.assign(f.config,{productionDatabases:['copy']});
+      if (how==='replace') f.flags.changed=true;
+      if (how==='gone') Reflect.deleteProperty(adapter.capabilities!,'sql.verified-batch');
+    });
+    expect(await submit(key)).toMatchObject({kind:'error',beforeWrite:true});
+    expect(batch).not.toHaveBeenCalled();
+    expect(f.append).not.toHaveBeenCalled();
+    await expect(submit(key)).rejects.toThrow();
+  });
+  it('先获取所有确认，再跨 128 行边界写入。主键全程保持唯一',async()=>{
+    const {f,batch,preview,submit}=pair();
+    f.data.set('alpha',Array.from({length:259},(_,i)=>({id:i+1,value:null})));
+    f.data.set('beta',[{id:300,value:258}]);
+    const p=await preview();
+    if (p.kind!=='preview') throw Error(JSON.stringify(p));
+    expect(p.preview.atomic?.first).toEqual([{table:'alpha',rows:259},{table:'beta',rows:1}]);
+    const groups:number[][]=[];
+    batch.mockImplementationOnce(async(_tables,work,verified)=>{
+      await work(async (index,rows)=>{groups.push([index,rows.length,Number(rows[0].id)]);});
+      verified();
+    });
+    const result=await submit(p.preview.token);
+    expect(result).toMatchObject({kind:'report',report:{atomic:true,checks:[
+      {status:'committed',verifiedRows:259},{status:'committed',verifiedRows:1}]}});
+    expect(groups).toEqual([[0,128,1],[0,128,129],[0,3,257],[1,1,300]]);
+  });
+  it('窗口锁定后即使重新解锁，旧整批预览也不能获得审批或触发写入',async()=>{
+    const {f,batch,approve}=pair();
+    let epoch=5;
+    const manager=new TransferBatches(f.registry,approve,undefined,undefined,()=>epoch);
+    const run=(req:TransferBatchRequest)=>f.jobs.run(f.tab,req.requestId,
+      job=>manager.run(f.tab,req,job,()=>{}));
+    const result=await run({action:'preview',items:items.slice(0,2),atomic:true,requestId:randomUUID()});
+    if (result.kind!=='preview') throw Error();
+    epoch++;
+    expect(await run({action:'apply',token:result.preview.token,confirmTables:['alpha','beta'],atomic:true,
+      requestId:randomUUID()})).toMatchObject({kind:'error',beforeWrite:true});
+    expect(batch).not.toHaveBeenCalled();
+    expect(approve).not.toHaveBeenCalled();
+  });
+  it.each(['changed','omitted','repeated'])('事务内锁定的目标原值必须恰好核对一次 %s',async fault=>{
+    const observed={id:1,value:'before'};
+    const initial={action:'update' as const,before:observed};
+    const f=fixture(undefined,async(req,produce,observe)=>{
+      expect(req.preview).toBe(true);
+      await produce(async()=>observe([initial]));
+    });
+    const commit=vi.fn();
+    const batch:Write=async(_tables,work,verified)=>{
+      await work(async(index,rows,observe)=>{
+        if (index===0 || fault==='omitted')return;
+        expect(rows).toEqual([{id:1,value:'private-value'}]);
+        await observe([{...initial,before:fault==='changed'?{id:1,value:'private-drift'}:observed}]);
+        if (fault==='repeated') await observe([initial]);
+      });
+      verified();
+      commit();
+    };
+    Object.assign(f.registry.getSqlAdapter('dst').capabilities!,{'sql.verified-batch':driver(batch)});
+    const p=await f.run({action:'preview',atomic:true,items:[items[0],{...items[1],mode:'update'}],
+      requestId:randomUUID()});
+    if (p.kind!=='preview') throw Error(JSON.stringify(p));
+    const result=await f.run({action:'apply',token:p.preview.token,confirmTables:['alpha','beta'],
+      atomic:true,requestId:randomUUID()});
+    expect(result).toMatchObject({kind:'report',report:{atomic:true,checks:[
+      {status:'failed',verifiedRows:null},{status:'failed',verifiedRows:null}]}});
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(commit).not.toHaveBeenCalled();
+    expect(f.append).not.toHaveBeenCalled();
+  });
+  it.each(['fail','lost','silent'])('失败和未明确提交同一状态，不能以逐表方式重试 %s',async how=>{
+    const {f,batch,submit,token}=pair();
+    batch.mockImplementationOnce(async(_tables,work,verified)=>{
+      if(how==='silent')return;
+      await work(async()=>{});
+      if(how==='lost')verified();
+      throw Error('secret value');
+    });
+    const result=await submit(await token());
+    if(result.kind!=='report')throw Error();
+    expect(result.report.checks.map(c=>c.status)).toEqual(how==='fail'?['failed','failed']:['unknown','unknown']);
+    expect(result.report.checks.every(c=>c.verifiedRows===null)).toBe(true);
+    expect(JSON.stringify(result)).not.toContain('secret');
+    await expect(f.run({action:'retry',requestId:randomUUID(),reportToken:result.report.reportToken})).rejects.toThrow();
+  });
+});
 
 describe('按目标外键安排传输顺序',()=>{
   function mutual(approve?:()=>Promise<void>,merge?:SqlVerifiedMerge) {

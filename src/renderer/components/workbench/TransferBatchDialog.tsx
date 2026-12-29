@@ -25,26 +25,55 @@ function hasParents(table:TransferBatchPreview['tables'][number]) {
   return table.selfReference || table.dependsOn.length>0 || table.satisfiedParents.length>0 || table.externalParents.length>0;
 }
 
-// Keep the user's draft intact. The host orders approvals by target FK, so match whole
-// entries (including source filters and column metadata), never just the row numbers.
-function orderedReview(plan:TransferBatchPreview, drafts:TransferDraft[]) {
+// Each segment counts source rows, including matches that need no write.
+function validateSegments({atomic,tables}:TransferBatchPreview) {
+  if (!atomic || !Number.isSafeInteger(atomic.segments) || atomic.segments<tables.length ||
+      !Array.isArray(atomic.first) || atomic.first.length!==Math.min(atomic.segments,8)) throw Error();
+  const remaining=new Map(tables.map(t=>[t.targetTable,t.total]));
+  for (const {table,rows} of atomic.first) {
+    const available=remaining.get(table);
+    if (!available || !Number.isSafeInteger(rows) || rows<=0 || rows>available) throw Error();
+    remaining.set(table,available-rows);
+  }
+  const hidden=atomic.segments-atomic.first.length;
+  const rest=[...remaining.values()].filter(n=>n>0);
+  if (hidden<rest.length || hidden>rest.reduce((n,r)=>n+r,0)) throw Error();
+}
+
+// Independent plans sort whole drafts by parent table. Atomic plans keep the
+// original order for confirmation and carry a separate, possibly interleaved schedule.
+function orderedReview(plan:TransferBatchPreview, drafts:TransferDraft[],atomic:boolean) {
   if (typeof plan.token!=='string' || !plan.token || !Array.isArray(plan.tables) ||
-      plan.tables.length!==drafts.length) throw Error();
+      plan.tables.length!==drafts.length || Object.hasOwn(plan,'atomic')!==atomic) throw Error();
   const targets=new Map(drafts.map(entry=>[entry.item.target.table,entry]));
   const seen=new Set<string>();
   const entries:TransferDraft[]=[];
-  for (const table of plan.tables) {
+  for (const [i,table] of plan.tables.entries()) {
     const entry=targets.get(table.targetTable);
-    if (!entry || seen.has(table.targetTable) || entry.item.source.table!==table.sourceTable ||
+    if (!entry || seen.has(table.targetTable) || (atomic && drafts[i]!==entry) || entry.item.source.table!==table.sourceTable ||
         !table.total || !validPreview(table,entry.item) || !validNames(table.externalParents) ||
-        !validNames(table.dependsOn) || !table.dependsOn.every(parent=>seen.has(parent)) ||
+        !validNames(table.dependsOn) || !table.dependsOn.every(parent=>atomic ?
+          parent!==table.targetTable && targets.has(parent):seen.has(parent)) ||
         !Object.hasOwn(table,'satisfiedParents') || !validNames(table.satisfiedParents) ||
         table.satisfiedParents.some(parent=>parent===table.targetTable || !targets.has(parent) || table.dependsOn.includes(parent)) ||
         (table.verifiedReferences>0 && !hasParents(table))) throw Error();
     seen.add(table.targetTable);
     entries.push(entry);
   }
-  return {token:plan.token,tables:plan.tables,entries};
+  if (atomic) validateSegments(plan);
+  return {token:plan.token,tables:plan.tables,entries,atomic:plan.atomic};
+}
+
+function AtomicSummary({report}:{report:TransferReport}) {
+  const status=report.checks[0].status;
+  if (status==='unknown') return <Alert tone="danger">整批提交结果未知。请重新连接并核对全部目标表，勿直接重试。</Alert>;
+  if (status!=='committed') return <Alert tone="warning">
+    整批未提交。{status==='stopped'?'操作已停止。':report.failure?
+      '写入「'+report.checks[report.failure.index].targetTable+'」失败。'+report.failure.message:
+      '请核对数据变化、约束和连接状态。'}再次执行前请重新预检全部表。
+  </Alert>;
+  const rows=report.checks.reduce((n,t)=>n+t.expectedRows,0);
+  return <Alert tone="success">整批已提交。已核对 {report.checks.length} 张表，写入 {rows} 行。</Alert>;
 }
 
 export function TransferReportExport({token}:{token:string}) {
@@ -72,7 +101,8 @@ function Checks({report}:{report:TransferReport}) {
         <tbody>{report.checks.map(c=><tr key={c.targetTable}>
           <td className="break-all">{c.sourceTable} → {c.targetTable}</td>
           <td><strong>{modes[c.mode]}</strong><p className="whitespace-nowrap">{countsText(c.counts)}</p></td>
-          <td className="whitespace-nowrap">{c.status==='committed' && !c.expectedRows?'已复核，未写入':transferStatuses[c.status]}</td>
+          <td className="whitespace-nowrap">{c.status==='committed' && !c.expectedRows?'已复核，未写入':
+            report.atomic && c.status==='failed'?'未提交':transferStatuses[c.status]}</td>
           <td data-type="number">{c.verifiedRows ?? '—'} / {c.expectedRows}</td>
         </tr>)}</tbody>
       </table>
@@ -104,6 +134,8 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
   const items=entries.map(entry=>entry.item);
   const [report,setReport]=useState<TransferReport>();
   const [history,setHistory]=useState<TransferReport[]>([]);
+  const [atomic,setAtomic]=useState(false);
+  const [acknowledged,setAcknowledged]=useState(false);
   const [persist,setPersist]=useState(false);
   const [confirmed,setConfirmed]=useState<string[]>([]);
   const [progress,setProgress]=useState<IoProgress>();
@@ -120,7 +152,7 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
     tab.connectionId===item.connectionId && tab.database===item.database && tab.table===item.table && tab.schema===item.schema);
   const resume=history.length ? history.at(-1)?.recovery : recovery;
   const editable=!recovery && !review && !report && !history.length && !uncertain;
-  const canSave=!recovery && !deployment && !report && !history.length && !uncertain && items.length>=2;
+  const canSave=!atomic && !recovery && !deployment && !report && !history.length && !uncertain && items.length>=2;
   const wholeTables=items.every(item=>!item.filter);
   // A retry can only narrow the last approved plan. Never reselect entries from the original receipt.
   const included=items.map((item,i)=>report ? report.checks[i].status==='not-run' :
@@ -136,14 +168,14 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
     return inspectMapping(item.mode,columns,targets,item.mapping.map(m=>m.target)).issue;
   });
   const ready=!stale && !pendingDraft && !progress && !uncertain && !draft && !issues.some(Boolean) &&
-    selected.length>=(editable && !deployment ? 2 : 1) && selected.length<=transferBatchLimit;
+    selected.length>=(atomic || (editable && !deployment) ? 2 : 1) && selected.length<=transferBatchLimit;
   const writes=review?.tables.reduce((n,t)=>n+writeRows(t.counts),0) ?? 0;
   const orderedByParents=review?.tables.some(t=>t.dependsOn.length>0);
   const appendOnly=items.every(item=>item.mode==='append');
   const pending=report?.checks.filter(c=>c.status==='not-run') ?? [];
   const activeIndex=progress?.tableIndex ?? 0;
   const activeTable=selected[activeIndex]?.item.target.table;
-  const complete=items.every((item,i)=>confirmed[i]===item.target.table);
+  const complete=(!atomic || acknowledged) && items.every((item,i)=>confirmed[i]===item.target.table);
   const finish=()=>{
     if (active.current) return;
     if (report || history.length || uncertain) void refresh(initial[0].item.target.connectionId);
@@ -158,6 +190,7 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
   function resetReview() {
     setReview(undefined);
     setConfirmed([]);
+    setAcknowledged(false);
     setError('');
   }
   usePreviewExpiry(review?.token,()=>{
@@ -179,13 +212,14 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
   async function submit() {
     if (active.current || !ready || (review && !complete)) return;
     const requestId=crypto.randomUUID();
-    const request:TransferBatchRequest=review ? {action:'apply',token:review.token,confirmTables:confirmed,requestId,
+    const transaction=atomic?{atomic:true as const}:{};
+    const request:TransferBatchRequest=review ? {action:'apply',token:review.token,confirmTables:confirmed,requestId,...transaction,
           ...(canSave && wholeTables && persist ? {persist:true as const} : {})}
       : report ? {action:'retry',reportToken:report.reportToken,requestId}
       : resume ? {action:'resume',id:resume.id,revision:resume.revision,requestId}
-      : deployment ? {action:'preview-created',requestId,reportToken:deployment.reportToken,
+      : deployment ? {action:'preview-created',requestId,reportToken:deployment.reportToken,...transaction,
           items:selected.map(({item})=>({source:item.source,target:item.target,mode:item.mode,mapping:item.mapping}))}
-      : {action:'preview',items,requestId};
+      : {action:'preview',items,requestId,...transaction};
     active.current=requestId;
     setProgress({requestId,phase:review?'write':'preview',rows:0});
     setError('');
@@ -200,7 +234,7 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
         return;
       }
       if (next.kind==='preview' && !review) {
-        const ordered=orderedReview(next.preview,selected);
+        const ordered=orderedReview(next.preview,selected,atomic);
         if (report) {
           setHistory([...history,report]);
           setEntries(selected);
@@ -208,17 +242,22 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
         }
         setReview(ordered);
       } else if (next.kind==='report' && review) {
-        const {reportToken,checks}=next.report;
+        const {reportToken,checks,failure}=next.report;
         if (!reportToken || !Array.isArray(checks) || checks.length!==items.length ||
+            (failure!==undefined && (!atomic || !failure || !Number.isInteger(failure.index) ||
+              checks[failure.index]?.status!=='failed' || typeof failure.message!=='string' || !failure.message)) ||
+            (atomic ? next.report.atomic!==true || Object.hasOwn(next.report,'recovery') : Object.hasOwn(next.report,'atomic')) ||
             items.some((item,i)=>checks[i].targetTable!==item.target.table || checks[i].sourceTable!==item.source.table ||
               !validCheck(checks[i],review.tables[i],item) ||
-              (i>0 && checks[i-1].status!=='committed' && checks[i].status!=='not-run'))) throw Error();
+              (atomic ? checks[i].status==='not-run' || checks[i].status!==checks[0].status :
+                i>0 && checks[i-1].status!=='committed' && checks[i].status!=='not-run'))) throw Error();
         setEntries(entries);
         setReport(next.report);
         setReview(undefined);
         markApplied();
       } else throw Error('传输状态无法确认，请回查目标表。');
       setConfirmed([]);
+      setAcknowledged(false);
     } catch {
       if (active.current!==requestId) return;
       setError(review?'未收到完整的提交记录，请先回查目标表，勿直接重试。':'预检表清单、外键核对结果、策略或样本不完整，请重新核对。');
@@ -240,16 +279,23 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
         <div className="space-y-1 break-all" tabIndex={-1} ref={summary}>
           <p>来源　{sourcePath}</p>
           <p>目标　{targetPath}</p>
+          {editable && <label className="cbui-row">
+            <input type="checkbox" checked={atomic} disabled={!!progress || stale || (!atomic && selected.length<2)}
+              onChange={e=>{setAtomic(e.target.checked);setPersist(false);resetReview();}}/>
+            整批事务
+          </label>}
           <p className="text-xs text-[var(--cb-secondary)]">
-            {deployment?'仅向本次新建的表按同名字段整表严格追加。每表独立提交。':'同一对库和 Schema，每表按选定策略独立提交。'}
-            失败即停，已提交的表保留。
+            {deployment && '仅向本次新建的表按同名字段整表严格追加。'}
+            {atomic ? '整批事务 · 在目标库一次提交全部表。失败整批回滚，不保存续做记录。' :
+              '同一对库和 Schema，每表按选定策略独立提交。失败即停，已提交的表保留。'}
           </p>
+          {editable && atomic && selected.length<2 && <p>整批事务至少需要两张表。请增加表或取消勾选「整批事务」。</p>}
         </div>
         {history.map((previous,i)=><details key={previous.reportToken}>
           <summary>第 {i+1} 次传输记录</summary><Checks report={previous}/>
         </details>)}
         {report ? <>
-          {report.checks.every(c=>c.status==='committed') ? <Alert tone="success">
+          {report.atomic ? <AtomicSummary report={report}/> : report.checks.every(c=>c.status==='committed') ? <Alert tone="success">
             {report.checks.some(c=>c.expectedRows)?'本次各表已完成校验，写入 '+report.checks.reduce((sum,c)=>sum+c.expectedRows,0)+' 行。':'本次各表已复核，未写入。'}
           </Alert> :
             <Alert tone="warning">已停止后续传输。请回查失败或提交结果未知的目标表，核对主键、约束、触发器和源数据变化。仅未执行项可重新预检。</Alert>}
@@ -267,13 +313,19 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
           </div> : <p className="text-xs text-[var(--cb-secondary)]">批次包含筛选条件，不能保存整表续做记录。</p>)}
           <Alert tone={review && production?'danger':'warning'}>
             <div className="space-y-1">
-              <p>{production && '生产环境 · '}每表最多 10 万条源记录。预检会核对主键和所需的父键。类型转换、排序规则和唯一约束仍可能引发冲突。</p>
+              <p>{production && '生产环境 · '}{atomic?'整批最多 10 万条源记录、100 万个映射值和 32 MiB 映射数据。':'每表最多 10 万条源记录。'}
+                预检会核对主键和所需的父键。类型转换、排序规则和唯一约束仍可能引发冲突。</p>
+              {atomic && production && <p>请逐表确认生产操作，全部批准后才会写入。</p>}
               {review && <p>{writes?'预计写入 '+writes+' 行。':'无需写入，仅复核并生成报告。'}样本按源表读取顺序显示，含实际行值，请逐表核对。</p>}
             </div>
           </Alert>
           {deployment && editable && <p>已选 {selected.length} / {items.length} 张表。取消勾选空表前，请先核对外键依赖。</p>}
           {review && <div className="space-y-1">
-            <strong>执行顺序{orderedByParents && ' · 先处理本次写入依赖的父表'}</strong>
+            {review.atomic ? <>
+              <strong>执行顺序 · 共 {review.atomic.segments} 段{review.atomic.segments>8 && '，仅显示前 8 段'}</strong>
+              <p className="break-all tabular-nums">{review.atomic.first.map(part=>part.table+'（'+part.rows+' 行）').join(' → ')}</p>
+              <p className="text-xs text-[var(--cb-secondary)]">各段按外键依赖处理，行数包含跳过和相同的记录。下方按添加顺序核对表名。</p>
+            </> : <strong>执行顺序{orderedByParents && ' · 先处理本次写入依赖的父表'}</strong>}
             {review.tables.some(t=>t.satisfiedParents.length>0) &&
               <p className="text-xs text-[var(--cb-secondary)]">无需等待的父表仍会传输。本次写入没有非空引用，或目标库已存在所需父键。</p>}
             {review.tables.some(hasParents) &&
@@ -296,7 +348,7 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
                 }}>移除</Button>}
               </div>
               {table && table.dependsOn.length>0 &&
-                <p className="text-xs break-all">需先处理的批内父表　{table.dependsOn.join('、')}</p>}
+                <p className="text-xs break-all">{atomic?'关联的批内父表':'需先处理的批内父表'}　{table.dependsOn.join('、')}</p>}
               {table && table.satisfiedParents.length>0 &&
                 <p className="text-xs break-all">无需等待的批内父表　{table.satisfiedParents.join('、')}</p>}
               {table && table.externalParents.length>0 && <Alert tone="warning">
@@ -322,7 +374,7 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
                 {table ? <TransferSamples plan={table} columns={entries[i].columns} mapping={item.mapping} label={'第 '+(i+1)+' 张表预览记录'}/> :
                   <div className="text-xs break-all">{item.mapping.map(m=><p key={m.source}>{m.source} → {m.target ?? '跳过'}</p>)}</div>}
               </details>
-              {review && production && <Field label={'确认第 '+(i+1)+' 张目标表名'}>
+              {review && (production || atomic) && <Field label={'确认第 '+(i+1)+' 张目标表名'}>
                 <Input mono autoComplete="off" disabled={!!progress} value={confirmed[i] ?? ''} onChange={event=>{
                   const next=[...confirmed];next[i]=event.target.value;setConfirmed(next);
                 }}/>
@@ -331,7 +383,12 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
           })}
           {editable && !deployment && items.length<transferBatchLimit && <TransferBatchAdd items={items} disabled={!!progress || stale}
             onDraft={setDraft} onAdd={entry=>{setEntries([...entries,entry]);setDraft(false);setError('');setPersist(false);}}/>}
-          {review && !production && <label className="cbui-row">
+          {review && atomic && <label className="cbui-row">
+            <input type="checkbox" checked={acknowledged} disabled={!!progress}
+              onChange={e=>setAcknowledged(e.target.checked)}/>
+            确认整批提交
+          </label>}
+          {review && !production && !atomic && <label className="cbui-row">
             <input type="checkbox" checked={complete} disabled={!!progress}
               onChange={e=>setConfirmed(e.target.checked ? items.map(item=>item.target.table) : [])}/>
             {writes?'确认逐表独立提交':'确认逐表复核'}
@@ -345,17 +402,20 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
     <DialogFooter>
       {progress ? <>
         <span role="status" className="mr-auto min-w-0 text-xs">
-          第 {activeIndex+1} 张 · {stages[progress.phase]} · 已处理 {progress.rows} 行
-          <span className="block max-w-48 truncate" title={activeTable}>{activeTable}</span>
+          {atomic && progress.phase==='commit' ? '正在提交整批事务，请等待结果。' : <>
+            第 {activeIndex+1} 张 · {stages[progress.phase]} · 已处理 {progress.rows} 行
+            <span className="block max-w-48 truncate" title={activeTable}>{activeTable}</span>
+          </>}
         </span>
-        <Button busy={stopping} onClick={stop}>{progress.phase==='commit'?'本表提交后停止':'停止批次'}</Button>
+        {(!atomic || progress.phase!=='commit') &&
+          <Button busy={stopping} onClick={stop}>{progress.phase==='commit'?'本表提交后停止':'停止批次'}</Button>}
       </> : <>
         <Button onClick={finish}>{deployment?'返回部署结果':'关闭批次'}</Button>
         {editable && !deployment && onBack && <Button onClick={onBack}>返回单表</Button>}
         {review && !history.length && !recovery && <Button onClick={resetReview}>调整批次</Button>}
         {review && resume && <Button onClick={resetReview}>返回核对</Button>}
         {review ? <Button variant={production?'danger':'primary'} disabled={!ready || !complete} onClick={submit}>
-          {writes?'确认'+(appendOnly?'追加':'写入')+' '+items.length+' 张表':'复核并生成报告'}
+          {atomic?'确认整批提交 '+items.length+' 张表':writes?'确认'+(appendOnly?'追加':'写入')+' '+items.length+' 张表':'复核并生成报告'}
         </Button> : report ? pending.length>0 &&
           <Button variant="primary" disabled={!ready} onClick={submit}>重新预检 {pending.length} 张未执行表</Button> :
           resume && !uncertain ? <Button variant="primary" disabled={!ready} onClick={submit}>重新预检 {selected.length} 张未执行表</Button> :

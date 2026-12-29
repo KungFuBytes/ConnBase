@@ -76,6 +76,17 @@ export type SqlVerifiedMerge = (
   observe: (entries: SqlMergeObservation[]) => Promise<void>, signal: AbortSignal
 ) => Promise<void>;
 
+/** Inspect the actual tables read-only. Apply rechecks that digest inside the target transaction. */
+export type SqlBatchOperation =
+  | {action:'inspect'}
+  | {action:'apply';digest:string;
+    work:(push:(index:number,rows:SqlBatch,observe:(entries:SqlMergeObservation[])=>Promise<void>)=>Promise<void>)=>Promise<void>;
+    verified:()=>void};
+export type SqlVerifiedBatch = (
+  tables:(SqlAppendRequest & {mode:'append'|SqlMergeMode})[],
+  operation:SqlBatchOperation,signal:AbortSignal
+)=>Promise<string>;
+
 export type SchemaStep = {kind:'column';name:string;type:string} | {kind:'index';name:string;columns:string[]};
 export interface SchemaInspection {
   structure:TableStructure;
@@ -148,6 +159,7 @@ export interface SqlAdapter extends BaseAdapter {
     'sql.verified-append'?: SqlVerifiedAppend;
     'sql.verified-merge'?: SqlVerifiedMerge;
     'sql.verified-replace'?: SqlVerifiedReplace;
+    'sql.verified-batch'?: SqlVerifiedBatch;
     'sql.schema-session'?: SqlSchemaSession;
     'sql.schema-create'?: SqlSchemaCreate;
     'sql.catalog-search'?: SqlCatalogSearch;
