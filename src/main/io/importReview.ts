@@ -59,9 +59,9 @@ async function lookup(req: ImportTarget, registry: ConnectionRegistry, keys: str
 }
 
 // Both CSV passes and the in-memory importer must canonicalize keys identically.
-export function readImportKey({ position, values }: ImportPreview['sample'][number],
+export function readImportKey({ position, values, source }: ImportPreview['sample'][number],
     keys: string[], keyMappings: ImportMapping[]): ImportDifference {
-  const row: ImportDifference = { position, matchValues: {}, cells: [], status: 'missing' };
+  const row: ImportDifference = { position, ...(source && {source}), matchValues: {}, cells: [], status: 'missing' };
   try {
     row.matchValues = Object.fromEntries(keyMappings.map(({ target, source, conversion }) => {
       const raw = Object.hasOwn(values, source) ? values[source] : undefined;
@@ -78,6 +78,16 @@ export function readImportKey({ position, values }: ImportPreview['sample'][numb
   return row;
 }
 
+// Only drop trailing fractional zeroes on numeric targets. Never coerce
+// identifiers or high-precision decimal strings through Number.
+const numericType = /^(?:(?:tinyint|smallint|mediumint|int|integer|bigint|float|double|double precision|real)|(?:decimal|numeric)(?:\(\d+(?:,\s*\d+)?\))?)(?: unsigned)?$/i;
+function decimalValue(input: string) {
+  if (input.length > 1024 || !/^-?(?:0|[1-9]\d*)\.\d+$/.test(input)) return input;
+  let end = input.length;
+  while (input[end - 1] === '0') end--;
+  return input.slice(0, input[end - 1] === '.' ? end - 1 : end);
+}
+
 export async function compareImport(
   req: ImportTarget, registry: ConnectionRegistry, columns: ColumnMeta[], sample: ImportPreview['sample'],
   sources: string[], mapping: ImportMapping[], match: ImportMatch, check: () => void, scope?: BusinessScope,
@@ -90,6 +100,7 @@ export async function compareImport(
   const candidates = new Map<string, { row: ImportDifference; values: Values }>();
   const keyMappings = mapping.filter(m => m.target !== null && keys.includes(m.target));
   const fieldMappings = mapping.filter(m => m.target !== null && fields.includes(m.target));
+  const numeric = new Set(columns.filter(c => numericType.test(c.type)).map(c => c.name));
   for (const entry of sample) {
     const row = readImportKey(entry, keys, keyMappings);
     rows.push(row);
@@ -132,7 +143,12 @@ export async function compareImport(
         row.reason = `字段「${field}」无法安全写入或比较。`;
         break;
       }
-      if (original === proposed || (original !== null && proposed !== null && String(original) === String(proposed))) continue;
+      if (original === proposed) continue;
+      if (original !== null && proposed !== null) {
+        const before = String(original), after = String(proposed);
+        if (before === after || (numeric.has(field) && (req.dbType !== 'sqlite' || typeof original === 'number') &&
+            decimalValue(before) === decimalValue(after))) continue;
+      }
       row.cells.push({ field, original, proposed });
     }
     if (row.status !== 'invalid') row.status = row.cells.length ? 'changed' : 'unchanged';

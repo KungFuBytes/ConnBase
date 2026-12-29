@@ -1,6 +1,12 @@
 import type { ColumnMeta } from '../types/database';
 import type { ImportDifference, ImportMapping, ImportPreview } from '../types/workspace';
 
+// Use this key only for ambiguity checks. Source labels and lookups retain
+// the original workbook spelling, including whitespace.
+export const excelNameKey = (text: string) => text.normalize('NFKC')
+  .replace(/[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, '')
+  .trim().replace(/\s+/g, ' ').toUpperCase();
+
 export const reviewLabels: Record<ImportDifference['status'], string> = {
   changed: '有差异', unchanged: '无变化', unmatched: '未匹配', duplicate: '重复匹配键',
   missing: '缺少匹配键', conflict: '冲突', invalid: '无效值',

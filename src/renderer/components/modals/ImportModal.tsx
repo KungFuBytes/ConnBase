@@ -1,7 +1,7 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Upload } from 'lucide-react';
 import type { DbType } from '../../../shared/types/connection';
-import type { CsvReviewPage, ImportFormat, ImportMapping, ImportMatch, ImportMode, ImportPreview, ImportRequest, ImportReview, ImportSelection } from '../../../shared/types/workspace';
+import type { CsvReviewPage, ImportFormat, ImportMapping, ImportMatch, ImportMode, ImportPreview, ImportRequest, ImportReview, ImportSelection, ImportWorkbook } from '../../../shared/types/workspace';
 import { formatError } from '../../../shared/utils/formatters';
 import { checkCsvMapping, checkMapping, checkUpdateFields, convertImportValue, importConversions, mapCsvRow, mapImportRow } from '../../../shared/utils/importMapping';
 import { isSqlDb } from '../../../shared/utils/sqlUtils';
@@ -9,6 +9,7 @@ import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Select } from '
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { ImportReviewPanel } from './ImportReviewPanel';
+import { ExcelSheets, excelLocation, validExcelRows, validWorkbook } from './ExcelSheets';
 import { CsvReviewPanel, validCsvPage } from './CsvReviewPanel';
 import { useCsvImport } from './useCsvImport';
 
@@ -89,10 +90,16 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
   const session = useAppStore(s => s.statuses[connectionId]);
   const connection = useAppStore(s => s.connections.find(c => c.id === connectionId));
   const opened = useRef({ session, revision: connection?.updatedAt });
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [format, setFormat] = useState<ImportFormat>(isSqlDb(dbType) ? 'csv' : 'json');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<ImportPreview>();
+  const [workbook, setWorkbook] = useState<ImportWorkbook>();
   const [filePath, setFilePath] = useState('');
   const [mapping, setMapping] = useState<ImportMapping[]>([]);
   const [match, setMatch] = useState<ImportMatch>({ kind: 'primary' });
@@ -118,14 +125,21 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
   const ready = (!streaming || streamEnabled) && (!preview || (!!preview.total && !issue));
   const sample = preview?.sample[index];
 
-  function clearPreview() {
-    if (streaming) csv.discard();
-    setCsvReview(undefined);
+  function clearMapping() {
+    setError('');
+    setReview(undefined);
     setPreview(undefined);
     setMapping([]);
     setMatch({ kind: 'primary' });
-    setFilePath('');
     setIndex(0);
+  }
+
+  function clearPreview() {
+    if (streaming) csv.discard();
+    setCsvReview(undefined);
+    clearMapping();
+    setWorkbook(undefined);
+    setFilePath('');
   }
 
   function changeField(i: number, patch: Partial<ImportMapping>) {
@@ -133,8 +147,9 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
     setError('');
   }
 
-  async function submit(action: ImportRequest['action'], selection?: ImportSelection[]) {
-    if (busy || !ready || (action !== 'preview' && !preview)) return;
+  async function submit(action: ImportRequest['action'], selection?: ImportSelection[], sheets?: string[]) {
+    if (busy || !ready) return;
+    if (action === 'sheets' ? !workbook || !sheets?.length || preview : action !== 'preview' && !preview) return;
     if (action === 'update' && writeRestriction) return;
     setBusy(true);
     setError('');
@@ -147,10 +162,11 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
           : checkingCsv ? { action: 'review-preview' } : { action: 'preview' })
         : await getApi().io.importData(action === 'preview'
           ? { ...base, action, mode }
+          : action === 'sheets' ? { ...base, format: 'xlsx', action, token: workbook!.token, sheets: sheets! }
           : action === 'compare' ? { ...base, action, token: preview!.token, mapping, match }
           : action === 'apply' ? { ...base, action, token: preview!.token, mapping }
           : { ...base, action, token: review!.token, selection: selection! });
-      if (!res) return;
+      if (!mounted.current || !res) return;
       if (res.canceled) {
         if (streaming && preview) {
           clearPreview();
@@ -158,7 +174,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
         }
         return;
       }
-      if (!res.success && res.canRemap && preview) {
+      if (format !== 'xlsx' && !res.success && res.canRemap && preview) {
         setError(res.error || '请修改字段映射。');
         return;
       }
@@ -183,25 +199,39 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
         return;
       }
       if (!res.success) throw new Error(res.error || '导入失败，请重试。');
-      if (action === 'preview') {
-        if (!res.preview) throw new Error('未收到文件预览。');
-        setPreview(res.preview);
-        setMapping(checkingCsv ? res.preview.mapping.map(m => m.target === null ? { ...m, target: '' } : m) : res.preview.mapping);
-        setIndex(0);
+      if (res.workbook) {
+        if (action !== 'preview' || format !== 'xlsx' || res.preview || res.review || !validWorkbook(res.workbook))
+          throw Error('工作表清单无效，请重新选择文件。');
+        setWorkbook(res.workbook);
         setFilePath(res.filePath ?? '');
         return;
       }
+      if (action === 'preview' || action === 'sheets') {
+        if (!res.preview) throw new Error('未收到文件预览。');
+        if (format === 'xlsx' && (res.review || res.preview.token === workbook?.token ||
+            (action === 'sheets' && res.filePath !== undefined && res.filePath !== filePath) ||
+            !validExcelRows(res.preview, workbook, undefined, sheets))) {
+          throw Error('工作表、记录数或源行号与所选范围不符，请重新选择文件。');
+        }
+        setPreview(res.preview);
+        setMapping(checkingCsv ? res.preview.mapping.map(m => m.target === null ? { ...m, target: '' } : m) : res.preview.mapping);
+        setIndex(0);
+        setFilePath(res.filePath ?? filePath);
+        return;
+      }
       if (res.review) {
-        if (!reviewMatches(res.review, match, matchFields, mapping)) {
-          setReview(undefined);
+        if ((format === 'xlsx' && (res.preview || res.review.token === (review ?? preview)?.token ||
+            !validExcelRows(preview!, workbook, res.review))) || !reviewMatches(res.review, match, matchFields, mapping)) {
           clearPreview();
-          setError('核对结果与匹配键或字段映射不一致，请重新选择文件。');
+          setError(format === 'xlsx' ? '核对结果与工作表、源行号或映射不一致，请重新选择文件。'
+            : '核对结果与匹配键或字段映射不一致，请重新选择文件。');
           return;
         }
         setReview(res.review);
         return;
       }
-      if (res.importedCount === undefined) throw new Error('未收到执行结果，请重新核对。');
+      if (res.importedCount === undefined || (format === 'xlsx' && (action !== 'update' || res.importedCount !== selection?.length)))
+        throw new Error('未收到执行结果，请重新核对。');
       pushToast({
         level: 'success',
         title: format === 'sql' ? `脚本已执行 · 影响 ${res.importedCount} 行`
@@ -211,10 +241,10 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
       onImported();
       onClose();
     } catch (err) {
+      if (streaming || action === 'apply' || format === 'xlsx') clearPreview();
       setError(checkingCsv ? '未能完成核对，请重新选择文件。'
         : streaming ? preview ? '无法确认提交结果，请先核对目标表，不要重复提交。' : '无法预览 CSV 文件，请重新选择。'
         : formatError(err));
-      if (streaming || action === 'apply') clearPreview();
     } finally {
       setBusy(false);
     }
@@ -229,7 +259,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
         scope: 'review', format: 'xlsx', connectionId, token: review.token, selection,
         tableOrCollection: tableOrCollection + '-差异报告',
       },crypto.randomUUID());
-      if (res.canceled) return;
+      if (!mounted.current || res.canceled) return;
       if (!res.success) throw new Error(res.error || '导出差异报告失败。');
       pushToast({ level: 'success', title: '已导出差异报告', detail: res.filePath });
     } catch (err) {
@@ -239,8 +269,9 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
     }
   }
 
-  if (streaming && !streamEnabled) return (
-    <Dialog open title={checkingCsv ? '大文件核对已有记录' : '大文件严格追加'} onClose={onClose}>
+  const staleExcel = format === 'xlsx' && (session !== opened.current.session || connection?.updatedAt !== opened.current.revision);
+  if (staleExcel || (streaming && !streamEnabled)) return (
+    <Dialog open title={staleExcel ? '核对已有记录' : checkingCsv ? '大文件核对已有记录' : '大文件严格追加'} onClose={onClose}>
       <DialogBody>
         <Alert tone="warning">连接或配置已变化，请重新打开导入窗口。若已发起写入，请先核对目标表，不要重复提交。</Alert>
       </DialogBody>
@@ -264,7 +295,15 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
     <Dialog open title={`核对已有记录 · ${tableOrCollection}`} description={filePath} width={860}
       onClose={() => { if (!busy) onClose(); }}>
       <ImportReviewPanel review={review} matchFields={matchFields} writeRestriction={writeRestriction} busy={busy} error={error}
-        onClose={onClose} onSubmit={submit} onExport={exportReview} />
+        onClose={onClose} onSubmit={submit} onExport={exportReview} onReset={format === 'xlsx' ? clearPreview : undefined} />
+    </Dialog>
+  );
+
+  if (workbook && !preview) return (
+    <Dialog open title={`导入数据 · ${tableOrCollection}`} description={[database, schema].filter(Boolean).join(' / ')}
+      width={690} icon={<Upload size={16} />} onClose={() => { if (!busy) onClose(); }}>
+      <ExcelSheets book={workbook} file={filePath} busy={busy} cancel={onClose} reset={clearPreview}
+        preview={sheets => submit('sheets', undefined, sheets)} />
     </Dialog>
   );
 
@@ -275,7 +314,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
         <div className="cbui-stack text-[13px]">
           {!preview ? (<>
             <Field label="源文件格式" hint={format === 'csv' ? 'UTF-8，逗号分隔。首行为列名，所有字段默认按文本读取。'
-              : format === 'xlsx' ? '单张工作表，首行为列名，最多 10,000 条。公式请粘贴为值，编号请存为文本。'
+              : format === 'xlsx' ? '首行为列名。可选多张同表头工作表，合计最多 10,000 条。公式请粘贴为值，编号请存为文本。'
               : format === 'json' ? 'UTF-8，单个对象或对象数组。长编号和高精度金额请用双引号。' : '仅执行可信来源的 SQL 文件。'}>
               <Select value={format} disabled={busy} onChange={e => {
                 setFormat(e.target.value as ImportFormat);
@@ -311,8 +350,13 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
               <div className="cbui-row">
                 <span className="flex-1 min-w-24 truncate" title={filePath}>{filePath}</span>
                 <span>{checkingCsv ? '大文件核对 · ' : streaming && '大文件严格追加 · '}{preview.total.toLocaleString()} {format === 'sql' ? '条语句' : '条记录'}</span>
-                <Button size="sm" disabled={busy} onClick={() => { clearPreview(); setError(''); }}>重新选择</Button>
+                {workbook && <Button size="sm" disabled={busy} onClick={() => {
+                  setWorkbook({ ...workbook, token: preview.token });
+                  clearMapping();
+                }}>重新选择工作表</Button>}
+                <Button size="sm" disabled={busy} onClick={clearPreview}>{format === 'xlsx' ? '重新选择文件' : '重新选择'}</Button>
               </div>
+              {preview.selectedSheets && <p className="text-xs break-all">已选工作表 · {preview.selectedSheets.join('、')}</p>}
               {!preview.total && <Alert>文件没有可导入的内容，请重新选择。</Alert>}
               {mode === 'update' && !!preview.total && (
                 <Field label="匹配键" hint={<>
@@ -342,10 +386,11 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
                 <>
                   <div className="cbui-row">
                     <strong>字段映射</strong>
-                    <div className="ml-auto">
+                    <div className="ml-auto max-w-full">
                       <Select size="sm" aria-label="切换预览记录" value={index} disabled={busy} onChange={e => setIndex(Number(e.target.value))}>
                         {preview.sample.map((row, i) => (
-                          <option key={row.position} value={i}>预览第 {row.position} {format === 'json' ? '项' : '行'}</option>
+                          <option key={row.position} value={i}>{row.source ? excelLocation(row.source)
+                            : '预览第 ' + row.position + (format === 'json' ? ' 项' : ' 行')}</option>
                         ))}
                       </Select>
                     </div>

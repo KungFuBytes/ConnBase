@@ -6,7 +6,7 @@ import { checkMapping, mapImportRow } from '../../shared/utils/importMapping';
 import { isSqlDb, splitSqlStatements } from '../../shared/utils/sqlUtils';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { parseImportRows } from './importRecords';
-import { maxWorkbookBytes, parseExcelRows } from './excelImport';
+import { maxWorkbookBytes, readExcelWorkbook } from './excelImport';
 import { compareImport, sessionRestriction, updateExisting, verifyUpdates } from './importReview';
 import { importKeys } from './importKeys';
 import { updateBusiness, type BusinessScope } from './businessImport';
@@ -17,6 +17,7 @@ interface PreparedImport {
   columns?: ColumnMeta[];
   rows: ImportPreview['sample'];
   mapping: ImportMapping[];
+  workbook?: Pick<Awaited<ReturnType<typeof readExcelWorkbook>>, 'sheets'|'selectedSheets'>;
   script?: string;
 }
 
@@ -27,6 +28,8 @@ const pending = new WeakMap<object, {
   candidates?: Awaited<ReturnType<typeof importKeys>>;
   adapter?: ReturnType<ConnectionRegistry['getSqlAdapter']>;
   scope?: BusinessScope;
+  /** Empty only between opening a multi-sheet file and selecting a batch. */
+  selectedSheets?: string[];
 }>();
 
 export function reviewForExport(registry: ConnectionRegistry, connectionId: string, token: string) {
@@ -68,7 +71,7 @@ function importSession(req: ImportTarget, registry: ConnectionRegistry, mode: Im
   return session;
 }
 
-async function prepare(filePath: string, req: ImportTarget, registry: ConnectionRegistry): Promise<PreparedImport> {
+async function prepare(filePath: string, req: ImportTarget, registry: ConnectionRegistry, selection?: string[]): Promise<PreparedImport> {
   const { connectionId, database, schema, tableOrCollection, format, dbType } = req;
   const bytes = await readInput(filePath, format === 'xlsx');
   const text = format === 'xlsx' ? '' : new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -78,19 +81,27 @@ async function prepare(filePath: string, req: ImportTarget, registry: Connection
     if (!text.trim()) throw new Error('SQL 文件为空。');
     return { digest: hash.digest('hex'), rows: [], mapping: [], script: text };
   }
-  const rows = format === 'xlsx' ? await parseExcelRows(bytes) : parseImportRows(text, format);
+  let workbook: PreparedImport['workbook'];
+  let rows: PreparedImport['rows'];
+  if (format === 'xlsx') {
+    const parsed = await readExcelWorkbook(bytes, selection);
+    workbook = { sheets: parsed.sheets, selectedSheets: parsed.selectedSheets };
+    rows = parsed.rows;
+  } else rows = parseImportRows(text, format);
   const columns = isSqlDb(dbType)
     ? (await registry.getSqlAdapter(connectionId).getTableStructure(database, tableOrCollection, schema)).columns
     : undefined;
   if (columns) hash.update(JSON.stringify(columns));
-  const sources = new Set<string>();
-  for (const row of rows) for (const name of Object.keys(row.values)) sources.add(name);
+  // Object.keys sorts integer-like property names, which can move a header
+  // such as "2026" out of its actual worksheet column.
+  const sources = new Set<string>(workbook?.sheets.find(s => s.name === workbook.selectedSheets[0])?.headers);
+  if (!workbook) for (const row of rows) for (const name of Object.keys(row.values)) sources.add(name);
   const mapping: ImportMapping[] = [...sources].map(source => ({
     source,
     target: !columns || columns.some(c => c.name === source) ? source : '',
     conversion: 'preserve',
   }));
-  return { digest: hash.digest('hex'), rows, mapping, columns };
+  return { digest: hash.digest('hex'), rows, mapping, columns, workbook };
 }
 
 function mappedValues(data: PreparedImport, mapping: ImportMapping[]) {
@@ -159,24 +170,36 @@ export async function handleImportRequest(
 ): Promise<ImportResult> {
   req = structuredClone(req);
   gate?.check();
-  if ('filePath' in req || !['preview', 'apply', 'compare', 'recheck', 'update'].includes(req.action)) {
+  if ('filePath' in req || !['preview', 'sheets', 'apply', 'compare', 'recheck', 'update'].includes(req.action)) {
     throw new Error('请先选择文件并预览。');
   }
   const allowed = ['connectionId','dbType','database','schema','tableOrCollection','format','action',
     ...(req.action === 'preview' ? ['mode'] : req.action === 'compare' ? ['token','mapping','match'] :
-      req.action === 'apply' ? ['token','mapping'] : ['token','selection'])];
+      req.action === 'sheets' ? ['token','sheets'] : req.action === 'apply' ? ['token','mapping'] : ['token','selection'])];
   if (Object.keys(req).some(name => !allowed.includes(name))) throw Error('导入参数无效，请重新预览。');
   const mode = req.action === 'preview' ? req.mode : req.action === 'apply' ? 'append' : 'update';
   if (mode !== 'append' && mode !== 'update') throw new Error('请选择追加或核对已有记录。');
   const session = importSession(req, registry, mode);
-  if (req.action === 'preview') {
-    const filePath = await chooseFile();
+  if (req.action === 'preview' || req.action === 'sheets') {
+    const current = pending.get(session);
+    let filePath: string | undefined;
+    if (req.action === 'sheets') {
+      if (req.format !== 'xlsx' || !Array.isArray(req.sheets) || !req.sheets.length ||
+          !current?.selectedSheets || current.token !== req.token || current.review ||
+          current.adapter !== registry.getSqlAdapter(req.connectionId)) {
+        throw Error('工作表选择无效或预览已失效，请重新选择文件。');
+      }
+      filePath = current.filePath;
+    } else filePath = await chooseFile();
     if (!filePath) return { success: false, canceled: true };
     gate?.check();
     const adapter = mode === 'update' ? registry.getSqlAdapter(req.connectionId) : undefined;
-    const data = await prepare(filePath, req, registry);
+    const data = await prepare(filePath, req, registry, req.action === 'sheets' ? req.sheets : undefined);
+    if (req.action === 'sheets' && current?.digest !== data.digest)
+      throw Error('文件、连接或目标结构已变化，请重新预览。');
+    const selectedSheets = data.workbook?.selectedSheets;
     let candidates, uniqueKeyError;
-    if (mode === 'update' && data.columns) {
+    if (mode === 'update' && data.columns && (!selectedSheets || selectedSheets.length)) {
       try {
         candidates = await importKeys(req, registry, data.columns);
       } catch {
@@ -184,15 +207,21 @@ export async function handleImportRequest(
       }
     }
     gate?.check();
-    if (session !== importSession(req, registry, mode) || (adapter && adapter !== registry.getSqlAdapter(req.connectionId))) {
+    if (session !== importSession(req, registry, mode) || pending.get(session) !== current ||
+        (adapter && adapter !== registry.getSqlAdapter(req.connectionId))) {
       throw new Error('连接已变化，请重新选择文件。');
     }
     const token = randomUUID();
-    pending.set(session, { token, filePath, digest: data.digest, mode, candidates, adapter });
+    // A token owns exactly one selection. Never accept sheet names supplied
+    // alongside a compare, update or recheck request.
+    pending.set(session, { token, filePath, digest: data.digest, mode, candidates, adapter, selectedSheets });
+    if (data.workbook && !data.workbook.selectedSheets.length)
+      return { success:true, filePath, workbook:{ token, sheets:data.workbook.sheets } };
     return {
       success: true, filePath,
       preview: {
         token, total: data.script ? splitSqlStatements(data.script).length : data.rows.length,
+        ...(selectedSheets && { selectedSheets: selectedSheets.slice() }),
         sample: data.rows.slice(0, 5), mapping: data.mapping, columns: data.columns,
         uniqueKeys: structuredClone(candidates?.options), uniqueKeyError,
         script: data.script?.slice(0, 2000),
@@ -202,7 +231,8 @@ export async function handleImportRequest(
 
   const preview = pending.get(session);
   if (!preview || preview.token !== req.token || preview.mode !== mode) throw new Error('预览已失效，请重新选择文件。');
-  const data = await prepare(preview.filePath, req, registry);
+  if (preview.selectedSheets && !preview.selectedSheets.length) throw Error('请先选择工作表并预览。');
+  const data = await prepare(preview.filePath, req, registry, preview.selectedSheets);
   const checkSession = () => {
     gate?.check();
     if (session !== importSession(req, registry, mode) || (preview.adapter && preview.adapter !== registry.getSqlAdapter(req.connectionId)) ||
@@ -262,7 +292,7 @@ export async function handleImportRequest(
     if (gate) {
       await gate.approve(mutations.length, req.selection.reduce((n, row) => n + row.fields.length, 0), prior.match);
       assertFresh();
-      if ((await prepare(preview.filePath, req, registry)).digest !== preview.digest) {
+      if ((await prepare(preview.filePath, req, registry, preview.selectedSheets)).digest !== preview.digest) {
         throw Error('文件或目标结构已变化，请重新预览。');
       }
     }

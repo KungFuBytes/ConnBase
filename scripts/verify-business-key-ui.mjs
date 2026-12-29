@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import {basename,dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {_electron} from 'playwright';
+import {readSheet} from 'read-excel-file/universal-single-thread';
 
 assert.equal(process.platform,'win32');
 assert.equal(process.argv.length,4,'Pass win-unpacked/ConnBase.exe and sqlite.cbp');
@@ -126,7 +127,7 @@ try {
     await review.getByText(text,{exact:true}).waitFor();
   }
   await review.getByRole('cell',{name:'sku="000001-A"',exact:true}).waitFor();
-  assert.equal(await review.getByRole('checkbox',{name:/^第 .* 行 price$/}).count(),30);
+  assert.equal(await review.getByRole('checkbox',{name:/^商品调价 · 第 \d+ 行 price$/}).count(),30);
   assert.ok(await button(review,'确认更新 0 条').isDisabled());
   await review.getByLabel('勾选所有 price',{exact:true}).check();
   assert.ok(!await review.getByLabel('勾选所有 note',{exact:true}).isChecked());
@@ -142,6 +143,10 @@ try {
   await button(review,'导出差异报告').click();
   await page.getByText('已导出差异报告',{exact:true}).waitFor();
   await verifyReport(report);
+  const [header,...details]=await readSheet(await readFile(report),'差异报告');
+  assert.equal(header[8],'源工作表');
+  assert.ok(details.every(row=>row[8]==='商品调价'));
+  assert.deepEqual([...new Set(details.map(row=>row[0]))],Array.from({length:50},(_,i)=>String(i+2)));
   verifyProducts(database,'initial');
   console.log('PASS 50 XLSX rows vs 200000 products by SKU, 30+10+5+4+1 and the price-only XLSX report');
 

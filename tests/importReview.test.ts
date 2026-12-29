@@ -6,7 +6,8 @@ import { readSheet } from 'read-excel-file/universal-single-thread';
 import { describe, expect, it, vi } from 'vitest';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
 import { exportDatasetToFile, handleImportRequest } from '../src/main/io/importExport';
-import { maxWorkbookBytes, parseExcelRows } from '../src/main/io/excelImport';
+import { maxWorkbookBytes, readExcelWorkbook } from '../src/main/io/excelImport';
+import { textWorkbook } from '../src/main/io/textWorkbook';
 import { attachTestDriver } from './fixtures/connector';
 
 function workbook(values: (string | number | null)[][], extra = '') {
@@ -34,15 +35,121 @@ function workbook(values: (string | number | null)[][], extra = '') {
 describe('Update existing rows only', () => {
   it('rejects oversized workbooks, formulas, sparse extremes and imprecise numbers', async () => {
     const columns = [['sku', 'price']];
-    await expect(parseExcelRows(Buffer.alloc(maxWorkbookBytes + 1))).rejects.toThrow(/8 MiB/);
-    await expect(parseExcelRows(workbook(columns, '<row r="10002"/>'))).rejects.toThrow(/10,000/);
-    await expect(parseExcelRows(workbook(columns, '<row r="2"><c r="ZZ2"><v>1</v></c></row>'))).rejects.toThrow(/128/);
-    await expect(parseExcelRows(workbook(columns, '<row r="2"><c r="A2"><f>1+1</f><v>2</v></c></row>'))).rejects.toThrow(/公式/);
-    await expect(parseExcelRows(workbook([...columns, ['001', 1234567890123456]]))).rejects.toThrow(/精度/);
-    expect(await parseExcelRows(workbook([...columns, ['001', '12345678901234567890.000']]))).toEqual([
-      { position: 2, values: { sku: '001', price: '12345678901234567890.000' } },
+    await expect(readExcelWorkbook(Buffer.alloc(maxWorkbookBytes + 1))).rejects.toThrow(/8 MiB/);
+    await expect(readExcelWorkbook(workbook(columns, '<row r="10002"/>'))).rejects.toThrow(/10,000/);
+    await expect(readExcelWorkbook(workbook(columns, '<row r="2"><c r="ZZ2"><v>1</v></c></row>'))).rejects.toThrow(/128/);
+    await expect(readExcelWorkbook(workbook(columns, '<row r="2"><c r="A2"><f>1+1</f><v>2</v></c></row>'))).rejects.toThrow(/公式/);
+    await expect(readExcelWorkbook(workbook([...columns, ['001', 1234567890123456]]))).rejects.toThrow(/精度/);
+    expect((await readExcelWorkbook(workbook([...columns, ['001', '12345678901234567890.000']]))).rows).toEqual([
+      { position: 2, source: { sheet:'调价', row:2 }, values: { sku: '001', price: '12345678901234567890.000' } },
     ]);
   });
+
+  it.runIf(process.env.CONNBASE_TEST_DEV_CBP_DIR)('selects sheets once, checks duplicates across sheets and updates only one of two second rows', async () => {
+    const root=await mkdtemp(join(tmpdir(),'cb-import-tabs-'));
+    const file=join(root,'offers.xlsx'),report=join(root,'report.xlsx');
+    const registry=new ConnectionRegistry();
+    const connectionId='offers';
+    const pick=vi.fn(async()=>file);
+    const book=textWorkbook();
+    for(const title of ['差异报告','对比范围'] as const) {
+      const line=book.worksheet(title,[12,12,12,12]);
+      line(['tenant','sku','price','note']);
+      line([title==='差异报告'?'A':'B','001','42','changed']);
+      line(['C','002','17','duplicate']);
+    }
+    const original=Buffer.from(book.finish());
+    try {
+      await writeFile(file,original);
+      const binding=attachTestDriver(registry,'sqlite');
+      await registry.connect({...binding,id:connectionId,type:'sqlite',name:'Test',env:'local',host:'',port:0,
+        filePath:join(root,'offers.sqlite'),createdAt:'',updatedAt:'',
+        ssh:{enabled:false,host:'',port:22,username:'',authMethod:'password'},ssl:{enabled:false,rejectUnauthorized:true}});
+      const adapter=registry.getSqlAdapter(connectionId);
+      const database=(await adapter.getSchemaTree()).databases[0].name;
+      const sql=async(text:string)=>{
+        const result=await adapter.executeQuery(text,database);
+        expect(result.hasError,result.results[0].error).toBe(false);
+        return result.results[0].rows;
+      };
+      await sql('CREATE TABLE items(id INTEGER PRIMARY KEY,tenant TEXT NOT NULL,sku TEXT NOT NULL,price INTEGER,note TEXT)');
+      await sql('CREATE UNIQUE INDEX by_sku ON items(tenant,sku)');
+      await sql("INSERT INTO items VALUES(1,'A','001',10,'keep'),(2,'B','001',12,'keep'),(3,'C','002',20,'keep')");
+      const target={connectionId,dbType:'sqlite',database,tableOrCollection:'items',format:'xlsx'} as const;
+      const open=()=>handleImportRequest({...target,action:'preview',mode:'update'},registry,pick);
+      const select=(token:string,sheets:string[])=>handleImportRequest({...target,action:'sheets',token,sheets},registry,pick);
+      const match={kind:'unique',index:'by_sku'} as const;
+      const catalog=await open();
+      expect(catalog.preview).toBeUndefined();
+      expect(catalog.workbook?.sheets.map(s=>[s.name,s.rows])).toEqual([['差异报告',2],['对比范围',2]]);
+      const first=catalog.workbook!.token;
+      await expect(handleImportRequest({...target,action:'compare',token:first,match,mapping:[]},registry,pick)).rejects.toThrow(/工作表/);
+      for(const names of [[],['不存在'],['对比范围','对比范围']]) await expect(select(first,names)).rejects.toThrow();
+      const one=(await select(first,['对比范围'])).preview!;
+      expect(one.total).toBe(2);
+      await expect(select(first,['差异报告'])).rejects.toThrow(/失效/);
+      const names=['对比范围','差异报告'];
+      const both=(await select(one.token,names)).preview!;
+      expect(both.selectedSheets).toEqual(['差异报告','对比范围']);
+      expect(both.total).toBe(4);
+      const compare=(token:string)=>handleImportRequest({...target,action:'compare',token,match,mapping:both.mapping},registry,pick);
+      await expect(compare(one.token)).rejects.toThrow(/失效/);
+      const review=(await compare(both.token)).review!;
+      expect(review.rows.map(r=>[r.position,r.source?.sheet,r.source?.row,r.status])).toEqual([
+        [2,'差异报告',2,'changed'],[3,'差异报告',3,'duplicate'],[4,'对比范围',2,'changed'],[5,'对比范围',3,'duplicate']]);
+      await expect(select(review.token,names)).rejects.toThrow();
+      expect(pick).toHaveBeenCalledTimes(1);
+      const selection=[{position:4,fields:['price']}];
+      await exportDatasetToFile(report,{...target,scope:'review',token:review.token,selection},registry);
+      const [header,...details]=await readSheet(await readFile(report));
+      expect(header[8]).toBe('源工作表');
+      expect(details.filter(r=>r[6]==='是').map(r=>[r[8],r[0],r[3]])).toEqual([['对比范围','2','price']]);
+      const apply={...target,action:'update',token:review.token,selection} as const;
+      const forged={...apply,sheets:['差异报告']};
+      await expect(handleImportRequest(forged,registry,pick)).rejects.toThrow(/参数无效/);
+      await expect(handleImportRequest({...apply,selection:[{position:3,fields:['price']}]},registry,pick)).rejects.toThrow();
+      const recheck=await handleImportRequest({...apply,action:'recheck'},registry,pick);
+      expect(recheck.review!.rows[2].source).toEqual({sheet:'对比范围',row:2});
+      const fresh={...apply,token:recheck.review!.token};
+      await expect(handleImportRequest(apply,registry,pick)).rejects.toThrow(/失效/);
+      const gate={check:()=>{},approve:async()=>writeFile(file,workbook([['sku','price'],['001',90]]))};
+      await expect(handleImportRequest(fresh,registry,pick,gate)).rejects.toThrow();
+      expect(await sql("SELECT price FROM items WHERE tenant='B'")).toEqual([{price:12}]);
+      await writeFile(file,original);
+      expect((await handleImportRequest(fresh,registry,pick,{check:()=>{},approve:async()=>{}})).importedCount).toBe(1);
+      await expect(handleImportRequest(fresh,registry,pick)).rejects.toThrow(/失效/);
+      await expect(handleImportRequest(apply,registry,pick)).rejects.toThrow(/失效/);
+      expect((await sql('SELECT price,note FROM items ORDER BY id')).map(r=>[r.price,r.note]))
+        .toEqual([[10,'keep'],[42,'keep'],[20,'keep']]);
+      expect(await readFile(file)).toEqual(original);
+      const again=(await select((await open()).workbook!.token,names)).preview!;
+      const rerun=(await compare(again.token)).review!;
+      expect(rerun.rows[2].cells.map(c=>c.field)).toEqual(['note']);
+      const next=(await open()).workbook!;
+      await writeFile(file,Buffer.concat([original,Buffer.from('changed')]));
+      await expect(select(next.token,names)).rejects.toThrow();
+      await writeFile(file,original);
+      await sql('ALTER TABLE items ADD COLUMN extra TEXT');
+      await expect(select(next.token,names)).rejects.toThrow(/变化/);
+      await writeFile(file,workbook([['sku','2026','2025','tenant'],['001','20','18','B']]));
+      const numericHeaders=(await open()).preview!;
+      expect(numericHeaders.mapping.map(m=>m.source)).toEqual(['sku','2026','2025','tenant']);
+      expect(numericHeaders.selectedSheets).toEqual(['调价']);
+      await sql('ALTER TABLE items ADD COLUMN amount REAL');
+      await sql("UPDATE items SET amount=12.5, note='12.5' WHERE id=1");
+      await sql('UPDATE items SET amount=12 WHERE id=2');
+      await sql('UPDATE items SET amount=12.5 WHERE id=3');
+      await writeFile(file,workbook([['tenant','sku','amount','note'],
+        ['A','001','12.50','12.50'],['B','001','12.00','keep'],['C','002','12.50000000000000001','keep']]));
+      const amounts=(await open()).preview!;
+      const precise=await handleImportRequest({...target,action:'compare',token:amounts.token,match,
+        mapping:amounts.mapping},registry,pick);
+      expect(precise.review!.rows.map(r=>r.cells.map(c=>c.field))).toEqual([['note'],[],['amount']]);
+    } finally {
+      await registry.disconnectAll();
+      await rm(root,{recursive:true,force:true});
+    }
+  },30000);
 
   it('reviews all 50 XLSX entries by composite key against 200,000 SQLite products, then updates only 29 selected prices', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'connbase-review-'));
@@ -109,6 +216,8 @@ describe('Update existing rows only', () => {
       expect(xml).not.toMatch(/<f[\s>]/);
       expect(xml).toContain('t="inlineStr"');
       const details = await readSheet(bytes);
+      expect(details[0][8]).toBe('源工作表');
+      expect(details.slice(1).every(row=>row[8]==='调价')).toBe(true);
       expect(new Set(details.slice(1).map(row => row[0])).size).toBe(50);
       expect(details[1].slice(3, 7)).toEqual(['price', '10', '20', '是']);
       expect(details.find(row => row[5] === '=2+3')?.[6]).toBe('否');

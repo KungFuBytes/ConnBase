@@ -61,7 +61,7 @@ import { registerSqlScripts } from './sqlScripts';
 import { previewDml } from './dmlPreview';
 import { QueryEdits } from './queryEdits';
 import {bindParameters,hideParameterDetails,type SqlParameter} from '../../shared/utils/sqlParameters';
-import { approveSqlWrite, type WriteTarget } from './production';
+import { approveSqlWrite, ProductionDeclined, type WriteTarget } from './production';
 import { isProduction } from '../../shared/utils/production';
 import { readSqlActivity, validateActivityRequest } from './sqlActivity';
 import { readSlowLog, validateSlowLogRequest } from '../tools/slowLog';
@@ -1081,6 +1081,7 @@ export function registerIpcHandlers(params: {
         },
       });
     } catch (err) {
+      if (err instanceof ProductionDeclined) return { success: false, canceled: true };
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
   });

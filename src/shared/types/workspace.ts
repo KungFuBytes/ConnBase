@@ -149,15 +149,31 @@ export interface ImportSelection {
 
 export type ImportUniqueKey = {index:string; fields:string[]};
 export type ImportMatch = {kind:'primary'} | {kind:'unique';index:string};
+export interface ImportSheet {
+  name: string;
+  rows: number;
+  headers: string[];
+}
+export interface ImportWorkbook {
+  token: string;
+  sheets: ImportSheet[];
+}
+export interface ImportSource {
+  sheet: string;
+  row: number;
+}
 export type ImportRequest = ImportTarget & (
   | { action: 'preview'; mode: ImportMode }
+  | { action: 'sheets'; format: 'xlsx'; token: string; sheets: string[] }
   | { action: 'apply'; token: string; mapping: ImportMapping[] }
   | { action: 'compare'; match: ImportMatch; token: string; mapping: ImportMapping[] }
   | { action: 'recheck' | 'update'; token: string; selection: ImportSelection[] }
 );
 
 export interface ImportDifference {
+  /** Selection identity across the entire batch. Display source for workbooks. */
   position: number;
+  source?: ImportSource;
   matchValues: Record<string, unknown>;
   status: 'changed' | 'unchanged' | 'unmatched' | 'duplicate' | 'missing' | 'conflict' | 'invalid';
   cells: { field: string; original: unknown; proposed: unknown }[];
@@ -185,7 +201,8 @@ export interface ImportPreview {
   uniqueKeys?: ImportUniqueKey[];
   uniqueKeyError?: string;
   total: number;
-  sample: { position: number; values: Record<string, unknown> }[];
+  selectedSheets?: string[];
+  sample: { position: number; source?: ImportSource; values: Record<string, unknown> }[];
   mapping: ImportMapping[];
   columns?: ColumnMeta[];
   script?: string;
@@ -196,6 +213,7 @@ export interface ImportResult {
   canceled?: boolean;
   filePath?: string;
   importedCount?: number;
+  workbook?: ImportWorkbook;
   preview?: ImportPreview;
   review?: ImportReview;
   csvReview?: CsvReviewPage;

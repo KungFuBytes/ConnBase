@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import type { ImportReview, ImportSelection } from '../../../shared/types/workspace';
 import { reviewLabels as labels } from '../../../shared/utils/importMapping';
 import { Alert, Button, DialogBody, DialogFooter } from '../../design-system';
+import { excelLocation } from './ExcelSheets';
 
 const value = (v: unknown) => v === null ? 'NULL' : JSON.stringify(v);
 const id = (position: number, field: string) => JSON.stringify([position, field]);
@@ -13,11 +14,12 @@ interface Props {
   busy: boolean;
   error: string;
   onClose: () => void;
+  onReset?: () => void;
   onExport: (selection: ImportSelection[]) => void;
   onSubmit: (action: 'update' | 'recheck', selection: ImportSelection[]) => void;
 }
 
-export function ImportReviewPanel({ review, matchFields, writeRestriction, busy, error, onClose, onSubmit, onExport }: Props) {
+export function ImportReviewPanel({ review, matchFields, writeRestriction, busy, error, onClose, onSubmit, onExport, onReset }: Props) {
   const [checked, setChecked] = useState(new Set<string>());
   const [page, setPage] = useState(0);
   const count = new Map<string, number>();
@@ -49,6 +51,7 @@ export function ImportReviewPanel({ review, matchFields, writeRestriction, busy,
         <div className="cbui-row break-all">
           <strong>{review.match.kind === 'primary' ? '完整主键' : '唯一索引 · ' + review.match.index}</strong>
           <span>匹配列 · {matchFields.join('、')}</span>
+          {onReset && <Button className="ml-auto" size="sm" disabled={busy} onClick={onReset}>重新选择文件</Button>}
         </div>
         <div className="cbui-row" role="status">
           <strong>共 {review.rows.length} 条</strong>
@@ -69,11 +72,11 @@ export function ImportReviewPanel({ review, matchFields, writeRestriction, busy,
         </div>
         <div className="max-h-[48vh] overflow-auto">
           <table className="cbui-table min-w-[600px]">
-            <thead className="sticky top-0"><tr><th>行号</th><th>匹配键</th><th>状态</th><th>字段 · 数据库旧值 → 文件拟写值</th></tr></thead>
+            <thead className="sticky top-0"><tr><th>{review.rows[0]?.source ? '工作表 · 行号' : '行号'}</th><th>匹配键</th><th>状态</th><th>字段 · 数据库旧值 → 文件拟写值</th></tr></thead>
             <tbody>
               {review.rows.slice(page * 50, (page + 1) * 50).map(row => (
                 <tr key={row.position}>
-                  <td>{row.position}</td>
+                  <td className="max-w-48 break-all">{row.source ? excelLocation(row.source) : row.position}</td>
                   <td className="max-w-52 font-mono break-all whitespace-pre-wrap">{Object.entries(row.matchValues).map(([k, v]) => `${k}=${value(v) ?? '缺失'}`).join('、')}</td>
                   <td>{labels[row.status]}</td>
                   <td className="max-w-80">
@@ -81,7 +84,7 @@ export function ImportReviewPanel({ review, matchFields, writeRestriction, busy,
                       const key = id(row.position, field);
                       return (
                         <label className="cbui-row py-1" key={key}>
-                          <input type="checkbox" aria-label={`第 ${row.position} 行 ${field}`} disabled={busy}
+                          <input type="checkbox" aria-label={(row.source ? excelLocation(row.source) : `第 ${row.position} 行`) + ' ' + field} disabled={busy}
                             checked={checked.has(key)} onChange={e => toggle([key], e.target.checked)} />
                           <span className="font-mono whitespace-pre-wrap">{field} · {value(original)} → {value(proposed)}</span>
                         </label>

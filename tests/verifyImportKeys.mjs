@@ -75,6 +75,21 @@ try {
     assert.equal(request.mode, 'update');
     assert.ok(!Object.hasOwn(request, 'match'));
   };
+  const idle = () => page.waitForFunction(() => !document.querySelector('dialog button[aria-busy="true"]'));
+  const cancelUpdate = async (token, position, checkbox) => {
+    const imported = await page.evaluate(() => window.imported);
+    response = { success: false, canceled: true };
+    await click('确认更新 1 条');
+    await idle();
+    const request = requests.shift();
+    assert.equal(request.action, 'update');
+    assert.equal(request.token, token);
+    assert.deepEqual(request.selection, [{ position, fields: ['qty'] }]);
+    assert.equal(await page.evaluate(() => window.imported), imported);
+    assert.ok(await checkbox.isChecked());
+    assert.ok(await button('确认更新 1 条').isEnabled());
+    assert.equal(await dialog.getByRole('alert').count(), 0);
+  };
   await open('csv');
   assert.equal(await match.count(), 1);
   assert.equal(await match.inputValue(), 'primary');
@@ -82,9 +97,18 @@ try {
   await click('核对差异');
   await page.getByRole('cell', { name: 'id=123' }).waitFor();
   assert.deepEqual(requests.shift().match, primary);
+  const csvQty = field('第 2 行 qty');
+  await csvQty.check();
+  await cancelUpdate('primary', 2, csvQty);
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
-  await open('xlsx');
+  const source = (sheet, row) => ({ sheet, row });
+  const sheetPreview = { ...preview, selectedSheets: ['调价'], total: 4,
+    sample: [2, 3, 4, 5].map(position => ({ ...sample[0], position, source: source('调价', position) })) };
+  await open('xlsx', sheetPreview);
+  const sampleChoice = field('切换预览记录');
+  assert.equal(await sampleChoice.locator('option').first().innerText(), '调价 · 第 2 行');
+  assert.equal(await button('重新选择工作表').count(), 0);
   const qty = field('qty 的转换方式');
   const sku = field('sku 的转换方式');
   const skipId = field('id 的目标字段');
@@ -118,7 +142,7 @@ try {
   }));
   const review = { token: 'review', match: unique, rows: [
     bySku, ...duplicates, { position: 5, matchValues: { shop: 'west', sku: '' }, status: 'missing', cells: [] },
-  ] };
+  ].map(row => ({ ...row, source: source('调价', row.position) })) };
   response = { success: true, review };
   await click('核对差异');
   await page.getByRole('cell', { name: /shop="east".*sku="001"/ }).waitFor();
@@ -135,11 +159,10 @@ try {
   assert.equal(await page.getByRole('cell', { name: '缺少匹配键', exact: true }).count(), 1);
   assert.equal(await page.getByRole('checkbox', { name: /第 [345] 行/ }).count(), 0);
   const selection = [{ position: 2, fields: ['qty'] }];
-  await field('第 2 行 qty').check();
-  assert.ok(!await field('第 2 行 memo').isChecked());
+  await field('调价 · 第 2 行 qty').check();
+  assert.ok(!await field('调价 · 第 2 行 memo').isChecked());
   response = { success: true, review: { ...review, token: 'rechecked' } };
   await click('复核已选');
-  const idle = () => page.waitForFunction(() => !document.querySelector('dialog button[aria-busy="true"]'));
   await idle();
   const recheck = requests.shift();
   assert.equal(recheck.action, 'recheck');
@@ -223,8 +246,166 @@ try {
     await click('取消');
     await dialog.waitFor({ state: 'hidden' });
   }
+  // Both sheets start at physical row 2. Only the host's batch position is
+  // used for selection and submission. Click order must not change that order.
+  const headers = mapping.map(m => m.source);
+  const east = '华东', west = '华西_' + '报价单'.repeat(8);
+  const book = { token: 'catalog', sheets: [
+    { name: '说明', rows: 1, headers: [] },
+    { name: '模板', rows: 0, headers },
+    { name: east, rows: 2, headers },
+    { name: west, rows: 2, headers },
+    { name: '异序', rows: 1, headers: [...headers].reverse() },
+    { name: '全年', rows: 9999, headers },
+  ] };
+  const excel = { ...target, schema: undefined, format: 'xlsx' };
+  const choose = name => field('选择工作表 ' + name);
+  const sheetButton = button('预览所选工作表');
+  const catalog = { success: true, workbook: book, filePath: 'prices.xlsx' };
+  const startBook = async () => {
+    await page.evaluate(input => window.show(input), target);
+    await field('源文件格式').selectOption('xlsx');
+    response = catalog;
+    await click('选择文件并预览');
+    await sheetButton.waitFor();
+    assert.deepEqual(requests.shift(), { ...excel, action: 'preview', mode: 'update' });
+    assert.ok(await sheetButton.isDisabled());
+    assert.equal(await dialog.locator('input:checked').count(), 0);
+  };
+  const close = async () => {
+    await click('取消');
+    await dialog.waitFor({ state: 'hidden' });
+  };
+  const fits = () => dialog.evaluate(node => [node, node.querySelector('.cbui-dialog-body')]
+    .every(el => el.scrollWidth <= el.clientWidth));
+  const paired = { ...preview, token: 'paired', selectedSheets: [east, west], total: 4,
+    sample: [east, east, west, west].map((sheet, i) => ({
+      ...sample[0], position: i + 2, source: source(sheet, i % 2 + 2),
+    })) };
+  const pairedReview = { token: 'paired-review', match: primary, rows: paired.sample.map(({ position, source }, i) =>
+    i % 2 ? { status: 'duplicate', matchValues: { id: 333 }, cells: [], position, source }
+      : { ...changed, matchValues: { id: 120 + i }, position, source }) };
+  requests.length = 0;
+  await startBook();
+  assert.ok(await choose('说明').isDisabled());
+  assert.ok(await choose('模板').isDisabled());
+  assert.match(await dialog.innerText(), /空表或表头无效/);
+  assert.match(await dialog.innerText(), /仅有表头/);
+  await choose(west).focus();
+  await page.keyboard.press('Space');
+  assert.ok(await sheetButton.isEnabled());
+  await choose('异序').check();
+  await page.getByRole('alert').filter({ hasText: '列名或顺序不同' }).waitFor();
+  assert.ok(await sheetButton.isDisabled());
+  await choose('异序').uncheck();
+  await choose('全年').check();
+  await page.getByRole('alert').filter({ hasText: '10,000' }).waitFor();
+  assert.ok(await sheetButton.isDisabled());
+  assert.ok(await fits());
+  await choose('全年').uncheck();
+  response = { success: true, preview: { ...preview, token: 'west', total: 2, selectedSheets: [west],
+    sample: paired.sample.slice(2).map((row, i) => ({ ...row, position: i + 2 })) } };
+  await sheetButton.click();
+  await compare.waitFor();
+  assert.deepEqual(requests.shift(), { ...excel, action: 'sheets', token: 'catalog', sheets: [west] });
+  assert.ok(await fits());
+  await chooseUnique();
+  await skipId.selectOption('skip');
+  await qty.selectOption('integer');
+  await click('重新选择工作表');
+  assert.ok(await sheetButton.isDisabled());
+  assert.equal(await dialog.locator('input:checked').count(), 0);
+  await choose(west).check();
+  await choose(east).check();
+  response = { success: true, preview: paired };
+  await sheetButton.click();
+  await compare.waitFor();
+  assert.deepEqual(requests.shift(), { ...excel, action: 'sheets', token: 'west', sheets: [east, west] });
+  assert.equal(await match.inputValue(), 'primary');
+  assert.equal(await skipId.inputValue(), '0');
+  assert.equal(await qty.inputValue(), 'preserve');
+  assert.deepEqual(await sampleChoice.locator('option').allTextContents(),
+    [east + ' · 第 2 行', east + ' · 第 3 行', west + ' · 第 2 行', west + ' · 第 3 行']);
+  await sampleChoice.selectOption('2');
+  assert.ok(await fits());
+  response = { success: true, review: pairedReview };
+  await compare.click();
+  const eastQty = field(east + ' · 第 2 行 qty');
+  const westQty = field(west + ' · 第 2 行 qty');
+  await westQty.check();
+  assert.ok(!await eastQty.isChecked());
+  assert.deepEqual(requests.shift(), { ...excel, action: 'compare', token: 'paired', mapping, match: primary });
+  assert.equal(await page.getByRole('cell', { name: '重复匹配键', exact: true }).count(), 2);
+  assert.equal(await page.getByRole('checkbox', { name: /第 3 行/ }).count(), 0);
+  assert.ok(await fits());
+  await click('导出差异报告');
+  await idle();
+  assert.deepEqual(reports.shift().selection, [{ position: 4, fields: ['qty'] }]);
+  await cancelUpdate('paired-review', 4, westQty);
+  assert.ok(!await eastQty.isChecked());
+  response = { success: true, importedCount: 1 };
+  await click('确认更新 1 条');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.deepEqual(requests.shift(), { ...excel, action: 'update', token: 'paired-review',
+    selection: [{ position: 4, fields: ['qty'] }] });
+  assert.equal(await page.evaluate(() => window.imported), 2);
+
+  for (const invalid of [
+    { ...paired, token: book.token }, { ...paired, selectedSheets: [west, east] }, { ...paired, total: 5 },
+    { ...paired, mapping: [...mapping].reverse() },
+    { ...paired, sample: paired.sample.map((v, i) => i === 2 ? { ...v, source: source(west, 4) } : v) },
+  ]) {
+    await startBook();
+    await choose(east).check();
+    await choose(west).check();
+    response = { success: true, preview: invalid };
+    await sheetButton.click();
+    await page.getByRole('alert').filter({ hasText: '所选范围不符' }).waitFor();
+    assert.equal(requests.shift().action, 'sheets');
+    assert.equal(await compare.count(), 0);
+    await close();
+  }
+  await startBook();
+  await choose(east).check();
+  await choose(west).check();
+  response = { success: true, preview: paired };
+  await sheetButton.click();
+  await compare.waitFor();
+  assert.equal(requests.shift().action, 'sheets');
+  response = { success: true, review: { ...pairedReview, rows: pairedReview.rows.map((v, i) =>
+    i === 2 ? { ...v, position: 2, source: source(east, 2) } : v) } };
+  await compare.click();
+  await page.getByRole('alert').filter({ hasText: '重新选择文件' }).waitFor();
+  assert.equal(await westQty.count(), 0);
+  assert.equal(requests.shift().action, 'compare');
+  await close();
+  await startBook();
+  await choose(east).check();
+  await click('重新选择文件');
+  assert.equal(await choose(east).count(), 0);
+  response = { success: true, preview: sheetPreview, filePath: 'single.xlsx' };
+  await click('选择文件并预览');
+  await compare.waitFor();
+  assert.equal(requests.shift().action, 'preview');
+  assert.equal(await button('重新选择工作表').count(), 0);
+  await close();
+  await startBook();
+  await choose(east).check();
+  let finish;
+  response = new Promise(resolve => { finish = resolve; });
+  await sheetButton.click();
+  assert.ok(await choose(east).isDisabled());
+  await page.evaluate(input => window.show(input), { ...target, tableOrCollection: 'next_items' });
+  await field('源文件格式').waitFor();
+  finish({ success: true, preview: paired });
+  await idle();
+  assert.equal(requests.shift().action, 'sheets');
+  assert.equal(await compare.count(), 0);
+  assert.equal(await field('源文件格式').inputValue(), 'csv');
+  await close();
+  assert.equal(requests.length, 0);
   assert.deepEqual(errors, []);
-  console.log('PASS — CSV, Excel and JSON import keys, mapping validation, field review, update, export, read-only and stale results');
+  console.log('PASS — import keys, single and multi-sheet selection, batch row identities, review, update, export and stale results');
 } finally {
   await browser.close();
 }
