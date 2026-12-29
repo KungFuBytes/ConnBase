@@ -61,7 +61,7 @@ export function extensionLabel({ runtime }: PluginExtension) {
   switch (runtime.type) {
     case 'quickjs': case 'wasm': return runtime.bindings ? (runtime.type==='quickjs'?'QuickJS':'WebAssembly')+' 连接工具' : label;
     case 'protocol': return label + ' · ' + (runtime.tls ? 'TLS' : 'TCP 明文') + ' · ' + portLabel(runtime.defaultPort);
-    case 'stdio': return label + ' · ' + runtime.service;
+    case 'stdio': return label + ' · ' + runtime.service + ' · 协议 v' + runtime.protocolVersion;
     case 'pipeline': return label + ' · ' + runtime.steps.length + ' 步';
   }
 }

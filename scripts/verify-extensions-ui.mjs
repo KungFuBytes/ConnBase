@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -53,7 +53,8 @@ async function pick(path) {
 }
 async function install(example, id, check) {
   console.log('Installing', example);
-  await pick(example === 'word-panel' ? packPanel(project,profile,example,env) : join(samples, example + '.cbp'));
+  await pick(example === 'word-panel' ? packPanel(project,profile,example,env)
+    : example==='native-panel'?join(profile,'native-panel.cbp'):join(samples, example + '.cbp'));
   await click('导入本地插件');
   const dialog = page.getByRole('dialog');
   await dialog.getByText(id, {exact:true}).waitFor();
@@ -77,16 +78,47 @@ async function run(text) {
 
 try {
   await mkdir(evidence, { recursive:true });
-  let program = join(evidence, 'reverse.exe');
-  if (!existsSync(program) || process.platform !== 'win32') {
-    program = join(profile, process.platform === 'win32' ? 'reverse.exe' : 'reverse');
-    execFileSync('go', ['build', '-o', program, join(samples, 'stdio', 'main.go')],
-      { cwd:project, env:{ ...env, GOPROXY:'off', GOTOOLCHAIN:'local' }, windowsHide:true });
-  } else {
-    const tempProgram = join(profile, 'reverse.exe');
-    await copyFile(program, tempProgram);
-    program = tempProgram;
-  }
+  const build = (source, name) => {
+    const exe = join(profile, name+(process.platform==='win32'?'.exe':''));
+    execFileSync('go', ['build', '-o', exe, source],
+      {cwd:project,env:{...env,GOPROXY:'off',GOTOOLCHAIN:'local'},windowsHide:true});
+    return exe;
+  };
+  const source = join(samples,'stdio','main.go');
+  const program = build(source,'reverse');
+  const demo = await readFile(source,'utf8');
+  // Only the private test copy pauses between real progress requests.
+  const slowSource = join(profile,'slow.go');
+  await writeFile(slowSource,demo.replace('"os"','"os"\n "time"')
+    .replace('seq++','seq++\n time.Sleep(1150*time.Millisecond)'));
+  const slowProgram=build(slowSource,'slow');
+  const wrongSource=join(profile,'mismatch.go');
+  await writeFile(wrongSource,demo.replace('"example.reverse"','"example.not-reverse"'));
+  const wrongProgram=build(wrongSource,'mismatch');
+  const nativePanel=join(profile,'native-panel');
+  await mkdir(nativePanel);
+  const nativeSpec=JSON.parse(await readFile(join(samples,'stdio','manifest.json'),'utf8'));
+  nativeSpec.id='example.go-panel';
+  nativeSpec.name='本机进度测试';
+  nativeSpec.permissions.push('ui:panel');
+  nativeSpec.extension.ui=true;
+  await writeFile(join(nativePanel,'manifest.json'),JSON.stringify(nativeSpec));
+  await writeFile(join(nativePanel,'panel.html'),`<button>运行任务</button><button>取消任务</button><output></output>
+    <script>
+    const [start,stop]=document.querySelectorAll('button');
+    const status=document.querySelector('output');
+    start.onclick=()=>parent.postMessage({type:'connbase.run',id:'test',text:'0123456789abcdefghij'},'*');
+    stop.onclick=()=>parent.postMessage({type:'connbase.cancelRun',id:'test'},'*');
+    window.onmessage=({source,data})=>{
+      if(source!==parent||data?.id!=='test')return;
+      status.textContent=data.type==='connbase.progress'?data.percent+'%':data.error||data.result.text;
+    };
+    </script>`);
+  execFileSync(process.execPath,[join(project,'dist-sdk','cli.cjs'),'pack',nativePanel,join(profile,'native-panel.cbp')],
+    {env,windowsHide:true,stdio:'pipe'});
+  const panelSource=join(profile,'panel.go');
+  await writeFile(panelSource,(await readFile(slowSource,'utf8')).replace('example.go-reverse',nativeSpec.id));
+  const nativeProgram=build(panelSource,'native-panel');
   createOfflineProfile(profile);
   desktop = await _electron.launch({
     executablePath, env, cwd:project, timeout:35000,
@@ -267,6 +299,39 @@ try {
   await run('abc');
   await page.getByText('cba', {exact:true}).waitFor();
   await shot('stdio');
+  await pick(wrongProgram);
+  await click('更换程序');
+  await run('test');
+  await page.getByText(/本机程序握手失败/).waitFor();
+  await pick(slowProgram);
+  await click('更换程序');
+  const text='0123456789abcdefghij';
+  const progress=page.getByRole('progressbar',{name:'本机程序进度'});
+  await desktop.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1024,660));
+  await page.waitForFunction(()=>innerWidth<=1024);
+  const dismiss=button('关闭提示');
+  for(let i=await dismiss.count();i>0 && await dismiss.count();i--)
+    await dismiss.first().click({timeout:1500}).catch(()=>{});
+  await dismiss.first().waitFor({state:'hidden',timeout:8000});
+  await run(text);
+  await progress.waitFor();
+  await shot('native-progress');
+  await page.locator('button[title="切换深色主题"]').click();
+  await shot('native-dark');
+  await button('停止').focus();
+  await page.keyboard.press('Enter');
+  await page.getByText('已停止，本次结果已丢弃。').waitFor();
+  await progress.waitFor({state:'hidden'});
+  await run(text);
+  await progress.waitFor();
+  await page.getByText(text.split('').reverse().join(''),{exact:true}).waitFor({timeout:20000});
+  await progress.waitFor({state:'hidden'});
+  await page.locator('button[title="切换浅色主题"]').click();
+  await pick(program);
+  await click('更换程序');
+  await run('测试😁ok');
+  await page.getByText('ko😁试测',{exact:true}).waitFor();
+  console.log('PASS — native handshake, wrong binary, progress, stop, retry beyond 10s and Unicode');
   await writeFile(program, 'changed binary');
   await run('abc');
   await page.getByText(/本机程序已变化/).waitFor();
@@ -274,6 +339,19 @@ try {
   await button('绑定程序').waitFor();
   assert.ok(await button('运行').isDisabled());
   console.log('PASS — bind, run Go stdio, unbind');
+  await openLibrary();
+  await install('native-panel',nativeSpec.id,[/process:local/,/ui:panel/]);
+  await pick(nativeProgram);
+  await click('绑定程序',card(nativeSpec.id));
+  await button('解除绑定',card(nativeSpec.id)).waitFor();
+  const [guest]=await Promise.all([desktop.waitForEvent('window',{timeout:15000}),click('在独立窗口打开',card(nativeSpec.id))]);
+  const controls=guest.frameLocator('iframe');
+  await controls.getByText('运行任务').click();
+  await controls.locator('output').filter({hasText:/\d+%/}).waitFor({timeout:8000});
+  await controls.getByText('取消任务').click();
+  await controls.getByText('运行已取消').waitFor({timeout:5000});
+  await guest.close();
+  console.log('PASS — native panel consent, progress acknowledgement, cancellation and discarded response');
 } catch (error) {
   if (page && !page.isClosed()) {
     console.error((await page.locator('body').innerText().catch(() => '')).slice(-1600));

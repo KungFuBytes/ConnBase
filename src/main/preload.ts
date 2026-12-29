@@ -110,6 +110,11 @@ const api: NexusApi = {
     protocolDelete:id=>ipcRenderer.invoke('protocol:delete',id),
     protocolSend:(id,text,requestId)=>ipcRenderer.invoke('protocol:send',id,text,requestId),
     run: request => ipcRenderer.invoke('plugins:run', request),
+    onProgress: listener => {
+      const handler = (_event:IpcRendererEvent, value:{requestId:string;percent:number}) => listener(value);
+      ipcRenderer.on('plugins:progress',handler);
+      return () => { ipcRenderer.removeListener('plugins:progress',handler); };
+    },
     cancel: requestId => ipcRenderer.invoke('plugins:cancel', requestId),
   },
   tools: {

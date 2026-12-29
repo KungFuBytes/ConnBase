@@ -109,7 +109,7 @@ it('精确限定清单、权限顺序、驱动及本地服务字段', () => {
     { entry: 'index.wasm' }, { tls: 'true' }, { tls: undefined }, { host: 'localhost' },
   ]) expect(() => build({ ...protocol, extension: { ...protocol.extension, runtime: { ...runtimes.protocol, ...patch } } }, code)).toThrow();
   for (const service of ['', 'Service', '../demo', 'run cmd', 'a..b', 'a'.repeat(101)]) {
-    expect(() => build({ ...stdio, extension: { ...stdio.extension, runtime: { type: 'stdio', service } } }, undefined, panel)).toThrow();
+    expect(() => build({ ...stdio, extension: { ...stdio.extension, runtime: { type: 'stdio', service, protocolVersion:1 } } }, undefined, panel)).toThrow();
   }
   expect(() => build({ ...protocol, kind: 'tool' }, code)).toThrow();
   for (const spec of [protocol, stdio]) {

@@ -30,7 +30,7 @@ it('limits view declarations to supported slots and keeps snapshot and role inpu
     expect(()=>validate({...compute,views:invalid})).toThrow();
   }
   expect(()=>validate({...compute,views,bindings:[binding]})).toThrow();
-  expect(()=>validate({type:'stdio',service:'local',views})).toThrow();
+  expect(()=>validate({type:'stdio',service:'local',protocolVersion:1,views})).toThrow();
   for(const invalid of [{workbench:'工作页',result:'结果'},[views[0],views[0]],[null],[{...views[0],label:' x'}],
     [{...views[1],id:'Bad/Id'}],[{...views[1],slot:'panel'}],[{...views[0],extra:'field'}],
     [views[0],{...views[2],id:views[0].id}],[views[0],{...views[1],label:views[0].label}],

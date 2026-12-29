@@ -58,8 +58,9 @@ export class ScriptHost {
     requireValid(members.length===job.members.length && members.every((p,i)=>identity(p)===identity(job.members[i])),changed);
   }
 
-  async run(request: ScriptRequest, checkAccess?: () => void,snapshot?:ViewContext): Promise<ScriptResponse> {
-    return this.execute(request,false,checkAccess,snapshot);
+  async run(request: ScriptRequest, checkAccess?: () => void,snapshot?:ViewContext,
+    onProgress?:(percent:number)=>void): Promise<ScriptResponse> {
+    return this.execute(request,false,checkAccess,{snapshot,onProgress});
   }
 
   // Separate from the renderer's text, workbench and connection entry points.
@@ -69,7 +70,7 @@ export class ScriptHost {
     const spec=toolActions(tool.extension).find(a=>a.id===action);
     requireValid(spec && request.text==='' && !request.binlog && !request.workbenchId,'未声明该插件动作');
     const call={action,arguments:checkActionInput(spec,args)};
-    return this.execute(request,false,checkAccess,undefined,call);
+    return this.execute(request,false,checkAccess,{call});
   }
 
   // Only the main-process binding authority calls this entry after validating all roles.
@@ -78,7 +79,8 @@ export class ScriptHost {
     return this.execute(request,true,checkAccess);
   }
 
-  private async execute(request:ScriptRequest,bound:boolean,checkAccess?:()=>void,snapshot?:ViewContext,call?:ActionCall):Promise<ScriptResponse> {
+  private async execute(request:ScriptRequest,bound:boolean,checkAccess?:()=>void,
+    {snapshot,call,onProgress}:{snapshot?:ViewContext;call?:ActionCall;onProgress?:(percent:number)=>void}={}):Promise<ScriptResponse> {
     requireValid(isRecord(request) && Object.keys(request).every(key => allowed.has(key)) &&
       typeof request.requestId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(request.requestId) &&
       typeof request.scriptHash === 'string' && typeof request.text === 'string' &&
@@ -117,7 +119,7 @@ export class ScriptHost {
         for (const step of steps) {
           check();
           requireValid(Buffer.byteLength(text)<=limits.maxTextBytes,'上一步输出超过下一步的输入上限');
-          result=await compute(step,text,this.tools,this.worker,controller.signal,this.grants,view,call);
+          result=await compute(step,text,this.tools,this.worker,controller.signal,this.grants,{view,call,onProgress});
           check();
           text=asText(result);
         }

@@ -20,14 +20,19 @@ export function resolveMembers(root:LocalTool,installed:LocalTool[]) {
 
 export async function compute(tool:LocalTool,text:string,store:LocalToolStore,
   worker:string,signal:AbortSignal,grants?:ExtensionGrants,
-  view?:import('../../shared/types/localTools').ViewContext,call?:import('../../../sdk').ActionCall):Promise<ScriptResult> {
+  {view,call,onProgress}:{
+    view?:import('../../shared/types/localTools').ViewContext;
+    call?:import('../../../sdk').ActionCall;
+    onProgress?:(percent:number)=>void;
+  }={}):Promise<ScriptResult> {
   const runtime=tool.extension?.runtime;
   requireValid(runtime,'无效的计算工具');
   const {code}=store.extensionFiles(tool);
   if (runtime.type==='stdio') {
     requireValid(grants,'未配置本机程序');
     const program=grants.executable(tool);
-    return runProgram(program,text,signal).catch(error => {
+    const identity={id:tool.id,version:tool.version,service:runtime.service,protocolVersion:runtime.protocolVersion};
+    return runProgram(program,identity,text,signal,onProgress).catch(error => {
       if (!signal.aborted) reportPluginFailure('execution_failed',tool);
       throw error;
     });

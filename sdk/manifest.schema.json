@@ -755,9 +755,10 @@
     "stdio": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "service"],
+      "required": ["type", "service", "protocolVersion"],
       "properties": {
         "type": { "const": "stdio" },
+        "protocolVersion": { "const": 1 },
         "service": { "type": "string", "maxLength": 100, "pattern": "^[a-z0-9]+(?:[.-][a-z0-9]+)*$" }
       }
     },

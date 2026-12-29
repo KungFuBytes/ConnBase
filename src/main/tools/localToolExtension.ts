@@ -126,9 +126,10 @@ function runtimeConfig(runtime: Record<string, unknown>, id: string): ExtensionR
       return { type, entry, defaultPort, tls, deviceModels:[...deviceModels] };
     }
     case 'stdio':
-      exact(runtime, 'type', 'service');
+      exact(runtime, 'type', 'service', 'protocolVersion');
+      requireValid(runtime.protocolVersion === 1, '本机程序只支持协议版本 1');
       requireValid(typeof service === 'string' && service.length <= 100 && ID.test(service), '本地服务标识无效');
-      return { type, service };
+      return { type, service, protocolVersion:1 };
     case 'pipeline': {
       exact(runtime, 'type', 'steps');
       requireValid(Array.isArray(steps) && steps.length >= 2 && steps.length <= 8, '组合工具需要 2 至 8 个步骤');

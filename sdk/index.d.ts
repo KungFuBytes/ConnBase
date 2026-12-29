@@ -136,7 +136,7 @@ export type ComputeRuntime =
   | { type: 'wasm'; entry: 'index.wasm'; views?: ToolViews; actions?:ToolAction[] }
   | { type: 'pipeline'; steps: PipelineSteps };
 export type ProtocolRuntime = { type: 'protocol'; entry: 'index.mjs'; defaultPort: number; tls: boolean; deviceModels?: string[] };
-export type StdioRuntime = { type: 'stdio'; service: string };
+export type StdioRuntime = { type: 'stdio'; service: string; protocolVersion: 1 };
 export type ExtensionRuntime = ConnectorRuntime | ComputeRuntime | ProtocolRuntime | StdioRuntime
   | { type: 'binlog'; entry: 'index.mjs' }
   | { type: 'binlog-filter'; filter: BinlogFilter };
@@ -271,6 +271,8 @@ export type ProtocolRequest = { type: 'json'; value: { hex: string } &
   ({ untilHex: string; length?: never } | { length: number; untilHex?: never }) };
 export type ProtocolRun = (input: ProtocolInput) => ProtocolRequest | ScriptResult;
 export type PanelRequest = { type: 'connbase.run'; id: string; text: string };
+export type PanelCancelRun = { type: 'connbase.cancelRun'; id: string };
+export type PanelProgress = { type: 'connbase.progress'; id: string; percent: number };
 export type EditFields=Partial<Record<'name'|'note'|'color'|'host'|'username'|'password'|'database',string>> & {port?:number};
 export type EditField=
   | {key:'port';type:'integer';min:number;max:number}
@@ -370,5 +372,17 @@ export type PanelStorageReply = {type:'connbase.storageResult';id:string} &
   ({value:string|null;error?:never}|{error:string;value?:never});
 export type PanelReply = { type: 'connbase.result'; id: string } &
   ({ result: ScriptResult; error?: never } | { result?: never; error: string });
-export type StdioRequest = { jsonrpc: '2.0'; id: string; method: 'run'; params: { text: string } };
-export type StdioResponse = { jsonrpc: '2.0'; id: string; result: ScriptResult };
+export type StdioIdentity = Pick<StdioRuntime,'protocolVersion'|'service'> & {id:string;version:string};
+export type StdioHello = StdioIdentity & {capabilities:['run','progress','cancel']};
+export type StdioRequest = {jsonrpc:'2.0';id:string} & (
+  | {method:'initialize';params:{protocolVersion:1}}
+  | {method:'connect'|'disconnect';params:Record<string,never>}
+  | {method:'run';params:{text:string}}
+);
+export type StdioResponse = {jsonrpc:'2.0';id:string} & (
+  | {result:StdioHello|{connected:boolean}|ScriptResult}
+  | {error:{code:number;message:string}}
+);
+export type StdioCancel = {jsonrpc:'2.0';method:'cancel';params:{requestId:string}};
+export type StdioProgress = {jsonrpc:'2.0';id:number;method:'progress';params:{requestId:string;percent:number}};
+export type StdioProgressAck = {jsonrpc:'2.0';id:number;result:{accepted:true}};

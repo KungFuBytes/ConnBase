@@ -40,7 +40,7 @@ async function fixture(native=false,observe=false,workspace=false){
       {...runtimes.quickjs,services:['workspace:tabs','workspace:files'],views:[
         {id:'review',label:'复核',slot:'workbench'},{id:'rows',label:'数据',slot:'result'}]}:observe?{...runtimes.quickjs,services:['events:queries','events:plugins','clipboard:read','files:read','network:https://api.example.org','browser:https://api.example.org']}:runtimes.quickjs,ui:true,ai:false}};
   const done=deferred<{result:string}>(),answer=deferred<boolean>();
-  const scripts={run:vi.fn((_request:{requestId:string})=>done.promise),cancel:vi.fn()};
+  const scripts={run:vi.fn((_request:{requestId:string},_check?:unknown,_view?:unknown,_progress?:(value:number)=>void)=>done.promise),cancel:vi.fn()};
   const lookup=vi.fn(()=>tool);
   const confirm=vi.fn(()=>answer.promise);
   const pin=vi.fn(():()=>boolean=>()=>true);
@@ -55,7 +55,7 @@ async function fixture(native=false,observe=false,workspace=false){
   const view=window.contentView.addChildView.mock.calls[0][0];
   const sender=view.webContents;
   const handlers=new Map<string,(event:object,...args:unknown[])=>Promise<unknown>>(sender.ipc.handle.mock.calls);
-  const run=(frame=sender.mainFrame)=>handlers.get('panels:run')!({sender,senderFrame:frame},'input');
+  const run=(frame=sender.mainFrame)=>handlers.get('panels:run')!({sender,senderFrame:frame},'input','host-run');
   const show=()=>panels.place(owner,token,bounds);
   const hide=()=>panels.place(owner,token,null);
   return {panels,tool,lookup,scripts,confirm,answer,done,window,parent,owner,token,mount,view,sender,run,show,hide,handlers,pin};
@@ -259,6 +259,41 @@ it('cancels an active request exactly once and drops a late successful result',a
   expect(f.sender.isDestroyed()).toBe(true);
   f.done.resolve({result:'late'});
   await expect(pending).rejects.toThrow(/关闭/);
+});
+
+it('correlates native progress and cancellation with one panel invocation and drops a late reply',async()=>{
+  const f=await fixture(true);
+  f.show();
+  f.answer.resolve(true);
+  const pending=f.run();
+  await Promise.resolve();
+  const [{requestId},,,progress]=f.scripts.run.mock.calls[0];
+  const cancel=f.handlers.get('panels:cancelRun')!;
+  const event={sender:f.sender,senderFrame:f.sender.mainFrame};
+  expect(()=>cancel({...event,senderFrame:{}},'host-run')).toThrow();
+  cancel(event,'other');
+  expect(f.scripts.cancel).not.toHaveBeenCalled();
+  progress!(33);
+  expect(f.sender.send).toHaveBeenCalledWith('panels:progress','host-run',33);
+  cancel(event,'host-run');
+  cancel(event,'host-run');
+  expect(f.scripts.cancel).toHaveBeenCalledExactlyOnceWith(requestId);
+  progress!(88);
+  expect(f.sender.send).not.toHaveBeenCalledWith('panels:progress','host-run',88);
+  f.done.resolve({result:'discard'});
+  await expect(pending).rejects.toThrow(/取消/);
+  f.panels.closeAll();
+});
+
+it('allows cancellation while native confirmation is open without launching the program',async()=>{
+  const f=await fixture(true);
+  f.show();
+  const pending=f.run();
+  f.handlers.get('panels:cancelRun')!({sender:f.sender,senderFrame:f.sender.mainFrame},'host-run');
+  f.answer.resolve(true);
+  await expect(pending).rejects.toThrow(/取消/);
+  expect(f.scripts.run).not.toHaveBeenCalled();
+  f.panels.closeAll();
 });
 
 it.each(['hide','close'])('rechecks native permission after a pending user prompt and %s',async action=>{

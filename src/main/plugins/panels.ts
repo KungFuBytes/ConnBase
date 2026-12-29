@@ -211,6 +211,8 @@ export class PluginPanels {
     const contents=target.webContents;
     const subscriptions=new Map<EventService,EventSubscription>();
     let requestId:string|undefined;
+    let requestToken:string|undefined;
+    let cancelled=false;
     let closed=false,reported=false;
     const current=()=>!owner.isDestroyed() && !parent.isDestroyed() && parent.mainFrame===frame;
     const services=panelServices(tool.extension);
@@ -322,7 +324,7 @@ export class PluginPanels {
       owner.off('closed',close);
       parent.off('did-start-navigation',navigate);
       parent.off('render-process-gone',close);
-      if(requestId)this.scripts.cancel(requestId);
+      if(requestId && !cancelled)this.scripts.cancel(requestId);
       if(view && !owner.isDestroyed())owner.contentView.removeChildView(view);
       if(win && !win.isDestroyed())win.destroy();
       if(view && !contents.isDestroyed())contents.close({waitForBeforeUnload:false});
@@ -519,10 +521,19 @@ export class PluginPanels {
         catch(error){return {error:storageFailure(error)};}
       });
     }
-    contents.ipc.handle('panels:run',async(event,text:unknown)=>{
+    contents.ipc.handle('panels:cancelRun',(event,token:unknown)=>{
+      check(event);
+      if(!requestId || token!==requestToken || cancelled)return;
+      cancelled=true;
+      this.scripts.cancel(requestId);
+    });
+    contents.ipc.handle('panels:run',async(event,text:unknown,token:unknown)=>{
       check(event);
       requireValid(!view || view.getVisible(),'请先切换到插件面板');
-      requireValid(!requestId && typeof text==='string','任务忙或输入无效');
+      requireValid(!requestId && typeof text==='string' && typeof token==='string' &&
+        /^[a-zA-Z0-9_-]{1,80}$/.test(token),'任务忙或输入无效');
+      requestToken=token;
+      cancelled=false;
       requestId=randomUUID();
       try{
         if(tool.extension!.runtime.type==='stdio'){
@@ -530,10 +541,15 @@ export class PluginPanels {
           check(event);
           requireValid(!view || view.getVisible(),expired);
         }
-        const {result}=await this.scripts.run({id,version,scriptHash,text,requestId});
+        requireValid(!cancelled,'运行已取消');
+        const {result}=await this.scripts.run({id,version,scriptHash,text,requestId},undefined,undefined,percent=>{
+          if(!cancelled && !closed && requestToken===token && !contents.isDestroyed())
+            contents.send('panels:progress',token,percent);
+        });
         check(event);
+        requireValid(!cancelled,'运行已取消');
         return result;
-      }finally{requestId=undefined;}
+      }finally{requestId=undefined;requestToken=undefined;}
     });
     try{
       await contents.loadURL(shell);

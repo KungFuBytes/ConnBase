@@ -66,7 +66,7 @@ CBP 是 ZIP 文件。根目录包含 `manifest.json`、声明的固定入口、�
 | quickjs | entry 为 index.mjs | run({text}) 返回 ScriptResult |
 | wasm | entry 为 index.wasm | 跨语言纯计算，详见下文 |
 | protocol | entry 为 index.mjs，另有 defaultPort 整数、tls 布尔值，可选 deviceModels 型号列表 | 只处理报文，请求和应答各调用一次 |
-| stdio | service 为小写标识 | 本机单次 JSON-RPC 2.0 调用，包内没有程序 |
+| stdio | `service` 为小写标识，`protocolVersion` 固定为 1 | 本机 JSON-RPC 2.0 任务，包内没有程序 |
 | pipeline | steps 为有序的 2 至 8 个 {id,version} | 串联指定版本的计算插件，包内没有程序 |
 
 ### 签名连接器
@@ -133,7 +133,24 @@ ScriptResult 序列化后上限 256 KiB。text 结果只有 type 和字符串 te
 
 ### 本机程序
 
-绑定只接受用户亲自选择的可执行文件。程序具有本地用户权限，必须来自可信来源。插件包不能携带程序、路径、环境变量或参数。每次调用前核对程序摘要，禁止 shell 拼接。发送一行 UTF-8 JSON，形如 {"jsonrpc":"2.0","id":"随机标识","method":"run","params":{"text":"abc"}}。标准输出只写一行 {"jsonrpc":"2.0","id":"原标识","result":{"type":"text","text":"ABC"}} 后正常退出。失败或输出超限会丢弃结果。取消只终止本次启动的程序。用户需自行准备本机程序。
+绑定只接受用户亲自选择的可执行文件。**程序具有当前系统用户权限**，必须先审查来源及实现。插件包不能携带程序、路径、环境变量或参数。桌面端每次调用都核对程序摘要，使用独立临时目录，直接启动程序且不通过 shell。仅提供临时目录、语言和必要的系统目录变量。示例见 [Go 文本倒序](../examples/sdk/stdio/main.go)。
+
+`runtime` 只含 `type: "stdio"`、`service`、`protocolVersion: 1`。协议版本、插件版本和清单版本分别校验。未声明协议或仍按单条 `run` 请求实现的程序不能使用。一个进程只服务一次用户授权的任务，任务结束即关闭。不共享会话，不接收宿主数据库连接或凭据。
+
+双方使用 UTF-8 JSON-RPC 2.0，每条消息独占一行。标准输出只写协议消息。请求和响应使用相同的 `id`。宿主分配字符串标识，程序上报进度时使用从 1 开始的整数标识。下面各步只列出 `method`、`params` 和预期的 `result`。
+
+| 方法 | 请求参数 | 正常结果 |
+| --- | --- | --- |
+| `initialize` | `{"protocolVersion":1}` | `{"protocolVersion":1,"id":"example.go-reverse","version":"1.1.0","service":"example.reverse","capabilities":["run","progress","cancel"]}`。标识、版本和服务须与安装包完全一致，能力列表按此顺序填写。这是协议校验，不能证明程序来源 |
+| `connect` | `{}` | `{"connected":true}`。只在握手通过后发送 |
+| `run` | `{"text":"abc"}` | `{"type":"text","text":"cba"}` 或其他合法 `ScriptResult`。只有进入此步才传入用户文本 |
+| `disconnect` | `{}` | `{"connected":false}`。宿主收到后关闭标准输入，程序应正常退出 |
+
+`connect` 和 `disconnect` 应支持重复调用。长任务用 `progress` 请求上报 `{"requestId":"本次 run 的 id","percent":25}`，百分比为 0 至 100 的严格递增整数。每次都需等宿主返回 `{"accepted":true}` 才能上报下一次。进度不允许携带文本、路径或业务数据。不要将请求内容写入错误或日志。
+
+- 握手、连接、断开、等待退出各限 5 秒。运行期间超过 30 秒没有新进度或结果会超时，含准备和清理的任务总时限为 10 分钟。单行响应最多 257 KiB，结果序列化后最多 256 KiB。
+- 运行中取消或超时时，宿主发送无 `id` 的 `cancel` 通知，参数为 `{"requestId":"本次 run 的 id"}`，随后关闭标准输入。程序应停止工作、释放资源并退出。400 毫秒后仍未结束，宿主将终止本次启动的进程。程序需自行清理衍生进程和打开的资源。
+- 任一步失败可返回 JSON-RPC `error`。协议失败、响应错配、额外输出、异常退出或取消都将丢弃结果。宿主不回显程序的错误正文或标准错误输出。
 
 ### 自定义界面
 
@@ -144,6 +161,8 @@ ScriptResult 序列化后上限 256 KiB。text 结果只有 type 和字符串 te
 声明 `extension.ui: true` 和 `ui:panel` 时必须包含 `panel.html`。用户可在工作台标签或独立窗口打开同一个包。每个实例使用独立的内存会话和沙箱 iframe，可使用内联 CSS、JavaScript 和已声明的包内资源，不加载外部资源。面板没有桌面 IPC、凭据、当前连接或其他插件的接口。
 
 面板用 `parent.postMessage({type:"connbase.run",id:"run-1",text:"输入"},"*")` 请求运行本插件。id 长度 1 至 80，使用英文字母、数字、短横线和下划线。响应为 `{type:"connbase.result",id,result}` 或 `{type:"connbase.result",id,error}`。面板应核对 `event.source === parent` 和 id，用 `textContent` 显示结果。同一实例一次只运行一个任务，stdio 面板每次调用仍需用户确认。
+
+面板可用 `{type:"connbase.cancelRun",id:"run-1"}` 取消当前请求。宿主按面板实例和本次调用核对标识，丢弃取消后的进度与结果。仍在等待确认时取消，不会启动程序。运行中的本机程序上报进度时，面板会收到 `{type:"connbase.progress",id:"run-1",percent:25}`。进度达到 100 后仍需等待最终 `connbase.result`。
 
 桌面切换标签或打开弹窗时，工作台面板保留已有输入和结果，隐藏期间拒绝新调用。按 Esc 把键盘焦点还给桌面，按 Ctrl+K 打开快速跳转。关闭标签或独立窗口、停用或替换插件、锁定工作区时，宿主销毁相应实例、取消任务并丢弃迟到的响应。
 

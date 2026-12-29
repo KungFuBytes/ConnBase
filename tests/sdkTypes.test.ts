@@ -237,7 +237,13 @@ it('插件入口可在没有 Node、DOM 和宿主声明的 TypeScript 项目中�
     const protocol: ProtocolRun = ({ phase, text }) => phase === 'encode'
       ? { type: 'json', value: { hex: '01', length: 1 } } : { type: 'text', text };
     const panel = ({ id, text }: PanelRequest): PanelReply => ({ type: 'connbase.result', id, result: transform({ text }) });
-    const service = ({ id, params }: StdioRequest): StdioResponse => ({ jsonrpc: '2.0', id, result: transform(params) });
+    const service = ({ id, method, params }: StdioRequest): StdioResponse => {
+      if (method === 'initialize') return {jsonrpc:'2.0',id,result:{
+        protocolVersion:params.protocolVersion, id:'demo.user', version:'1.0.0', service:'demo.reports',
+        capabilities:['run','progress','cancel']}};
+      if (method === 'run') return {jsonrpc:'2.0',id,result:transform(params)};
+      return {jsonrpc:'2.0',id,result:{connected:method==='connect'}};
+    };
     // @ts-expect-error Exactly one framing strategy is required.
     const framing: ProtocolRequest = { type: 'json', value: { hex: '01', length: 1, untilHex: '0a' } };
     const analysis: Run<'mysql-binlog'> = ({ events }) => ({

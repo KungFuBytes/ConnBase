@@ -101,7 +101,13 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
     frame.srcdoc = '<!DOCTYPE html><html lang="'+current.locale+'" data-cb-theme="'+current.theme+'">'+
       '<meta http-equiv="Content-Security-Policy" content="'+policy+'">'+(base?'<base href="'+base+'">':'')+
       '<style>'+styles+'</style>'+panelBridge+dropBridge+(base?styleBridge:'')+html;
-    let busy=false,saving=false,started=0,count=0;
+    let saving=false,started=0,count=0;
+    let runSequence=0;
+    let task:{id:string;token:string;cancelled:boolean}|undefined;
+    ipcRenderer.on('panels:progress',(_event,token:string,percent:number)=>{
+      if(task && !task.cancelled && token===task.token)
+        frame.contentWindow?.postMessage({type:'connbase.progress',id:task.id,percent},'*');
+    });
     let observeStart=0,observeCount=0;
     let copying=false;
     window.addEventListener('message',async event=>{
@@ -115,6 +121,13 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
             ipcRenderer.send('panels:ack',subscription,batch);
             break;
           }
+        }
+        return;
+      }
+      if(event.data?.type==='connbase.cancelRun'){
+        if(task && !task.cancelled && task.id===event.data.id && Object.keys(event.data).length===2){
+          task.cancelled=true;
+          void ipcRenderer.invoke('panels:cancelRun',task.token).catch(()=>{});
         }
         return;
       }
@@ -190,13 +203,16 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
         return;
       }
       const send=(out:object)=>frame.contentWindow?.postMessage({type:'connbase.result',id,...out},'*');
-      if (busy) return send({error:'请等待当前任务完成'});
+      if (task) return send({error:'请等待当前任务完成'});
       if (typeof text!=='string' || new TextEncoder().encode(text).length>scriptLimits.maxTextBytes)
         return send({error:'请输入 64 KiB 内的文本'});
-      busy=true;
-      try { send({result:await ipcRenderer.invoke('panels:run',text)}); }
-      catch { send({error:'执行失败，检查插件是否可用及输入是否合法'}); }
-      finally { busy=false; }
+      task={id,token:String(++runSequence),cancelled:false};
+      try {
+        const result=await ipcRenderer.invoke('panels:run',text,task.token);
+        send(task.cancelled?{error:'运行已取消'}:{result});
+      }
+      catch { send({error:task.cancelled?'运行已取消':'执行失败，检查插件是否可用及输入是否合法'}); }
+      finally { task=undefined; }
     });
     document.body.appendChild(frame);
   } catch {

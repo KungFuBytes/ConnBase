@@ -324,7 +324,11 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     return {result,taskSource};
   });
   handle('plugins:run',async(request:ScriptRequest)=>{
-    const response=await scripts.run(request);
+    const target=window()!.webContents;
+    const response=await scripts.run(request,undefined,undefined,percent=>{
+      if(target.isDestroyed() || window()?.webContents!==target)scripts.cancel(request.requestId);
+      else target.send('plugins:progress',{requestId:request.requestId,percent});
+    });
     const connection=request.binlog?.connectionId;
     const session=connection && registry.getSession(connection);
     const taskSource=snapshots.tasks.capture(request,response.result,()=>{

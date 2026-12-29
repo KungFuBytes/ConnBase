@@ -73,7 +73,7 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 | `node cli.cjs init filebox --filesystem` | 文件柜 | 启动临时服务，验证两个提供方的分页、内容和版本检查。 |
 | `node cli.cjs init echo --protocol` | RESP 消息编解码 | 使用下文的离线样本 |
 | `node cli.cjs init pipeline --pipeline` | 英文大写转换后统计词频 | 在桌面端安装同来源、指定版本的 upper 和 words，再运行组合 |
-| `node cli.cjs init service --stdio` | 通过本机 Go 程序倒序文本 | 审查 main.go 后自行编译，在桌面端绑定可信程序 |
+| `node cli.cjs init reverse --stdio` | 通过本机 Go 程序倒序文本 | [审查源码、编译、绑定](#运行本机程序示例)，核对身份与任务进度 |
 
 保留示例标识可以直接测试组合。改名后需同步修改组合的 steps，每步必须指定不同的插件和确切版本。不需要内置 AI 时将 `extension.ai` 改为 `false` 并移除 `permissions` 中的 `ai:tool`。面板和 AI 权限同时出现时，`ui:panel` 排在 `ai:tool` 前面。
 
@@ -279,6 +279,22 @@ node cli.cjs run event-count events.json
 node cli.cjs pack event-count event-count.cbp
 ```
 
+## 运行本机程序示例
+
+先确认本机已安装 Go 1.21 或更新版本。在解压后的 SDK 目录用 PowerShell 生成示例并打开源码检查。在确认源码可信后执行构建命令。
+
+```powershell
+node cli.cjs init reverse --stdio
+Get-Content reverse/main.go
+node cli.cjs check reverse
+node cli.cjs pack reverse reverse.cbp
+go build -o reverse.exe reverse/main.go
+```
+
+打开扩展中心，导入 `reverse.cbp`。核对标识 `example.go-reverse`、版本 `1.1.0`、服务 `example.reverse` 和协议版本 1。点击「绑定程序」并选择自己编译的 `reverse.exe`。打开工具输入 `abc`，预期返回 `cba`。
+
+构建包只含清单，不含可执行文件。改插件名、服务或版本时，同步修改 [main.go](../examples/sdk/stdio/main.go) 的握手结果，重新编译并绑定。查看[本机程序协议](../docs/PLUGIN_API_1_3.md#本机程序)了解进度确认、取消与退出方式。
+
 ## 安装和发布
 
 在「扩展中心 → 导入本地插件」选择生成的 CBP，核对信息后确认安装。独立工具在「工具箱」中运行。带界面的插件可在扩展中心选择「在工作台打开面板」或「在独立窗口打开」。
@@ -287,4 +303,4 @@ node cli.cjs pack event-count event-count.cbp
 
 在本地导入经过核对的包。CBP 包含可读的算法源码，请勿打入密钥或真实业务数据。
 
-随包附带 [开发契约与运行接口](../docs/PLUGIN_API_1_3.md)、[清单 Schema](manifest.schema.json)、[TypeScript 声明](index.d.ts) 和七份模板。编辑器可以单独关联 Schema，请勿在 manifest.json 内添加 $schema。类型声明只用于开发期。QuickJS 没有 require、外部依赖加载或原生系统接口。stdio 调用的程序具有本地用户权限，请自行审查并保管。
+随包附带 [开发契约与运行接口](../docs/PLUGIN_API_1_3.md)、[清单 Schema](manifest.schema.json)、[TypeScript 声明](index.d.ts) 和各类型模板。编辑器可以单独关联 Schema，请勿在 manifest.json 内添加 $schema。类型声明只用于开发期。QuickJS 没有 require、外部依赖加载或原生系统接口。stdio 调用的程序具有本地用户权限，请自行审查并保管。

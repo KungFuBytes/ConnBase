@@ -18,6 +18,10 @@
 .qs-label .qs-limit,.qs-analysis .qs-limit {color:color-mix(in srgb,#e14f3a 75%,var(--cb-text))}
 .qs-wait {display:flex;align-items:center;justify-content:center;flex-direction:column;gap:9px;height:100%;padding:10px;text-align:center}
 .qs-wait svg {color:var(--cb-accent)}
+.qs-wait:has(progress) {flex-direction:row-reverse;justify-content:flex-end;height:auto;padding:12px 14px}
+.qs-wait progress {appearance:none;flex:1;min-width:0;height:6px;border:0;border-radius:4px;overflow:hidden}
+.qs-wait progress::-webkit-progress-bar {background:var(--cb-border)}
+.qs-wait progress::-webkit-progress-value {background:var(--cb-primary);border-radius:4px}
 .qs-none,.qs-output {padding:12px 14px}
 .qs-output {font:13px / 1.65 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .qs-table table {width:100%;font-size:13px;user-select:text}

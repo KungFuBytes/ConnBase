@@ -33,7 +33,7 @@
 | `quickjs`、`wasm` | `entry` 分别为 `index.mjs`、`index.wasm` | 无 | 独立运行 |
 | `quickjs`、`wasm` 带 `bindings` | 与上行相同，每个角色必须单独授权 | `connections:bind` 和所需的读取权限 | 按驱动、能力和已保存连接的来源匹配 |
 | `pipeline` | `steps` 指定 2 至 8 个标识唯一、版本精确的独立计算插件 | 无 | 检查同来源的组合成员 |
-| `stdio` | `service` 为服务标识 | `process:local` | 用户单独绑定本机程序 |
+| `stdio` | `service` 为服务标识，`protocolVersion` 必须为数值 `1` | `process:local` | 手动绑定[本机程序](../docs/PLUGIN_API_1_3.md#本机程序)，不访问宿主连接 |
 
 `connector`、`protocol`、`binlog`、`binlog-filter` 的 `ui` 和 `ai` 必须为 `false`。`stdio` 禁止开启 AI。按启用的功能在基础权限后依次追加 `ui:panel`、面板服务列表和 `ai:tool`。面板需要 `panel.html`。用户分别授权各项服务和 AI 调用。
 

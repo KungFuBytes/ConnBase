@@ -24,6 +24,7 @@ export const TEXT_LIMIT = scriptLimits.maxTextBytes;
 // Clearing the id before cancellation also discards a completion already in the IPC queue.
 export function useScriptRun() {
   const active = useRef<string | null>(null);
+  const [progress,setProgress]=useState<number>();
   const source=useRef<string|undefined>(undefined);
   const forget=useCallback(()=>{
     if(source.current)void getApi().plugins.forgetTask(source.current).catch(()=>{});
@@ -44,7 +45,14 @@ export function useScriptRun() {
     const requestId = crypto.randomUUID();
     forget();
     active.current = requestId;
+    setProgress(undefined);
+    let unsubscribe:(()=>void)|undefined;
     try {
+      if(tool.extension?.runtime.type==='stdio'){
+        unsubscribe=getApi().plugins.onProgress(update=>{
+          if(active.current===requestId && update.requestId===requestId)setProgress(update.percent);
+        });
+      }
       const route=workbenchId?{workbenchId}:{};
       const response = tokens ? await getApi().plugins.runBound({tool:bindingRef(tool),requestId,text,tokens,...route})
         : await getApi().plugins.run({
@@ -59,10 +67,11 @@ export function useScriptRun() {
     } catch (error) {
       if (active.current === requestId) throw error;
     } finally {
+      unsubscribe?.();
       if (active.current === requestId) active.current = null;
     }
   }
-  return { run, cancel, forget };
+  return { run, cancel, forget, progress };
 }
 
 export function ScriptOutput({ value }: { value: ScriptResult }) {
@@ -95,8 +104,8 @@ export function ExtensionRunner({tool,initial,workspace}: {tool:LocalTool;initia
   const [response,setResult]=useState<ScriptResponse>();
   const result=response?.result;
   const [error, setError] = useState('');
-  const [status, setStatus] = useState<'idle' | 'running' | 'stopped'>('idle');
-  const busy = status === 'running';
+  const [status, setStatus] = useState<'idle' | 'running' | 'stopping' | 'stopped'>('idle');
+  const busy = status === 'running' || status === 'stopping';
   const privileges = useExtensionActions(tool, busy);
   const count=connectionBindings(tool.extension).length;
   const [tokens,setTokens]=useState<string[]>([]);
@@ -112,7 +121,10 @@ export function ExtensionRunner({tool,initial,workspace}: {tool:LocalTool;initia
     setStatus('running');
     try {
       const response = await runner.run(tool,input,undefined,count?tokens:undefined,workspace);
-      if (!response) return;
+      if (!response) {
+        setStatus(current=>current==='stopping'?'stopped':current);
+        return;
+      }
       setResult(response);
     } catch (err) {
       setError(formatError(err).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''));
@@ -121,7 +133,7 @@ export function ExtensionRunner({tool,initial,workspace}: {tool:LocalTool;initia
   }
   function stop() {
     runner.cancel();
-    setStatus('stopped');
+    setStatus(tool.extension?.runtime.type==='stdio'?'stopping':'stopped');
   }
 
   return <section className="qs-panel" aria-label={tool.name}>
@@ -132,7 +144,7 @@ export function ExtensionRunner({tool,initial,workspace}: {tool:LocalTool;initia
         {workspace && <p>{tool.author} · {tool.id}</p>}
         <p>{tool.description}</p>
       </div>
-      {busy ? <Button onClick={stop}><Square/>停止</Button>
+      {busy ? <Button onClick={stop} disabled={status==='stopping'}><Square/>{status==='stopping'?'正在停止…':'停止'}</Button>
         : <Button variant="primary" disabled={!ready || bytes > TEXT_LIMIT} onClick={run}><Play/>运行</Button>}
     </div>
     {tool.extension && <div className="px-run-access">
@@ -157,6 +169,11 @@ export function ExtensionRunner({tool,initial,workspace}: {tool:LocalTool;initia
         <div className="qs-result" aria-live="polite">
           {error ? <p role="alert" className="ct-error">{error}</p>
             : response ? <TaskOutput key={response.taskSource} producer={tool.id} response={response} render={ScriptOutput}/>
+            : busy && runner.progress!==undefined ?
+              <div className="qs-wait" role="status">
+                <progress aria-label="本机程序进度" value={runner.progress} max={100} className="max-w-full"/>
+                {runner.progress===100?'等待程序退出…':'已完成 '+runner.progress+'%'}
+              </div>
             : <div className="qs-wait" role="status">{busy ? <><Loader2 className="animate-spin"/>正在运行…</>
               : <><Braces/>{status === 'stopped' ? '已停止，本次结果已丢弃。' : '点击「运行」后在这里查看结果。'}</>}</div>}
         </div>

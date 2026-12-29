@@ -76,6 +76,7 @@ export interface NexusApi {
   security: import('./security').SecurityApi;
   plugins: ExtensionApi & import('./pluginSnapshot').SnapshotApi & {
     run(request: ScriptRequest): Promise<ScriptResponse>;
+    onProgress(listener:(update:{requestId:string;percent:number})=>void):()=>void;
     cancel(requestId: string): Promise<void>;
   };
   tools: {
