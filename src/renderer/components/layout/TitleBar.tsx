@@ -1,9 +1,11 @@
 import {fileTab,defaultFiles} from '../workbench/fileTab';
 import { UpdateCenter } from './UpdateCenter';
 import {WorkspaceSyncDialog} from '../modals/WorkspaceSyncDialog';
+import {useSyncSchedule} from '../modals/SyncSchedule';
 import React, { useState } from 'react';
 import {
   History, LayoutGrid, Blocks, PanelsTopLeft, MessagesSquare, Cloud,
+  CloudAlert, CloudCog,
   Maximize2,
   Minimize2,
   Minus,
@@ -39,6 +41,10 @@ export function WindowControls() {
 
 export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityOpen }) => {
   const [sync,setSync]=useState(false);
+  const schedule=useSyncSchedule();
+  const issue=schedule.failed || schedule.job?.paused || schedule.job?.retry;
+  const syncTitle=schedule.failed?'无法读取定时上传状态':schedule.job?.paused?'定时上传已暂停':
+    schedule.job?.retry?'定时上传将在下次检查时重试':schedule.job?'已开启定时上传':'';
   const page = useAppStore(s => s.page);
   const navigate = useAppStore(s => s.navigate);
   const sidebarTab = useAppStore(s => s.sidebarTab);
@@ -151,8 +157,8 @@ export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityO
           {activeStatus?.status === 'connected' && <button onClick={handleNewQuery} title={files?'浏览文件 (Ctrl+T)':'新建查询 (Ctrl+T)'}><Terminal /></button>}
         </>}
         <button className="cb-find" title="快速跳转 (Ctrl+K)" onClick={() => setCommandPaletteOpen(true)}><Search /><span>快速跳转</span><kbd>Ctrl K</kbd></button>
-        {isElectronAvailable() && <button type="button" title="同步工作台" aria-label="同步工作台" onClick={()=>setSync(true)}>
-          <Cloud/>
+        {isElectronAvailable() && <button type="button" title={syncTitle?syncTitle+' · 同步工作台':'同步工作台'} aria-description={syncTitle||undefined} aria-label="同步工作台" onClick={()=>setSync(true)}>
+          {issue?<CloudAlert style={{color:'var(--cb-warning)'}}/>:schedule.job?<CloudCog/>:<Cloud/>}
         </button>}
         {isElectronAvailable() && <button type="button" title="安全与隐私" aria-label="安全与隐私" onClick={onSecurityOpen}>
           <Shield />
@@ -176,7 +182,7 @@ export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityO
         {isElectronAvailable() && <WindowControls />}
       </div>
     </header>
-    {sync && <WorkspaceSyncDialog close={()=>setSync(false)}/>}
+    {sync && <WorkspaceSyncDialog schedule={schedule} close={()=>setSync(false)}/>}
     </>
   );
 };

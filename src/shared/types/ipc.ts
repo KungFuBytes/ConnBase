@@ -339,6 +339,10 @@ export interface NexusApi {
     syncPreview: (request:import('./sync').SyncRequest)=>Promise<import('./sync').SyncPreview|null>;
     syncApply: (request:import('./sync').SyncRequest,id:string)=>Promise<void>;
     syncCancel: ()=>Promise<void>;
+    syncStatus: ()=>Promise<import('./sync').SyncScheduleStatus|null>;
+    syncCheck: (id:string)=>Promise<import('./sync').ScheduleResult>;
+    syncRemove: (id:string)=>Promise<void>;
+    onSyncChanged: (listener:()=>void)=>()=>void;
     getHistory: () => Promise<HistoryEntry[]>;
     addHistory: (entry: Omit<HistoryEntry, 'id' | 'executedAt'>) => Promise<HistoryEntry>;
     clearHistory: () => Promise<void>;

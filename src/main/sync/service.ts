@@ -1,9 +1,11 @@
 import {randomUUID} from 'node:crypto';
-import type {SyncRequest,SyncPreview} from '../../shared/types/sync';
+import {syncIntervals,type SyncRequest,type SyncPreview,type WebDavDestination,
+  type SchedulePause,type SyncScheduleStatus,type ScheduleResult} from '../../shared/types/sync';
+import {targetKey,contentKey,type StoredSchedule} from './schedule';
 import type {AppStore} from '../storage/appStore';
 import {decodeSnapshot,encodeSnapshot} from './envelope';
 import {counts} from './snapshot';
-import {checksum,davUrl,readFileTarget,requireTag,webdav,writeFileTarget,type SyncTransport} from './transport';
+import {DavRefusal,checksum,davUrl,readFileTarget,requireTag,webdav,writeFileTarget,type SyncTransport} from './transport';
 
 type PickFile=(send:boolean)=>Promise<string|null>;
 type Pending={
@@ -22,19 +24,117 @@ function inputs(req:SyncRequest){
     throw Error('同步口令需为 10 至 128 个字符，不能全为空白。');
   const d=req.destination;
   if(d.kind==='webdav')davUrl(d);
-  return JSON.stringify([d.kind,req.direction,req.includeSql,req.applySettings]);
+  if(req.scheduleMinutes!==undefined && (d.kind!=='webdav'||req.direction!=='send'||!syncIntervals.includes(req.scheduleMinutes)))
+    throw Error('定时上传仅支持保存到 WebDAV，请核对间隔。');
+  return checksum(JSON.stringify([d.kind,req.direction,req.includeSql,req.applySettings,req.scheduleMinutes,
+    password,d.kind==='webdav'?d.secret:undefined]));
 }
-const identity=(req:SyncRequest,path:string)=>checksum(JSON.stringify([req.destination.kind,path,
-  req.destination.kind==='webdav'?req.destination.username:undefined]));
+const identity=(req:SyncRequest,path:string)=>req.destination.kind==='webdav'?
+  targetKey(req.destination):checksum(path);
 
-/** Only the approved target, revision and content digest live between calls. No password or query cache. */
+/** Keep only a fingerprint of the reviewed options between calls. No password or query cache. */
 export class SyncService{
   private pending?:Pending;
   private active?:AbortController;
 
   constructor(private store:AppStore,private pick:PickFile,private dav:SyncTransport=webdav){}
 
+  private automatic?:string;
+  private clock?:{id:string;next:number;retry?:boolean;paused?:SchedulePause};
+
+  status():SyncScheduleStatus|null{
+    const job=this.store.syncSchedule;
+    if(!job)return null;
+    const {id,location,minutes,includeSql,lastUpload}=job;
+    const tick=this.clock?.id===id?this.clock:undefined;
+    return {id,location,minutes,includeSql,lastUpload,paused:job.paused??tick?.paused,
+      running:this.automatic===id,retry:!!tick?.retry,nextCheck:tick?.next??lastUpload+minutes*60000};
+  }
+
+  removeSchedule(id:string){
+    if(this.active && !this.automatic)throw Error('当前正在同步，请先停止同步。');
+    this.store.stopSchedule(id);
+    if(this.automatic===id)this.active?.abort();
+  }
+
+  shutdown(){
+    this.pending=undefined;
+    this.active?.abort();
+  }
+
+  /** Only a successful conditional write followed by an exact readback advances the receipt. */
+  private async upload(dest:WebDavDestination,signal:AbortSignal,raw:string,tag?:string,job?:StoredSchedule){
+    const target=targetKey(dest);
+    await this.dav.write(dest,signal,raw,tag);
+    try{
+      signal.throwIfAborted();
+      const saved=await this.dav.read(dest,signal);
+      signal.throwIfAborted();
+      if(saved?.raw!==raw)throw Error();
+      if(job)requireTag(saved);
+      this.store.recordSync({target,digest:checksum(raw)},job && {...job,lastUpload:Date.now()});
+    }catch{throw Error('上传后未能确认版本。请重新下载核对，勿直接重复上传。');}
+  }
+
+  /** A timer cannot approve a new endpoint, change scope, or supersede a manual preview. */
+  async scheduled(session?:AbortSignal,forceId?:string):Promise<ScheduleResult>{
+    if(session?.aborted)return 'deferred';
+    const job=this.store.syncSchedule,status=this.status();
+    if(forceId!==undefined && (!job||job.id!==forceId))throw Error('定时上传已变化，请重新打开。');
+    if(!job || !status || status.paused || this.active || (!forceId && status.nextCheck>Date.now()) ||
+      (this.pending && this.pending.expires>=Date.now() && !this.pending.session?.aborted))return 'deferred';
+    const id=this.automatic=job.id;
+    const next=()=>Date.now()+job.minutes*60000;
+    this.clock={id,next:next()};
+    const revision=this.store.syncRevision;
+    try{
+      return await this.run<ScheduleResult>(session,async signal=>{
+        let failure:SchedulePause|'retry'='snapshot';
+        try{
+          const data=this.store.syncSnapshot(job.includeSql);
+          const content=contentKey(data);
+          if(content===job.content)return 'unchanged';
+          failure='credentials';
+          const {dest,password}=this.store.openSchedule(id);
+          const digest=this.store.lastSync(job.target);
+          failure='remote';
+          if(!digest)throw Error();
+          failure='retry';
+          const existing=await this.dav.read(dest,signal);
+          signal.throwIfAborted();
+          failure='remote';
+          if(!existing || checksum(existing.raw)!==digest)throw Error();
+          const tag=requireTag(existing);
+          if(this.store.syncRevision!==revision)return 'deferred';
+          failure='snapshot';
+          const raw=await encodeSnapshot(data,password);
+          signal.throwIfAborted();
+          if(this.store.syncRevision!==revision)return 'deferred';
+          failure='verify';
+          await this.upload(dest,signal,raw,tag,{...job,content});
+          return 'uploaded';
+        }catch(error){
+          if(signal.aborted && failure!=='verify')return 'deferred';
+          if(error instanceof DavRefusal)failure=error.reason;
+          if(failure==='retry'){
+            this.clock={id,next:next(),retry:true};
+            return 'retry';
+          }
+          // Keep a local stop even if the workspace cannot be written. A later
+          // launch must still verify the old receipt before making another PUT.
+          this.clock={id,next:next(),paused:failure};
+          try{this.store.stopSchedule(id,failure);}catch{/* keep the original file */}
+          return 'paused';
+        }
+      });
+    }finally{
+      this.automatic=undefined;
+      if(!this.clock.retry && !this.clock.paused)this.clock={id,next:next()};
+    }
+  }
+
   cancel(){
+    if(this.automatic)return;
     this.pending=undefined;
     this.active?.abort();
   }
@@ -75,7 +175,9 @@ export class SyncService{
       const plan=send?{...counts(data),conflicts:[],skipped:0}:this.store.previewSnapshot(data);
       const id=randomUUID();
       this.pending={id,path,options,revision,target,digest,expires:Date.now()+180000,session};
-      return {id,location:path,createdAt:data.createdAt,counts:plan,
+      const job=this.store.syncSchedule;
+      const scheduleEffect=!job?undefined:!send?'pause':req.scheduleMinutes?'replace':job.target===target?'remove':undefined;
+      return {id,location:path,createdAt:data.createdAt,counts:plan,scheduleEffect,
         items:data.connections.map(c=>({name:c.name,env:c.env,type:c.type,host:c.host,port:c.port})),
         titles:data.snippets.map(s=>s.title),
         destinationCounts:send&&remote?counts(remote):undefined,
@@ -103,18 +205,14 @@ export class SyncService{
       if(send){
         if(file)await decodeSnapshot(file.raw,req.password);
         check();
-        const raw=await encodeSnapshot(this.store.syncSnapshot(req.includeSql),req.password);
+        const data=this.store.syncSnapshot(req.includeSql);
+        const raw=await encodeSnapshot(data,req.password);
         check();
         if(dest.kind==='file')return writeFileTarget(path,raw,signal);
         if(this.store.lastSync(p.target)!==p.digest)throw Error(remoteChanged);
-        await this.dav.write(dest,signal,raw,file?requireTag(file):undefined);
-        try{
-          signal.throwIfAborted();
-          const saved=await this.dav.read(dest,signal);
-          signal.throwIfAborted();
-          if(saved?.raw!==raw)throw Error();
-          this.store.recordSync({target:p.target,digest:checksum(raw)});
-        }catch{throw Error('上传后未能确认版本。请重新下载核对，勿直接重复上传。');}
+        const job=req.scheduleMinutes?
+          this.store.prepareSchedule(dest,req.password,req.scheduleMinutes,req.includeSql,data):undefined;
+        await this.upload(dest,signal,raw,file?requireTag(file):undefined,job);
       }else{
         if(!file || !p.digest)throw Error(stale);
         const remote=await decodeSnapshot(file.raw,req.password);

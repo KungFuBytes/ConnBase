@@ -1,4 +1,6 @@
 import {snapshot,merge,validReceipts,type SyncReceipt,type Snapshot} from '../sync/snapshot';
+import {validSchedule,openSchedule,sealSchedule,type StoredSchedule} from '../sync/schedule';
+import type {SyncInterval,WebDavDestination,SchedulePause} from '../../shared/types/sync';
 import {validPluginLocale} from '../../shared/plugins/localization';
 import {isNetworkRef,openProfile,routeProfiles,sealProfile,validProfiles,type StoredProfile} from './networkProfiles';
 import type {NetworkDraft,NetworkProfile} from '../../shared/types/network';
@@ -27,6 +29,7 @@ import {
 
 interface PersistedState {
   syncReceipts?:SyncReceipt[];
+  syncSchedule?:StoredSchedule;
   networkProfiles?:StoredProfile[];
   csvTasks?: StoredCsvTask[];
   objectPins?: StoredObjectPin[];
@@ -131,8 +134,9 @@ export class AppStore {
       const parsed = JSON.parse(this.crypto.openWorkspace(raw)) as PersistedState;
       if (parsed?.version !== STORE_VERSION ||
           !Object.keys(parsed).every(key => ['version', 'connections', 'groups', 'tagNames', 'history', 'snippets',
-            'syncReceipts', 'networkProfiles', 'settings', 'objectPins', 'transferRecoveries', 'activityArchives', 'csvTasks'].includes(key)) ||
+            'syncReceipts', 'syncSchedule', 'networkProfiles', 'settings', 'objectPins', 'transferRecoveries', 'activityArchives', 'csvTasks'].includes(key)) ||
           !validReceipts(parsed.syncReceipts) ||
+          !validSchedule(parsed.syncSchedule) ||
           !validProfiles(parsed.networkProfiles) ||
           !Array.isArray(parsed.connections) ||
           !parsed.connections.every(isStoredConnection) ||
@@ -233,7 +237,7 @@ export class AppStore {
 
   clearCredentials(): void {
     const networkProfiles=this.state.networkProfiles?.map(({credential,...p})=>({...p,revision:uuidv4()}));
-    this.commit({ ...this.state,networkProfiles, connections: this.state.connections.map(removeCredentials) });
+    this.commit({ ...this.state,networkProfiles, syncSchedule:undefined, connections: this.state.connections.map(removeCredentials) });
   }
 
   getTagNames(): string[] {
@@ -257,8 +261,30 @@ export class AppStore {
     return rows;
   }
 
-  recordSync(receipt:SyncReceipt){
-    this.commit({...this.state,syncReceipts:this.receipts(receipt)});
+  get syncSchedule(){return this.state.syncSchedule && {...this.state.syncSchedule};}
+
+  prepareSchedule(dest:WebDavDestination,password:string,minutes:SyncInterval,includeSql:boolean,data:Snapshot){
+    return sealSchedule(this.crypto,dest,password,minutes,includeSql,data);
+  }
+
+  openSchedule(id:string){
+    const job=this.state.syncSchedule;
+    if(!job || job.id!==id || job.paused)throw Error('定时上传已变化，请重新打开。');
+    return openSchedule(this.crypto,job);
+  }
+
+  stopSchedule(id:string,paused?:SchedulePause){
+    const job=this.state.syncSchedule;
+    if(!job || job.id!==id)throw Error('定时上传已变化，请重新打开。');
+    this.commit({...this.state,syncSchedule:paused?{...job,paused}:undefined});
+  }
+
+  recordSync(receipt:SyncReceipt,schedule?:StoredSchedule){
+    if(schedule && (!validSchedule(schedule)||schedule.target!==receipt.target))throw Error('定时上传配置无效。');
+    const previous=this.state.syncSchedule;
+    // A manual upload to this exact target supersedes the scheduled scope and credentials.
+    const syncSchedule=schedule??(previous?.target===receipt.target?undefined:previous);
+    this.commit({...this.state,syncSchedule,syncReceipts:this.receipts(receipt)});
   }
 
   previewSnapshot(data:Snapshot){return merge(this.state,data,false).plan;}
@@ -266,7 +292,9 @@ export class AppStore {
   mergeSnapshot(data:Snapshot,applySettings:boolean,receipt?:SyncReceipt){
     const {plan,patch}=merge(this.state,data,applySettings);
     const syncReceipts=receipt?this.receipts(receipt):this.state.syncReceipts;
-    this.commit({...this.state,...patch,syncReceipts});
+    // Never automatically forward newly restored data to a previously approved endpoint.
+    const previous=this.state.syncSchedule;
+    this.commit({...this.state,...patch,syncReceipts,syncSchedule:previous?{...previous,paused:'restored'}:undefined});
     return plan;
   }
 

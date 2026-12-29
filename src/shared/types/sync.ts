@@ -1,6 +1,23 @@
+export const syncIntervals=[1,5,15,30,60,360,1440] as const;
+export type SyncInterval=typeof syncIntervals[number];
+export type SchedulePause='restored'|'remote'|'verify'|'credentials'|'snapshot';
+export interface SyncScheduleStatus {
+  id:string;
+  location:string;
+  minutes:SyncInterval;
+  includeSql:boolean;
+  lastUpload:number;
+  nextCheck:number;
+  running:boolean;
+  retry:boolean;
+  paused?:SchedulePause;
+}
+export type ScheduleResult='deferred'|'unchanged'|'uploaded'|'paused'|'retry';
+export type WebDavDestination={kind:'webdav';url:string;username:string;secret:string};
+
 export type SyncDestination =
   | {kind:'file'}
-  | {kind:'webdav';url:string;username:string;secret:string};
+  | WebDavDestination;
 
 export interface SyncRequest {
   direction:'send'|'receive';
@@ -8,6 +25,7 @@ export interface SyncRequest {
   password:string;
   includeSql:boolean;
   applySettings:boolean;
+  scheduleMinutes?:SyncInterval;
 }
 
 export interface SyncCounts {
@@ -22,6 +40,7 @@ export interface SyncPlan extends SyncCounts {
   skipped:number;
 }
 export interface SyncPreview {
+  scheduleEffect?:'replace'|'remove'|'pause';
   id:string;
   location:string;
   createdAt:string;

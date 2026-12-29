@@ -44,6 +44,7 @@ async function serve(){
     if(req.url!=='/workspace.cbsync'||req.headers.authorization!==auth||req.headers.cookie){
       errors.push('unexpected HTTP request');res.writeHead(403).end();return;
     }
+    if(mode==='denied'){res.writeHead(401).end();return;}
     if(mode==='redirect'){res.writeHead(302,{Location:'/unwanted'}).end();return;}
     if(mode==='oversize'){res.writeHead(200,{'Content-Length':15*1024*1024}).end();return;}
     if(mode==='wait'){
@@ -289,6 +290,110 @@ try{
   assert.deepEqual(await state(),restored);
   assert.deepEqual(errors,[]);
   console.log('PASS lock aborts pending HTTPS, no restore after unlock, untrusted TLS rejected before sending credentials');
+  await app.close();
+  env.NODE_EXTRA_CA_CERTS=join(work,'fixture.pem');
+  await boot('b');
+  const schedule=()=>page.evaluate(()=>window.nexusApi.workspace.syncStatus());
+  const setup=async()=>{
+    await ready(true,true);
+    assert.equal(await field('定时上传').inputValue(),'');
+    await field('定时上传').selectOption('1');
+    await preview('预览上传');
+    await dialog().getByText(/应用密码和同步口令仅加密保存在本机/).waitFor();
+    await shot('schedule-review');
+    await apply('上传并开启定时任务');
+  };
+  const prior=remote;
+  await setup();
+  const scheduled=await schedule();
+  assert.ok(scheduled.minutes===1 && scheduled.includeSql && scheduled.location===url);
+  assert.equal(scheduled.nextCheck-scheduled.lastUpload,60000);
+  for(const value of [user,secret,phrase,auth,dbSecret,'SELECT 37']){
+    assert.ok(!JSON.stringify(scheduled).includes(value));
+    assert.ok(!(await readFile(join(work,'b','nexusdb-store.json'),'utf8')).includes(value));
+  }
+  const initialWrites=updates;
+  await saveQuery('新增的收藏','SELECT 47');
+  await app.close();
+  await boot('b');
+  assert.equal((await schedule()).id,scheduled.id);
+  await click('同步工作台');
+  await dialog().getByText(/下次检查/).waitFor();
+  await shot('schedule-active');
+  await click('取消');
+  assert.equal(updates,initialWrites);
+  console.log('PASS scheduled scope, readback, encrypted local settings and restart. Waiting for the real one-minute timer.');
+  const limit=Date.now()+85000;
+  while(Date.now()<limit && (updates===initialWrites || (await schedule()).running))
+    await new Promise(done=>setTimeout(done,300));
+  const after=await schedule();
+  assert.equal(updates,initialWrites+1);
+  assert.ok(after.lastUpload>=scheduled.nextCheck && !after.running && !after.retry && !after.paused);
+  assert.ok(!remote.includes('SELECT 47'));
+  const traffic=requests;
+  await click('同步工作台');
+  await click('立即检查');
+  await dialog().getByText(/内容没有变化/).waitFor();
+  assert.equal(requests,traffic);
+  await click('取消');
+  await ready(false,true);
+  await preview('预览恢复');
+  await dialog().getByText(/恢复后将暂停本机定时上传/).waitFor();
+  await dialog().getByText('查看快照中的连接和 SQL 标题').click();
+  await dialog().getByText('SQL · 新增的收藏',{exact:true}).waitFor();
+  await click('取消');
+  console.log('PASS real HTTPS scheduled upload after restart, skip unchanged, remotely verified new saved query');
+
+  await page.evaluate(pass=>window.nexusApi.security.configure('',pass,5,true),master);
+  await saveQuery('锁定时不得上传','SELECT 53');
+  const scheduledStart=requests,initialStops=stopped;
+  mode='wait';
+  await click('同步工作台');
+  await click('立即检查');
+  for(let n=0;n<100 && requests===scheduledStart;n++)await new Promise(done=>setTimeout(done,20));
+  assert.ok(requests>scheduledStart);
+  await lockAndUnlock();
+  assert.ok(stopped>initialStops);
+  assert.equal(updates,initialWrites+1);
+  assert.equal((await schedule()).id,scheduled.id);
+  mode='normal';
+  const current=remote;
+  remote=prior;rev++;
+  await page.locator('button[title="切换深色主题"]').click();
+  await click('同步工作台');
+  await click('立即检查');
+  await dialog().getByText(/定时上传已暂停/).waitFor();
+  assert.equal((await schedule()).paused,'remote');
+  assert.equal(updates,initialWrites+1);
+  assert.ok(remote===prior);
+  await shot('schedule-paused');
+  await click('关闭定时上传');
+  await click('保留任务');
+  assert.equal((await schedule()).id,scheduled.id);
+  await click('关闭定时上传');
+  await click('确认关闭');
+  await button('关闭定时上传').waitFor({state:'detached'});
+  assert.equal(await schedule(),null);
+  await click('取消');
+  remote=current;rev++;
+  await setup();
+  assert.notEqual((await schedule()).id,scheduled.id);
+  const savedRemote=remote;
+  await saveQuery('权限已经撤销','SELECT 59');
+  mode='denied';
+  await click('同步工作台');
+  const beforeDenied=requests;
+  await click('立即检查');
+  await dialog().getByText(/拒绝访问/).waitFor();
+  assert.equal((await schedule()).paused,'credentials');
+  assert.equal(requests,beforeDenied+1);
+  assert.ok(remote===savedRemote);
+  mode='normal';
+  await page.evaluate(pass=>window.nexusApi.security.clearCredentials(pass),master);
+  await page.waitForFunction(async()=>window.nexusApi && (await window.nexusApi.workspace.syncStatus())===null);
+  assert.ok(remote===savedRemote);
+  assert.deepEqual(errors,[]);
+  console.log('PASS lock aborts automatic read, remote conflict and refused access pause, disable and clear remove local schedule only');
 }catch(e){
   console.error([dbSecret,secret,phrase,auth,work].reduce((s,key)=>s.replaceAll(key,'[redacted]'),String(e.stack||e)).slice(0,1100));
   if(page&&!page.isClosed()){
