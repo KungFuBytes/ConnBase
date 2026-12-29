@@ -99,6 +99,7 @@ interface AppStoreState {
   connectionModalOpen: boolean;
   connectionImportOpen: boolean;
   editingConnection: ConnectionConfig | null;
+  panelDraft?: import('../../shared/types/pluginScript').PanelDraft;
   commandPaletteOpen: boolean;
   agentPanelOpen: boolean;
   agentModalOpen: boolean;
@@ -112,7 +113,7 @@ interface AppStoreState {
   bootstrap: () => Promise<void>;
   setSidebarTab: (tab: 'explorer' | 'history' | 'snippets') => void;
   toggleSidebar: () => void;
-  openConnectionModal: (conn?: ConnectionConfig | null, tool?: ToolPlugin) => void;
+  openConnectionModal: (conn?: ConnectionConfig | null, tool?: ToolPlugin, draft?: import('../../shared/types/pluginScript').PanelDraft) => void;
   closeConnectionModal: () => void;
   setCommandPaletteOpen: (open: boolean) => void;
   toggleAgentPanel: (force?: boolean) => void;
@@ -395,7 +396,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().pushToast({level:'warning', title:'连接器不可用，请在扩展中心检查插件。'});
       return;
     }
-    set({ requestedConnector:pluginId, editingConnection:null, connectionModalOpen:true,
+    set({ requestedConnector:pluginId, editingConnection:null, panelDraft:undefined, connectionModalOpen:true,
       connectionTool:tool && {id:tool.id, version:tool.version,...(binding && {binding})} });
   },
   openBinlog: (connectionId, toolId, at, target) => {
@@ -497,10 +498,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setSidebarTab: (tab) => set({ sidebarTab: tab, sidebarVisible: true, page: 'workbench', agentPanelOpen: false }),
   toggleSidebar: () => set((s) => ({ sidebarVisible: !s.sidebarVisible })),
-  openConnectionModal: (conn = null, tool) => {
+  openConnectionModal: (conn = null, tool, draft) => {
     if (conn) {
       if (enabledConnectors(get().plugins).some(p => p.driver === conn.type)) {
-        set({ connectionModalOpen:true, editingConnection:conn, requestedConnector:null,
+        set({ connectionModalOpen:true, editingConnection:conn, panelDraft:draft, requestedConnector:null,
           connectionTool:tool && {id:tool.id, version:tool.version} });
         return;
       }
@@ -516,7 +517,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     get().navigate('extensions');
     get().pushToast({level:'warning',title:'请先点击「导入本地插件」安装连接器，或启用已安装的连接器。'});
   },
-  closeConnectionModal: () => set({ connectionModalOpen:false, editingConnection:null, requestedConnector:null, connectionTool:undefined }),
+  closeConnectionModal: () => {
+    const draft=get().panelDraft;
+    set({connectionModalOpen:false,editingConnection:null,panelDraft:undefined,requestedConnector:null,connectionTool:undefined});
+    if(draft)void getApi().plugins.answerPanelEdit(draft.request,{op:'closed'}).catch(()=>{});
+  },
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
   toggleAgentPanel: (force) =>
     set((s) => ({ agentPanelOpen: force !== undefined ? force : !s.agentPanelOpen })),
@@ -586,7 +591,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const pending = pendingGrid(get(), config.id);
     if (pending) throw new Error(`请先提交或放弃「${pending.title}」的表格变更。`);
     const api = getApi();
-    const saved = await api.connections.save(config, groupName);
+    const saved = await api.connections.save(config, groupName,get().panelDraft?.request);
     if (get().statuses[saved.id]) get().forgetConnectionSession(saved.id);
     const catalog = await api.connections.list();
     set(s => ({ ...catalog, sidebarVisible: s.sidebarVisible || !s.connections.length }));

@@ -40,6 +40,13 @@ export type ExtensionAccess = {ai:boolean; mcp:boolean; cli:boolean; name?:strin
   Partial<Record<PanelService,boolean>>;
 export type PanelBounds={x:number;y:number;width:number;height:number};
 export type PanelEntry={viewId:string;context?:string};
+export type EditRoute={request:string} & (
+  | {op:'chooseConnection'|'cancelEdit'}
+  | {op:'editConnection';id:string;revisionAt:string;fields:import('../../../sdk').EditFields}
+);
+export type EditMessage=EditRoute & {toolId:string;revision:string};
+export type EditAnswer={op:'select';id:string;revision:string}|{op:'opened'|'busy'|'cancel'|'closed'};
+export type PanelDraft=Extract<EditMessage,{op:'editConnection'}> & {author:string};
 export type PanelRoute={toolId:string;revision:string} & (
   | Extract<import('../../../sdk').WorkspaceCommand,{op:'openPanel'|'openWorkbench'}>
   | {op:'openFiles'|'cancelFiles';source:string}
@@ -57,6 +64,8 @@ export interface ExtensionApi extends BindingApi {
   focusPanel(token:string):Promise<void>;
   releasePanel(token:string):Promise<void>;
   onPanelAction(listener:(token:string,action:PanelAction)=>void):()=>void;
+  onPanelEdit(listener:(message:EditMessage)=>void):()=>void;
+  answerPanelEdit(request:string,answer:EditAnswer):Promise<boolean>;
   onPanelRoute(listener:(route:PanelRoute)=>void):()=>void;
   protocolList(pluginId:string): Promise<ProtocolProfile[]>;
   protocolCount(): Promise<number>;

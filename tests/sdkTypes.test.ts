@@ -9,15 +9,15 @@ import { extensionExamples } from './fixtures/toolPackage';
 
 const read = (file: string) => readFileSync(resolve(file), 'utf8');
 const examples = ['../plugins/connectors/mysql/manifest.json', 'orders-delete.json', 'sdk/text-stats/manifest.json', 'sdk/event-stats/manifest.json',
-  'orders-insert.json', 'orders-update.json', ...['uppercase','filesystem','word-panel','panel-state','clipboard','files','network','browser','workspace','panel-resources','observe','protocol','pipeline','stdio','query-data','workbench','routine-info','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
+  'orders-insert.json', 'orders-update.json', ...['uppercase','filesystem','word-panel','panel-state','clipboard','files','network','browser','workspace','panel-resources','connection-draft','observe','protocol','pipeline','stdio','query-data','workbench','routine-info','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
 ].map(path => JSON.parse(read('examples/' + path)));
 
-it.each(['clipboard','files','network','browser','workspace','panel-resources','observe','panel-state','routine-info', 'estimated-plan', 'workbench', 'bound-tool', 'query-data'])('示例包 %s 与公开的源码一致', name => {
+it.each(['clipboard','files','network','browser','workspace','panel-resources','connection-draft','observe','panel-state','routine-info', 'estimated-plan', 'workbench', 'bound-tool', 'query-data'])('示例包 %s 与公开的源码一致', name => {
   const base = 'examples/sdk/' + name;
   const pkg = parseCbpBytes(readFileSync(resolve(base + '.cbp')));
   expect(pkg.manifest).toEqual(JSON.parse(read(base + '/manifest.json')));
   expect(pkg.code?.toString('utf8').replaceAll('\r\n', '\n')).toBe(read(base + '/index.mjs').replaceAll('\r\n', '\n'));
-  if(['clipboard','files','network','browser','workspace','panel-resources','observe','panel-state'].includes(name))expect(pkg.panel?.toString('utf8').replaceAll('\r\n','\n')).toBe(read(base+'/panel.html').replaceAll('\r\n','\n'));
+  if(['clipboard','files','network','browser','workspace','panel-resources','connection-draft','observe','panel-state'].includes(name))expect(pkg.panel?.toString('utf8').replaceAll('\r\n','\n')).toBe(read(base+'/panel.html').replaceAll('\r\n','\n'));
   else expect(pkg.panel).toBeUndefined();
   if(name==='panel-resources'){
     expect(pkg.assets.size).toBe(5);
@@ -53,9 +53,11 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
     expect(validate({...stored,extension:{...stored.extension,ai:true},permissions:[...stored.permissions,'ai:tool']})).toBe(true);
     const observer=(services:string[],permissions=['ui:panel',...services])=>({...stored,permissions,
       extension:{...stored.extension,runtime:{...entry,services}}});
-    const topics=['events:queries','events:ai','events:plugins','events:connections','events:transfers','storage:local','clipboard:read','clipboard:write','files:read','files:write','workspace:tabs','workspace:files','workspace:floating','panel:fullscreen'];
+    const topics=['events:queries','events:ai','events:plugins','events:connections','events:transfers','storage:local','clipboard:read','clipboard:write','files:read','files:write','workspace:tabs','workspace:files','workspace:floating','panel:fullscreen','connections:edit'];
     expect(validate(observer(topics))).toBe(true);
     expect(validate(observer(['panel:fullscreen'],['ui:panel','workspace:tabs']))).toBe(false);
+    expect(validate(observer(['connections:edit'],['ui:panel','workspace:files']))).toBe(false);
+    expect(validate(observer(['connections:edit'],['ui:panel','connections:edit']))).toBe(true);
     expect(validate({...stored,assets:['assets/app.js'],localizations:{en:{name:'Local settings'}}})).toBe(true);
     expect(validate({...stored,assets:['assets/../app.js']})).toBe(false);
     expect(validate({...stored,assets:['assets/app.js','assets/app.js']})).toBe(false);

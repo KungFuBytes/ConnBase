@@ -123,11 +123,11 @@ export interface NexusApi {
   connections: {
     duplicate: (id: string) => Promise<ConnectionConfig>;
     list: () => Promise<{ connections: ConnectionConfig[]; groups: ConnectionGroup[]; tagNames: string[] }>;
-    save: (config: ConnectionConfig, groupName?: string) => Promise<ConnectionConfig>;
+    save: (config: ConnectionConfig, groupName?: string, draftId?:string) => Promise<ConnectionConfig>;
     delete: (id: string) => Promise<void>;
     saveGroup: (group: ConnectionGroup) => Promise<ConnectionGroup>;
     deleteGroup: (id: string) => Promise<void>;
-    test: (config: ConnectionConfig, requestId?: string) => Promise<ConnectionTestResult>;
+    test: (config: ConnectionConfig, requestId?: string, draftId?:string) => Promise<ConnectionTestResult>;
     cancelTest: (requestId:string) => Promise<void>;
     formAction: (config:ConnectionConfig,request:DriverActionRequest)=>Promise<DriverActionResponse>;
     cancelFormAction: (requestId:string)=>Promise<void>;

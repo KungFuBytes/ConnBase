@@ -6,6 +6,7 @@ import { SqlAddressDialog } from './SqlAddressDialog';
 import { ConnectionImportDialog } from './ConnectionImportDialog';
 import { ConnectionLabels, labelError, selectedTags, type LabelDraft } from './ConnectionLabels';
 import { CredentialInput, credentialPlan, credentialValue, replaceCredential, secretNames } from './ConnectionCredentials';
+import {applySuggestions,ConnectionAppearance,connectionAppearanceIssue,EditSummary} from './ConnectionSuggestions';
 import { DriverFields } from './DriverFields';
 import { useDriverActions } from './DriverActions';
 import { credentialField, driverDefaults, driverForm, driverSecret, isDriverSecret } from '../../../shared/utils/driverFields';
@@ -97,6 +98,7 @@ function ConnectionForm() {
   const task = useAppStore(s => s.connectionTool);
   const tool = task && plugins.find(p => p.id === task.id && p.version === task.version && p.kind === 'tool');
   const editing = useAppStore((s) => s.editingConnection);
+  const suggestion=useAppStore(s=>s.panelDraft);
   const close = useAppStore((s) => s.closeConnectionModal);
   const groups = useAppStore((s) => s.groups);
   const connections = useAppStore(s => s.connections);
@@ -150,7 +152,7 @@ function ConnectionForm() {
     if (editing) {
       setForm({
         ...buildDefaultConfig(editing.type),
-        ...editing,
+        ...(suggestion?applySuggestions(editing,suggestion):editing),
         ssh: { ...buildDefaultConfig(editing.type).ssh, ...editing.ssh },
         ssl: { ...buildDefaultConfig(editing.type).ssl, ...editing.ssl },
       });
@@ -161,7 +163,7 @@ function ConnectionForm() {
       setForm({ ...buildDefaultConfig(plugin.driver, plugin), ...connectorFields(plugin) });
       setUseMongoUri(false);
     }
-  }, [editing, requested, close]);
+  }, [editing, requested, close, suggestion]);
 
   const active = connectorFor(plugins,form);
   const label = active?.name ?? form.type;
@@ -207,7 +209,7 @@ function ConnectionForm() {
   const unrecognized=Object.keys(form.driverOptions??{}).some(k=>!fields.some(f=>f.key===k && !credentialField(f))) ||
     [...Object.keys(form.driverSecrets??{}),...(form.savedSecrets??[]).filter(isDriverSecret).map(k=>k.slice(7))]
       .some(k=>!fields.some(f=>f.key===k && credentialField(f)));
-  const issue=unrecognized?'已有参数与当前连接器不匹配。请恢复匹配的连接器，或另建连接。':plan.problem;
+  const issue=connectionAppearanceIssue(form)??(unrecognized?'已有参数与当前连接器不匹配。请恢复匹配的连接器，或另建连接。':plan.problem);
   const { draft, retained, blocked, removed, files, discard } = credentialPlan({
     ...form,driverOptions:plan.values.driverOptions,driverSecrets:plan.values.driverSecrets,
     savedSecrets:plan.values.savedSecrets,
@@ -297,7 +299,7 @@ function ConnectionForm() {
     setStep('plugin');
     setTestResult(null);
     try {
-      const res=await getApi().connections.test(preparePayload(),id);
+      const res=await getApi().connections.test(preparePayload(),id,suggestion?.request);
       if (pending.current===id) setTestResult(res);
     } catch {
       if (pending.current===id) setTestResult({success:false,latencyMs:0,message:'未能完成连接测试，请重试。'});
@@ -329,7 +331,7 @@ function ConnectionForm() {
       const payload = { ...preparePayload(), tags: selectedTags(labels, tagNames) };
       const saved = await saveConnection(payload, labels.group.trim());
       const state = useAppStore.getState();
-      if (!state.connectionModalOpen || state.connectionTool !== task) return;
+      if (!state.connectionModalOpen || state.connectionTool !== task || state.panelDraft!==suggestion) return;
       close();
       if (task?.binding) task.binding.created(saved.id);
       else if (task) state.openBinlog(saved.id, task.id);
@@ -413,6 +415,7 @@ function ConnectionForm() {
 
       <DialogBody key={tab}>
         <div className="cbui-stack cb-connection-fields">
+          {suggestion && editing && <EditSummary original={editing} draft={suggestion}/>}
           {tab === 'general' && (
             <>
               <div className="grid grid-cols-12 gap-3">
@@ -438,6 +441,10 @@ function ConnectionForm() {
                 <ConnectionLabels draft={labels} change={setLabels}
                   groups={groups.map(g => g.name)} tagNames={tagNames} />
               </div>
+
+              <ConnectionAppearance form={form} suggested={!!suggestion &&
+                (suggestion.fields.color!==undefined || suggestion.fields.note!==undefined)}
+                onChange={patch=>setForm(prev=>({...prev,...patch}))}/>
 
               {file ? (
                 <Field label="数据库文件">

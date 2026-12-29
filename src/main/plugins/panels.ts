@@ -28,6 +28,7 @@ import {isWorkspaceService,serviceInfo,toolViews} from '../../shared/types/local
 import {FloatingWindow,floatingLayout} from './floatingWindow';
 import {requireValid} from '../tools/localToolPackage';
 import {panelBounds} from './panelGeometry';
+import {PanelEdits} from './panelEdits';
 import {PanelAssets} from './panelAssets';
 import {PanelFullscreen} from './panelFullscreen';
 import {localizedTool,defaultPluginLocale} from '../../shared/plugins/localization';
@@ -78,7 +79,8 @@ export class PluginPanels {
     private theme:AppSettings['theme'],
     private confirmNative:(owner:BrowserWindow,tool:LocalTool)=>Promise<boolean>,
     private storage:Pick<PanelStorage,'request'>,private grants:Pick<ExtensionGrants,'pin'>,
-    private windows?:{directory:string;recheck:(tool:LocalTool)=>Promise<{panel?:string;assets:Map<string,Buffer>}>}) {
+    private windows?:{directory:string;recheck:(tool:LocalTool)=>Promise<{panel?:string;assets:Map<string,Buffer>}>},
+    readonly edits=new PanelEdits(()=>undefined)) {
     this.clipboard=new PanelClipboard(grants);
   }
 
@@ -275,6 +277,7 @@ export class PluginPanels {
       if(!services.includes(service))return;
       if(service==='workspace:floating' && floating)return close();
       if(service==='workspace:files')cancelChooser();
+      if(service==='connections:edit')this.edits.cancel(key);
       if(service==='workspace:tabs'){
         if(view && entry)return dismiss();
         if(customTitle!==null)setTitle(null);
@@ -285,6 +288,7 @@ export class PluginPanels {
       if(closed)return;
       closed=true;
       cancelChooser();
+      this.edits.cancel(key);
       floating?.dispose();
       fullscreen.dispose();
       resources.dispose(webPreferences.session!);
@@ -375,6 +379,26 @@ export class PluginPanels {
           case 'openPanel':case 'openWorkbench':
             route({...source,...command});
             break;
+          case 'getEditFields':case 'openEdit':
+            return this.edits.request({
+              key,
+              live:()=>{
+                try{return !closed && current() && !contents.isDestroyed() && granted() &&
+                  identity(this.lookup(id))===identity(tool);}
+                catch{return false;}
+              },
+              send:message=>{
+                if(!current())throw Error(expired);
+                if(message.op!=='cancelEdit'){
+                  fullscreen.exit();
+                  if(owner.isMinimized())owner.restore();
+                  if(!owner.isVisible())owner.show();
+                  owner.focus();
+                  parent.focus();
+                }
+                parent.send('extensions:panelEdit',{...source,...message});
+              },
+            },command);
           case 'openFiles':
             choosing=true;
             route({...source,op:'openFiles',source:key});

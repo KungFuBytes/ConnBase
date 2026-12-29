@@ -31,6 +31,7 @@ import { TableDesignerTab } from './components/workbench/TableDesignerTab';
 import { TerminalTab } from './components/workbench/TerminalTab';
 import { WelcomeView } from './components/workbench/WelcomeView';
 import {PanelRoutes} from './components/tools/PanelRoutes';
+import {PanelConnectionEdits} from './components/tools/PanelConnectionEdits';
 import { useAppStore } from './store/useAppStore';
 import { getApi } from './services/api';
 
@@ -238,6 +239,7 @@ function Workspace() {
       {securityOpen && <SecurityDialog onClose={() => setSecurityOpen(false)} />}
       <CommandPalette />
       {electron && <PanelRoutes />}
+      {electron && <PanelConnectionEdits />}
       <ToastContainer />
     </div>
   );

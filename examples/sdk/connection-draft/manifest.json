@@ -1,0 +1,17 @@
+{
+  "schemaVersion":"1.3",
+  "minAppVersion":"2.0.0-beta.4",
+  "id":"example.connection-draft",
+  "name":"连接调整助手",
+  "description":"选择一条已保存的连接，拟好名称、备注或地址，在主窗口核对后保存。",
+  "author":"ConnBase SDK",
+  "version":"1.0.0",
+  "kind":"tool",
+  "targets":[],
+  "permissions":["ui:panel","connections:edit"],
+  "extension":{
+    "ui":true,
+    "ai":false,
+    "runtime":{"type":"quickjs","entry":"index.mjs","services":["connections:edit"]}
+  }
+}

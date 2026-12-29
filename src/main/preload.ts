@@ -72,6 +72,12 @@ const api: NexusApi = {
     placePanel:(token,bounds)=>ipcRenderer.invoke('extensions:placePanel',token,bounds),
     focusPanel:token=>ipcRenderer.invoke('extensions:focusPanel',token),
     releasePanel:token=>ipcRenderer.invoke('extensions:releasePanel',token),
+    onPanelEdit:listener=>{
+      const handler=(_event:IpcRendererEvent,message:import('../shared/types/pluginScript').EditMessage)=>listener(message);
+      ipcRenderer.on('extensions:panelEdit',handler);
+      return ()=>{ipcRenderer.removeListener('extensions:panelEdit',handler);};
+    },
+    answerPanelEdit:(request,answer)=>ipcRenderer.invoke('extensions:answerPanelEdit',request,answer),
     onPanelRoute:listener=>{
       const handler=(_event:IpcRendererEvent,route:import('../shared/types/pluginScript').PanelRoute)=>listener(route);
       ipcRenderer.on('extensions:panelRoute',handler);
@@ -143,11 +149,11 @@ const api: NexusApi = {
   connections: {
     duplicate: id => ipcRenderer.invoke('conn:duplicate', id),
     list: () => ipcRenderer.invoke('conn:list'),
-    save: (config, groupName) => ipcRenderer.invoke('conn:save', config, groupName),
+    save: (config, groupName, draftId) => ipcRenderer.invoke('conn:save', config, groupName, draftId),
     delete: (id) => ipcRenderer.invoke('conn:delete', id),
     saveGroup: (group) => ipcRenderer.invoke('conn:saveGroup', group),
     deleteGroup: (id) => ipcRenderer.invoke('conn:deleteGroup', id),
-    test: (config,requestId) => ipcRenderer.invoke('conn:test', config,requestId),
+    test: (config,requestId,draftId) => ipcRenderer.invoke('conn:test', config,requestId,draftId),
     cancelTest: id => ipcRenderer.invoke('conn:cancelTest',id),
     formAction: (config,request) => ipcRenderer.invoke('conn:formAction',config,request),
     cancelFormAction: id => ipcRenderer.invoke('conn:cancelFormAction',id),

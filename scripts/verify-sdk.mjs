@@ -254,6 +254,7 @@ try {
     browser:['browser',['index.mjs','panel.html']],
     workspace:['workspace',['index.mjs','panel.html']],
     'panel-resources':['panel-resources',['index.mjs','panel.html','assets']],
+    'connection-draft':['connection-draft',['index.mjs','panel.html']],
     protocol: ['protocol',['index.mjs']],
     pipeline: ['pipeline',[]],
     stdio: ['stdio',['main.go']],
@@ -271,6 +272,7 @@ try {
       writeFileSync(file,JSON.stringify(spec));
     }
     const dir = JSON.parse(cli('check',folder));
+    if(runtime==='connection-draft')assert.deepEqual(dir.services,['connections:edit']);
     if(runtime==='panel-resources'){
       assert.deepEqual(dir.locales,['zh-CN','en']);
       assert.deepEqual(dir.services,['panel:fullscreen']);

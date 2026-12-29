@@ -45,6 +45,7 @@ const fixedServices:Record<Exclude<PanelService,NetworkService|BrowserService>,{
   'files:write':{label:'保存文件',detail:'每次在系统对话框中选择保存位置。完成后替换所选文件，取消保留原文件。'},
   'workspace:tabs':{label:'工作台标签',detail:'打开本插件声明的工作台和子面板，修改或关闭当前面板。撤销会关闭子面板。'},
   'workspace:files':{label:'打开文件服务',detail:'在主窗口提示你选择文件服务。插件不能读取连接、路径或文件。'},
+  'connections:edit':{label:'预填连接编辑',detail:'由你选择已保存的连接。插件只看可编辑的字段说明，可建议修改。测试、保存和连接均须你操作。'},
   'workspace:floating':{label:'置顶浮窗',detail:'打开本插件的置顶小窗，调整尺寸和位置。撤销会关闭这些浮窗。'},
   'panel:fullscreen':{label:'面板全屏',detail:'允许在面板中主动进入全屏。按 Esc 返回。置顶浮窗禁止全屏。'},
 };
@@ -77,7 +78,7 @@ export function isClipboardService(value:unknown):value is import('../../../sdk'
   return value==='clipboard:read' || value==='clipboard:write';
 }
 export function isWorkspaceService(value:unknown):value is import('../../../sdk').WorkspaceService{
-  return value==='workspace:tabs' || value==='workspace:files' || value==='workspace:floating';
+  return value==='workspace:tabs' || value==='workspace:files' || value==='workspace:floating' || value==='connections:edit';
 }
 export function isFileService(value:unknown):value is import('../../../sdk').FileService{
   return value==='files:read' || value==='files:write';

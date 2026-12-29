@@ -67,6 +67,7 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 | `node cli.cjs init links --browser` | 项目主页 | 展示完整网址，确认后用系统浏览器打开 |
 | `node cli.cjs init notes --workspace` | 工作便笺 | 打开子面板、脚本工作台、置顶浮窗和文件服务选择框 |
 | `node cli.cjs init chart --panel-resources` | 行长分析 | 中英文切换、包内资源、按需加载和面板全屏 |
+| `node cli.cjs init draft --connection-draft` | 连接调整助手 | 主窗口选择连接，按字段说明预填编辑草稿 |
 | `node cli.cjs init filebox --filesystem` | 文件柜 | 启动临时服务，验证两个提供方的分页、内容和版本检查。 |
 | `node cli.cjs init echo --protocol` | RESP 消息编解码 | 使用下文的离线样本 |
 | `node cli.cjs init pipeline --pipeline` | 英文大写转换后统计词频 | 在桌面端安装同来源、指定版本的 upper 和 words，再运行组合 |
@@ -128,6 +129,10 @@ Binlog 分析脚本可通过 MCP 或 CLI 分析已连接 MySQL 的一页事件�
 执行 `node cli.cjs init settings --panel-state`，再执行 `node cli.cjs pack settings settings.cbp`。导入后，在「JSON 缩进 → 调用权限」中授权「面板存储」。选择 4 个空格，点击「保存设置」并重启。再次打开时应恢复缩进宽度，输入和结果均为空白。点击「删除设置」恢复 2 个空格并移除已存值。
 
 示例的 `panel.html` 演示了就绪通知、读取、写入和删除。仅存放必要的显示偏好。不要保存连接凭据、令牌、查询内容或用户数据。撤销存储权限会关闭面板，已保存的偏好会保留。更换包或版本后必须重新授权，新版本不能读取原包设置。
+
+## 提交连接编辑建议
+
+执行 `node cli.cjs init draft --connection-draft`、`node cli.cjs check draft` 和 `node cli.cjs pack draft draft.cbp`。在桌面导入，授权「预填连接编辑」，用一条已保存的测试连接试用。核对[示例代码](../examples/sdk/connection-draft/panel.html)中的两次用户操作和[字段约束](../docs/PLUGIN_API_1_3.md#预填已保存的连接)。
 
 ## 打包多语言面板
 

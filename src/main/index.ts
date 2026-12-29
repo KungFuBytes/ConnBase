@@ -106,7 +106,8 @@ app.whenReady().then(async () => {
     const agentStore = new AgentStore(userDataDir, vault);
     const activeWindow = () => access.ready ? mainWindow : null;
     const { scripts, panels, snapshots, shutdown } = registerToolHandlers(
-      activeWindow, userDataDir, registry, store.getSettings().theme, vault, () => agentStore.getConfig().schemaOnlyPrivacy);
+      activeWindow, userDataDir, registry, store.getSettings().theme, vault, () => agentStore.getConfig().schemaOnlyPrivacy,
+      id=>store.getConnectionById(id));
     panels.setEnvironment(store.getSettings());
     const orchestrator = new AgentOrchestrator(store, registry, agentStore, signal => scripts.capabilities.agentTools(signal));
     const cliScriptPath = app.isPackaged
@@ -118,6 +119,7 @@ app.whenReady().then(async () => {
       access, getMainWindow: activeWindow, store, registry, snapshots, agentStore, orchestrator, mcpBridge: bridge,
       events:panels.events,
       onPanelSettingsChanged: settings => panels.setEnvironment(settings),
+      checkPanelDraft:(request,id)=>panels.edits.requireDraft(request,id),
     });
     return { store, agentStore, bridge, orchestrator, shutdown };
   }

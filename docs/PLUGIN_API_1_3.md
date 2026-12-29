@@ -164,6 +164,24 @@ ScriptResult 序列化后上限 256 KiB。text 结果只有 type 和字符串 te
 
 **进入全屏**　在 `extension.runtime.services` 和 `permissions` 中列出 `panel:fullscreen`，等待授权。在用户点击事件内检查 `fullscreen` 与 `document.fullscreenEnabled`，再调用并等待 `document.documentElement.requestFullscreen()`。通过 `fullscreenchange` 更新按钮，退出调用 `document.exitFullscreen()`。用户按 Esc、隐藏面板或撤销授权会退出全屏。置顶浮窗不开放全屏。
 
+### 预填已保存的连接
+
+[连接调整助手](../examples/sdk/connection-draft/panel.html)声明 `connections:edit`，在面板里提供两个必须由用户点击或按键触发的操作。两次均发送 `connbase.workspace`，在 `connbase.workspaceResult` 中检查 `event.source === parent`、请求 ID 和 `error`。类型见 `EditField`、`EditChoice` 和 `EditCommand`。
+
+1. 请求 `{type:"connbase.workspace",id:"select",op:"getEditFields"}`。用户在主窗口选择一条已保存且连接器可用的连接。取消返回 `value:null`。确认返回 `value:{ticket,fields}`，不含连接 ID、名称、原值、路径、凭据或是否已保存密码。字段描述包含键、类型、长度与清空规则，整数包含最小值和最大值。
+2. 核对可编辑字段，在下一次点击时发送 `{type:"connbase.workspace",id:"review",op:"openEdit",ticket,fields:{name:"报表副本"}}`。省略 `fields` 可原样打开。成功只返回 `value:{opened:true}`。面板不会得知用户是否保存或最终值。若已有编辑器或选择窗口，先返回宿主处理。
+
+| 字段 | 可用条件与格式 |
+| --- | --- |
+| `name`、`note`、`color` | 分别为非空名称（最多 128 个字符）、本机单行备注（最多 512 个字符）和 `#RRGGBB`。备注和颜色允许清空。 |
+| `host`、`port` | 采用网络字段的连接。主机名或 IP 单独填写，最长 253 个字符。端口必须是 1 到 65535 的整数。 |
+| `username`、`password` | 仅适用于对应认证模式。上限分别为 256、4096 个字符。指定密码表示替换，空字符串会清除密码。原密码只在宿主处理。 |
+| `database` | SQL 和按字段连接的 MongoDB 可指定默认数据库，最多 256 个字符。 |
+
+每次按返回的字段说明组装建议。文件型和使用 URI 的连接只允许修改名称、备注和颜色。不得提交连接器、文件路径、连接串、SSH 隧道、TLS、安全设置或自动执行选项。省略字段保留原值，清空须满足 `allowEmpty`。一个字段不合法会拒绝整份建议。目标或认证信息变化时仍需在主窗口重新填写或清除受影响的凭据。
+
+选择窗口最多等待 2 分钟。`ticket` 只在原面板有效，5 分钟内可提交一次。重新选择、连接或驱动变更、关闭、撤权和工作区锁定后应重新开始。收到 `connbase.workspaceRevoked` 时清除建议。工作台只打开内存草稿。用户通过原有的连接表单测试、保存或取消，不会自动发起连接。
+
 ### 工作台联动与浮窗
 
 [工作便笺示例](../examples/sdk/workspace/panel.html)使用无连接绑定的 QuickJS 面板。执行 `node cli.cjs init notes --workspace` 可生成完整源码。宿主把操作分成三个独立授权。每个都要同时列在 `runtime.services` 及 `permissions`，按需申请。

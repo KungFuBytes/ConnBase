@@ -16,7 +16,9 @@ import { requireValid } from '../tools/localToolPackage';
 import { resolveMembers } from '../plugins/extensionProgram';
 import { supportsGrant, type PluginGrant, type ProtocolProfile, type ScriptRequest } from '../../shared/types/pluginScript';
 import {isBrowserService,isWorkspaceService,isClipboardService,isEventService,isFileService,isNetworkService,isPanelService,serviceInfo} from '../../shared/types/localTools';
-import { pluginCatalog } from '../../shared/plugins/catalog';
+import { connectorFor, pluginCatalog } from '../../shared/plugins/catalog';
+import {PanelEdits} from '../plugins/panelEdits';
+import type {ConnectionConfig} from '../../shared/types/connection';
 import { app, dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { BinlogPlugin } from '../plugins/binlogPlugin';
@@ -29,7 +31,8 @@ import { redactedBinlogReport } from '../tools/binlogRange';
 import { LocalBinlogFiles } from '../tools/localBinlogFiles';
 
 export function registerToolHandlers(window: () => BrowserWindow | null, directory: string, registry: ConnectionRegistry,
-  theme: AppSettings['theme'], vault: CryptoStore, schemaOnly: () => boolean = () => true) {
+  theme: AppSettings['theme'], vault: CryptoStore, schemaOnly: () => boolean = () => true,
+  savedConnection?:(id:string)=>ConnectionConfig|undefined) {
   let generation = 0;
   function ensureActive(epoch: number) {
     requireValid(epoch === generation && !!window(), '工作空间已锁定或已切换，请重试');
@@ -106,13 +109,24 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     snapshots.sources.clear(id);
     snapshots.invalidate();
   };
+  const edits=new PanelEdits(id=>{
+    const config=savedConnection?.(id);
+    if(!config)return;
+    const installed=tools.list();
+    const driver=connectorFor(pluginCatalog(installed),config);
+    const pkg=installed.find(item=>item.id===driver?.id);
+    if(!driver?.available || !pkg)return;
+    return {config,profile:driver.profile,driverRevision:toolRevision(pkg)};
+  });
+  handle('extensions:answerPanelEdit',(request:string,answer:import('../../shared/types/pluginScript').EditAnswer)=>
+    edits.answer(request,answer));
   const panels=new PluginPanels(scripts,id=>{
     const tool=available(id);
     resolveMembers(tool,tools.list());
     return tool;
   },theme,(owner,tool)=>
     confirm(owner,'允许面板启动本机程序？',tool.name+'\n'+grants.executable(tool)+'\n该程序以当前用户权限运行。','运行'),
-    new PanelStorage(directory,vault,grants),grants,{directory,recheck:async tool=>recheck(tool)});
+    new PanelStorage(directory,vault,grants),grants,{directory,recheck:async tool=>recheck(tool)},edits);
   registry.onSessionEvent=(action,session)=>panels.events.connection(action,session);
   function invalidate() {
     bindings.invalidate();

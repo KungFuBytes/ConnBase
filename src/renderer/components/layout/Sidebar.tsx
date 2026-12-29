@@ -1,4 +1,5 @@
 import {fileTab,defaultFiles} from '../workbench/fileTab';
+import {connectionColor} from '../../../shared/utils/connectionEdits';
 import { isBinlogTool, boundToolsFor, connectorFor, enabledConnectors, providesBinlog } from '../../../shared/plugins/catalog';
 import React, { useState } from 'react';
 import {
@@ -188,7 +189,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
 
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <span className="text-xs font-medium truncate">{conn.name}</span>
+              {conn.color && connectionColor(conn.color) && <span className="shrink-0 size-2 rounded-sm"
+                title={'标记颜色 '+conn.color} style={{backgroundColor:conn.color}}/>}
+              <span className="text-xs font-medium truncate" title={conn.note || conn.name}>{conn.name}</span>
               {!available && <span className="text-[10px] shrink-0 text-amber-500">{plugin ? '已停用' : '缺少插件'}</span>}
               {conn.env !== 'local' && <span
                 className="text-[length:var(--cb-font-xs)] px-1 rounded font-semibold shrink-0"

@@ -73,6 +73,8 @@ export interface ConnectionConfig {
   /** Skip automatic full SQL catalog loads. The user can still explicitly request one. */
   deferCatalog?:boolean;
   color?: string;
+  /** Local note, excluded from plugin logins and connection exports. */
+  note?:string;
   // Network fields
   host: string;
   port: number;

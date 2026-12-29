@@ -246,7 +246,13 @@ export type ProtocolRequest = { type: 'json'; value: { hex: string } &
   ({ untilHex: string; length?: never } | { length: number; untilHex?: never }) };
 export type ProtocolRun = (input: ProtocolInput) => ProtocolRequest | ScriptResult;
 export type PanelRequest = { type: 'connbase.run'; id: string; text: string };
-export type WorkspaceService='workspace:tabs'|'workspace:files'|'workspace:floating';
+export type EditFields=Partial<Record<'name'|'note'|'color'|'host'|'username'|'password'|'database',string>> & {port?:number};
+export type EditField=
+  | {key:'port';type:'integer';min:number;max:number}
+  | {key:Exclude<keyof EditFields,'port'>;type:'text'|'hostname'|'password'|'color';maxLength:number;allowEmpty:boolean};
+export type EditChoice={ticket:string;fields:EditField[]};
+export type EditCommand={op:'getEditFields'}|{op:'openEdit';ticket:string;fields?:EditFields};
+export type WorkspaceService='workspace:tabs'|'workspace:files'|'workspace:floating'|'connections:edit';
 export type PanelSurface={kind:'tab'|'window'|'floating';viewId:string|null;context?:string};
 export type PanelEnvironment={locale:string;theme:'dark'|'light';fontSize:number;fullscreen:boolean;assetBase?:string;assets?:string[]};
 export type PanelEnvironmentChanged={type:'connbase.environment'} & PanelEnvironment;
@@ -255,6 +261,7 @@ export type PanelAssetReply={type:'connbase.assetResult';id:string} &
   ({bytes:Uint8Array;mime:string;error?:never}|{error:string;bytes?:never;mime?:never});
 export type PanelReady={type:'connbase.ready';services:PanelService[];surface?:PanelSurface} & PanelEnvironment;
 export type WorkspaceCommand=
+  | EditCommand
   | {op:'openPanel';viewId:null}
   | {op:'openPanel';viewId:string;context?:string}
   | {op:'openWorkbench';viewId:string}
@@ -267,7 +274,7 @@ export type WorkspaceCommand=
   | {op:'endDrag';snap?:boolean}
   | {op:'setSize';width:number;height:number};
 export type WorkspaceRequest={type:'connbase.workspace';id:string} & WorkspaceCommand;
-export type WorkspaceResult={value:null|string|{reused:boolean};error?:never}|{error:string;value?:never};
+export type WorkspaceResult={value:null|string|{reused:boolean}|EditChoice|{opened:true};error?:never}|{error:string;value?:never};
 export type WorkspaceReply={type:'connbase.workspaceResult';id:string} & WorkspaceResult;
 export type WorkspaceRevoked={type:'connbase.workspaceRevoked';service:WorkspaceService};
 export type EventService='events:connections'|'events:queries'|'events:ai'|'events:transfers'|'events:plugins';

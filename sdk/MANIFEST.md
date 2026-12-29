@@ -51,6 +51,7 @@
 | [工作台](../docs/PLUGIN_API_1_3.md#工作台联动与浮窗) | `workspace:tabs` | 打开本包已声明的工作台和子面板，读写标题或关闭当前面板。 |
 | 置顶浮窗 | `workspace:floating` | 打开、聚焦、移动、调整与关闭本包的浮窗。每个工作台入口最多一个。 |
 | 选择文件服务 | `workspace:files` | 主窗口让用户选择已连接的文件服务，新标签仍需授权。面板不会得到任何文件权限。 |
+| [预填连接编辑](../docs/PLUGIN_API_1_3.md#预填已保存的连接) | `connections:edit` | 用户选择已保存连接后取得字段说明，提供待核对的草稿。不能读取原值、选择其他连接或直接保存。 |
 
 执行 `node cli.cjs init notes --workspace` 可生成[完整示例](../examples/sdk/workspace/manifest.json)。使用 `openPanel`、`openFloating` 或 `openWorkbench` 指定入口时，标识必须出现在本工具的 `runtime.views` 中，且 `slot` 为 `workbench`。`result` 和 `task` 不能作为目标。
 

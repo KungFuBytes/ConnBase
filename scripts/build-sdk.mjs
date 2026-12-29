@@ -68,6 +68,7 @@ const sources={
   browser:['index.mjs','panel.html'],
   workspace:['index.mjs','panel.html'],
   'panel-resources':['index.mjs','panel.html','assets/chart.svg','assets/chart.css','assets/labels.json','assets/lengths.js','assets/render.mjs'],
+  'connection-draft':['index.mjs','panel.html'],
   filesystem:['driver.cjs','demo.cjs'],
   protocol:['index.mjs'], pipeline:[], stdio:['main.go'],
 };

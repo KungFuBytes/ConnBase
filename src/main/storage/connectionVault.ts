@@ -2,6 +2,7 @@ import {
   CONNECTION_SECRETS, type ConnectionConfig, type ConnectionSecret, type DriverField,
 } from '../../shared/types/connection';
 import { driverSecret, isDriverSecret, requireDriverValues, validDriverMap } from '../../shared/utils/driverFields';
+import {connectionNote} from '../../shared/utils/connectionEdits';
 import { blockedSecrets, retainedKeyFiles } from '../../shared/utils/connectionSecrets';
 import type { CryptoStore } from '../security/cryptoStore';
 import { assertLocalSource, isConnection } from './exportConnection';
@@ -19,7 +20,7 @@ const fields = new Set<string>(CONNECTION_SECRETS);
 function knownSecret(k:string):k is ConnectionSecret { return fields.has(k) || isDriverSecret(k); }
 const rootStrings = new Set([
   'id', 'connectorId', 'connectorSource', 'name', 'type', 'groupId', 'env', 'color', 'host', 'username',
-  'database', 'filePath', 'authSource', 'keySeparator', 'sshAuthMethod', 'sshPrivateKeyPath',
+  'database', 'note', 'filePath', 'authSource', 'keySeparator', 'sshAuthMethod', 'sshPrivateKeyPath',
   'sftpHomePath', 'createdAt', 'updatedAt', 'password', 'uri', 'apiKey', 'sshPrivateKey', 'sshPassphrase',
 ]);
 const jumpStrings = new Set(['host', 'username', 'authMethod', 'hostFingerprint', 'privateKeyPath',
@@ -28,6 +29,7 @@ const tlsStrings = new Set(['caPath', 'certPath', 'keyPath']);
 
 function validShape(config: ConnectionConfig): boolean {
   if (!isConnection(config) || /[@/?#\\]/.test(config.host) || /[@/?#\\]/.test(config.ssh.host)) return false;
+  if (config.note!==undefined && !connectionNote(config.note))return false;
   if (config.sshAuthMethod !== undefined && !['password', 'privateKey'].includes(config.sshAuthMethod)) return false;
   const keep = config.savedSecrets;
   if (keep !== undefined && (!Array.isArray(keep) || keep.length>fields.size+24 || !keep.every(knownSecret) ||

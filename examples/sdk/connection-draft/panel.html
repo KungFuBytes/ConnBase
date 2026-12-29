@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<style>
+body.cbui-panel { max-width:760px; margin:auto; gap:var(--cb-space-4) }
+h1,p { margin:0 }
+p,small,output { color:var(--cb-secondary); line-height:1.65; overflow-wrap:anywhere }
+#draft[hidden] { display:none }
+#fields { display:grid; gap:var(--cb-space-3) }
+#fields>div { display:grid; grid-template-columns:8em minmax(0,1fr); gap:var(--cb-space-2); align-items:center }
+#fields small { grid-column:2 }
+input[type=checkbox] { accent-color:var(--cb-accent) }
+output[data-error=true] { color:var(--cb-danger) }
+@media(max-width:440px) {
+  #fields>div { grid-template-columns:minmax(0,1fr) }
+  #fields small { grid-column:1 }
+}
+</style></head>
+<body class="cbui-panel cbui-stack">
+<div class="cbui-row">
+  <h1 class="cbui-title">连接调整助手</h1>
+  <button id="choose" class="cbui-button" disabled>选择连接</button>
+</div>
+<p>在主窗口选择已保存的连接。这里只显示可编辑的字段，原值和密码由主窗口管理。</p>
+<output role="status" id="status">正在等待工作台…</output>
+<form class="cbui-stack" id="draft" hidden>
+  <p>勾选要修改的字段。未勾选的字段沿用原值，凭据请在主窗口填写。</p>
+  <div id="fields"></div>
+  <div class="cbui-row">
+    <button class="cbui-button" data-variant="primary" id="review">在主窗口核对</button>
+    <button class="cbui-button" type="button" id="reset">放弃建议</button>
+  </div>
+</form>
+<script>
+const el=id=>document.getElementById(id)
+const labels={name:'连接名称',note:'备注',color:'标记颜色',host:'主机地址',port:'端口',username:'用户名',database:'默认数据库'}
+let choice,pending,seq=0
+function say(message,problem=false){
+  el('status').textContent=message
+  el('status').dataset.error=String(problem)
+}
+function busy(value){
+  el('choose').disabled=el('review').disabled=el('reset').disabled=value
+}
+function clear(){
+  choice=undefined
+  el('fields').replaceChildren()
+  el('draft').hidden=true
+}
+function ask(command){
+  if(pending)return
+  pending={id:'edit_'+(++seq),op:command.op}
+  busy(true)
+  say('请在主窗口继续。')
+  parent.postMessage({type:'connbase.workspace',id:pending.id,...command},'*')
+}
+function render({ticket,fields}){
+  clear()
+  choice={ticket,rows:[]}
+  for(const field of fields){
+    if(field.type==='password' || !Object.hasOwn(labels,field.key))continue
+    const row=document.createElement('div'),label=document.createElement('label')
+    const enabled=document.createElement('input'),input=document.createElement('input')
+    const hint=document.createElement('small')
+    label.className='cbui-label'
+    enabled.type='checkbox'
+    label.append(enabled,' '+labels[field.key])
+    input.disabled=true
+    input.className='cbui-input'
+    input.setAttribute('aria-label',labels[field.key]+'建议值')
+    hint.id='hint-'+field.key
+    input.setAttribute('aria-describedby',hint.id)
+    if(field.type==='integer'){
+      input.type='number'
+      input.min=String(field.min)
+      input.max=String(field.max)
+      input.step='1'
+      hint.textContent='勾选后必填，范围 '+field.min+'–'+field.max+'。'
+    }else{
+      input.maxLength=field.maxLength
+      hint.textContent=(field.allowEmpty?'勾选后留空将清除原值。':'勾选后必填。')+
+        (field.type==='color'?'使用 # 加六位十六进制数字。':'最多 '+field.maxLength+' 个字符。')
+      if(field.type==='color')input.pattern='#[0-9a-fA-F]{6}'
+      if(field.type==='hostname')hint.textContent+='仅主机名或 IP，端口另填。'
+    }
+    input.required=!field.allowEmpty
+    enabled.onchange=()=>{input.disabled=!enabled.checked;if(enabled.checked)input.focus()}
+    row.append(label,input,hint)
+    el('fields').append(row)
+    choice.rows.push({field,enabled,input})
+  }
+  el('draft').hidden=false
+  say('已取得字段说明，5 分钟内有效。可以直接打开编辑器，也可以先填写建议。')
+}
+el('choose').onclick=()=>{clear();ask({op:'getEditFields'})}
+el('reset').onclick=()=>{clear();say('已放弃本次建议。')}
+el('draft').onsubmit=event=>{
+  event.preventDefault()
+  if(!choice || pending)return
+  const fields={}
+  for(const {field,enabled,input} of choice.rows){
+    if(!enabled.checked)continue
+    const value=input.value.trim()
+    if(!field.allowEmpty&&!value){input.focus();say('请填写'+labels[field.key],true);return}
+    fields[field.key]=field.type==='integer'?Number(value):value
+  }
+  ask({op:'openEdit',ticket:choice.ticket,fields})
+}
+addEventListener('message',({source,data})=>{
+  if(source!==parent)return
+  if(data?.type==='connbase.ready' && el('choose').disabled && !pending){
+    busy(false)
+    say('点击「选择连接」开始。')
+  }
+  if(data?.type==='connbase.workspaceRevoked' && data.service==='connections:edit'){
+    pending=undefined
+    busy(false)
+    clear()
+    say('预填连接编辑权限已撤销。',true)
+  }
+  if(data?.type!=='connbase.workspaceResult'||!pending||data.id!==pending.id)return
+  const {op}=pending
+  pending=undefined
+  busy(false)
+  if(data.error){say(data.error,true);return}
+  if(op==='getEditFields' && data.value){render(data.value);return}
+  clear()
+  say(data.value?.opened?'已打开编辑器，保存由你决定。':'已取消选择。')
+})
+</script></body></html>

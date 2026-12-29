@@ -94,6 +94,7 @@ export function registerIpcHandlers(params: {
   orchestrator: AgentOrchestrator;
   mcpBridge: LocalBridgeServer;
   onPanelSettingsChanged: (settings: AppSettings) => void;
+  checkPanelDraft: (request:string,id:string)=>void;
 }): void {
   const { getMainWindow, store, registry, agentStore, orchestrator, mcpBridge } = params;
 
@@ -210,7 +211,8 @@ export function registerIpcHandlers(params: {
     tagNames: store.getTagNames(),
   }));
 
-  handle('conn:save', async (_e, config: ConnectionConfig, groupName?: string) => {
+  handle('conn:save', async (_e, config: ConnectionConfig, groupName?: string, draftId?:string) => {
+    if(draftId!==undefined)params.checkPanelDraft(draftId,config.id);
     // A changed endpoint must never inherit the old authenticated session.
     const fields=registry.plugins.formFields(config);
     if (config.id) registry.requireTunnelSourceIdle(config.id);
@@ -244,7 +246,8 @@ export function registerIpcHandlers(params: {
   handle('conn:cancelTest', (event,requestId:string)=>{
     if(typeof requestId==='string' && requestId) registry.cancelTest(event.sender.id+'/'+requestId);
   });
-  handle('conn:test', async (event, config: ConnectionConfig, requestId?:string) => {
+  handle('conn:test', async (event, config: ConnectionConfig, requestId?:string,draftId?:string) => {
+    if(draftId!==undefined)params.checkPanelDraft(draftId,config.id);
     requireDriverValues(registry.plugins.formFields(config),config);
     const prior = store.getConnectionById(config.id);
     await params.access.confirm(config, isProduction(config) || isProduction(prior), true);

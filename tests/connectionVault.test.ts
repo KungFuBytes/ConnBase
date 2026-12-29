@@ -41,6 +41,22 @@ const profile:DriverProfile={kind:'sql',transport:'tcp',accentColor:'#123456',ca
   {key:'tenant',type:'text',label:'租户',required:true},
   {key:'token',type:'password',label:'访问令牌'},
 ]};
+it('keeps a connection note local and rejects corrupt edits without touching stored credentials',()=>{
+  const note='saved only in this profile';
+  const saved=store.saveConnection({...sample,note,color:'#12ad90'});
+  const reopened=new AppStore(directory,crypto).getConnectionById(saved.id)!;
+  expect(reopened).toMatchObject({note,color:'#12ad90'});
+  expect(JSON.stringify(exportConnections([reopened],[]))).not.toContain(note);
+  const opened=store.resolveConnection(reopened);
+  expect(sessionConfig(opened)).not.toHaveProperty('note');
+  expect(driverConfig(opened,{...profile,fields:undefined},false)).not.toHaveProperty('note');
+  const before=disk();
+  for(const bad of ['a'.repeat(513),'bad\u0000field',{secret:'hidden'}])
+    expect(()=>store.saveConnection({...saved,note:bad as string})).toThrow();
+  expect(disk()).toBe(before);
+  expect(store.resolveConnection(reopened).password).toBe(sample.password);
+});
+
 it('stores only encrypted paths and rechecks actual files before giving them to the connector',async()=>{
   const name='local-only-data.crt',path=join(directory,name);
   const files:DriverProfile={...profile,fields:[{key:'cert',type:'file',label:'证书',required:true,accept:['.crt']}]};
