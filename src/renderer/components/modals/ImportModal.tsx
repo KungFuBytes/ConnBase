@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Upload } from 'lucide-react';
 import type { DbType } from '../../../shared/types/connection';
+import type { ExcelColumnLink } from '../../../shared/types/workspace';
 import type { CsvReviewPage, ImportFormat, ImportMapping, ImportMatch, ImportMode, ImportPreview, ImportRequest, ImportReview, ImportSelection, ImportWorkbook } from '../../../shared/types/workspace';
 import { formatError } from '../../../shared/utils/formatters';
 import { checkCsvMapping, checkMapping, checkUpdateFields, convertImportValue, importConversions, mapCsvRow, mapImportRow } from '../../../shared/utils/importMapping';
@@ -147,7 +148,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
     setError('');
   }
 
-  async function submit(action: ImportRequest['action'], selection?: ImportSelection[], sheets?: string[]) {
+  async function submit(action: ImportRequest['action'], selection?: ImportSelection[], sheets?: string[], columnLinks?: ExcelColumnLink[]) {
     if (busy || !ready) return;
     if (action === 'sheets' ? !workbook || !sheets?.length || preview : action !== 'preview' && !preview) return;
     if (action === 'update' && writeRestriction) return;
@@ -162,7 +163,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
           : checkingCsv ? { action: 'review-preview' } : { action: 'preview' })
         : await getApi().io.importData(action === 'preview'
           ? { ...base, action, mode }
-          : action === 'sheets' ? { ...base, format: 'xlsx', action, token: workbook!.token, sheets: sheets! }
+          : action === 'sheets' ? { ...base, format: 'xlsx', action, token: workbook!.token, sheets: sheets!, columnLinks: columnLinks! }
           : action === 'compare' ? { ...base, action, token: preview!.token, mapping, match }
           : action === 'apply' ? { ...base, action, token: preview!.token, mapping }
           : { ...base, action, token: review!.token, selection: selection! });
@@ -210,7 +211,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
         if (!res.preview) throw new Error('未收到文件预览。');
         if (format === 'xlsx' && (res.review || res.preview.token === workbook?.token ||
             (action === 'sheets' && res.filePath !== undefined && res.filePath !== filePath) ||
-            !validExcelRows(res.preview, workbook, undefined, sheets))) {
+            !validExcelRows(res.preview, workbook, undefined, sheets, columnLinks))) {
           throw Error('工作表、记录数或源行号与所选范围不符，请重新选择文件。');
         }
         setPreview(res.preview);
@@ -303,7 +304,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
     <Dialog open title={`导入数据 · ${tableOrCollection}`} description={[database, schema].filter(Boolean).join(' / ')}
       width={690} icon={<Upload size={16} />} onClose={() => { if (!busy) onClose(); }}>
       <ExcelSheets book={workbook} file={filePath} busy={busy} cancel={onClose} reset={clearPreview}
-        preview={sheets => submit('sheets', undefined, sheets)} />
+        preview={(sheets, links) => submit('sheets', undefined, sheets, links)} />
     </Dialog>
   );
 
@@ -314,7 +315,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
         <div className="cbui-stack text-[13px]">
           {!preview ? (<>
             <Field label="源文件格式" hint={format === 'csv' ? 'UTF-8，逗号分隔。首行为列名，所有字段默认按文本读取。'
-              : format === 'xlsx' ? '首行为列名。可选多张同表头工作表，合计最多 10,000 条。公式请粘贴为值，编号请存为文本。'
+              : format === 'xlsx' ? '首行为列名。可合并多张列数相同的工作表，合计最多 10,000 条。公式请粘贴为值，编号请存为文本。'
               : format === 'json' ? 'UTF-8，单个对象或对象数组。长编号和高精度金额请用双引号。' : '仅执行可信来源的 SQL 文件。'}>
               <Select value={format} disabled={busy} onChange={e => {
                 setFormat(e.target.value as ImportFormat);
@@ -357,6 +358,10 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
                 <Button size="sm" disabled={busy} onClick={clearPreview}>{format === 'xlsx' ? '重新选择文件' : '重新选择'}</Button>
               </div>
               {preview.selectedSheets && <p className="text-xs break-all">已选工作表 · {preview.selectedSheets.join('、')}</p>}
+              {!!preview.columnLinks?.length && <details className="text-xs break-all">
+                <summary>已确认的异名列 · {preview.columnLinks.length} 列</summary>
+                {preview.columnLinks.map(({sheet,source,header},i)=><p key={i}>「{sheet}」的「{source}」 → 「{header}」</p>)}
+              </details>}
               {!preview.total && <Alert>文件没有可导入的内容，请重新选择。</Alert>}
               {mode === 'update' && !!preview.total && (
                 <Field label="匹配键" hint={<>

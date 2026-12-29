@@ -99,8 +99,39 @@ describe('Excel 工作表选择', () => {
     }
   });
 
-  it('选中的表头必须同名、同序且不重复', async () => {
-    for (const columns of [['price', 'sku'], ['sku', 'Price'], ['sku', 'sku'], ['sku', ' ']]) {
+  it('按第一张所选表的原列名和顺序读异序表，保留空格、编号、稀疏行和原位置', async () => {
+    const data=row(1,text('A1','price')+text('B1','sku'))+row(2,text('A2',' 9.90 ')+text('B2','0007'))+
+      row(4,text('B4','0008'));
+    const bytes=workbook(first,{...last,data});
+    const result=await readExcelWorkbook(bytes,['西区','东区']);
+    expect(result.rows.slice(3)).toEqual([
+      {position:5,source:{sheet:'西区',row:2},values:{sku:'0007',price:' 9.90 '}},
+      {position:6,source:{sheet:'西区',row:3},values:{sku:'',price:''}},
+      {position:7,source:{sheet:'西区',row:4},values:{sku:'0008',price:''}},
+    ]);
+    expect(result.sheets[1].headers).toEqual(['price','sku']);
+  });
+
+  it('只允许为名称不同的列指定完整的一对一映射，拒绝偷换同名列和多余绑定',async()=>{
+    const data=row(1,text('A1','单价')+text('B1','SKU'))+row(2,text('A2','19.90')+text('B2','001'));
+    const bytes=workbook(first,{...last,data});
+    const links=[{sheet:'西区',header:'sku',source:'SKU'},{sheet:'西区',header:'price',source:'单价'}];
+    const names=['东区','西区'];
+    const result=await readExcelWorkbook(bytes,names,links);
+    expect(result.rows.at(-1)).toEqual({position:5,source:{sheet:'西区',row:2},values:{sku:'001',price:'19.90'}});
+    for(const bad of [[],[links[0]],links.slice().reverse(),[...links,links[0]],
+      [links[0],{...links[1],source:'SKU'}],[links[0],{...links[1],source:'不在表中'}],
+      [links[0],{...links[1],sheet:'东区'}],[links[0],{...links[1],extra:true}],Array(2)]) {
+      await expect(readExcelWorkbook(bytes,names,bad)).rejects.toThrow(/表头|对应/);
+    }
+    await expect(readExcelWorkbook(bytes,['东区'],links)).rejects.toThrow(/表头|对应/);
+    await expect(readExcelWorkbook(workbook(first,last),names,links)).rejects.toThrow(/表头|对应/);
+    const pinned=workbook(first,{...last,data:data.replace('SKU','sku')});
+    await expect(readExcelWorkbook(pinned,names,[{...links[1],source:'sku'}])).rejects.toThrow(/表头|对应/);
+  });
+
+  it('表头缺失、重复或异名且未确认对应关系时拒绝合并', async () => {
+    for (const columns of [['sku', 'Price'], ['sku', 'sku'], ['sku', ' '], ['sku',' price ']]) {
       const data = row(1, text('A1', columns[0]) + text('B1', columns[1])) + row(2, text('A2', '1'));
       const bytes = workbook(first, { ...last, data });
       await expect(readExcelWorkbook(bytes, ['东区', '西区'])).rejects.toThrow(/表头/);

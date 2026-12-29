@@ -1,11 +1,38 @@
 import type { ColumnMeta } from '../types/database';
-import type { ImportDifference, ImportMapping, ImportPreview } from '../types/workspace';
+import type { ExcelColumnLink, ImportDifference, ImportMapping, ImportPreview, ImportSheet } from '../types/workspace';
 
 // Use this key only for ambiguity checks. Source labels and lookups retain
 // the original workbook spelling, including whitespace.
 export const excelNameKey = (text: string) => text.normalize('NFKC')
   .replace(/[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, '')
   .trim().replace(/\s+/g, ' ').toUpperCase();
+
+// The workbook order determines the reference layout, independently of click order.
+// Never infer aliases by position, NFKC, casing or an identical-looking display label.
+export function excelColumnOrder(sheets: ImportSheet[], links: ExcelColumnLink[]) {
+  const invalid = '工作表表头对应关系无效，请核对列名并为每列选择唯一来源。';
+  if (!sheets.length || !Array.isArray(links) || links.length > 63 * 128 ||
+      Object.keys(links).length !== links.length) throw Error(invalid);
+  const reference = sheets[0].headers;
+  let next = 0;
+  const result = sheets.map(sheet => {
+    const columns = new Map(sheet.headers.map((header, i) => [header, i]));
+    if (!reference.length || reference.length !== sheet.headers.length || columns.size !== reference.length)
+      throw Error('工作表「' + sheet.name + '」表头列数或名称有误，请核对后再选择。');
+    const order = reference.map(header => {
+      const fixed = columns.get(header);
+      if (fixed !== undefined) return fixed;
+      const link = links[next++];
+      if (!link || typeof link !== 'object' || Array.isArray(link) || Object.keys(link).length !== 3 ||
+          link.sheet !== sheet.name || link.header !== header || !columns.has(link.source)) throw Error(invalid);
+      return columns.get(link.source)!;
+    });
+    if (new Set(order).size !== order.length) throw Error(invalid);
+    return order;
+  });
+  if (next !== links.length) throw Error(invalid);
+  return result;
+}
 
 export const reviewLabels: Record<ImportDifference['status'], string> = {
   changed: '有差异', unchanged: '无变化', unmatched: '未匹配', duplicate: '重复匹配键',

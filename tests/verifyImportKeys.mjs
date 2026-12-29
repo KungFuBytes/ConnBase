@@ -256,6 +256,9 @@ try {
     { name: east, rows: 2, headers },
     { name: west, rows: 2, headers },
     { name: '异序', rows: 1, headers: [...headers].reverse() },
+    { name: '缺列', rows: 1, headers: headers.slice(1) },
+    { name: '异名', rows: 2, headers: [...headers.slice(2), '来源甲', '来源乙'] },
+    { name: '分店', rows: 1, headers: ['分店编号', ...headers.slice(1)] },
     { name: '全年', rows: 9999, headers },
   ] };
   const excel = { ...target, schema: undefined, format: 'xlsx' };
@@ -278,7 +281,7 @@ try {
   };
   const fits = () => dialog.evaluate(node => [node, node.querySelector('.cbui-dialog-body')]
     .every(el => el.scrollWidth <= el.clientWidth));
-  const paired = { ...preview, token: 'paired', selectedSheets: [east, west], total: 4,
+  const paired = { ...preview, token: 'paired', selectedSheets: [east, west], columnLinks: [], total: 4,
     sample: [east, east, west, west].map((sheet, i) => ({
       ...sample[0], position: i + 2, source: source(sheet, i % 2 + 2),
     })) };
@@ -295,19 +298,23 @@ try {
   await page.keyboard.press('Space');
   assert.ok(await sheetButton.isEnabled());
   await choose('异序').check();
-  await page.getByRole('alert').filter({ hasText: '列名或顺序不同' }).waitFor();
-  assert.ok(await sheetButton.isDisabled());
+  await dialog.getByText(/同名列已自动对齐/).waitFor();
+  assert.ok(await sheetButton.isEnabled());
   await choose('异序').uncheck();
+  await choose('缺列').check();
+  await page.getByRole('alert').filter({hasText:'列数不同'}).waitFor();
+  assert.ok(await sheetButton.isDisabled());
+  await choose('缺列').uncheck();
   await choose('全年').check();
   await page.getByRole('alert').filter({ hasText: '10,000' }).waitFor();
   assert.ok(await sheetButton.isDisabled());
   assert.ok(await fits());
   await choose('全年').uncheck();
-  response = { success: true, preview: { ...preview, token: 'west', total: 2, selectedSheets: [west],
+  response = { success: true, preview: { ...preview, token: 'west', total: 2, selectedSheets: [west], columnLinks: [],
     sample: paired.sample.slice(2).map((row, i) => ({ ...row, position: i + 2 })) } };
   await sheetButton.click();
   await compare.waitFor();
-  assert.deepEqual(requests.shift(), { ...excel, action: 'sheets', token: 'catalog', sheets: [west] });
+  assert.deepEqual(requests.shift(), { ...excel, action: 'sheets', token: 'catalog', sheets: [west], columnLinks: [] });
   assert.ok(await fits());
   await chooseUnique();
   await skipId.selectOption('skip');
@@ -320,7 +327,7 @@ try {
   response = { success: true, preview: paired };
   await sheetButton.click();
   await compare.waitFor();
-  assert.deepEqual(requests.shift(), { ...excel, action: 'sheets', token: 'west', sheets: [east, west] });
+  assert.deepEqual(requests.shift(), { ...excel, action: 'sheets', token: 'west', sheets: [east, west], columnLinks: [] });
   assert.equal(await match.inputValue(), 'primary');
   assert.equal(await skipId.inputValue(), '0');
   assert.equal(await qty.inputValue(), 'preserve');
@@ -350,7 +357,47 @@ try {
     selection: [{ position: 4, fields: ['qty'] }] });
   assert.equal(await page.evaluate(() => window.imported), 2);
 
+  const linkField = i => field('异名 中对应「' + headers[i] + '」的列');
+  const columnLinks = ['来源乙','来源甲'].map((source,i) => ({sheet:'异名',header:headers[i],source}));
+  for (const tampered of [true,false]) {
+    await startBook();
+    await choose('异名').check();
+    await choose(east).check();
+    assert.ok(await sheetButton.isDisabled());
+    await linkField(0).selectOption({label:'来源乙'});
+    assert.ok(await linkField(1).locator('option',{hasText:'来源乙'}).isDisabled());
+    assert.ok(await sheetButton.isDisabled());
+    await choose(east).uncheck();
+    await choose(east).check();
+    assert.equal(await linkField(0).inputValue(),'');
+    await linkField(0).selectOption({label:'来源乙'});
+    await linkField(1).selectOption({label:'来源甲'});
+    assert.ok(await fits());
+    await choose('分店').check();
+    assert.ok(await sheetButton.isDisabled());
+    await field('待核对工作表').selectOption('分店');
+    await field('分店 中对应「id」的列').selectOption('分店编号');
+    assert.ok(await sheetButton.isEnabled());
+    await field('待核对工作表').selectOption('异名');
+    assert.equal(await linkField(0).inputValue(),'来源乙');
+    await choose('分店').uncheck();
+    const names=[east,'异名'];
+    response = {success:true,preview:{...paired,selectedSheets:names,
+      columnLinks:tampered?columnLinks.map((v,i)=>({...v,source:columnLinks[1-i].source})):columnLinks,
+      sample:paired.sample.map((v,i)=>i<2?v:{...v,source:source('异名',i)})}};
+    await sheetButton.click();
+    if (tampered) await page.getByRole('alert').filter({ hasText: '所选范围不符' }).waitFor();
+    else {
+      await compare.waitFor();
+      await dialog.getByText('已确认的异名列 · 2 列',{exact:true}).click();
+      assert.match(await dialog.innerText(), /来源乙.*→/);
+    }
+    assert.deepEqual(requests.shift(),{...excel,action:'sheets',token:'catalog',sheets:names,columnLinks});
+    await close();
+  }
+
   for (const invalid of [
+    { ...paired, columnLinks: undefined },
     { ...paired, token: book.token }, { ...paired, selectedSheets: [west, east] }, { ...paired, total: 5 },
     { ...paired, mapping: [...mapping].reverse() },
     { ...paired, sample: paired.sample.map((v, i) => i === 2 ? { ...v, source: source(west, 4) } : v) },

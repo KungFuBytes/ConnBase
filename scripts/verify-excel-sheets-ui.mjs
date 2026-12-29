@@ -29,10 +29,10 @@ for(const key of Object.keys(env)) {
 // sheets have a distinct editable row 2 and the same, non-writable SKU on row 3.
 const sheets=[
   ['华东报价',['001-E',12,'=2+3'],['003-D',31,'原备注']],
-  ['华南报价',['002-S',27,'原备注'],['003-D',32,'原备注']],
+  ['华南报价',[27,'原备注','002-S'],[32,'原备注','003-D']],
   ['历史报价',['002-S',99,'历史价'],['004-H',88,'历史价']],
 ];
-const headers=['商品编码','报价','备注'];
+const headers=name=>name==='华南报价'?['区域单价','备注','商品编码']:['商品编码','报价','备注'];
 const products=[[1,'002-S',20,'原备注'],[2,'003-D',30,'原备注'],[3,'001-E',10,'原备注'],[4,'004-H',40,'原备注']];
 function workbook() {
   const ns='http://schemas.openxmlformats.org', office=ns+'/officeDocument/2006/relationships';
@@ -50,8 +50,8 @@ function workbook() {
     'xl/_rels/workbook.xml.rels':strToU8('<Relationships xmlns="'+rels+'">'+
       each(n=>'<Relationship Id="rId'+n+'" Type="'+office+'/worksheet" Target="worksheets/sheet'+n+'.xml"/>')+'</Relationships>'),
   };
-  sheets.forEach(([, ...records],i)=>{
-    const rows=[headers,...records].map((row,j)=>{
+  sheets.forEach(([name, ...records],i)=>{
+    const rows=[headers(name),...records].map((row,j)=>{
       const cells=row.map((v,k)=>{
         const cell='<c r="'+('ABC'[k])+(j+1)+'"';
         return cell+(typeof v==='number'?'><v>'+v+'</v>':' t="inlineStr"><is><t>'+v+'</t></is>')+'</c>';
@@ -72,7 +72,7 @@ let desktop,page;
 
 async function prepare() {
   await writeFile(file,source,{flag:'wx'});
-  for(const [name,...records] of sheets)assert.deepEqual(await readSheet(source,name),[headers,...records]);
+  for(const [name,...records] of sheets)assert.deepEqual(await readSheet(source,name),[headers(name),...records]);
   await writeFile(database,'',{flag:'wx'});
   const db=new DatabaseSync(database);
   try {
@@ -218,9 +218,16 @@ async function checkDialog() {
     await sheet('华南报价').check();
     await sheet('华东报价').check();
     await dialog.getByText('已选 2 / 3 张工作表 · 共 4 条记录',{exact:true}).waitFor();
+    assert.ok(await preview.isDisabled());
+    const link=field('华南报价 中对应「报价」的列');
+    assert.equal(await link.inputValue(),'');
+    await link.selectOption({label:'区域单价'});
+    assert.ok(await preview.isEnabled());
     if(!again)await capture(dialog,'sheets');
     await preview.click();
     await selector.waitFor();
+    await dialog.getByText('已确认的异名列 · 1 列',{exact:true}).click();
+    await dialog.getByText('「华南报价」的「区域单价」 → 「报价」',{exact:true}).waitFor();
     assert.deepEqual(await selector.locator('option').allTextContents(),[
       '华东报价 · 第 2 行','华东报价 · 第 3 行','华南报价 · 第 2 行','华南报价 · 第 3 行',
     ]);
@@ -268,7 +275,7 @@ async function checkDialog() {
   await verifyReport();
   await verifyFiles(false);
   await capture(review,'review');
-  console.log('PASS selected sheets only, independent row 2 prices, both duplicate SKUs blocked and XLSX source locations verified');
+  console.log('PASS reordered and renamed columns, independent row 2 prices, both duplicate SKUs blocked and XLSX locations verified');
   await button(review,'确认更新 1 条').click();
   await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='确认更新 1 条'&&!b.disabled));
   assert.deepEqual(await desktop.evaluate(()=>globalThis.workbookReviews),[true]);

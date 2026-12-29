@@ -10,7 +10,7 @@ import { maxWorkbookBytes, readExcelWorkbook } from './excelImport';
 import { compareImport, sessionRestriction, updateExisting, verifyUpdates } from './importReview';
 import { importKeys } from './importKeys';
 import { updateBusiness, type BusinessScope } from './businessImport';
-import type { ImportMatch } from '../../shared/types/workspace';
+import type { ExcelColumnLink, ImportMatch } from '../../shared/types/workspace';
 
 interface PreparedImport {
   digest: string;
@@ -30,6 +30,7 @@ const pending = new WeakMap<object, {
   scope?: BusinessScope;
   /** Empty only between opening a multi-sheet file and selecting a batch. */
   selectedSheets?: string[];
+  columnLinks?: ExcelColumnLink[];
 }>();
 
 export function reviewForExport(registry: ConnectionRegistry, connectionId: string, token: string) {
@@ -71,7 +72,8 @@ function importSession(req: ImportTarget, registry: ConnectionRegistry, mode: Im
   return session;
 }
 
-async function prepare(filePath: string, req: ImportTarget, registry: ConnectionRegistry, selection?: string[]): Promise<PreparedImport> {
+async function prepare(filePath: string, req: ImportTarget, registry: ConnectionRegistry, selection?: string[],
+  columnLinks?: ExcelColumnLink[]): Promise<PreparedImport> {
   const { connectionId, database, schema, tableOrCollection, format, dbType } = req;
   const bytes = await readInput(filePath, format === 'xlsx');
   const text = format === 'xlsx' ? '' : new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -84,7 +86,7 @@ async function prepare(filePath: string, req: ImportTarget, registry: Connection
   let workbook: PreparedImport['workbook'];
   let rows: PreparedImport['rows'];
   if (format === 'xlsx') {
-    const parsed = await readExcelWorkbook(bytes, selection);
+    const parsed = await readExcelWorkbook(bytes, selection, columnLinks);
     workbook = { sheets: parsed.sheets, selectedSheets: parsed.selectedSheets };
     rows = parsed.rows;
   } else rows = parseImportRows(text, format);
@@ -175,7 +177,7 @@ export async function handleImportRequest(
   }
   const allowed = ['connectionId','dbType','database','schema','tableOrCollection','format','action',
     ...(req.action === 'preview' ? ['mode'] : req.action === 'compare' ? ['token','mapping','match'] :
-      req.action === 'sheets' ? ['token','sheets'] : req.action === 'apply' ? ['token','mapping'] : ['token','selection'])];
+      req.action === 'sheets' ? ['token','sheets','columnLinks'] : req.action === 'apply' ? ['token','mapping'] : ['token','selection'])];
   if (Object.keys(req).some(name => !allowed.includes(name))) throw Error('导入参数无效，请重新预览。');
   const mode = req.action === 'preview' ? req.mode : req.action === 'apply' ? 'append' : 'update';
   if (mode !== 'append' && mode !== 'update') throw new Error('请选择追加或核对已有记录。');
@@ -184,7 +186,7 @@ export async function handleImportRequest(
     const current = pending.get(session);
     let filePath: string | undefined;
     if (req.action === 'sheets') {
-      if (req.format !== 'xlsx' || !Array.isArray(req.sheets) || !req.sheets.length ||
+      if (req.format !== 'xlsx' || !Array.isArray(req.sheets) || !req.sheets.length || !Array.isArray(req.columnLinks) ||
           !current?.selectedSheets || current.token !== req.token || current.review ||
           current.adapter !== registry.getSqlAdapter(req.connectionId)) {
         throw Error('工作表选择无效或预览已失效，请重新选择文件。');
@@ -194,7 +196,8 @@ export async function handleImportRequest(
     if (!filePath) return { success: false, canceled: true };
     gate?.check();
     const adapter = mode === 'update' ? registry.getSqlAdapter(req.connectionId) : undefined;
-    const data = await prepare(filePath, req, registry, req.action === 'sheets' ? req.sheets : undefined);
+    const columnLinks = req.action === 'sheets' ? req.columnLinks : undefined;
+    const data = await prepare(filePath, req, registry, req.action === 'sheets' ? req.sheets : undefined, columnLinks);
     if (req.action === 'sheets' && current?.digest !== data.digest)
       throw Error('文件、连接或目标结构已变化，请重新预览。');
     const selectedSheets = data.workbook?.selectedSheets;
@@ -214,7 +217,7 @@ export async function handleImportRequest(
     const token = randomUUID();
     // A token owns exactly one selection. Never accept sheet names supplied
     // alongside a compare, update or recheck request.
-    pending.set(session, { token, filePath, digest: data.digest, mode, candidates, adapter, selectedSheets });
+    pending.set(session, { token, filePath, digest: data.digest, mode, candidates, adapter, selectedSheets, columnLinks });
     if (data.workbook && !data.workbook.selectedSheets.length)
       return { success:true, filePath, workbook:{ token, sheets:data.workbook.sheets } };
     return {
@@ -222,6 +225,7 @@ export async function handleImportRequest(
       preview: {
         token, total: data.script ? splitSqlStatements(data.script).length : data.rows.length,
         ...(selectedSheets && { selectedSheets: selectedSheets.slice() }),
+        ...(columnLinks && { columnLinks: structuredClone(columnLinks) }),
         sample: data.rows.slice(0, 5), mapping: data.mapping, columns: data.columns,
         uniqueKeys: structuredClone(candidates?.options), uniqueKeyError,
         script: data.script?.slice(0, 2000),
@@ -232,7 +236,7 @@ export async function handleImportRequest(
   const preview = pending.get(session);
   if (!preview || preview.token !== req.token || preview.mode !== mode) throw new Error('预览已失效，请重新选择文件。');
   if (preview.selectedSheets && !preview.selectedSheets.length) throw Error('请先选择工作表并预览。');
-  const data = await prepare(preview.filePath, req, registry, preview.selectedSheets);
+  const data = await prepare(preview.filePath, req, registry, preview.selectedSheets, preview.columnLinks);
   const checkSession = () => {
     gate?.check();
     if (session !== importSession(req, registry, mode) || (preview.adapter && preview.adapter !== registry.getSqlAdapter(req.connectionId)) ||
@@ -292,7 +296,7 @@ export async function handleImportRequest(
     if (gate) {
       await gate.approve(mutations.length, req.selection.reduce((n, row) => n + row.fields.length, 0), prior.match);
       assertFresh();
-      if ((await prepare(preview.filePath, req, registry, preview.selectedSheets)).digest !== preview.digest) {
+      if ((await prepare(preview.filePath, req, registry, preview.selectedSheets, preview.columnLinks)).digest !== preview.digest) {
         throw Error('文件或目标结构已变化，请重新预览。');
       }
     }

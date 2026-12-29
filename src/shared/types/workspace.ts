@@ -154,6 +154,12 @@ export interface ImportSheet {
   rows: number;
   headers: string[];
 }
+/** One explicit source column for a missing header in the first selected sheet's layout. */
+export interface ExcelColumnLink {
+  sheet: string;
+  header: string;
+  source: string;
+}
 export interface ImportWorkbook {
   token: string;
   sheets: ImportSheet[];
@@ -164,7 +170,7 @@ export interface ImportSource {
 }
 export type ImportRequest = ImportTarget & (
   | { action: 'preview'; mode: ImportMode }
-  | { action: 'sheets'; format: 'xlsx'; token: string; sheets: string[] }
+  | { action: 'sheets'; format: 'xlsx'; token: string; sheets: string[]; columnLinks: ExcelColumnLink[] }
   | { action: 'apply'; token: string; mapping: ImportMapping[] }
   | { action: 'compare'; match: ImportMatch; token: string; mapping: ImportMapping[] }
   | { action: 'recheck' | 'update'; token: string; selection: ImportSelection[] }
@@ -202,6 +208,7 @@ export interface ImportPreview {
   uniqueKeyError?: string;
   total: number;
   selectedSheets?: string[];
+  columnLinks?: ExcelColumnLink[];
   sample: { position: number; source?: ImportSource; values: Record<string, unknown> }[];
   mapping: ImportMapping[];
   columns?: ColumnMeta[];

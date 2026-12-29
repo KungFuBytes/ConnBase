@@ -1,7 +1,7 @@
 import { unzipSync } from 'fflate';
 import readXlsxFile, { type Cell } from 'read-excel-file/universal-single-thread';
-import type { ImportPreview, ImportSheet } from '../../shared/types/workspace';
-import { excelNameKey } from '../../shared/utils/importMapping';
+import type { ExcelColumnLink, ImportPreview, ImportSheet } from '../../shared/types/workspace';
+import { excelColumnOrder, excelNameKey } from '../../shared/utils/importMapping';
 
 export const maxWorkbookBytes = 8 * 1024 * 1024;
 const maxInflated = 32 * 1024 * 1024;
@@ -177,7 +177,7 @@ function cellValue(cell: ExcelCell | undefined, sheet: string, row: number) {
   return value ?? '';
 }
 
-export async function readExcelWorkbook(bytes: Buffer, selection?: string[]): Promise<{
+export async function readExcelWorkbook(bytes: Buffer, selection?: string[], columnLinks: ExcelColumnLink[] = []): Promise<{
   sheets: ImportSheet[]; selectedSheets: string[]; rows: ImportPreview['sample'];
 }> {
   const counts = inspectArchive(bytes);
@@ -222,15 +222,14 @@ export async function readExcelWorkbook(bytes: Buffer, selection?: string[]): Pr
   for (const sheet of selected) {
     if (!sheet.headers.length) throw new Error(at(sheet.name, 1) + '表头不能为空或重复，最多支持 128 列。');
     if (!sheet.rows) throw new Error('工作表「' + sheet.name + '」没有数据行。');
-    if (sheet.headers.length !== headers.length || sheet.headers.some((h, j) => h !== headers[j])) {
-      throw new Error(at(sheet.name, 1) + '表头名称和顺序与「' + selected[0].name + '」不一致。');
-    }
   }
   if (selected.reduce((n, s) => n + s.rows, 0) > maxRows) throw new Error('所选工作表合计最多支持 10,000 条数据。');
-  for (const sheet of selected) {
+  const order = excelColumnOrder(selected, columnLinks);
+  for (const [index, sheet] of selected.entries()) {
     const { cells } = book[sheets.indexOf(sheet)];
     for (let row = 2; row <= sheet.rows + 1; row++) {
-      const values = Object.fromEntries(headers.map((name, j) => [name, cellValue(cells[row - 1]?.[j], sheet.name, row)]));
+      const values = Object.fromEntries(headers.map((name, j) =>
+        [name, cellValue(cells[row - 1]?.[order[index][j]], sheet.name, row)]));
       rows.push({ position: rows.length + 2, source: { sheet: sheet.name, row }, values });
     }
   }

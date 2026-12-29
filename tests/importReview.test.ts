@@ -54,9 +54,15 @@ describe('Update existing rows only', () => {
     const book=textWorkbook();
     for(const title of ['差异报告','对比范围'] as const) {
       const line=book.worksheet(title,[12,12,12,12]);
-      line(['tenant','sku','price','note']);
-      line([title==='差异报告'?'A':'B','001','42','changed']);
-      line(['C','002','17','duplicate']);
+      if(title==='差异报告'){
+        line(['tenant','sku','price','note']);
+        line(['A','001','42','changed']);
+        line(['C','002','17','duplicate']);
+      } else {
+        line(['单价','note','tenant','sku']);
+        line(['42','changed','B','001']);
+        line(['17','duplicate','C','002']);
+      }
     }
     const original=Buffer.from(book.finish());
     try {
@@ -77,7 +83,9 @@ describe('Update existing rows only', () => {
       await sql("INSERT INTO items VALUES(1,'A','001',10,'keep'),(2,'B','001',12,'keep'),(3,'C','002',20,'keep')");
       const target={connectionId,dbType:'sqlite',database,tableOrCollection:'items',format:'xlsx'} as const;
       const open=()=>handleImportRequest({...target,action:'preview',mode:'update'},registry,pick);
-      const select=(token:string,sheets:string[])=>handleImportRequest({...target,action:'sheets',token,sheets},registry,pick);
+      const links=[{sheet:'对比范围',header:'price',source:'单价'}];
+      const select=(token:string,sheets:string[],columnLinks=sheets.length===2?links:[])=>
+        handleImportRequest({...target,action:'sheets',token,sheets,columnLinks},registry,pick);
       const match={kind:'unique',index:'by_sku'} as const;
       const catalog=await open();
       expect(catalog.preview).toBeUndefined();
@@ -89,8 +97,14 @@ describe('Update existing rows only', () => {
       expect(one.total).toBe(2);
       await expect(select(first,['差异报告'])).rejects.toThrow(/失效/);
       const names=['对比范围','差异报告'];
+      await expect(handleImportRequest({...target,action:'sheets',token:one.token,sheets:names} as never,registry,pick))
+        .rejects.toThrow(/工作表/);
+      await expect(select(one.token,names,[])).rejects.toThrow(/表头|对应/);
       const both=(await select(one.token,names)).preview!;
       expect(both.selectedSheets).toEqual(['差异报告','对比范围']);
+      expect(both.columnLinks).toEqual(links);
+      expect(both.sample[2].values).toEqual({tenant:'B',sku:'001',price:'42',note:'changed'});
+      both.columnLinks![0].source='note'; // The renderer cannot change the host's saved selection.
       expect(both.total).toBe(4);
       const compare=(token:string)=>handleImportRequest({...target,action:'compare',token,match,mapping:both.mapping},registry,pick);
       await expect(compare(one.token)).rejects.toThrow(/失效/);
