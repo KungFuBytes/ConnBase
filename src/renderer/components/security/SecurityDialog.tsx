@@ -94,7 +94,7 @@ function SecuritySettings({ status, onClose }: Props & { status: SecurityStatus 
           <fieldset disabled={!!busy} className="cbui-stack cb-security-settings">
             {clearing ? (
               <Alert tone="warning">
-                将清除所有连接保存的密码、私钥、口令、URI、API Key，以及 SSH 私钥和 TLS 客户端证书、私钥的路径。同时关闭定时上传，移除其本机凭据和已保存的片段服务令牌。保留连接、磁盘文件和模型设置。
+                将清除所有连接保存的密码、私钥、口令、URI、API Key，以及 SSH 私钥和 TLS 客户端证书、私钥的路径。同时关闭定时上传，移除其本机凭据、片段服务令牌及本机保存的 S3 配置与密钥。保留连接、磁盘文件和模型设置。
                 工作台将重新加载，未保存内容会丢失。此操作无法撤销。
               </Alert>
             ) : <>

@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {AppStore} from '../src/main/storage/appStore';
 import {SyncService} from '../src/main/sync/service';
-import {DavRefusal} from '../src/main/sync/transport';
+import {SyncRefusal} from '../src/main/sync/transport';
 import {decodeSnapshot} from '../src/main/sync/envelope';
 import type {RemoteFile,SyncTransport} from '../src/main/sync/transport';
 import {allScope,initialScope,type SyncRequest} from '../src/shared/types/sync';
@@ -170,7 +170,7 @@ it('stops after a server refuses the saved credentials instead of repeatedly sen
   await sync(send);
   store.saveSettings({theme:'dark'});later();
   let attempts=0;
-  dav.read=async()=>{attempts++;throw new DavRefusal('credentials',dest.secret);};
+  dav.read=async()=>{attempts++;throw new SyncRefusal('credentials',dest.secret);};
   expect(await service.scheduled()).toBe('paused');
   load();later();
   expect(service.status()?.paused).toBe('credentials');

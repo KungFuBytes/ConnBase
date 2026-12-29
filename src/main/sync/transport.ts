@@ -6,12 +6,12 @@ import {maxBytes} from './envelope';
 
 type Dav=Extract<SyncDestination,{kind:'webdav'}>;
 export type RemoteFile={raw:string;etag?:string};
-export interface SyncTransport {
-  read(dest:Dav,signal:AbortSignal):Promise<RemoteFile|undefined>;
-  write(dest:Dav,signal:AbortSignal,raw:string,etag?:string):Promise<void>;
+export interface SyncTransport<T=Dav> {
+  read(dest:T,signal:AbortSignal):Promise<RemoteFile|undefined>;
+  write(dest:T,signal:AbortSignal,raw:string,etag?:string):Promise<void>;
 }
 export const checksum=(text:string)=>createHash('sha256').update(text).digest('hex');
-export class DavRefusal extends Error{
+export class SyncRefusal extends Error{
   constructor(readonly reason:'credentials'|'remote',message:string){super(message);}
 }
 const changed='远端快照已变化。请先下载并核对，或更换新文件名。';
@@ -60,7 +60,7 @@ async function exchange(dest:Dav,signal:AbortSignal,body?:string,tag?:string):Pr
       const code=res.statusCode;
       const finish=(error?:string,reason?:'credentials'|'remote')=>{
         res.destroy();
-        if(error && reason)reject(new DavRefusal(reason,error));
+        if(error && reason)reject(new SyncRefusal(reason,error));
         else if(error)failure(error);
         else resolve(undefined);
       };
@@ -98,7 +98,7 @@ export const webdav:SyncTransport={
 };
 
 export function requireTag(file:RemoteFile){
-  if(!strong(file.etag))throw Error('WebDAV 需要强 ETag 才能更新已有文件。请使用新文件名。');
+  if(!strong(file.etag))throw Error('远端服务需要强 ETag 才能更新已有文件。请使用新文件名。');
   return file.etag!;
 }
 

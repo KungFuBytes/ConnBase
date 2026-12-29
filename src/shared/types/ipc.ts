@@ -339,6 +339,9 @@ export interface NexusApi {
     syncCatalog: ()=>Promise<import('./sync').SyncCatalog>;
     syncPreview: (request:import('./sync').SyncRequest,reviewId?:string)=>Promise<import('./sync').SyncPreview|null>;
     syncApply: (request:import('./sync').SyncRequest,id:string)=>Promise<import('./sync').SnippetRef|void>;
+    syncS3Profiles: ()=>Promise<import('./sync').S3Profile[]>;
+    syncTestS3: (destination:import('./sync').S3Destination,save:boolean)=>Promise<import('./sync').S3Profile|void>;
+    syncForgetS3: (id:string)=>Promise<void>;
     syncProfiles: ()=>Promise<import('./sync').SnippetProfile[]>;
     syncForget: (ref:import('./sync').SnippetRef)=>Promise<void>;
     syncCancel: ()=>Promise<void>;

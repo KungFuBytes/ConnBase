@@ -1,5 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {Cloud} from 'lucide-react';
+import {objectLabel,S3Fields,useS3Fields} from './S3Fields';
 import {ScopeEditor,preferenceSummary,scopeSummary} from './ScopeEditor';
 import {initialScope,type SyncCatalog,type SyncScope,syncIntervals,type SyncInterval,type SyncCounts,type SyncPreview,type SyncRequest} from '../../../shared/types/sync';
 import {intervalName,ScheduleInfo,type useSyncSchedule} from './SyncSchedule';
@@ -17,14 +18,15 @@ function Review({preview:p,request:r}:{preview:SyncPreview;request:SyncRequest})
   const send=r.direction==='send';
   return <div className="space-y-3 text-[length:var(--cb-font-sm)] leading-normal" role="status">
     <div><div className="font-medium">{send?'保存到':'读取自'}</div>
-      <p className="break-all select-text" dir="ltr">{p.location}</p>
+      <p className="break-all select-text" dir="ltr">{r.destination.kind==='s3'?objectLabel(p.location):p.location}</p>
       {!send && <p>创建于 {new Date(p.createdAt).toLocaleString()}</p>}</div>
+    {r.destination.kind==='s3'&&<p>S3 · 签名区域 {r.destination.region||'us-east-1'} · {r.destination.objectKey.endsWith('.zip')?'加密快照 ZIP':'加密快照'}</p>}
     {r.destination.kind==='snippet'&&<SnippetReview dest={r.destination} send={send}/>}
     {r.scheduleMinutes&&<Alert tone="info">
       {p.scheduleEffect==='replace'?'替换本机原有定时任务。':''}本次上传成功后，{intervalName(r.scheduleMinutes)}检查一次。
       有变化时按本次范围替换远端文件。{r.scope.connections==='all'?'包括以后新增的连接。':'只跟踪选中的连接。'}
       {r.scope.snippets==='all'?'包括以后收藏的 SQL。':r.scope.snippets.length?'只跟踪选中的 SQL。':'不含收藏 SQL。'}
-      应用密码和同步口令仅加密保存在本机。
+      {r.destination.kind==='s3'?'S3 访问凭据和同步口令仅加密保存在本机。':'应用密码和同步口令仅加密保存在本机。'}
     </Alert>}
     {p.scheduleEffect==='remove'&&<Alert tone="warning">仅上传这一次。成功后将关闭同一目标的定时上传并移除本机保存的同步凭据。</Alert>}
     {p.scheduleEffect==='pause'&&<Alert tone="warning">恢复后将暂停本机定时上传。请核对恢复内容和地址后重新设置。</Alert>}
@@ -59,10 +61,11 @@ function Review({preview:p,request:r}:{preview:SyncPreview;request:SyncRequest})
 export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:ReturnType<typeof useSyncSchedule>}){
   const [minutes,setMinutes]=useState<SyncInterval>();
   const [send,setSend]=useState(true);
-  const [place,setPlace]=useState<'file'|'webdav'|SnippetProvider>('file');
+  const [place,setPlace]=useState<'file'|'webdav'|'s3'|SnippetProvider>('file');
   const snippet=useSnippetFields();
   const [result,setResult]=useState<SnippetRef>();
-  const web=place==='webdav',online=place!=='file';
+  const web=place==='webdav',object=place==='s3',online=place!=='file';
+  const s3=useS3Fields(object,()=>setMinutes(undefined));
   const [url,setUrl]=useState(''),[username,setUsername]=useState(''),[secret,setSecret]=useState('');
   const [password,setPassword]=useState(''),[repeat,setRepeat]=useState('');
   const [scope,setScope]=useState<SyncScope>(()=>initialScope(true));
@@ -78,17 +81,17 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
   useEffect(()=>{if(error)problem.current?.scrollIntoView({block:'nearest'});},[error]);
   const api=getApi().workspace;
   const request:SyncRequest={direction:send?'send':'receive',password,scope,
-    scheduleMinutes:send&&web?minutes:undefined,
-    destination:snippet.dest??(web?{kind:'webdav',url:url.trim(),username:username.trim(),secret}:{kind:'file'})};
+    scheduleMinutes:send&&(web||object)?minutes:undefined,
+    destination:object?s3.dest:snippet.dest??(web?{kind:'webdav',url:url.trim(),username:username.trim(),secret}:{kind:'file'})};
   const action=send?(online?'上传':'保存'):'恢复';
   const mismatch=send && !!repeat && repeat!==password;
-  const ready=!snippet.removing && !!password.trim() && Array.from(password).length>=10 && Array.from(password).length<=128 &&
+  const ready=!s3.busy&&(!object||s3.ready)&&!snippet.removing && !!password.trim() && Array.from(password).length>=10 && Array.from(password).length<=128 &&
     (!send||password===repeat) && (!web||!!url.trim()&&!!username.trim()&&!!secret.trim()) &&
     (!snippet.dest || (!!snippet.dest.token.trim()||!!snippet.profile?.hasToken) &&
       (send||!!snippet.dest.id) && (snippet.dest.provider!=='gitlab'||!!snippet.dest.instance.trim()));
   const cancel=()=>{
     void api.syncCancel().catch(()=>{});
-    if(!busy)close();
+    if(!busy&&!s3.busy)close();
   };
   const discardPreview=()=>{
     setPreview(null);
@@ -146,11 +149,11 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
   return <Dialog open title="同步工作台" width={556} icon={<Cloud size={18}/>} initialFocusRef={initial} onClose={cancel}>
     <DialogBody>
       {!preview&&schedule.failed&&<Alert tone="warning">无法读取定时上传状态。<Button size="sm" onClick={schedule.refresh}>重试</Button></Alert>}
-      {!preview&&schedule.job&&<ScheduleInfo key={schedule.job.id} job={schedule.job} disabled={busy}/>}
+      {!preview&&schedule.job&&<ScheduleInfo key={schedule.job.id} job={schedule.job} disabled={busy||s3.busy}/>}
       {preview?<><Review preview={preview} request={request}/>
         {!send&&<Button ref={choose} className="mt-3" size="sm" disabled={busy} onClick={()=>void edit()}>选择恢复内容</Button>}
       </>:
-        <fieldset disabled={busy||snippet.removing} className="grid grid-cols-2 min-w-0 gap-3" onChange={()=>setError('')}>
+        <fieldset disabled={busy||s3.busy||snippet.removing} className="grid grid-cols-2 min-w-0 gap-3" onChange={()=>setError('')}>
           <Field label="操作">
             <Select ref={initial} value={send?'send':'receive'} onChange={e=>{setSend(e.target.value==='send');setScope(initialScope(e.target.value==='send'));setRepeat('');setMinutes(undefined);}}>
               <option value="send">保存快照</option><option value="receive">恢复快照</option>
@@ -160,15 +163,17 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
             <Select value={place} onChange={e=>{
               const next=e.target.value as typeof place;
               setPlace(next);setSecret('');setPassword('');setRepeat('');setMinutes(undefined);
-              snippet.select(next==='file'||next==='webdav'?undefined:next);
+              snippet.select(next==='file'||next==='webdav'||next==='s3'?undefined:next);
             }}>
               <option value="file">本地文件</option><option value="webdav">WebDAV</option>
+              <option value="s3">S3 兼容对象存储</option>
               {Object.entries(providers).map(([key,name])=><option key={key} value={key}
                 disabled={snippet.loading||!!snippet.error}>{name}</option>)}
             </Select>
           </Field>
           {snippet.error&&<Alert className="col-span-2" tone="warning">{snippet.error}<Button size="sm" onClick={snippet.retry}>重试</Button></Alert>}
           {snippet.dest&&<SnippetFields key={place} model={snippet} send={send}/>}
+          {object&&<S3Fields model={s3}/>}
           {web && <>
             <Field className="col-span-2" label="WebDAV 文件地址" hint="使用已有目录，文件名以 .cbsync 结尾。预览时会访问该地址。">
               <Input value={url} type="url" autoComplete="off" placeholder="https://dav.example.org/workspace.cbsync"
@@ -183,8 +188,8 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
           {send && <Field label="再次输入同步口令" error={mismatch?'两次输入的口令不一致。':undefined}>
             <Input type="password" value={repeat} autoComplete="new-password" onChange={e=>setRepeat(e.target.value)}/>
           </Field>}
-          {web&&send&&<Field label="定时上传" className="col-span-2"
-            hint={minutes?'仅在客户端运行且已解锁时检查。有变化才上传，不自动下载。':'仅本次上传，不保存应用密码和同步口令。'}>
+          {(web||object)&&send&&<Field label="定时上传" className="col-span-2"
+            hint={minutes?'仅在客户端运行且已解锁时检查。有变化才上传，不自动下载。':object?'仅本次上传，不保存同步口令。':'仅本次上传，不保存应用密码和同步口令。'}>
             <Select value={minutes??''} onChange={e=>setMinutes(syncIntervals.find(n=>String(n)===e.target.value))}>
               <option value="">仅本次</option>
               {syncIntervals.map(n=><option key={n} value={n}>{intervalName(n)}</option>)}
@@ -211,7 +216,7 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
       {preview && <Button ref={back} disabled={busy} className="mr-auto" onClick={()=>{
         void api.syncCancel().catch(()=>{});discardPreview();
       }}>返回修改</Button>}
-      <Button onClick={cancel}>{busy?'停止':'取消'}</Button>
+      <Button onClick={cancel}>{busy||s3.busy?'停止':'取消'}</Button>
       <Button variant="primary" busy={busy} disabled={!ready} onClick={()=>void submit()}>
         {preview?(request.scheduleMinutes?'上传并开启定时任务':'确认'+action):online?'预览'+action:'选择文件并预览'}
       </Button>

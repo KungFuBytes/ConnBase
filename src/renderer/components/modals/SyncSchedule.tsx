@@ -1,5 +1,6 @@
 import React,{useEffect,useState} from 'react';
 import type {SchedulePause,SyncScheduleStatus} from '../../../shared/types/sync';
+import {objectLabel} from './S3Fields';
 import {scopeSummary} from './ScopeEditor';
 import {formatError} from '../../../shared/utils/formatters';
 import {Alert,Button} from '../../design-system';
@@ -35,7 +36,7 @@ const reasons:Record<SchedulePause,string>={
   restored:'本机已恢复快照。请先检查新内容和目标地址，再重新设置定时上传。',
   remote:'远端版本、文件或 ETag 无法核实。请先恢复并核对远端快照，或改用新地址。',
   verify:'无法确认上次上传结果。请先下载并核对远端快照，再重新设置定时上传。',
-  credentials:'凭据无法读取或 WebDAV 拒绝访问。请核对账户权限、应用密码和同步口令，重新设置定时上传。',
+  credentials:'凭据无法读取或 远端拒绝访问。请核对账户权限、访问密钥或应用密码和同步口令，重新设置定时上传。',
   scope:'所选条目已变化或范围为空，请重新选择上传内容。',
   snapshot:'无法生成快照。请检查工作台和收藏 SQL 的内容与大小。',
 };
@@ -65,16 +66,16 @@ export function ScheduleInfo({job,disabled}:{job:SyncScheduleStatus;disabled:boo
   };
   return <section aria-label="当前定时上传" className="mb-3 space-y-1.5 border-b border-[var(--cb-border)] pb-3 text-[length:var(--cb-font-sm)] leading-normal">
     <div className="flex flex-wrap items-center gap-2">
-      <strong className="mr-auto">{job.paused?'定时上传已暂停':job.running?'正在检查快照':'定时上传'} · {intervalName(job.minutes)}</strong>
+      <strong className="mr-auto">{job.paused?'定时上传已暂停':job.running?'正在检查快照':'定时上传'} · {job.kind==='s3'?'S3':'WebDAV'} · {intervalName(job.minutes)}</strong>
       {removing?<><Button size="sm" disabled={saving} onClick={()=>setRemoving(false)}>保留任务</Button>
         <Button size="sm" variant="danger" busy={saving} onClick={()=>void handle(true)}>确认关闭</Button></>:<>
         {!job.paused&&<Button size="sm" disabled={disabled} busy={job.running} onClick={()=>void handle(false)}>立即检查</Button>}
         <Button size="sm" variant="ghost" disabled={disabled} onClick={()=>setRemoving(true)}>关闭定时上传</Button></>}
     </div>
-    <div className="max-h-16 overflow-auto break-all select-text" dir="ltr">{job.location}</div>
+    <div className="max-h-16 overflow-auto break-all select-text" dir="ltr">{job.kind==='s3'?objectLabel(job.location):job.location}</div>
     <p className="text-[var(--cb-secondary)]">{scopeSummary(job.scope)}{job.scope.pins?'':' · 不含固定对象'} · 上次上传 {time(job.lastUpload)}
       {!job.paused&&!job.running&&' · 下次检查 '+time(job.nextCheck)}</p>
-    {removing?<Alert tone="warning">确认后停止定时上传并移除本机保存的应用密码和同步口令。远端文件保留。</Alert>:
+    {removing?<Alert tone="warning">确认后停止定时上传并移除任务保存的访问凭据和同步口令。单独保存的配置不受影响。远端文件保留。</Alert>:
       job.paused?<Alert tone="warning">{reasons[job.paused]}</Alert>:
       job.retry?<Alert tone="warning">读取失败，请核对网络、证书和账户权限。下次检查会重试。</Alert>:
       !job.running&&result&&<p role="status">{result}</p>}

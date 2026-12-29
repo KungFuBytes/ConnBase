@@ -1,9 +1,10 @@
 import {approvedVersion} from '../sync/scope';
 import {snapshot,merge,localCatalog,validReceipts,type SyncReceipt,type Snapshot} from '../sync/snapshot';
 import {validSchedule,openSchedule,sealSchedule,type StoredSchedule} from '../sync/schedule';
+import {validS3Profiles,resolveS3,sealS3,type StoredS3} from '../sync/s3';
 import {validSnippetProfiles,resolveSnippet,sealSnippet,withSnippet,sameSite,snippetKey,type StoredSnippet} from '../sync/snippetProfiles';
 import type {SnippetDestination,SnippetRef} from '../../shared/types/sync';
-import type {SyncScope,SyncInterval,WebDavDestination,SchedulePause} from '../../shared/types/sync';
+import type {SyncScope,SyncInterval,ScheduledDestination,S3Destination,SchedulePause} from '../../shared/types/sync';
 import {validPluginLocale} from '../../shared/plugins/localization';
 import {isNetworkRef,openProfile,routeProfiles,sealProfile,validProfiles,type StoredProfile} from './networkProfiles';
 import type {NetworkDraft,NetworkProfile} from '../../shared/types/network';
@@ -34,6 +35,7 @@ interface PersistedState {
   syncReceipts?:SyncReceipt[];
   syncSchedule?:StoredSchedule;
   snippetProfiles?:StoredSnippet[];
+  s3Profiles?:StoredS3[];
   networkProfiles?:StoredProfile[];
   csvTasks?: StoredCsvTask[];
   objectPins?: StoredObjectPin[];
@@ -138,10 +140,11 @@ export class AppStore {
       const parsed = JSON.parse(this.crypto.openWorkspace(raw)) as PersistedState;
       if (parsed?.version !== STORE_VERSION ||
           !Object.keys(parsed).every(key => ['version', 'connections', 'groups', 'tagNames', 'history', 'snippets',
-            'syncReceipts', 'syncSchedule', 'snippetProfiles', 'networkProfiles', 'settings', 'objectPins', 'transferRecoveries', 'activityArchives', 'csvTasks'].includes(key)) ||
+            'syncReceipts', 'syncSchedule', 'snippetProfiles', 's3Profiles', 'networkProfiles', 'settings', 'objectPins', 'transferRecoveries', 'activityArchives', 'csvTasks'].includes(key)) ||
           !validReceipts(parsed.syncReceipts) ||
           !validSchedule(parsed.syncSchedule) ||
           !validSnippetProfiles(parsed.snippetProfiles) ||
+          !validS3Profiles(parsed.s3Profiles) ||
           !validProfiles(parsed.networkProfiles) ||
           !Array.isArray(parsed.connections) ||
           !parsed.connections.every(isStoredConnection) ||
@@ -243,7 +246,7 @@ export class AppStore {
   clearCredentials(): void {
     const networkProfiles=this.state.networkProfiles?.map(({credential,...p})=>({...p,revision:uuidv4()}));
     const snippetProfiles=this.state.snippetProfiles?.map(({credential,...ref})=>ref);
-    this.commit({ ...this.state,networkProfiles,snippetProfiles,syncSchedule:undefined, connections: this.state.connections.map(removeCredentials) });
+    this.commit({ ...this.state,networkProfiles,snippetProfiles,s3Profiles:undefined,syncSchedule:undefined, connections: this.state.connections.map(removeCredentials) });
   }
 
   getTagNames(): string[] {
@@ -269,6 +272,31 @@ export class AppStore {
     return rows;
   }
 
+  s3Profiles(){
+    return (this.state.s3Profiles??[]).map(({credential,...p})=>p);
+  }
+
+  resolveS3(d:S3Destination){
+    return resolveS3(this.crypto,this.state.s3Profiles??[],d);
+  }
+
+  saveS3(d:S3Destination){
+    const saved=sealS3(this.crypto,d);
+    const items=[saved,...(this.state.s3Profiles??[])];
+    if(!validS3Profiles(items))throw Error('S3 存储配置最多保留 32 个，请先移除不用的配置。');
+    this.commit({...this.state,s3Profiles:items});
+    const {credential,...profile}=saved;
+    return profile;
+  }
+
+  forgetS3(id:string){
+    const items=this.state.s3Profiles??[];
+    if(!items.some(p=>p.id===id))throw Error('S3 配置已变化，请重新打开。');
+    const job=this.state.syncSchedule;
+    this.commit({...this.state,s3Profiles:items.filter(p=>p.id!==id),
+      syncSchedule:job?.s3?.id===id?undefined:job});
+  }
+
   snippetProfiles(){
     return (this.state.snippetProfiles??[]).map(({credential,...ref})=>({...ref,hasToken:!!credential}));
   }
@@ -290,7 +318,7 @@ export class AppStore {
 
   get syncSchedule(){return this.state.syncSchedule && {...this.state.syncSchedule};}
 
-  prepareSchedule(dest:WebDavDestination,password:string,minutes:SyncInterval,scope:SyncScope,data:Snapshot){
+  prepareSchedule(dest:ScheduledDestination,password:string,minutes:SyncInterval,scope:SyncScope,data:Snapshot){
     return sealSchedule(this.crypto,dest,password,minutes,scope,data);
   }
 

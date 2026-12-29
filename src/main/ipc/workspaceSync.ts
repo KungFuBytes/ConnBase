@@ -1,5 +1,5 @@
 import {app,dialog,powerMonitor} from 'electron';
-import type {SyncRequest,SnippetRef} from '../../shared/types/sync';
+import type {SyncRequest,SnippetRef,S3Destination} from '../../shared/types/sync';
 import type {WorkspaceAccess} from '../security/access';
 import type {AppStore} from '../storage/appStore';
 import {SyncService} from '../sync/service';
@@ -47,6 +47,9 @@ export function registerWorkspaceSync(store:AppStore,access:WorkspaceAccess,onSe
   app.on('before-quit',()=>{clearInterval(timer);sync.shutdown();});
 
   handle('workspace:syncStatus',()=>sync.status());
+  handle('workspace:syncS3Profiles',()=>store.s3Profiles());
+  handle('workspace:syncTestS3',(_e,d:S3Destination,save:boolean)=>sync.testS3(d,save,access.session));
+  handle('workspace:syncForgetS3',(_e,id:string)=>{sync.forgetS3(id);changed();});
   handle('workspace:syncProfiles',()=>store.snippetProfiles());
   handle('workspace:syncForget',(_event,ref:SnippetRef)=>sync.forgetSnippet(ref));
   handle('workspace:syncCheck',(_event,id:string)=>{

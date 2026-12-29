@@ -1,16 +1,18 @@
 import {randomUUID} from 'node:crypto';
 import type {SnippetDestination,SnippetRef,SyncDestination,SyncScope} from '../../shared/types/sync';
+import {s3Url} from './s3';
+import {makeS3Transport,type S3Transport} from './s3Transport';
 import {snippetKey} from './snippetProfiles';
 import {makeSnippetTransport,type SnippetTransport} from './snippetTransport';
 import type {RemoteFile} from './transport';
-import {syncIntervals,type SyncRequest,type SyncPreview,type WebDavDestination,
+import {syncIntervals,type SyncRequest,type SyncPreview,type ScheduledDestination,type S3Destination,
   type SchedulePause,type SyncScheduleStatus,type ScheduleResult} from '../../shared/types/sync';
 import {targetKey,contentKey,type StoredSchedule} from './schedule';
 import type {AppStore} from '../storage/appStore';
 import {decodeSnapshot,encodeSnapshot} from './envelope';
 import {archiveCatalog,counts,restoreSelection} from './snapshot';
 import {approvedVersion,ScopeError,validScope} from './scope';
-import {DavRefusal,checksum,davUrl,readFileTarget,requireTag,webdav,writeFileTarget,type SyncTransport} from './transport';
+import {SyncRefusal,checksum,davUrl,readFileTarget,requireTag,webdav,writeFileTarget,type SyncTransport} from './transport';
 
 type PickFile=(send:boolean)=>Promise<string|null>;
 type Pending={
@@ -27,24 +29,27 @@ function remoteChanged(d:SyncDestination){
 
 function inputs(req:SyncRequest){
   if(!req || !['send','receive'].includes(req.direction) || !validScope(req.scope) ||
-     Object.keys(req).some(k=>!['direction','destination','password','scope','scheduleMinutes'].includes(k)) || !['file','webdav','snippet'].includes(req.destination?.kind))throw Error('同步选项无效。');
+     Object.keys(req).some(k=>!['direction','destination','password','scope','scheduleMinutes'].includes(k)) || !['file','webdav','snippet','s3'].includes(req.destination?.kind))throw Error('同步选项无效。');
   const password=req.password;
   if(typeof password!=='string'||!password.trim()||password.length>256||Array.from(password).length<10||
     Array.from(password).length>128 || Buffer.from(password).toString()!==password)
     throw Error('同步口令需为 10 至 128 个字符，不能全为空白。');
   const d=req.destination;
   if(d.kind==='webdav')davUrl(d);
-  if(req.scheduleMinutes!==undefined && (d.kind!=='webdav'||req.direction!=='send'||!syncIntervals.includes(req.scheduleMinutes)))
-    throw Error('定时上传仅支持保存到 WebDAV，请核对间隔。');
+  if(req.scheduleMinutes!==undefined && ((d.kind!=='webdav'&&d.kind!=='s3')||req.direction!=='send'||!syncIntervals.includes(req.scheduleMinutes)))
+    throw Error('定时上传仅支持保存到 WebDAV 或 S3，请核对间隔。');
   return checksum(JSON.stringify([d.kind,req.direction,req.scheduleMinutes,
-    password,d.kind==='webdav'?[d.url,d.username,d.secret]:d.kind==='snippet'?[d.provider,d.instance,d.id,d.remember,d.token]:undefined]));
+    password,d.kind==='webdav'?[d.url,d.username,d.secret]:d.kind==='s3'?[d.endpoint,d.region,d.bucket,
+      d.objectKey,d.forcePathStyle,d.accessKeyId,d.secret,d.sessionToken,d.profileId]:
+      d.kind==='snippet'?[d.provider,d.instance,d.id,d.remember,d.token]:undefined]));
 }
 function identity(d:SyncDestination,path:string){
   if(d.kind==='snippet')return snippetKey(d);
-  return d.kind==='webdav'?targetKey(d):checksum(path);
+  return d.kind==='file'?checksum(path):targetKey(d);
 }
 function address(d:Exclude<SyncDestination,{kind:'file'}>){
   if(d.kind==='webdav')return davUrl(d);
+  if(d.kind==='s3')return s3Url(d);
   const label=d.provider==='github'?'GitHub Secret Gist':d.provider==='gitee'?'Gitee 代码片段':d.instance;
   return label+' · '+(d.id||'新建片段');
 }
@@ -55,17 +60,38 @@ export class SyncService{
   private active?:AbortController;
 
   constructor(private store:AppStore,private pick:PickFile,private dav:SyncTransport=webdav,
-    private snippets:SnippetTransport=makeSnippetTransport()){}
+    private snippets:SnippetTransport=makeSnippetTransport(),private s3:S3Transport=makeS3Transport()){}
 
   private destination(req:SyncRequest){
     const d=req.destination;
+    if(d.kind==='s3')return this.store.resolveS3(d);
     return d.kind==='snippet'?this.store.resolveSnippet(d,req.direction==='send'):d;
   }
 
   private async read(d:SyncDestination,path:string,send:boolean,signal:AbortSignal):Promise<RemoteFile|undefined>{
     if(d.kind==='file')return readFileTarget(path,send,signal);
+    if(d.kind==='s3')return this.s3.read(d,signal);
     if(d.kind==='webdav')return this.dav.read(d,signal);
     if(d.id)return {raw:await this.snippets.read(d,signal)};
+  }
+
+  testS3(d:S3Destination,save:boolean,session?:AbortSignal){
+    return this.run(session,async signal=>{
+      if(typeof save!=='boolean'||(save&&d?.profileId))throw Error('请填写新的 S3 配置。');
+      this.pending=undefined;
+      const revision=this.store.syncRevision;
+      const dest=this.store.resolveS3(d);
+      await this.s3.test(dest,signal);
+      signal.throwIfAborted();
+      if(revision!==this.store.syncRevision)throw Error(stale);
+      if(save)return this.store.saveS3(dest);
+    });
+  }
+
+  forgetS3(id:string){
+    if(this.active)throw Error('请等待当前同步结束。');
+    this.store.forgetS3(id);
+    this.pending=undefined;
   }
 
   forgetSnippet(ref:SnippetRef){
@@ -103,7 +129,7 @@ export class SyncService{
     if(!job)return null;
     const {id,location,minutes,scope,lastUpload}=job;
     const tick=this.clock?.id===id?this.clock:undefined;
-    return {id,location,minutes,scope:structuredClone(scope),lastUpload,paused:job.paused??tick?.paused,
+    return {id,kind:job.s3?'s3':'webdav',location,minutes,scope:structuredClone(scope),lastUpload,paused:job.paused??tick?.paused,
       running:this.automatic===id,retry:!!tick?.retry,nextCheck:tick?.next??lastUpload+minutes*60000};
   }
 
@@ -119,15 +145,17 @@ export class SyncService{
   }
 
   /** Only a successful conditional write followed by an exact readback advances the receipt. */
-  private async upload(dest:WebDavDestination,signal:AbortSignal,raw:string,scope:SyncScope,tag?:string,job?:StoredSchedule){
+  private async upload(dest:ScheduledDestination,signal:AbortSignal,raw:string,scope:SyncScope,tag?:string,job?:StoredSchedule){
     const target=targetKey(dest);
-    await this.dav.write(dest,signal,raw,tag);
+    const revision=this.store.syncRevision;
+    if(dest.kind==='s3')await this.s3.write(dest,signal,raw,tag);
+    else await this.dav.write(dest,signal,raw,tag);
     try{
       signal.throwIfAborted();
-      const saved=await this.dav.read(dest,signal);
+      const saved=await this.read(dest,'',false,signal);
       signal.throwIfAborted();
-      if(saved?.raw!==raw)throw Error();
-      if(job)requireTag(saved);
+      if(saved?.raw!==raw||revision!==this.store.syncRevision)throw Error();
+      if(job||dest.kind==='s3')requireTag(saved);
       this.store.recordSync({target,digest:approvedVersion(checksum(raw),scope)},{schedule:job && {...job,lastUpload:Date.now()}});
     }catch{throw Error('上传后未能确认版本。请重新下载核对，勿直接重复上传。');}
   }
@@ -156,7 +184,7 @@ export class SyncService{
           failure='remote';
           if(!digest)throw Error();
           failure='retry';
-          const existing=await this.dav.read(dest,signal);
+          const existing=await this.read(dest,'',false,signal);
           signal.throwIfAborted();
           failure='remote';
           if(!existing || approvedVersion(checksum(existing.raw),job.scope)!==digest)throw Error();
@@ -172,7 +200,7 @@ export class SyncService{
         }catch(error){
           if(signal.aborted && failure!=='verify')return 'deferred';
           if(error instanceof ScopeError)failure='scope';
-          if(error instanceof DavRefusal)failure=error.reason;
+          if(error instanceof SyncRefusal)failure=error.reason;
           if(failure==='retry'){
             this.clock={id,next:next(),retry:true};
             return 'retry';
@@ -228,7 +256,7 @@ export class SyncService{
       if(reviewId!==undefined && previous!.digest!==digest)throw Error(stale);
       if(send && (digest?approvedVersion(digest,req.scope):undefined)!==receipt)throw remoteChanged(dest);
       if(!send && !file)throw Error('未找到要恢复的快照。请核对文件地址。');
-      if(send && file && dest.kind==='webdav')requireTag(file);
+      if(send && file && (dest.kind==='webdav'||dest.kind==='s3'))requireTag(file);
       const remote=file?await decodeSnapshot(file.raw,req.password):undefined;
       signal.throwIfAborted();
       if(revision!==this.store.syncRevision)throw Error(stale);

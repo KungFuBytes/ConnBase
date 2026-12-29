@@ -24,6 +24,7 @@ export const syncIntervals=[1,5,15,30,60,360,1440] as const;
 export type SyncInterval=typeof syncIntervals[number];
 export type SchedulePause='restored'|'remote'|'verify'|'credentials'|'snapshot'|'scope';
 export interface SyncScheduleStatus {
+  kind:ScheduledDestination['kind'];
   id:string;
   location:string;
   minutes:SyncInterval;
@@ -36,6 +37,23 @@ export interface SyncScheduleStatus {
 }
 export type ScheduleResult='deferred'|'unchanged'|'uploaded'|'paused'|'retry';
 export type WebDavDestination={kind:'webdav';url:string;username:string;secret:string};
+
+export interface S3Target {
+  endpoint:string;
+  region:string;
+  bucket:string;
+  objectKey:string;
+  forcePathStyle:boolean;
+}
+export interface S3Profile extends S3Target {id:string}
+export interface S3Destination extends S3Target {
+  kind:'s3';
+  accessKeyId:string;
+  secret:string;
+  sessionToken:string;
+  profileId:string;
+}
+export type ScheduledDestination=WebDavDestination|S3Destination;
 
 export type SnippetProvider='github'|'gitee'|'gitlab';
 export interface SnippetRef {
@@ -52,7 +70,7 @@ export interface SnippetDestination extends SnippetRef {
 
 export type SyncDestination =
   | {kind:'file'}
-  | WebDavDestination
+  | ScheduledDestination
   | SnippetDestination;
 
 export interface SyncRequest {
