@@ -45,6 +45,7 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 | 命令 | 用途 | 如何试跑 |
 | --- | --- | --- |
 | `node cli.cjs init words` | QuickJS 词频统计 | `node cli.cjs run words input.json` |
+| `node cli.cjs init sampling --query-data` | 当前表单次只读抽样 | 打包导入后在「工具快照」选择「实时只读查询」，勾选一列 |
 | `node cli.cjs init event-count --binlog` | MySQL 事件分析 | 使用下文的 events.json |
 | `node cli.cjs init upper --wasm` | WebAssembly 英文大写转换，提供 WAT 和已编译模块 | `node cli.cjs run upper input.json` |
 | `node cli.cjs init panel --panel` | QuickJS 字词统计，附 panel.html | `node cli.cjs run panel input.json` 试算，桌面端查看面板 |
@@ -53,6 +54,17 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 | `node cli.cjs init service --stdio` | 通过本机 Go 程序倒序文本 | 审查 main.go 后自行编译，在桌面端绑定可信程序 |
 
 保留示例标识可以直接测试组合。改名后需同步修改组合的 steps，每步必须指定不同的插件和确切版本。不需要内置 AI 时将 `extension.ai` 改为 `false` 并移除 `permissions` 中的 `ai:tool`。面板和 AI 权限同时出现时，`ui:panel` 排在 `ai:tool` 前面。
+
+## 申请一次表格查询
+
+在 SDK 目录运行 `node cli.cjs init sampling --query-data` 和 `node cli.cjs pack sampling sampling.cbp`。导入桌面端后，从未筛选的表格发起。模板只使用普通 QuickJS 输入，`targets` 和 `permissions` 为空。操作由用户发起，插件自行调用 `run` 不会获得查询权限。
+
+主进程单独调用两次 `run({text})`，按 JSON 解析 `text`。两次之间不保留状态。
+
+1. 收到 `{"kind":"queryData","phase":"plan","columns":["c1"],"maxRows":20}`。别名按用户所选列在表格中的顺序编号。返回 `{type:'json',value:{queryData:'SELECT c1 FROM current_table ORDER BY c1 DESC LIMIT 10'}}`。
+2. 宿主解析后重新生成 SQL。用户确认后读取，成功时传递例如 `{"kind":"queryData","phase":"result","columns":["c1"],"rows":[[47],[11]]}`。按返回的列顺序处理数据，输出标准文本、表格或 JSON。
+
+只允许 `SELECT c1[, c2 ...] FROM current_table [WHERE c1 IS [NOT] NULL] [ORDER BY c1 ASC|DESC] LIMIT n`。可选择已授权别名的子集，别名不得重复。判空和排序各最多使用一个本次输出列。行数为正整数，上限由用户指定且不超过 200。不能使用星号、原名、分号、注释、联表或子查询。声明最长 1024 个字符，最多 32 列，结果 JSON 上限 64 KiB。
 
 ## 从桌面端调用已安装的插件
 

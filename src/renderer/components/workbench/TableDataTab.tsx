@@ -383,7 +383,7 @@ export const TableDataTab: React.FC<{ tab: WorkspaceTab }> = ({ tab }) => {
           <Copy size={14} />
         </Button>
         <Button size="sm" disabled={!data || busy || !connected || !!changedConnection || !!loadError || dirty}
-          title={dirty ? '请先提交或放弃暂存修改' : '向隔离工具发送选中行或表结构'} onClick={() => setSharing(true)}>
+          title={dirty ? '请先提交或放弃暂存修改' : '向隔离工具发送快照，或授权一次只读查询'} onClick={() => setSharing(true)}>
           工具快照
         </Button>
         {!!(history.past.length || history.future.length) && (

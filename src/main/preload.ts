@@ -53,6 +53,7 @@ const api: NexusApi = {
   },
   plugins: {
     previewSnapshot: request => ipcRenderer.invoke('plugins:previewSnapshot', request),
+    previewToolQuery: request => ipcRenderer.invoke('plugins:previewToolQuery', request),
     runSnapshot: token => ipcRenderer.invoke('plugins:runSnapshot', token),
     revokeSnapshot: token => ipcRenderer.invoke('plugins:revokeSnapshot', token),
     getAccess: id=>ipcRenderer.invoke('extensions:access',id),

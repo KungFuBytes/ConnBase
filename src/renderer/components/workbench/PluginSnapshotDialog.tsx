@@ -23,7 +23,9 @@ function revoke(token: string) {
 
 export function PluginSnapshotDialog({ source, columns, rows, table, onClose }: Props) {
   const installed = useAppStore(s => s.localTools);
-  const tools = snapshotTools(installed);
+  const [live, setLive] = useState(false);
+  const [limit, setLimit] = useState(20);
+  const tools = snapshotTools(installed).filter(t => !live || t.extension?.runtime.type !== 'pipeline');
   const [toolId, setToolId] = useState(tools.length === 1 ? tools[0].id : '');
   const tool = tools.find(item => item.id === toolId);
   const [schema, setSchema] = useState(!!table && !rows.length);
@@ -36,7 +38,7 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose }: 
   const pending = useRef<string | null>(null);
   const epoch = useRef(0);
   const selection = rows.join(',');
-  const selectionIssue = !schema && rows.length > snapshotLimits.rows ? '请减少选择，每次最多传递 200 行。'
+  const selectionIssue = !live && !schema && rows.length > snapshotLimits.rows ? '请减少选择，每次最多传递 200 行。'
     : rules.size > snapshotLimits.columns ? '每次最多传递 32 列。' : '';
 
   function invalidate() {
@@ -63,12 +65,20 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose }: 
     setBusy(true);
     setError('');
     try {
-      const next = await getApi().plugins.previewSnapshot({
+      const ref = { id: tool.id, version: tool.version, scriptHash: tool.scriptHash };
+      const next = live ? await getApi().plugins.previewToolQuery({
+        source, tool: ref, limit, columns: columns.flatMap((_, index) => rules.has(index) ? [index] : []),
+      }) : await getApi().plugins.previewSnapshot({
         source, kind: schema ? 'schema' : 'rows', rows: schema ? [] : rows, includeNames: !schema && includeNames,
         columns: columns.flatMap((_, index) => rules.has(index) ? [{ index, rule: rules.get(index)! }] : []),
-        tool: { id: tool.id, version: tool.version, scriptHash: tool.scriptHash },
+        tool: ref,
       });
       if (ticket !== epoch.current) return revoke(next.token);
+      if (live !== !!next.query || (live && (next.rowCount < 1 || next.rowCount > limit ||
+          !Number.isSafeInteger(next.rowCount) || !next.text || next.columnCount > rules.size))) {
+        revoke(next.token);
+        return setError('授权范围与选择不符，请重新预览。');
+      }
       pending.current = next.token;
       setPreview(next);
     } catch (err) {
@@ -99,7 +109,8 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose }: 
   }
 
   const close = () => { invalidate(); onClose(); };
-  return <Dialog open title={result ? '工具输出' : preview ? '核对快照' : '发送快照到工具'} width={620} onClose={close}>
+  return <Dialog open title={result ? '工具输出' : preview ? live ? '核对只读查询' : '核对快照' :
+    live ? '授权工具查询当前表' : '发送快照到工具'} width={620} onClose={close}>
     <DialogBody>
       {preview ? <>
         <p className="break-all">{preview.target}</p>
@@ -107,6 +118,12 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose }: 
           {preview.recipients.map((name, i) => <p key={i}>{name}</p>)}
         </div>
         {result ? <div className="qs-result"><ScriptOutput value={result} /></div> : <>
+          {live ? <>
+            <Alert tone="warning">查询整表范围内最多 {preview.rowCount} 行、{preview.columnCount} 列的最新原值。
+              工具只收到列别名和结果，不受页面行选择限制。</Alert>
+            <pre tabIndex={0} aria-label="本次只读 SQL"
+              className="max-h-56 overflow-auto whitespace-pre-wrap break-all select-text text-xs p-3 bg-[var(--cb-input)]">{preview.text}</pre>
+          </> : <>
           <p>{schema ? '仅表结构' : preview.rowCount + ' 行'} · {preview.columnCount} 列 · {preview.bytes} 字节</p>
           {(preview.plainCount > 0 || preview.includeNames) && <Alert tone="warning">
             {schema ? '包含 ' + preview.plainCount + ' 个原列名' : '包含 ' + preview.plainCount + ' 列原值' +
@@ -114,10 +131,11 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose }: 
           </Alert>}
           <pre tabIndex={0} aria-label="快照完整内容"
             className="max-h-56 overflow-auto whitespace-pre-wrap break-all select-text text-xs p-3 bg-[var(--cb-input)]">{preview.text}</pre>
+          </>}
           <p className="text-xs text-[var(--cb-secondary)]">授权仅本次有效，90 秒内可确认。关闭窗口即撤销。</p>
         </>}
       </> : !source ? <Alert tone="danger">当前结果缺少有效来源，请重新查询并确保列名唯一。</Alert>
-        : !tools.length ? <Alert>请先在扩展中心安装并启用 QuickJS、Wasm 或组合工具。</Alert>
+        : !tools.length && !live ? <Alert>请先在扩展中心安装并启用 QuickJS、Wasm 或组合工具。</Alert>
         : <>
           <Field label="接收工具">
             <Select value={toolId} disabled={busy} onChange={e => { setToolId(e.target.value); setError(''); }}>
@@ -126,7 +144,9 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose }: 
             </Select>
           </Field>
           {table && <Field label="快照内容">
-            <Select disabled={busy} value={schema ? 'schema' : 'rows'} onChange={e => {
+            <Select disabled={busy} value={live ? 'query' : schema ? 'schema' : 'rows'} onChange={e => {
+              setLive(e.target.value === 'query');
+              if (e.target.value === 'query' && tool?.extension?.runtime.type === 'pipeline') setToolId('');
               setSchema(e.target.value === 'schema');
               setRules(new Map());
               setIncludeNames(false);
@@ -134,11 +154,20 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose }: 
             }}>
               <option value="rows" disabled={!rows.length}>选中行（{rows.length}）</option>
               <option value="schema">表结构 · {table}</option>
+              <option value="query">实时只读查询 · {table}</option>
             </Select>
           </Field>}
-          <p className="text-xs text-[var(--cb-secondary)]">{schema
+          {live ? <>
+            <Field label="查询行数上限">
+              <Select disabled={busy} value={limit} onChange={e => { setLimit(Number(e.target.value)); setError(''); }}>
+                {[10,20,50,100,200].map(n => <option key={n} value={n}>{n} 行</option>)}
+              </Select>
+            </Field>
+            <p className="text-xs text-[var(--cb-secondary)]">仅适用于支持 queryData 的 QuickJS 或 Wasm 工具。
+              按表格列顺序分配别名。工具先用别名提出查询，确认后可读取所选列的原值。</p>
+          </> : <p className="text-xs text-[var(--cb-secondary)]">{schema
             ? '仅传递选中列的名称或别名、基础类型、可空和主键信息。'
-            : '已选 ' + rows.length + ' 行。掩码统一替换为 ***，列名默认使用 c1、c2 等别名。'}</p>
+            : '已选 ' + rows.length + ' 行。掩码统一替换为 ***，列名默认使用 c1、c2 等别名。'}</p>}
           <div className="max-h-56 overflow-y-auto divide-y divide-[var(--cb-border)]">
             {columns.map(({ name }, index) => <div className="flex gap-2 items-center py-1" key={index}>
               <label className="flex gap-2 min-w-0 flex-1 items-center">
@@ -151,7 +180,8 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose }: 
                 }} />
                 <span className="truncate" title={name}>{name}</span>
               </label>
-              {rules.has(index) && <div className="w-32">
+              {live && rules.has(index) && <span>c{1 + [...rules.keys()].filter(k => k < index).length} · 原值</span>}
+              {!live && rules.has(index) && <div className="w-32">
                 <Select aria-label={name + ' 脱敏规则'} size="sm" value={rules.get(index)} disabled={busy}
                   onChange={e => { setRules(new Map(rules).set(index, e.target.value as Rule)); setError(''); }}>
                   <option value="mask">{schema ? '使用别名' : '掩码'}</option>
@@ -160,7 +190,7 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose }: 
               </div>}
             </div>)}
           </div>
-          {!schema && <label className="flex items-center gap-2">
+          {!schema && !live && <label className="flex items-center gap-2">
             <input type="checkbox" checked={includeNames} disabled={busy} onChange={e => setIncludeNames(e.target.checked)} />包含原列名
           </label>}
           <p className="text-xs text-[var(--cb-secondary)]">已选 {rules.size} 列 · 最多 200 行、32 列、64 KiB</p>
@@ -174,7 +204,8 @@ export function PluginSnapshotDialog({ source, columns, rows, table, onClose }: 
         {!busy && <Button onClick={reset}>{result ? '重新配置' : '返回修改'}</Button>}
         {!result && <Button variant="primary" busy={busy} onClick={run}>确认本次授权</Button>}
       </> : !!tools.length && !!source && <Button variant="primary" busy={busy} onClick={review}
-        disabled={!tool || !rules.size || !!selectionIssue || (!schema && !rows.length)}>预览快照</Button>}
+        disabled={!tool || !rules.size || !!selectionIssue || (!live && !schema && !rows.length)}>
+        {live ? '预览只读查询' : '预览快照'}</Button>}
     </DialogFooter>
   </Dialog>;
 }

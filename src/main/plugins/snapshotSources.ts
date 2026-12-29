@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { TransferTable } from '../../shared/types/transfer';
 import type { ColumnMeta, QueryExecutionResponse, QueryResultSet, TableDataRequest, TableDataResponse } from '../../shared/types/database';
 import { snapshotLimits as limits, type SnapshotRequest } from '../../shared/types/pluginSnapshot';
 import { splitSqlStatements } from '../../shared/utils/sqlUtils';
@@ -15,6 +16,7 @@ interface Source {
   active?: () => boolean;
   names: string[];
   editable?: QueryTable;
+  live?: TransferTable;
   stamp?:string;
   schema?: Pick<ColumnMeta, 'type' | 'nullable' | 'primaryKey'>[];
   rows?: Cell[][];
@@ -148,7 +150,44 @@ export class SnapshotSources {
     const session = this.registry.getSession(req.connectionId);
     const target = [session.config.name, session.config.env, req.database, req.schema, req.table, '第 ' + req.page + ' 页']
       .filter(Boolean).join(' / ');
-    return { ...data, snapshotSource: this.remember(session, target, data, data.columns) };
+    const id=this.remember(session,target,data,data.columns);
+    // Only a full table tab can establish a live scope. Never widen a filtered
+    // tab, or derive a target from arbitrary SQL result metadata.
+    if (id && !req.whereClause?.trim()) {
+      const {connectionId,database,schema,table}=req;
+      this.entries.get(id)!.live={connectionId,database,schema,table};
+    }
+    return { ...data, snapshotSource:id };
+  }
+
+  liveTable(id:string,columns:number[]) {
+    const entry=this.entries.get(id);
+    requireValid(entry?.live && entry.schema && entry.live.connectionId===entry.session.config.id,
+      '请从未筛选的表格发起实时查询，刷新后重试。');
+    const {session,names,live}=entry;
+    const {config,adapter}=session;
+    const engine=config.type;
+    requireValid((engine==='mysql' || engine==='postgresql' || engine==='sqlite') && adapter.kind==='sql' &&
+      adapter.capabilities?.['sql.schema-session'] && adapter.capabilities?.['sql.stream-rows'],
+      '当前连接器无法核对表结构或流式读取。');
+    requireValid(Array.isArray(columns) && columns.length>0 && columns.length<=limits.columns &&
+      Object.keys(columns).length===columns.length && Array.from(columns).every((index,i)=>
+        allowedIndex(index,names.length) && (!i || index>columns[i-1])),invalid);
+    const table={...live,schema:engine==='postgresql'?live.schema??'public':live.schema};
+    const selected=columns.map(i=>names[i]);
+    requireValid([table.database,table.table,...(table.schema?[table.schema]:[]),...selected].every(name=>
+      typeof name==='string' && !!name.trim() && name.length<=255 &&
+      !/[;\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069\ufffd]|--|\/\*/.test(name)),invalid);
+    const label=()=>[config.name,config.env,table.database,table.schema,table.table].filter(Boolean).join(' / ');
+    const target=label();
+    const check=()=>{
+      requireValid(!this.schemaOnly(),'结构保护已开启，不能授权工具读取表数据。');
+      requireValid(this.entries.get(id)===entry && entry.expires>Date.now() &&
+        this.registry.getSession(table.connectionId)===session && session.adapter===adapter &&
+        session.config===config && config.type===engine && label()===target,expired);
+    };
+    check();
+    return {engine,adapter,table,target,names,selected,check} as const;
   }
 
   query(session: Session, database: string | undefined, response: QueryExecutionResponse, active?: () => boolean,

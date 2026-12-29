@@ -6,6 +6,7 @@ import {QueryEdits} from '../../src/main/ipc/queryEdits';
 import {checkCsvImport} from './csvImportContract';
 import {checkBusinessImport} from './businessImportContract';
 import {SnapshotSources} from '../../src/main/plugins/snapshotSources';
+import {executeToolQuery,planToolQuery} from '../../src/main/plugins/toolQuery';
 import {expect} from 'vitest';
 import {applyGridMutations, getGridData} from '../../src/main/ipc/tableGrid';
 import type {ConnectionRegistry} from '../../src/main/drivers/registry';
@@ -39,6 +40,18 @@ export async function checkWorkbench(registry:ConnectionRegistry, connectionId:s
   await query('CREATE TABLE edit_rows (a INT,b INT,note VARCHAR(50),PRIMARY KEY(a,b))');
   try {
     await query("INSERT INTO edit_rows VALUES (1,1,'abc'),(1,2,NULL)");
+    const target={...table,table:'edit_rows',sortColumn:'b',...(dialect==='postgresql' && {schema:'public'})};
+    const grid=sources.grid(target,await getGridData(registry,target));
+    const scope=sources.liveTable(grid.snapshotSource!,[1,2]);
+    const readTool=async()=>{
+      const plan=planToolQuery(scope,{type:'json',value:{
+        queryData:'SELECT c2,c1 FROM current_table WHERE c2 IS NOT NULL ORDER BY c1 DESC LIMIT 2',
+      }},2);
+      const payload=await executeToolQuery(scope,plan,new AbortController().signal,scope.check);
+      return JSON.parse(payload);
+    };
+    const sample={kind:'queryData',phase:'result',columns:['c2','c1']};
+    expect(await readTool()).toEqual({...sample,rows:[['abc',1]]});
     const text='SELECT a,b,note FROM '+(dialect==='postgresql'?'public.':'')+'edit_rows ORDER BY b DESC';
     const prepare=async(row:number)=>{
       const proof=await edits.capture(connectionId,text,database);
@@ -54,6 +67,7 @@ export async function checkWorkbench(registry:ConnectionRegistry, connectionId:s
     await expect(edits.apply(invalidated,()=>{})).rejects.toThrow(/冲突/);
     await edits.apply(await prepare(0),()=>{});
     expect(await query(text)).toEqual([{a:1,b:2,note:"O'Neil 中文"},{a:1,b:1,note:'ABC'}]);
+    expect(await readTool()).toEqual({...sample,rows:[["O'Neil 中文",2],['ABC',1]]});
 
     const omitted="private-filter-' OR 1=1 --";
     const selectBound=async(id=connectionId)=>{

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { LocalTool } from '../../shared/types/localTools';
-import { snapshotTools, type SnapshotPreview, type SnapshotRequest } from '../../shared/types/pluginSnapshot';
+import { snapshotTools, snapshotLimits, type SnapshotPreview, type SnapshotRequest, type ToolQueryRequest } from '../../shared/types/pluginSnapshot';
+import { executeToolQuery, planToolQuery } from './toolQuery';
 import { isRecord, requireValid } from '../tools/localToolPackage';
 import { resolveMembers } from './extensionProgram';
 import { identity } from './extensionGrants';
@@ -14,6 +15,7 @@ interface Approval {
   message: string;
   timer: ReturnType<typeof setTimeout>;
   running: boolean;
+  query?: AbortController;
 }
 
 const expired = '快照预览已失效，请重新预览。';
@@ -32,13 +34,14 @@ export class PluginSnapshots {
 
   constructor(readonly sources: SnapshotSources, private scripts: Pick<ScriptHost, 'run' | 'cancel'>,
     private list: () => LocalTool[], private verify: (tool: LocalTool) => void,
-    private owner: () => object | undefined, private confirm: (detail: string) => Promise<boolean>) {}
+    private owner: () => object | undefined, private confirm: (detail: string,query?:boolean) => Promise<boolean>) {}
 
   revoke(token?: string) {
     const current = this.pending;
     if (!current || (token !== undefined && current.token !== token)) return;
     this.pending = undefined;
     clearTimeout(current.timer);
+    current.query?.abort();
     if (current.running) this.scripts.cancel(current.token);
   }
 
@@ -81,13 +84,74 @@ export class PluginSnapshots {
     return { ...preview, recipients: names, token };
   }
 
+  async previewQuery(request:ToolQueryRequest):Promise<SnapshotPreview> {
+    requireValid(!this.pending?.running,'请等待当前工具完成或先撤销。');
+    this.revoke();
+    const owner=this.owner();
+    requireValid(owner && isRecord(request) && Object.keys(request).length===4 &&
+      typeof request.source==='string' && Number.isSafeInteger(request.limit) &&
+      request.limit>=1 && request.limit<=snapshotLimits.rows,'请选定表格、工具、列和 1 至 200 行的上限。');
+    const scope=this.sources.liveTable(request.source,request.columns);
+    const ref={...request.tool},maximum=request.limit;
+    const direct=()=>{
+      const [tool]=recipients(ref,this.list());
+      requireValid(tool.extension?.runtime.type==='quickjs' || tool.extension?.runtime.type==='wasm',
+        '实时查询仅支持单个 QuickJS 或 Wasm 工具。');
+      return tool;
+    };
+    const tool=direct(),signature=identity(tool);
+    const name=tool.name+' · '+tool.id+' v'+tool.version+' · '+tool.author;
+    const token=randomUUID(),controller=new AbortController();
+    const expires=Date.now()+90_000;
+    const check=()=>{
+      requireValid(this.pending?.token===token && !controller.signal.aborted && this.owner()===owner &&
+        Date.now()<expires,expired);
+      scope.check();
+      const now=direct();
+      requireValid(identity(now)===signature && now.name===tool.name && now.author===tool.author,changed);
+    };
+    const step=(text:string)=>{
+      check();
+      this.verify(tool);
+      return this.scripts.run({...ref,requestId:token,text},check);
+    };
+    const timer=setTimeout(()=>this.revoke(token),90_000);
+    timer.unref();
+    // The planning call learns only aliases and the user-specified ceiling.
+    // No query, table metadata or values are sent before native approval.
+    const current:Approval={token,check,message:'',timer,running:true,query:controller,
+      run:async()=>{throw Error(expired);}};
+    this.pending=current;
+    try {
+      const columns=scope.selected.map((_,i)=>'c'+(i+1));
+      const plan=await step(JSON.stringify({kind:'queryData',phase:'plan',columns,maxRows:maximum}));
+      check();
+      const query=planToolQuery(scope,plan.result,maximum);
+      const {statement,fields,limit}=query;
+      const detail=fields.map((field,i)=>query.aliases[i]+' = '+field).join('、');
+      current.message=[name,scope.target,detail,'',statement,'',
+        '从整表查询，最多 '+limit+' 行原值。只向此工具发送结果和别名，不传递凭据。'].join('\n');
+      current.run=async()=>{
+        const text=await executeToolQuery(scope,query,controller.signal,check);
+        return step(text);
+      };
+      current.running=false;
+      return {query:true,token,target:scope.target,recipients:[name],text:statement,bytes:Buffer.byteLength(statement),
+        rowCount:limit,columnCount:fields.length,plainCount:fields.length,includeNames:false};
+    } catch(error) {
+      this.revoke(token);
+      throw error;
+    }
+  }
+
   async run(token: string) {
     const current = this.pending;
     requireValid(current && current.token === token && !current.running, expired);
     current.running = true;
     try {
       current.check();
-      requireValid(await this.confirm(current.message), '已取消本次授权。');
+      const approved=current.query ? await this.confirm(current.message,true) : await this.confirm(current.message);
+      requireValid(approved, '已取消本次授权。');
       current.check();
       const { result } = await current.run();
       current.check();

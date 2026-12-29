@@ -14,6 +14,7 @@ export interface SnapshotRequest {
 }
 
 export interface SnapshotPreview {
+  query?: true;
   token: string;
   target: string;
   recipients: string[];
@@ -25,7 +26,15 @@ export interface SnapshotPreview {
   includeNames: boolean;
 }
 
+export interface ToolQueryRequest {
+  source: string;
+  columns: number[];
+  limit: number;
+  tool: SnapshotRequest['tool'];
+}
+
 export interface SnapshotApi {
+  previewToolQuery(request: ToolQueryRequest): Promise<SnapshotPreview>;
   previewSnapshot(request: SnapshotRequest): Promise<SnapshotPreview>;
   runSnapshot(token: string): Promise<ScriptResult>;
   revokeSnapshot(token: string): Promise<void>;

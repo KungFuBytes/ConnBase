@@ -12,10 +12,10 @@ import { frame } from '../src/main/plugins/protocolFrame';
 
 const templates = new Map([
   ['', 'text-stats'], ['--binlog', 'event-stats'], ['--wasm', 'uppercase'], ['--panel', 'word-panel'],
-  ['--protocol', 'protocol'], ['--pipeline', 'pipeline'], ['--stdio', 'stdio'],
+  ['--protocol', 'protocol'], ['--pipeline', 'pipeline'], ['--stdio', 'stdio'], ['--query-data', 'query-data'],
 ]);
 const usage = `ConnBase SDK 1.3
-  node cli.cjs init <目录> [--binlog|--wasm|--panel|--protocol|--pipeline|--stdio]
+  node cli.cjs init <目录> [--binlog|--wasm|--panel|--protocol|--pipeline|--stdio|--query-data]
   node cli.cjs check <目录或 .cbp>
   node cli.cjs pack <目录> <输出.cbp>
   node cli.cjs run <目录或 .cbp> [输入.json]`;

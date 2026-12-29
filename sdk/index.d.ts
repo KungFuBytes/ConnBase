@@ -87,6 +87,11 @@ export type ScriptInput<Profile extends ScriptProfile = ScriptProfile> =
 
 /** 数值必须有限，JSON 最大嵌套深度为 24。 */
 export type TableCell = string | number | boolean | null;
+/** 用户从桌面表格明确发起实时只读查询时，解析 run({text}) 中的 JSON。每阶段都创建独立沙箱。 */
+export type QueryDataInput =
+  | { kind:'queryData'; phase:'plan'; columns:string[]; maxRows:number }
+  | { kind:'queryData'; phase:'result'; columns:string[]; rows:TableCell[][] };
+export type QueryDataPlan = { type:'json'; value:{ queryData:string } };
 export type JsonValue = TableCell | JsonValue[] | { [key: string]: JsonValue };
 
 /** 整个结果上限 256 KiB。表格有 1 至 32 个非空列名，最多 1000 行，每行与列数等宽。 */

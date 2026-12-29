@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { ScriptHost } from '../plugins/scriptHost';
 import { PluginSnapshots } from '../plugins/pluginSnapshots';
 import { SnapshotSources } from '../plugins/snapshotSources';
-import type { SnapshotRequest } from '../../shared/types/pluginSnapshot';
+import type { SnapshotRequest, ToolQueryRequest } from '../../shared/types/pluginSnapshot';
 import { ExtensionGrants, identity, fingerprint } from '../plugins/extensionGrants';
 import { PluginPanels } from '../plugins/panels';
 import { ProtocolHost } from '../plugins/protocolHost';
@@ -92,7 +92,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   }
   const snapshots = new PluginSnapshots(new SnapshotSources(registry, schemaOnly), scripts,
     () => tools.list(), tool => tools.extensionFiles(tool), () => window()?.webContents.mainFrame,
-    detail => confirm(window()!, '仅本次允许工具处理此快照？', detail, '授权并运行'));
+    (detail,query) => confirm(window()!, query?'仅本次允许工具查询以下表数据？':'仅本次允许工具处理此快照？', detail, '授权并运行'));
   registry.onSessionClosed = id => {
     snapshots.sources.clear(id);
     snapshots.invalidate();
@@ -221,6 +221,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   handle('protocol:delete',(id:string)=>protocols.remove(id));
   handle('protocol:send',(id:string,text:string,requestId:string)=>protocols.send(id,text,requestId));
   handle('plugins:previewSnapshot', (request: SnapshotRequest) => snapshots.preview(request));
+  handle('plugins:previewToolQuery', (request: ToolQueryRequest) => snapshots.previewQuery(request));
   handle('plugins:runSnapshot', (token: string) => snapshots.run(token));
   handle('plugins:revokeSnapshot', (token: string) => snapshots.revoke(token));
   handle('plugins:run',(request: ScriptRequest)=>scripts.run(request));

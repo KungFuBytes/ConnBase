@@ -54,7 +54,7 @@ for (const [path,source] of declarations) {
 }
 for (const file of helpers.outputFiles) await writeFile(file.path,file.contents);
 const sources={
-  'event-stats':['index.mjs'], 'text-stats':['index.mjs'],
+  'event-stats':['index.mjs'], 'text-stats':['index.mjs'], 'query-data':['index.mjs'],
   uppercase:['index.wasm','uppercase.wat'], 'word-panel':['index.mjs','panel.html'],
   protocol:['index.mjs'], pipeline:[], stdio:['main.go'],
 };

@@ -59,6 +59,19 @@ try {
   assert.throws(()=>cli('run','future.cbp'),/升级客户端.*999\.0\.0/);
   writeFileSync(join(tmp,'params.json'),JSON.stringify({text:'连接✨'}));
   assert.deepEqual(JSON.parse(cli('run','test.cbp','params.json')),{type:'text',text:'✨接连'});
+  cli('init','sampling','--query-data');
+  cli('pack','sampling','sampling.cbp');
+  const invokeQuery = fields => {
+    const text=JSON.stringify({kind:'queryData',columns:['c1'],...fields});
+    writeFileSync(join(tmp,'alias.json'),JSON.stringify({text}));
+    return JSON.parse(cli('run','sampling.cbp','alias.json'));
+  };
+  assert.deepEqual(invokeQuery({phase:'plan',maxRows:3}),{type:'json',value:{
+    queryData:'SELECT c1 FROM current_table WHERE c1 IS NOT NULL ORDER BY c1 DESC LIMIT 3',
+  }});
+  assert.deepEqual(invokeQuery({phase:'result',rows:[[47],[11]]}),
+    {type:'table',columns:['抽样原值'],rows:[[47],[11]]});
+  console.log('PASS queryData template plan, alias and isolated result handling');
   cli('init','reader','--binlog');
   writeFileSync(join(tmp,'rows.json'),JSON.stringify({text:'orders',events:[{
     table:'orders',database:'shop',operation:'INSERT',position:4,serverId:1,endPosition:24,eventType:'Write_rows',

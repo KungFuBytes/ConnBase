@@ -153,3 +153,120 @@ it('revokes a running request, suppresses late results and does not replay super
   vi.advanceTimersByTime(510_000);
   expect(() => snapshots.preview(request)).toThrow(/失效/);
 });
+
+function queryFixture() {
+  const f=setup();
+  const events:string[]=[];
+  let sql='SELECT c1 FROM current_table WHERE c1 IS NOT NULL ORDER BY c1 DESC LIMIT 2';
+  let revision='d'.repeat(64);
+  const inspect=vi.fn(async(_scope:unknown,visit:(s:unknown)=>Promise<void>)=>{
+    events.push('inspect');
+    await visit({inspect:async()=>({identity:'a'.repeat(64),revision,addableColumns:[],addableIndexes:[],
+      structure:{database:'db',schema:'one',table:'orders',columns:f.data.columns,indexes:[],foreignKeys:[]}})});
+  });
+  const stream=vi.fn(async(req:{sql:string;fields:string[];database:string},
+      push:(rows:Record<string,unknown>[])=>Promise<void>,_signal:AbortSignal)=>{
+    events.push('read');
+    await push([{id:40},{id:11}]);
+  });
+  Object.assign(f.state.session.config,{type:'postgresql',password:'secret-pw'});
+  Object.assign(f.state.session,{adapter:{kind:'sql',capabilities:{'sql.schema-session':inspect,'sql.stream-rows':stream}}});
+  const source=f.sources.grid(f.table,f.data).snapshotSource!;
+  const request={source,tool:ref(first),columns:[0],limit:10};
+  const run=vi.fn(async(req:ScriptRequest)=>{
+    const input=JSON.parse(req.text);
+    events.push(input.phase);
+    if(input.phase==='plan') return {result:{type:'json' as const,value:{queryData:sql}}};
+    return {result:{type:'text' as const,text:JSON.stringify(input)}};
+  });
+  const confirm=vi.fn(async(_detail:string)=>{events.push('confirm');return true;});
+  const host=new PluginSnapshots(f.sources,{run,cancel:f.cancel},()=>f.state.tools,f.verify,()=>f.state.owner,confirm);
+  return {...f,host,request,events,run,confirm,stream,inspect,plan:(s:string)=>{sql=s;},drift:()=>{revision='b'.repeat(64);}};
+}
+
+it('queries only the approved live table, one statement, aliases only and no credentials or frozen rows',async()=>{
+  const f=queryFixture();
+  const p=await f.host.previewQuery(f.request);
+  expect(f.events).toEqual(['plan']);
+  expect(JSON.parse(f.run.mock.calls[0][0].text)).toEqual({kind:'queryData',phase:'plan',columns:['c1'],maxRows:10});
+  expect(p.text).toBe('SELECT "id" FROM "one"."orders" WHERE "id" IS NOT NULL ORDER BY "id" DESC LIMIT 2');
+  expect(p.target).toContain('测试连接');
+  expect(p.target).not.toContain('第 1 页');
+  expect(p.rowCount).toBe(2);
+  const result=await f.host.run(p.token);
+  expect(f.confirm.mock.calls[0][0]).toContain(p.text);
+  expect(f.stream.mock.calls[0][0]).toMatchObject({sql:p.text,fields:['id'],database:'db'});
+  expect(f.events).toEqual(['plan','confirm','inspect','read','inspect','result']);
+  expect(result).toEqual({type:'text',text:JSON.stringify({kind:'queryData',phase:'result',columns:['c1'],rows:[[40],[11]]})});
+  expect(JSON.stringify(f.run.mock.calls.map(([req])=>req.text))).not.toMatch(/orders|secret|private|001|source|password/);
+  await expect(f.host.run(p.token)).rejects.toThrow();
+  expect(f.stream).toHaveBeenCalledOnce();
+  f.sources.clear();
+});
+
+it('refuses out-of-scope queries, oversized limits, filtered grids and invalid tools before database access',async()=>{
+  const f=queryFixture();
+  for(const sql of ['SELECT c2 FROM current_table LIMIT 1','SELECT c1 FROM inventory LIMIT 1',
+    'SELECT c1 FROM current_table LIMIT 11','SELECT * FROM current_table LIMIT 1',
+    'SELECT c1 FROM current_table LIMIT 2; SELECT c1 FROM current_table LIMIT 2',
+    'SELECT c1 FROM current_table ORDER BY c2 DESC LIMIT 1','SELECT c1,c1 FROM current_table LIMIT 2',
+    'SELECT c1 FROM current_table WHERE c2 IS NULL LIMIT 1','SELECT c1 FROM current_table LIMIT 0']) {
+    f.plan(sql);
+    await expect(f.host.previewQuery(f.request)).rejects.toThrow();
+  }
+  const filtered=f.sources.grid({...f.table,whereClause:'id=1'},f.data).snapshotSource!;
+  f.plan('SELECT c1 FROM current_table LIMIT 1');
+  for(const patch of [{columns:[]},{limit:201},{columns:[0,0]},{source:filtered},{source:'missing'},
+    {tool:ref(pipeline)},{database:'other'},{connectionId:'other'}]) {
+    await expect(f.host.previewQuery({...f.request,...patch})).rejects.toThrow();
+  }
+  expect(f.confirm).not.toHaveBeenCalled();
+  expect(f.inspect).not.toHaveBeenCalled();
+  expect(f.stream).not.toHaveBeenCalled();
+  f.sources.clear();
+});
+
+it('cancels pending and in-flight queries on denial, revocation, expiry, lock and session change',async()=>{
+  const f=queryFixture();
+  const preview=()=>f.host.previewQuery(f.request);
+  f.confirm.mockResolvedValueOnce(false);
+  await expect(f.host.run((await preview()).token)).rejects.toThrow(/取消/);
+  for (const invalidate of ['revoke','connection','schemaOnly','plugin'] as const) {
+    const pending=await preview();
+    const before={...f.state};
+    if (invalidate==='revoke') f.host.revoke(pending.token);
+    if (invalidate==='connection') f.state.session={...f.state.session};
+    if (invalidate==='schemaOnly') f.state.schemaOnly=true;
+    if (invalidate==='plugin') f.state.tools=[last];
+    f.host.invalidate();
+    Object.assign(f.state,before);
+    await expect(f.host.run(pending.token)).rejects.toThrow();
+  }
+  expect(f.stream).not.toHaveBeenCalled();
+  const issued=await preview();
+  f.stream.mockImplementationOnce(async(_req,push,signal)=>{
+    f.host.revoke(issued.token);
+    expect(signal.aborted).toBe(true);
+    await push([{id:12}]);
+  });
+  await expect(f.host.run(issued.token)).rejects.toThrow();
+  expect(f.stream.mock.calls[0][2].aborted).toBe(true);
+  expect(f.events).not.toContain('result');
+  vi.useFakeTimers();
+  const late=await preview();
+  vi.advanceTimersByTime(90001);
+  await expect(f.host.run(late.token)).rejects.toThrow();
+  f.sources.clear();
+});
+
+it('discards results after schema drift, malformed values, extra columns, truncation or excessive output',async()=>{
+  const f=queryFixture();
+  for(const rows of [[{id:1,other:2}],[{id:1},{id:2},{id:3}],[{id:2**60}],[{id:'价'.repeat(30000)}],[{id:{}}]]) {
+    f.stream.mockImplementationOnce(async(_req,push)=>push(rows));
+    await expect(f.host.run((await f.host.previewQuery(f.request)).token)).rejects.toThrow();
+  }
+  f.stream.mockImplementationOnce(async(_req,push)=>{await push([{id:9}]); f.drift();});
+  await expect(f.host.run((await f.host.previewQuery(f.request)).token)).rejects.toThrow();
+  expect(f.events).not.toContain('result');
+  f.sources.clear();
+});
