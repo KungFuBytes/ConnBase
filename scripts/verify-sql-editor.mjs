@@ -26,6 +26,7 @@ const fixture = await build({
     const calls=window.calls=[];
     window.state=useAppStore.getState;
     window.setState=useAppStore.setState;
+    window.cacheKey=structureCacheKey;
     window.saves=[];
     window.released=[];
     useAppStore.setState({tabs:[{...tab,title:'Draft'}],activeTabId:tab.id,selectedConnectionId:'c'});
@@ -119,7 +120,7 @@ async function verifyEditor(boundEdit=false) {
     await verifyLocalChecks(page,editor,replace);
     assert.deepEqual(await page.evaluate(()=>window.calls),[]);
     assert.deepEqual(errors,[]);
-    console.log('SQL scopes, local diagnostics and interactive disambiguation OK without query execution');
+    console.log('SQL scopes, same-connection MySQL database joins and interactive disambiguation OK without query execution');
     return;
   }
   await editor.focus();
@@ -493,6 +494,54 @@ async function verifyLocalChecks(page,editor,replace) {
   await warning.click();
   assert.ok(await editor.evaluate(el=>el===document.activeElement));
   await replace('SELECT t.missing FROM not_loaded AS t; SELECT s.missing FROM stale s');
+  await page.waitForTimeout(500);
+  assert.equal(await page.getByRole('button',{name:/本地检查/}).count(),0);
+  if (!process.argv.includes('--semantics')) return;
+  await page.evaluate(()=>{
+    const {tabs,connections}=window.state();
+    const db=name=>({name,tables:[{name:'items',type:'table'},{name:'stale',type:'table'}]});
+    const meta=(database,name,table='items')=>({database,table,columns:[{name:'id',type:'int'},{name}]});
+    window.nexusApi.sql.catalog=async()=>({kind:'names',names:['shop','shopmirror']});
+    window.setState({
+      connections:[{...connections[0],type:'mysql',database:''}],
+      tabs:[{...tabs[0],dbType:'mysql',database:'shop',id:'mysql'}],activeTabId:'mysql',
+      sqlTrees:{c:{databases:[db('shop'),db('shopmirror')]}},
+      tableStructures:{
+        [window.cacheKey('c','shop','items')]:meta('shop','price'),
+        [window.cacheKey('c','shopmirror','items')]:meta('shopmirror','archived_price'),
+        [window.cacheKey('other','shopmirror','items')]:meta('shopmirror','unrelated'),
+        [window.cacheKey('c','shopmirror','stale')]:meta('shop','wrong_database','stale'),
+      },
+    });
+  });
+  await page.waitForFunction(()=>document.querySelector('select[aria-label="当前数据库"]')?.value==='shop');
+  const join=' FROM shop.items JOIN shopmirror.items ON shop.items.id=shopmirror.items.id';
+  await hints('SELECT id|'+join);
+  await page.getByRole('button',{name:/本地检查.*多个对象/}).waitFor({timeout:4000});
+  await details.filter({hasText:/^shopmirror\.items\.id/}).first().click({timeout:4000});
+  assert.equal(await editor.textContent(),'SELECT `shopmirror`.`items`.`id`'+join);
+  const checkFields=async (statement,expected)=>{
+    await hints(statement);
+    await labels.filter({hasText:new RegExp('^'+expected+'$')}).first().waitFor({timeout:4000});
+    const columns=(await labels.allTextContents()).filter(n=>/^(?:archived_price|price|unrelated|wrong_database)$/.test(n));
+    assert.deepEqual(columns,[expected]);
+    await page.keyboard.press('Escape');
+  };
+  await checkFields('SELECT t.| FROM items t','price');
+  await checkFields('SELECT * FROM items t WHERE EXISTS (SELECT t.| FROM shopmirror.items t)','archived_price');
+  const restrict=database=>page.evaluate(database=>window.setState({
+    connections:[{...window.state().connections[0],database}],
+  }),database);
+  await restrict('shop');
+  await replace('SELECT m.price FROM shopmirror.items m');
+  await page.waitForTimeout(500);
+  assert.equal(await page.getByRole('button',{name:/本地检查/}).count(),0);
+  await restrict('');
+  await page.getByLabel('当前数据库').selectOption('shopmirror');
+  await checkFields('SELECT t.| FROM items t','archived_price');
+  await page.evaluate(()=>window.setState({sqlTrees:{},connections:[{...window.state().connections[0],deferCatalog:true}]}));
+  await checkFields('SELECT a.| FROM shop.items a','price');
+  await replace('SELECT t.bad FROM shopmirror.stale t');
   await page.waitForTimeout(500);
   assert.equal(await page.getByRole('button',{name:/本地检查/}).count(),0);
 }

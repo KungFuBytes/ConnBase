@@ -14,6 +14,60 @@ const tables: CatalogTable[] = [
   {name:'ambiguous',schema:'two',columns:[{name:'y'}]},
 ];
 const catalog = createCatalog(tables);
+
+describe('loaded MySQL databases on a single connection',()=>{
+  const local:CatalogTable={database:'shop',name:'items',columns:[{name:'id'},{name:'price'}]};
+  const audit:CatalogTable={database:'shopmirror',name:'items',columns:[{name:'id'},{name:'archived_price'}]};
+  const paired=createCatalog([local,audit,{...audit,name:'hidden'}],'shop');
+  const hints=(s:string,c=paired)=>suggestSqlFields(s.replace('|',''),s.indexOf('|'),'mysql',c,undefined,true)?.options;
+  const labels=(s:string,c=paired)=>hints(s,c)?.map(o=>o.label);
+  const issues=(sql:string)=>inspectSql(sql,'mysql',paired);
+  const from=' FROM shop.items a JOIN shopmirror.items b ON a.id=b.id';
+  it('binds qualified physical sources through CTEs, nested queries, shadowing and SELECT stars',()=>{
+    expect(labels('SELECT t.| FROM items t')).toEqual(['id','price']);
+    expect(labels('SELECT t.| FROM hidden t')).toBeUndefined();
+    expect(paired.names).toEqual({items:[]});
+    expect(labels('SELECT x.| FROM `shopmirror`.`items` x')).toEqual(['id','archived_price']);
+    expect(labels('SELECT shopmirror.items.| FROM shopmirror.items')).toEqual(['id','archived_price']);
+    expect(labels('SELECT shopmirror.items.| FROM shopmirror.items a')).toBeUndefined();
+    expect(labels('WITH items AS (SELECT shopmirror.items.* FROM shopmirror.items) SELECT x.| FROM items x')).toEqual(['id','archived_price']);
+    expect(labels('SELECT * FROM items a WHERE EXISTS (SELECT a.| FROM shopmirror.items a)')).toEqual(['id','archived_price']);
+    expect(labels('SELECT * FROM items a WHERE EXISTS (SELECT b.id FROM shopmirror.items b WHERE b.id=a.|)')).toEqual(['id','price']);
+    expect(labels('SELECT * FROM items a WHERE EXISTS (SELECT a.| FROM unknown_db.items a)')).toBeUndefined();
+    expect(issues('SELECT b.price, a.archived_price'+from).map(i=>i.message)).toEqual([
+      expect.stringMatching(/shopmirror\.items.*price/),expect.stringMatching(/shop\.items.*archived_price/)]);
+  });
+  it('distinguishes two unaliased names and quotes every component of the chosen column',()=>{
+    const join=' FROM shop.items JOIN shopmirror.items ON shop.items.id=shopmirror.items.id';
+    expect(issues('SELECT id'+join)).toMatchObject([{message:expect.stringContaining('多个对象')}]);
+    expect(hints('SELECT id|'+join)?.filter(x=>x.label==='id').map(x=>x.apply))
+      .toEqual(['`shop`.`items`.`id`','`shopmirror`.`items`.`id`']);
+    expect(labels('SELECT items.|'+join)).toBeUndefined();
+    expect(labels('SELECT shop.items.|'+join)).toEqual(['id','price']);
+    expect(hints('SELECT id|'+from)?.filter(x=>x.label==='id').map(x=>x.apply)).toEqual(['`a`.`id`','`b`.`id`']);
+    expect(issues('SELECT id FROM shop.items i JOIN shopmirror.items i ON i.id=i.id')).toEqual([]);
+    expect(issues('SELECT id FROM shop.items JOIN shopmirror.items USING(id)')).toEqual([]);
+  });
+  it('reports ambiguity in aggregates and filters while skipping parameter names and projection aliases',()=>{
+    const sql='SELECT COUNT(id) AS id'+from+' WHERE a.id=:id AND (id > 0) ORDER BY id';
+    expect(issues(sql).map(i=>i.from)).toEqual([sql.indexOf('(id')+1,sql.lastIndexOf('(id')+1]);
+    expect(hints('SELECT *'+from+' WHERE id| = :id')?.filter(x=>x.label==='id').map(x=>x.apply))
+      .toEqual(['`a`.`id`','`b`.`id`']);
+    expect(hints('SELECT *'+from+' WHERE a.id=:id|')).toBeUndefined();
+    expect(issues('SELECT a.id id'+from+' WHERE a.id=:id GROUP BY id HAVING id>0 ORDER BY id')).toEqual([]);
+    expect(issues('SELECT id FROM shop.items a JOIN unknown_db.items b ON a.id=b.id WHERE id=1')).toEqual([]);
+  });
+  it('does not assume other protocols can access a MySQL database or bypass catalog changes',()=>{
+    const sql='SELECT b. FROM shopmirror.items b';
+    for(const dialect of ['postgresql','sqlite'] as const) expect(suggestSqlFields(sql,9,dialect,paired)).toBeUndefined();
+    expect(labels('SELECT b.| FROM ShopMirror.items b')).toBeUndefined();
+    expect(labels('USE shopmirror; SELECT b.| FROM shopmirror.items b')).toBeUndefined();
+    expect(labels('SELECT b.| FROM shopmirror.items b',createCatalog([local,audit,audit],'shop'))).toBeUndefined();
+    expect(labels('SELECT b.| FROM shopmirror.items b',createCatalog([audit],'shop',true))).toEqual(['id','archived_price']);
+    expect(labels('SELECT b.| FROM items b',createCatalog([audit],'shop',true))).toBeUndefined();
+  });
+});
+
 const inspect = (sql:string)=>inspectSql(sql,'sqlite',catalog);
 const suggest = (sql:string)=>suggestSqlFields(sql.replace('|',''),sql.indexOf('|'),'sqlite',catalog);
 

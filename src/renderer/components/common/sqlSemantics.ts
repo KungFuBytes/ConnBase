@@ -6,6 +6,8 @@ import { quoteIdent, type SqlDialect } from '../../../shared/utils/sqlUtils';
 type Tree = ReturnType<typeof syntaxTree>;
 type Node = Tree['topNode'];
 export interface CatalogTable {
+  /** Explicit database for MySQL-compatible sources visible on this connection. */
+  database?: string;
   schema?: string;
   name: string;
   columns?: {name:string; type?:string; primaryKey?:boolean; nullable?:boolean}[];
@@ -25,7 +27,7 @@ export function sqlLanguage(dialect: SqlDialect) {
 }
 
 const key = (path: string[]) => JSON.stringify(path.map(s=>s.toLowerCase()));
-const fullName = (table: CatalogTable) => [table.schema,table.name].filter(Boolean).join('.');
+const fullName = (table: CatalogTable) => [table.schema || table.database,table.name].filter(Boolean).join('.');
 
 export function createCatalog(tables: CatalogTable[], database?: string, partial=false) {
   const lookup = new Map<string,CatalogTable|null>();
@@ -36,6 +38,12 @@ export function createCatalog(tables: CatalogTable[], database?: string, partial
     lookup.set(id, lookup.has(id) ? null : table);
   }
   for (const table of tables) {
+    // A different database is accessible only by its exact explicit qualifier.
+    // Never put its tables in the generic schema completion list.
+    if (table.database && table.database!==database) {
+      if (database && !table.schema) add([table.database,table.name],table);
+      continue;
+    }
     // A partial directory cannot rule out a same-name table in a different search_path.
     if (!partial || !table.schema) add([table.name],table);
     const qualifier=table.schema || database;
@@ -102,7 +110,7 @@ type Field = NonNullable<CatalogTable['columns']>[number];
 type Relation = CatalogTable & { partial?: boolean };
 type Derived = { columns: Field[]; partial: boolean; width?: number };
 type Bindings = Map<string, Relation | undefined>;
-interface Source { alias: string; relation?: Relation }
+interface Source { qualifier: string[]; relation?: Relation }
 type Report = (node: Node, message: string) => void;
 interface Caret {
   from: number;
@@ -142,6 +150,7 @@ function derived(name:string, output?:Derived, names?:string[]): Relation|undefi
 // outer scopes. Only expression subqueries may reference their enclosing query.
 function analyze(sql:string, statement:Node, dialect:SqlDialect, catalog:SqlCatalog, caret?:Caret, report?:Report) {
   const outputName = (n:Node) => identifier(sql,n,dialect);
+  const mysql=dialect==='mysql' || dialect==='oceanbase';
   const exact=['postgresql','kingbase','opengauss','dameng','clickhouse'].includes(dialect);
   const bindingKey=(path:string[])=>exact ? JSON.stringify(path) : key(path);
   const fieldKey=(name:string)=>exact ? name : name.toLowerCase();
@@ -250,8 +259,9 @@ function analyze(sql:string, statement:Node, dialect:SqlDialect, catalog:SqlCata
         if (path.length===1 && ctes.has(id)) relation=ctes.get(id);
         else {
           relation=catalog.lookup.get(key(path)) ?? undefined;
-          if (relation && (exact || dialect==='mysql' || dialect==='oceanbase') &&
-              (path.at(-1)!==relation.name || path.length===2 && path[0]!== (relation.schema || catalog.database))) relation=undefined;
+          if (relation?.database && !mysql) relation=undefined;
+          if (relation && (exact || mysql) &&
+              (path.at(-1)!==relation.name || path.length===2 && path[0]!== (relation.schema || relation.database || catalog.database))) relation=undefined;
         }
       }
       if (alias && nodes[i+1]?.name==='Parens') {
@@ -262,12 +272,22 @@ function analyze(sql:string, statement:Node, dialect:SqlDialect, catalog:SqlCata
         relation={name,columns:names.map((name,j)=>({name,type:columns[j].type}))};
       }
       bind([name],relation);
-      if (!alias && path.length>1) bind(path,relation);
-      sources.push({alias:name,relation});
+      const qualifier=alias ? [alias] : path.length===1 && relation?.database ? [relation.database,name] : path;
+      if (qualifier.length>1) bind(qualifier,relation);
+      sources.push({qualifier,relation});
     }
     const bindings:Bindings=new Map(outer);
     for (const [path,source] of local) bindings.set(path,source);
-    const known=sources.length>0 && !merged && sources.every(s=>complete(s.relation) && local.get(bindingKey([s.alias]))===s.relation);
+    const known=sources.length>0 && !merged && sources.every(s=>complete(s.relation) && local.get(bindingKey(s.qualifier))===s.relation);
+    const unqualified=(node:Node,projection=false) => {
+      if (!known) return;
+      if (caret?.from===node.from) caret.sources=sources;
+      const name=outputName(node);
+      const matches=sources.map(s=>field(s.relation,name)).filter(c=>c!==undefined);
+      if (matches.length===1) return matches[0] ?? undefined;
+      if (matches.length>1) report?.(node,'列「'+name+'」来自多个对象，请用表名或别名限定');
+      else if (projection && !outer && sources.length===1) check(sources[0].relation,node);
+    };
     const qualified=(node:Node)=>{
       const identifiers=children(node).filter(plain);
       const last=identifiers.at(-1);
@@ -275,15 +295,25 @@ function analyze(sql:string, statement:Node, dialect:SqlDialect, catalog:SqlCata
       const owner=bindings.get(bindingKey(identifiers.slice(0,-1).map(outputName)));
       return {owner,last};
     };
-    function inspectExpressions(tokens:Node[], level:number) {
+    function inspectExpressions(tokens:Node[], level:number, bare=false) {
       if (level>maxDepth) return;
       for (let i=0;i<tokens.length;i++) {
         const n=tokens[i];
         if (declarations.has(n.from)) continue;
+        // Output aliases may be legal in GROUP BY, HAVING and ORDER BY.
+        if (level===depth && clause.has(keyword(n))) bare=keyword(n)==='WHERE';
+        const prev=tokens[i-1];
         if (n.name==='Parens') {
           const inner=body(n);
           if (['SELECT','WITH'].includes(keyword(inner[0]))) query(inner,ctes,bindings,level+1);
-          else inspectExpressions(inner,level+1);
+          else {
+            const aggregate=level===depth && i<from && /^(?:COUNT|SUM|AVG|MIN|MAX)$/i.test(text(sql,prev));
+            inspectExpressions(inner,level+1,bare || aggregate);
+          }
+        } else if (bare && plain(n) && tokens[i+1]?.name!=='Parens' &&
+            (!prev || prev.name==='Operator' && !/[:@$]/.test(text(sql,prev)) ||
+              ['WHERE','AND','OR','NOT','DISTINCT','BETWEEN'].includes(keyword(prev)) || comma(prev))) {
+          unqualified(n);
         } else if (n.name==='CompositeIdentifier' && tokens[i+1]?.name!=='Parens') {
           if (caret?.from===n.from && caret.path) caret.owner=bindings.get(bindingKey(caret.path));
           const ref=qualified(n);
@@ -327,14 +357,7 @@ function analyze(sql:string, statement:Node, dialect:SqlDialect, catalog:SqlCata
       const single=part.length===(explicit?3:implicit?2:1);
       let source:Field|undefined;
       if (single && plain(head)) {
-        const name=outputName(head);
-        if (caret?.from===head.from && known) caret.sources=sources;
-        if (known) {
-          const matches=sources.map(s=>field(s.relation,name)).filter(c=>c!==undefined);
-          if (matches.length===1) source=matches[0] ?? undefined;
-          else if (matches.length>1) report?.(head,'列「'+name+'」来自多个对象，请用表名或别名限定');
-          else if (!outer && sources.length===1) check(sources[0].relation,head);
-        }
+        source=unqualified(head,true);
       } else if (single && head.name==='CompositeIdentifier') {
         const ref=qualified(head);
         if (ref) source=field(ref.owner,outputName(ref.last)) ?? undefined;
@@ -354,7 +377,7 @@ function choices(sources:Source[], dialect:SqlDialect):Completion[] {
     const id=c.name.toLowerCase();
     byName.set(id,(byName.get(id)??0)+1);
   }
-  for (const {alias,relation} of sources) {
+  for (const {qualifier,relation} of sources) {
     if (!relation?.columns) continue;
     const localNames = new Set<string>(), repeated = new Set<string>();
     for (const c of relation.columns) {
@@ -368,8 +391,8 @@ function choices(sources:Source[], dialect:SqlDialect):Completion[] {
       const qualify=byName.get(id)!>1;
       options.push({
         label:c.name, type:'property',
-        detail:[qualify ? alias+'.'+c.name : '',fullName(relation),c.type,c.primaryKey?'主键':'',c.nullable===false?'NOT NULL':''].filter(Boolean).join(' · '),
-        apply:(qualify ? quoteIdent(alias,dialect)+'.' : '') + quoteIdent(c.name,dialect),
+        detail:[qualify ? [...qualifier,c.name].join('.') : '',fullName(relation),c.type,c.primaryKey?'主键':'',c.nullable===false?'NOT NULL':''].filter(Boolean).join(' · '),
+        apply:(qualify ? [...qualifier,c.name] : [c.name]).map(s=>quoteIdent(s,dialect)).join('.'),
       });
       if (options.length>=maxColumns) return options;
     }
@@ -392,7 +415,7 @@ export function suggestSqlFields(sql: string, pos: number, dialect: SqlDialect, 
   if (!statement) return;
   const caret:Caret={from:chain?.from ?? at.from,path};
   analyze(sql,statement,dialect,catalog,caret);
-  const options=choices(caret.owner ? [{alias:'',relation:caret.owner}] : caret.sources ?? [],dialect);
+  const options=choices(caret.owner ? [{qualifier:[],relation:caret.owner}] : caret.sources ?? [],dialect);
   if (!options.length) return;
   return {from:at.name==='.' ? pos : at.from, to:at.to, options};
 }

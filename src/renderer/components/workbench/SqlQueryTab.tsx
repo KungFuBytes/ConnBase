@@ -132,12 +132,30 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
 
-  // Build CodeMirror SQL schema completion map from known tables & cached columns
+  // Only the already inspected MySQL databases on this connection can supply
+  // qualified columns. The editor never queries a database while typing.
+  const onlineNames=online.names.length ? online.names : undefined;
   const catalog = useMemo(() => {
     const entries:CatalogTable[]=[];
-    const matches=sqlTree?.databases.filter(item=>item.name===database);
-    const db=matches?.length===1 ? matches[0] : undefined;
-    if (db) {
+    const mysql=!!database && conn?.type===dialect && (dialect==='mysql' || dialect==='oceanbase');
+    if (mysql && conn?.database && database!==conn.database) return createCatalog([],database);
+    const names=sqlTree?.databases.map(d=>d.name) ?? onlineNames ?? [];
+    const counts=new Map<string,number>();
+    for (const name of names) counts.set(name,(counts.get(name)??0)+1);
+    const crossDatabase=mysql && !conn?.database && counts.get(database)===1;
+    const inspected=new Set<string>();
+    if (crossDatabase || !sqlTree && conn?.deferCatalog) {
+      for (const [key,st] of Object.entries(tableStructures)) {
+        if (key!==structureCacheKey(tab.connectionId,st.database,st.table,st.schema)) continue;
+        if (st.database!==database && (!crossDatabase || st.schema!==undefined || counts.get(st.database)!==1)) continue;
+        inspected.add(st.database);
+        if (!sqlTree && conn?.deferCatalog) entries.push({
+          database:mysql ? st.database : undefined,name:st.table,schema:st.schema,columns:st.columns,
+        });
+      }
+    }
+    for (const db of sqlTree?.databases ?? []) {
+      if (counts.get(db.name)!==1 || (db.name!==database && !inspected.has(db.name))) continue;
       const allTables = [
         ...(db.tables || []),
         ...(db.views || []),
@@ -147,17 +165,12 @@ export const SqlQueryTab: React.FC<SqlQueryTabProps> = ({ tab }) => {
       for (const tbl of allTables) {
         const st = tableStructures[structureCacheKey(tab.connectionId, db.name, tbl.name, tbl.schema)];
         const columns=st?.database===db.name && st.schema===tbl.schema && st.table===tbl.name ? st.columns : undefined;
-        entries.push({name:tbl.name,schema:tbl.schema,columns});
-      }
-    }
-    if (!sqlTree && database && conn?.deferCatalog) {
-      for (const [key,st] of Object.entries(tableStructures)) {
-        if (st.database===database && key===structureCacheKey(tab.connectionId,database,st.table,st.schema))
-          entries.push({name:st.table,schema:st.schema,columns:st.columns});
+        if (db.name!==database && (!columns || tbl.schema!==undefined)) continue;
+        entries.push({database:mysql ? db.name : undefined,name:tbl.name,schema:tbl.schema,columns});
       }
     }
     return createCatalog(entries,database,!sqlTree);
-  }, [sqlTree, tableStructures, tab.connectionId, database,conn?.deferCatalog]);
+  }, [sqlTree,tableStructures,tab.connectionId,database,conn?.deferCatalog,conn?.type,conn?.database,dialect,onlineNames]);
 
   async function previewImpact(sql:string,params:SqlParameter[]) {
     if (queryId.current || running || tx.token || tx.notice || tx.changing || script.busy || activeSession?.status!=='connected') return;
