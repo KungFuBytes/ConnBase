@@ -358,6 +358,7 @@ export class AgentOrchestrator {
           emit({ runId: req.runId, type: 'tool-start', toolCall: { ...record } });
 
           const runtimeCtx = {
+            signal: controller.signal,
             store: this.store,
             registry: this.registry,
             allowedIds,

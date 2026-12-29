@@ -403,92 +403,88 @@ async function pluginCommand({ positionals, flags }: ParsedArgs) {
 // ─── Stdio MCP Bridge (`connbase mcp`) ────────────────────────
 
 async function runMcpStdioBridge(flags: Record<string, string | boolean>): Promise<void> {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    crlfDelay: Infinity,
-  });
-
-  // Process messages sequentially to keep JSON-RPC order deterministic
+  const rl = readline.createInterface({ input:process.stdin, crlfDelay:Infinity });
+  const calls = new Map<string|number, AbortController>();
+  let session: {id:string;bridge:BridgeConnectionInfo} | undefined;
   let chain = Promise.resolve();
+  const error = (id:unknown, code:number, message:string) => {
+    process.stdout.write(JSON.stringify({jsonrpc:'2.0', id, error:{code,message}})+'\n');
+  };
+  const headers = (bridge:BridgeConnectionInfo) => ({
+    'Content-Type':'application/json',
+    Authorization:'Bearer '+bridge.token,
+    ...(session && {'Mcp-Session-Id':session.id}),
+  });
 
-  rl.on('line', (rawLine) => {
-    const trimmed = rawLine.trim();
-    if (!trimmed) return;
+  // Read notifications immediately. Preserve the input order for ordinary messages.
+  rl.on('line', raw => {
+    if (!raw.trim()) return;
+    let msg:Record<string,unknown>;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      chain = chain.then(()=>error(null,-32700,'Parse error: invalid JSON'));
+      return;
+    }
+    if (!msg || Array.isArray(msg) || typeof msg!=='object' || msg.jsonrpc!=='2.0' || typeof msg.method!=='string') {
+      chain = chain.then(()=>error(null,-32600,'Invalid Request'));
+      return;
+    }
+    const hasId = Object.hasOwn(msg,'id');
+    if (msg.method==='notifications/cancelled' && !hasId) {
+      const id = (msg.params as {requestId?:unknown} | undefined)?.requestId;
+      if (typeof id==='number' || typeof id==='string') calls.get(id)?.abort();
+      return;
+    }
 
+    const id = msg.id;
+    const tracked = msg.method==='tools/call' && (typeof id==='string' || typeof id==='number');
+    if (tracked && calls.has(id)) {
+      chain = chain.then(()=>error(id,-32600,'Duplicate active request id'));
+      return;
+    }
+    const controller = new AbortController();
+    if (tracked) calls.set(id,controller);
+    const {signal} = controller;
     chain = chain.then(async () => {
-      let msg: Record<string, unknown>;
       try {
-        msg = JSON.parse(trimmed) as Record<string, unknown>;
-      } catch {
-        process.stdout.write(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id: null,
-            error: { code: -32700, message: 'Parse error: invalid JSON' },
-          }) + '\n'
-        );
-        return;
-      }
-
-      const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined;
-
-      try {
+        if (signal.aborted) return;
         const bridge = resolveBridgeInfo(flags);
-        const resp = await fetch(`${bridge.url}/mcp`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${bridge.token}`,
-          },
-          body: JSON.stringify(msg),
+        if (session && (session.bridge.url!==bridge.url || session.bridge.token!==bridge.token)) {
+          throw Error('桥接已变化，请重新连接 MCP。');
+        }
+        const resp = await fetch(bridge.url+'/mcp', {
+          method:'POST', headers:headers(bridge), body:JSON.stringify(msg), signal, redirect:'error',
         });
-
-        if (resp.status === 202 || resp.status === 204) {
-          return;
-        }
-
-        const text = await resp.text();
+        const body = (await resp.text()).trim();
+        if (signal.aborted || resp.status===202 || resp.status===204) return;
         if (!resp.ok) {
-          if (hasId) {
-            process.stdout.write(
-              JSON.stringify({
-                jsonrpc: '2.0',
-                id: msg.id ?? null,
-                error: {
-                  code: -32001,
-                  message: `Bridge HTTP ${resp.status}: ${text || resp.statusText}`,
-                },
-              }) + '\n'
-            );
-          }
+          if (hasId) error(id,-32001,'Bridge HTTP '+resp.status);
           return;
         }
-
-        if (text.trim()) {
-          process.stdout.write(text.trim() + '\n');
+        if (msg.method==='initialize') {
+          const key = resp.headers.get('Mcp-Session-Id');
+          if (key) session = {id:key,bridge};
         }
+        if (body) process.stdout.write(body+'\n');
       } catch (err) {
-        if (hasId) {
-          process.stdout.write(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id: msg.id ?? null,
-              error: {
-                code: -32000,
-                message: err instanceof Error ? err.message : String(err),
-              },
-            }) + '\n'
-          );
-        }
+        if (hasId && !signal.aborted) error(id,-32000,err instanceof Error ? err.message : String(err));
+      } finally {
+        if (tracked) calls.delete(id);
       }
     });
   });
 
-  await new Promise<void>((resolve) => {
-    rl.on('close', () => {
-      void chain.finally(resolve);
-    });
-  });
+  await new Promise<void>(resolve=>rl.once('close',()=>{void chain.then(resolve);}));
+  if (session) {
+    const {bridge} = session;
+    try {
+      const response = await fetch(bridge.url+'/mcp', {
+        method:'DELETE', headers:headers(bridge), signal:AbortSignal.timeout(1500), redirect:'error',
+      });
+      await response.body?.cancel();
+    } catch { /* Disconnected sessions also expire on the host. */ }
+  }
 }
 
 // ─── Main Command Dispatcher ─────────────────────────────────

@@ -478,6 +478,16 @@ QuickJS 和 Wasm 可在 `extension.runtime.views` 数组中按顺序注册 1 至
 - 连接动作还会返回临时 `target`。即使只有一个目标，CLI 也必须显式传 `--target <target>`。MCP 将目标固定在工具名中。客户端只能提交动作参数，不能通过参数覆盖连接、角色或范围。过期后需重新授权并查询列表。
 - Binlog 的 `connectionId` 可为已连接的 MySQL 连接 ID 或名称。`file` 为日志文件名，`position` 为 4 到 4294967295 的整数，`limit` 为 1 到 500 的整数。CLI 对应 `--connection`、`--file`、`--position`、`--limit`。连接须符合白名单和 PROD 策略，Schema-Only 结构保护须关闭。底座读取事件后只将元数据和可选文本交给脚本，外部仅返回分析结果。
 
+### 取消 MCP 工具调用
+
+桌面桥接使用 [MCP 取消通知](https://modelcontextprotocol.io/specification/2024-11-05/basic/utilities/cancellation)。取消只针对当前会话里仍在运行的 `tools/call`，不会撤销插件授权或关闭数据库连接。请求编号用安全整数或 1 至 256 个字符的字符串。数字 `0` 与字符串 `"0"` 不同。请勿在同一会话复用请求编号。
+
+- **stdio** 通过同一进程写入一行 `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":42}}`。其中 `42` 对应之前发出的工具调用编号。通知本身没有 `id`。桥接立即中止活跃请求，跳过尚未执行的已取消请求，后续请求仍可运行。
+- **HTTP** 客户端向 `/mcp` 发送 `initialize`，保存响应头 `Mcp-Session-Id`。后续工具调用和取消通知都须带同一会话头及桥接令牌。取消通知返回 HTTP 202，已取消的原调用以 HTTP 204 结束，均无 JSON 响应。直接发出的无会话请求只能通过关闭对应 HTTP 请求取消。没有会话头的通知不会中断其他客户端的调用。
+- **结束会话** 发出带原会话头的 `DELETE /mcp`，该会话的在途调用一并取消。空闲 30 分钟、重启桥接或更新桥接配置后原会话失效。遇到 HTTP 404 请重新初始化并重新发现工具。最多保留 128 个会话和 128 个在途工具调用。会话头用于区分请求，鉴权仍使用原有桥接令牌。参见 [HTTP 会话管理](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#session-management)。
+
+插件任务和只读 SQL 会收到取消信号。底座丢弃迟到结果，审计不保存取消原因。数据库是否立即停止执行取决于连接器。取消无法收回已经交付的结果。上述行为适用于桌面桥接，独立只读模式使用单独入口。
+
 ### 组合
 
 组合仅允许已启用、精确版本的独立 QuickJS 和 WebAssembly 工具。不得重复、引用自身、嵌套组合或隐式取得网络、数据库和本机程序权限。前一步的 text 原文、json 的 value 序列化文本或 table 的完整 JSON 作为下一步 text，最后一步保留原类型。缺失依赖时标记不可用。任一步失败、取消或版本切换时丢弃结果。

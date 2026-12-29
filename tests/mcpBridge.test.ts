@@ -3,7 +3,9 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type {PluginCapability} from '../src/main/plugins/capabilities';
+import { McpSessions, requestId } from '../src/main/mcp/mcpSessions';
 import { AgentStore } from '../src/main/agent/agentStore';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
 import { LocalBridgeServer } from '../src/main/mcp/localBridgeServer';
@@ -30,7 +32,7 @@ afterEach(async () => {
   }
 });
 
-async function setupFixture() {
+async function setupFixture(plugins:PluginCapability[]=[]) {
   const dir = makeTmpDir();
   const devDbPath = path.join(dir, 'dev-shop.sqlite');
   const prodDbPath = path.join(dir, 'prod-shop.sqlite');
@@ -72,7 +74,7 @@ async function setupFixture() {
   });
 
   const cliScriptPath = path.resolve(process.cwd(), 'dist-electron/cli.cjs');
-  const bridge = new LocalBridgeServer(dir, cliScriptPath, store, registry, agentStore, {list:()=>[]});
+  const bridge = new LocalBridgeServer(dir, cliScriptPath, store, registry, agentStore, {list:()=>plugins});
   const status = await bridge.start();
 
   cleanups.push(async () => {
@@ -82,6 +84,176 @@ async function setupFixture() {
 
   return { dir, store, agentStore, registry, bridge, status, devConn, prodConn, cliScriptPath };
 }
+
+function slowPlugin(){
+  const pending:Array<{signal:AbortSignal;finish:()=>void}>=[];
+  const item:PluginCapability={
+    info:{id:'demo.slow',name:'慢任务',description:'test',kind:'text',version:'1.0.0',minAppVersion:'2.0.0',inputSchema:{}},
+    toolName:'cb_slow',authorized:()=>true,
+    invoke:async (_args,{signal})=>{
+      if(!signal)throw Error('Missing request signal');
+      // The worker may race with cancellation. Even a late success must disappear.
+      await new Promise<void>(resolve=>{
+        pending.push({signal,finish:resolve});
+        signal.addEventListener('abort',()=>resolve(),{once:true});
+      });
+      return {type:'text',text:'late output'};
+    },
+  };
+  return {pending,item};
+}
+
+describe('MCP request cancellation',()=>{
+  const call=(id:string|number)=>({jsonrpc:'2.0',method:'tools/call',id,params:{name:'cb_slow',arguments:{}}});
+  const cancel=(requestId:string|number)=>({jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId,reason:'private reason'}});
+  const init={jsonrpc:'2.0',id:'init',method:'initialize',params:{}};
+  function client(url:string,token:string){
+    return async(body?:unknown,session?:string,signal?:AbortSignal)=>fetch(url,{
+      method:body===undefined?'DELETE':'POST',signal,
+      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',...(session?{'Mcp-Session-Id':session}:{})},
+      body:body===undefined?undefined:JSON.stringify(body),
+    });
+  }
+
+  it('expires only idle sessions and bounds active requests',()=>{
+    for(const id of [null,undefined,true,'',1.1,{},'a'.repeat(257)])expect(requestId(id)).toBe(false);
+    const sessions=new McpSessions();
+    const now=vi.spyOn(Date,'now').mockReturnValue(1000);
+    try{
+      const active=sessions.open()!;
+      const idle=sessions.open()!;
+      const client=sessions.find(active);
+      const task=sessions.begin(client,0)!;
+      for(let i=1;i<128;i++)expect(sessions.begin(client,i)).toBeTruthy();
+      expect(sessions.begin(client,128)).toBeUndefined();
+      for(let i=2;i<128;i++)expect(sessions.open()).toBeTruthy();
+      expect(sessions.open()).toBeUndefined();
+      now.mockReturnValue(1000+30*60_000);
+      expect(sessions.find(active)).toBe(client);
+      expect(sessions.find(idle)).toBeUndefined();
+      expect(sessions.open()).toBeTruthy();
+      task.release();
+      const next=sessions.begin(client,0)!;
+      sessions.reset();
+      expect(task.controller.signal.aborted).toBe(false);
+      expect(next.controller.signal.aborted).toBe(true);
+      expect(sessions.find(active)).toBeUndefined();
+    }finally{now.mockRestore();}
+  });
+
+  it('cancels by session and typed id only, suppresses late results, rejects closed sessions',async()=>{
+    const {item,pending}=slowPlugin();
+    const {status,agentStore}=await setupFixture([item]);
+    const send=client(status.mcpEndpoint,status.token);
+    const open=async()=>{
+      const res=await send(init);
+      expect(res.status).toBe(200);
+      expect(res.headers.has('Mcp-Session-Id')).toBe(true);
+      return res.headers.get('Mcp-Session-Id')!;
+    };
+    const a=await open(), b=await open();
+    expect(a).not.toEqual(b);
+    const first=send(call(0),a);
+    await vi.waitFor(()=>expect(pending).toHaveLength(1));
+    const second=send(call(0),b);
+    await vi.waitFor(()=>expect(pending).toHaveLength(2));
+    const duplicate=await send(call(0),a);
+    expect((await duplicate.json()).error.code).toBe(-32600);
+    expect((await send(cancel(0),'missing')).status).toBe(404);
+    expect((await client(status.mcpEndpoint,'wrong')(cancel(0),a)).status).toBe(401);
+    await send(cancel('0'),a);
+    await send(cancel(0));
+    await send({...cancel(0),id:'not-a-notification'},a);
+    expect(pending.some(p=>p.signal.aborted)).toBe(false);
+    expect((await send(cancel(0),a)).status).toBe(202);
+    const response=await first;
+    expect(response.status).toBe(204);
+    expect(await response.text()).toBe('');
+    expect(pending.map(p=>p.signal.aborted)).toEqual([true,false]);
+    pending[1].finish();
+    expect(await (await second).text()).toContain('late output');
+    await send(cancel(0),b);
+    expect(pending[1].signal.aborted).toBe(false);
+    const third=send(call('job'),a);
+    await vi.waitFor(()=>expect(pending).toHaveLength(3));
+    expect((await send(undefined,a)).status).toBe(204);
+    expect((await third).status).toBe(204);
+    expect((await send(call('job'),a)).status).toBe(404);
+    const logs=agentStore.getAuditLogs().filter(l=>l.toolName==='[MCP] demo.slow');
+    expect(logs.filter(l=>!l.success)).toHaveLength(2);
+    expect(logs.filter(l=>l.success)).toHaveLength(1);
+    expect(JSON.stringify(logs)).not.toMatch(/late output|private reason/);
+  });
+
+  it('invalidates a previous session on a bridge restart and stops an unrelated stateless call on disconnect',async()=>{
+    const {item,pending}=slowPlugin();
+    const {status,bridge}=await setupFixture([item]);
+    const send=client(status.mcpEndpoint,status.token);
+    const session=(await send(init)).headers.get('Mcp-Session-Id')!;
+    const first=send(call(12),session);
+    await vi.waitFor(()=>expect(pending).toHaveLength(1));
+    const stop=new AbortController();
+    const second=send(call(12),undefined,stop.signal);
+    await vi.waitFor(()=>expect(pending).toHaveLength(2));
+    stop.abort();
+    await expect(second).rejects.toThrow();
+    await vi.waitFor(()=>expect(pending[1].signal.aborted).toBe(true));
+    expect(pending[0].signal.aborted).toBe(false);
+    const settled=Promise.allSettled([first]);
+    const next=await bridge.syncWithConfig();
+    await settled;
+    expect(pending[0].signal.aborted).toBe(true);
+    expect((await client(next.mcpEndpoint,next.token)(call(13),session)).status).toBe(404);
+  });
+
+  it('signals a SQL read, ignores a late reply and leaves the saved connection open',async()=>{
+    const {devConn,registry,status,store,agentStore}=await setupFixture();
+    const send=client(status.mcpEndpoint,status.token);
+    const session=(await send(init)).headers.get('Mcp-Session-Id')!;
+    expect(session).toBeTruthy();
+    await registry.connect(store.resolveConnection(devConn));
+    const adapter=registry.getSqlAdapter(devConn.id);
+    const data=await adapter.executeQuery('SELECT 1');
+    let executing:AbortSignal|undefined;
+    vi.spyOn(adapter,'executeQuery').mockImplementationOnce(async (_sql,_db,signal)=>{
+      executing=signal;
+      await new Promise<void>(resolve=>signal?.addEventListener('abort',()=>resolve(),{once:true}));
+      return data;
+    });
+    const task=send({...call('q'),params:{name:'sql_readonly_query',arguments:{connectionId:devConn.id,sql:'SELECT 1'}}},session);
+    await vi.waitFor(()=>expect(executing).toBeTruthy());
+    await send(cancel('q'),session);
+    expect((await task).status).toBe(204);
+    expect(executing?.aborted).toBe(true);
+    expect(agentStore.getAuditLogs()[0].success).toBe(false);
+    expect(registry.getSqlAdapter(devConn.id)).toBe(adapter);
+  });
+
+  it('stdio cancels an active and a queued request without waiting for their replies',async()=>{
+    const {item,pending}=slowPlugin();
+    const {dir,cliScriptPath}=await setupFixture([item]);
+    const child=spawn(process.execPath,[cliScriptPath,'mcp','--bridge-file',path.join(dir,'bridge.json')],{windowsHide:true});
+    let stdout='';
+    child.stdout.setEncoding('utf8').on('data',data=>{stdout+=data;});
+    const closed=new Promise(resolve=>child.once('close',resolve));
+    const send=(body:unknown)=>child.stdin.write(JSON.stringify(body)+'\n');
+    try{
+      send(init);send(call(4));send(call(5));
+      await vi.waitFor(()=>expect(pending).toHaveLength(1),{timeout:4000});
+      send(cancel('4'));send(cancel(5));send(cancel(4));
+      send({jsonrpc:'2.0',method:'ping',id:6});
+      child.stdin.end();
+      await vi.waitFor(()=>expect(pending[0].signal.aborted).toBe(true),{timeout:2000});
+      expect(await closed).toBe(0);
+      expect(pending).toHaveLength(1);
+      expect(stdout.trim().split(/\r?\n/).map(line=>JSON.parse(line).id)).toEqual(['init',6]);
+      expect(stdout).not.toMatch(/late output|private reason/);
+    }finally{
+      if(child.exitCode===null)child.kill();
+      pending.forEach(job=>job.finish());
+    }
+  },12000);
+});
 
 describe('Local MCP Server & nexusdb CLI Bridge', () => {
   it('encrypts bridge bearer token at rest and supports regeneration', () => {

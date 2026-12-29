@@ -17,6 +17,7 @@ import { serializeExportContent } from '../io/importExport';
 import type { PluginCapabilities, PluginCapability } from '../plugins/capabilities';
 import { requireValid, isRecord } from '../tools/localToolPackage';
 import type { AppStore } from '../storage/appStore';
+import { McpSessions, requestId } from './mcpSessions';
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -34,6 +35,7 @@ export class LocalBridgeServer {
   private readonly bridgeFilePath: string;
   private readonly mcpTools: AgentToolSpec[];
   private readonly mcpToolMap: Map<string, AgentToolSpec>;
+  private readonly sessions = new McpSessions();
 
   constructor(
     private readonly userDataDir: string,
@@ -78,6 +80,7 @@ export class LocalBridgeServer {
       return this.getStatus();
     }
     if (this.server && this.server.listening && this.runningPort === cfg.port) {
+      this.sessions.reset();
       this.writeBridgeFile(this.runningPort, cfg.token);
       return this.getStatus();
     }
@@ -142,6 +145,7 @@ export class LocalBridgeServer {
   }
 
   async stop(): Promise<void> {
+    this.sessions.reset();
     // The process can exit before the async close callback runs.
     LocalBridgeServer.removeDiscoveryFile(this.userDataDir);
     if (this.server) {
@@ -283,15 +287,16 @@ export class LocalBridgeServer {
     args: unknown,
     req: http.IncomingMessage,
     res: http.ServerResponse,
+    controller = new AbortController(),
   ) {
     const start = performance.now();
-    const controller = new AbortController();
     const cancel = () => controller.abort();
     const {id, version} = plugin.info;
     const auditName=plugin.info.action?id+'/'+plugin.info.action:id;
     let target: ConnectionConfig | undefined;
     let success = false;
     const checkAccess = () => {
+      controller.signal.throwIfAborted();
       const config = this.agentStore.getConfig();
       requireValid(!res.destroyed && config.mcpBridge.enabled && this.verifyToken(req),'桥接已停止或授权已变更');
       requireValid(this.permitsTargets(plugin),'该连接动作已不在桥接授权范围');
@@ -306,6 +311,7 @@ export class LocalBridgeServer {
     };
     res.once('close',cancel);
     try {
+      checkAccess();
       const result = await plugin.invoke(args, {
         checkAccess, signal:controller.signal,
         resolveMySQL: ref => {
@@ -324,7 +330,7 @@ export class LocalBridgeServer {
         toolName:'['+channel.toUpperCase()+'] '+auditName, risk:'read',
         connectionId:plugin.targets?.length===1?plugin.targets[0].id:target?.id,
         connectionName:plugin.targets?.map(t=>t.name).join(' / ')??target?.name,
-        summary:'插件 '+auditName+' v'+version+(success?' 调用完成':' 调用失败或已阻止'),
+        summary:'插件 '+auditName+' v'+version+(success?' 调用完成':controller.signal.aborted?' 调用已取消':' 调用失败或已阻止'),
         decision:success?'auto':'blocked', success, durationMs:Math.round(performance.now()-start),
       });
     }
@@ -362,9 +368,15 @@ export class LocalBridgeServer {
     try {
       // ─── MCP Streamable HTTP Endpoint ─────────────────────────
       if (pathname === '/mcp') {
+        const session = req.headers['mcp-session-id'];
+        if (session !== undefined && (typeof session !== 'string' || !this.sessions.find(session))) {
+          res.writeHead(404).end();
+          return;
+        }
         if (method === 'DELETE') {
-          res.writeHead(200);
-          res.end();
+          if (!session) { res.writeHead(400).end(); return; }
+          this.sessions.close(session);
+          res.writeHead(204).end();
           return;
         }
         if (method !== 'POST') {
@@ -372,13 +384,9 @@ export class LocalBridgeServer {
           return;
         }
         const rpc = await this.readJsonBody<JsonRpcRequest>(req);
-        const rpcReply = await this.handleMcpRpc(rpc, req, res);
-        if (rpcReply === null) {
-          res.writeHead(202);
-          res.end();
-        } else {
-          this.sendJson(res, 200, rpcReply);
-        }
+        if (res.destroyed) return;
+        if (!this.verifyToken(req)) { res.writeHead(401).end(); return; }
+        await this.serveMcp(rpc, req, res, session);
         return;
       }
 
@@ -679,13 +687,55 @@ export class LocalBridgeServer {
     }
   }
 
-  // ─── MCP JSON-RPC 2.0 Dispatcher ─────────────────────────────
+  private async serveMcp(rpc: JsonRpcRequest, req: http.IncomingMessage, res: http.ServerResponse, session?: string) {
+    const client = session ? this.sessions.find(session) : undefined;
+    if (session && !client) { res.writeHead(404).end(); return; }
+    const invalid = (message: string) => this.sendJson(res, 200, {
+      jsonrpc:'2.0', id:requestId(rpc?.id) ? rpc.id : null, error:{ code:-32600, message },
+    });
+    if (!isRecord(rpc) || rpc.jsonrpc !== '2.0' || typeof rpc.method !== 'string') return invalid('无效的 MCP 请求');
+    if (rpc.method === 'notifications/cancelled') {
+      const id = isRecord(rpc.params) ? rpc.params.requestId : undefined;
+      // Stateless requests are cancelled by closing their HTTP response only.
+      if (!Object.hasOwn(rpc,'id') && requestId(id)) client?.calls.get(id)?.abort();
+      res.writeHead(202).end();
+      return;
+    }
+    if (rpc.method === 'initialize') {
+      if (session || !requestId(rpc.id)) return invalid('请用新请求初始化 MCP 会话');
+      const created = this.sessions.open();
+      if (!created) { res.writeHead(503).end(); return; }
+      res.setHeader('Mcp-Session-Id', created);
+    }
+    const call = rpc.method === 'tools/call';
+    const task = call && requestId(rpc.id) ? this.sessions.begin(client, rpc.id) : undefined;
+    if (call && !task) return invalid('请检查请求编号、重复调用和并发上限');
+    const stop = () => task?.controller.abort();
+    const discard = () => {
+      if (!res.destroyed && !res.headersSent) res.writeHead(204).end();
+    };
+    if (task) {
+      res.once('close', stop);
+      task.controller.signal.addEventListener('abort', discard, {once:true});
+    }
+    try {
+      const reply = await this.handleMcpRpc(rpc, req, res, task?.controller);
+      if (task?.controller.signal.aborted || res.destroyed) return;
+      if (reply === null) res.writeHead(202).end();
+      else this.sendJson(res, 200, reply);
+    } finally {
+      res.off('close', stop);
+      task?.controller.signal.removeEventListener('abort', discard);
+      task?.release();
+    }
+  }
 
-  private async handleMcpRpc(rpc: JsonRpcRequest, req: http.IncomingMessage, res: http.ServerResponse): Promise<Record<string, unknown> | null> {
+  private async handleMcpRpc(rpc: JsonRpcRequest, req: http.IncomingMessage, res: http.ServerResponse,
+    controller?: AbortController): Promise<Record<string, unknown> | null> {
     const id = rpc.id ?? null;
     const method = rpc.method || '';
 
-    if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
+    if (method === 'notifications/initialized') {
       return null;
     }
 
@@ -743,7 +793,7 @@ export class LocalBridgeServer {
         const plugin = this.visiblePlugins('mcp').find(p=>p.toolName===toolName);
         if (plugin) {
           try {
-            const output = await this.invokePlugin('mcp',plugin,params.arguments,req,res);
+            const output = await this.invokePlugin('mcp',plugin,params.arguments,req,res,controller);
             return { jsonrpc:'2.0', id, result:{content:[{type:'text',text:JSON.stringify(output)}]} };
           } catch (error) {
             const text = error instanceof Error ? error.message : '插件调用失败';
@@ -791,13 +841,17 @@ export class LocalBridgeServer {
           await this.ensureConnected(targetConn);
         }
 
+        const signal = controller?.signal;
+        signal?.throwIfAborted();
         const cfg = this.agentStore.getConfig();
         const out = await spec.execute(toolArgs, {
           store: this.store,
           registry: this.registry,
           schemaOnlyPrivacy: cfg.schemaOnlyPrivacy,
+          signal,
           emitChart: () => {},
         });
+        signal?.throwIfAborted();
 
         this.agentStore.addAuditLog({
           toolName: `[MCP] ${toolName}`,
@@ -817,7 +871,7 @@ export class LocalBridgeServer {
           },
         };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = controller?.signal.aborted ? 'MCP 调用已取消。' : err instanceof Error ? err.message : String(err);
         this.agentStore.addAuditLog({
           toolName: `[MCP] ${toolName}`,
           risk: 'read',

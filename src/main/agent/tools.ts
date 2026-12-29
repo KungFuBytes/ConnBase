@@ -18,6 +18,7 @@ import type { LlmToolDefinition } from './llmClient';
 
 export interface ToolRuntimeContext {
   allowedIds?: ReadonlySet<string>;
+  signal?: AbortSignal;
   store: AppStore;
   registry: ConnectionRegistry;
   schemaOnlyPrivacy: boolean;
@@ -192,7 +193,7 @@ export function createAgentTools(): AgentToolSpec[] {
 
         const res = await ctx.registry
           .getSqlAdapter(connId)
-          .executeQuery(limitedSql, args.database ? String(args.database) : undefined);
+          .executeQuery(limitedSql, args.database ? String(args.database) : undefined, ctx.signal);
 
         if (res.hasError) {
           throw new Error(res.results.find((r) => r.error)?.error || 'SQL 执行失败');
@@ -245,7 +246,7 @@ export function createAgentTools(): AgentToolSpec[] {
         const explainSql = buildExplainStatement(input, dialect);
         const res = await ctx.registry
           .getSqlAdapter(connId)
-          .executeQuery(explainSql, args.database ? String(args.database) : undefined);
+          .executeQuery(explainSql, args.database ? String(args.database) : undefined, ctx.signal);
         if (res.hasError) {
           throw new Error(res.results.find((r) => r.error)?.error || 'EXPLAIN 失败');
         }

@@ -189,13 +189,21 @@ try{
   const cli = (args, input='') => execFileSync(process.execPath,[bridge.cliScriptPath,...args,'--bridge-file',bridge.bridgeFilePath],
     {env, windowsHide:true, input, encoding:'utf8', timeout:15000, stdio:'pipe'});
   const list = () => JSON.parse(cli(['plugin','list','--json']));
+  let session;
+  let nextId=0;
+  const headers=()=>({Authorization:'Bearer '+bridge.token,'Content-Type':'application/json',
+    ...(session?{'Mcp-Session-Id':session}:{})});
   const rpc = async(method,params) => {
-    const reply = await fetch(bridge.mcpEndpoint, {method:'POST',
-      headers:{Authorization:'Bearer '+bridge.token,'Content-Type':'application/json'},
-      body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+    const reply=await fetch(bridge.mcpEndpoint,{method:'POST',headers:headers(),
+      body:JSON.stringify({jsonrpc:'2.0',id:++nextId,method,params})});
     assert.equal(reply.status,200);
+    if(method==='initialize'){
+      session=reply.headers.get('Mcp-Session-Id');
+      assert.ok(session);
+    }
     return reply.json();
   };
+  await rpc('initialize',{});
   const advertised=async()=>(await rpc('tools/list')).result.tools.filter(mine);
   const call=(tool,args={})=>rpc('tools/call',{name:tool.name,arguments:args});
   const result=value=>JSON.parse(value.result.content[0].text);
@@ -222,8 +230,16 @@ try{
   assert.match(threshold.name,/__above_/);
   assert.deepEqual(result(await call(one)),metrics(30));
   assert.equal((await call(one,{connectionId:second})).result.isError,true);
-  const stdio=JSON.parse(cli(['mcp'],JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',
-    params:{name:threshold.name,arguments:{threshold:12}}})+'\n'));
+  const lines=[
+    {jsonrpc:'2.0',id:1,method:'initialize',params:{}},
+    {jsonrpc:'2.0',id:2,method:'tools/call',params:{name:threshold.name,arguments:{threshold:12}}},
+    {jsonrpc:'2.0',id:3,method:'tools/call',params:{name:one.name,arguments:{}}},
+    {jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:3}},
+    {jsonrpc:'2.0',id:4,method:'ping'},
+  ];
+  const answers=cli(['mcp'],lines.map(m=>JSON.stringify(m)).join('\n')+'\n').trim().split(/\r?\n/).map(s=>JSON.parse(s));
+  assert.deepEqual(answers.map(reply=>reply.id),[1,2,4]);
+  const stdio=answers[1];
   assert.deepEqual(result(stdio),{type:'json',value:{count:1}});
   const area=page.getByRole('region',{name:'连接动作授权'});
   await area.scrollIntoViewIfNeeded();
@@ -254,6 +270,11 @@ try{
     const status=await page.evaluate(allowedConnectionIds=>window.nexusApi.mcp.updateConfig({allowedConnectionIds}),ids);
     assert.ok(status.running);
     Object.assign(bridge,status);
+    const old=await fetch(bridge.mcpEndpoint,{method:'POST',headers:headers(),
+      body:JSON.stringify({jsonrpc:'2.0',method:'ping',id:++nextId})});
+    assert.equal(old.status,404);
+    session=undefined;
+    await rpc('initialize',{});
   };
   await scope([first]);
   assert.deepEqual(list(),[a]);
@@ -288,6 +309,9 @@ try{
   assert.ok(logs.some(log=>log.toolName==='[CLI] '+id+'/summary' && !log.success));
   assert.doesNotMatch(JSON.stringify(logs),/never-send|private_note|threshold|price/);
   console.log('PASS allowlist filter, keyboard revoke, disconnect, reconnect, privacy reset, redacted audit');
+  const goodbye=await fetch(bridge.mcpEndpoint,{method:'DELETE',headers:headers()});
+  assert.equal(goodbye.status,204);
+  console.log('PASS HTTP session refresh and teardown, stdio queue cancellation leaves a live bridge');
 }catch(error){
   if(page&&!page.isClosed())console.error('shell',(await page.locator('body').innerText()).slice(-460));
   throw error;

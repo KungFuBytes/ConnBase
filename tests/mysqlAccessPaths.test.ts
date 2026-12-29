@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import mysql, { type ConnectionOptions } from 'mysql2/promise';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AgentStore } from '../src/main/agent/agentStore';
 import { createAgentTools } from '../src/main/agent/tools';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
@@ -115,6 +115,37 @@ describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 • read-only ac
       const explicit = await queryCli(dir, connectionId, update, '--write');
       expect(explicit).toMatchObject({ code: 1, stderr: expect.stringMatching(/只读锁/) });
     }, 60000);
+
+    it('stops the active MySQL read on MCP cancellation and can query again',async()=>{
+      const headers={'Content-Type':'application/json',Authorization:'Bearer '+status.token};
+      const send=(request:object,session?:string)=>fetch(status.mcpEndpoint,{
+        method:'POST',headers:{...headers,...(session?{'Mcp-Session-Id':session}:{})},
+        body:JSON.stringify({jsonrpc:'2.0',...request}),signal:AbortSignal.timeout(15000),
+      });
+      const init=await send({method:'initialize',id:1});
+      const session=init.headers.get('Mcp-Session-Id')!;
+      expect(session).toBeTruthy();
+      const query=(id:number,sql:string)=>send({method:'tools/call',id,
+        params:{name:'sql_readonly_query',arguments:args(sql)}},session);
+      const monitor=await mysql.createConnection(connectionId==='client-lock'?fixture.options:fixture.limited);
+      const count=async()=>Number((await monitor.query<mysql.RowDataPacket[]>(
+        "SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE INFO LIKE 'SELECT id, qty FROM access_items%'"))[0][0].n);
+      try{
+        // Hold the read behind a real lock. Release it only after MySQL has removed the query.
+        await writer.query('LOCK TABLES access_items WRITE');
+        const active=query(2,select);
+        await vi.waitFor(async()=>expect(await count()).toBe(1),{timeout:3500});
+        expect((await send({method:'notifications/cancelled',params:{requestId:2}},session)).status).toBe(202);
+        expect((await active).status).toBe(204);
+        await vi.waitFor(async()=>expect(await count()).toBe(0),{timeout:3000});
+      }finally{
+        try{await writer.query('UNLOCK TABLES');}finally{await monitor.end();}
+      }
+      const repeat=await (await query(3,select)).json();
+      expect(JSON.parse(repeat.result.content[0].text)).toMatchObject({rows});
+      const log=agentStore.getAuditLogs().find(item=>item.connectionName===connectionId && item.summary==='MCP 调用已取消。');
+      expect(log?.success).toBe(false);
+    },20000);
 
     it('HTTP MCP reads data, audits rejected SQL and exposes no write tool', async () => {
       async function call(name: string, sql: string) {
