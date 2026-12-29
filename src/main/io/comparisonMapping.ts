@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { SqlAdapter } from '../../../sdk/adapter';
 import type { ComparisonColumn, ComparisonMapping, ComparisonMappingChoices } from '../../shared/types/rowComparison';
 import { canPairColumns } from '../../shared/types/rowComparison';
+import { conversionFor, sameConversion } from '../../shared/utils/comparisonConversion';
 import type { TransferTable } from '../../shared/types/transfer';
 import { ComparisonError } from '../../shared/utils/comparisonRows';
 
@@ -72,14 +73,17 @@ export function mappingChoices(a:Endpoint,b:Endpoint,ca:ComparisonColumn[],cb:Co
     throw new ComparisonError('字段映射包含不支持的列名或类型。');
   }
   const stamp=createHash('sha256').update(JSON.stringify([identity(a),identity(b),left,right,versions])).digest('hex');
-  return {kind:'mapping',stamp,left,right};
+  const engine=a.type;
+  if (engine!==b.type || (engine!=='sqlite' && engine!=='mysql' && engine!=='postgresql'))
+    throw new ComparisonError('字段映射要求两端使用同一受支持的数据库引擎。');
+  return {kind:'mapping',engine,stamp,left,right};
 }
 
 // The primary key is never part of a business-key mapping. Physical names
 // can overlap across sides, so only match roles within each side's own schema.
 export function resolveMapping(mapping:ComparisonMapping,key:'primary'|'unique',
   current:ComparisonMappingChoices|undefined): ReadonlyMap<string,string>|undefined {
-  const invalid='字段映射无效。请按左表顺序逐列选择同类型、相同主键角色的右侧列，每列只能使用一次。';
+  const invalid='字段映射无效。请逐列核对主键、声明类型和转换方向，每列只能使用一次。';
   if (!mapping || typeof mapping!=='object' || Array.isArray(mapping)) throw new ComparisonError(invalid);
   if (mapping.kind==='names' && Object.keys(mapping).length===1) return undefined;
   const partial=mapping.kind==='partial';
@@ -117,12 +121,19 @@ export function resolveMapping(mapping:ComparisonMapping,key:'primary'|'unique',
   const result=new Map<string,string>();
   for (const [i,source] of sources.entries()) {
     const pair=mapping.pairs[i];
-    if (!pair || typeof pair!=='object' || Array.isArray(pair) || Object.keys(pair).length!==2 ||
+    if (!pair || typeof pair!=='object' || Array.isArray(pair) ||
+        Object.keys(pair).length!==(Object.hasOwn(pair,'conversion')?3:2) ||
         pair.left!==source.name || !Object.hasOwn(pair,'left') || !Object.hasOwn(pair,'right')) {
       throw new ComparisonError(invalid);
     }
     const target=targets.get(pair.right);
-    if (!target || !canPairColumns(source,target)) throw new ComparisonError(invalid);
+    if (!target) throw new ComparisonError(invalid);
+    if (Object.hasOwn(pair,'conversion')) {
+      // Reconstruct from the live catalog. An unsupported pair cannot be
+      // authorized by an empty descriptor or by changing its declared types.
+      const expected=conversionFor(current.engine,source,target);
+      if (!expected || !sameConversion(expected,pair.conversion)) throw new ComparisonError(invalid);
+    } else if (!canPairColumns(source,target)) throw new ComparisonError(invalid);
     targets.delete(target.name);
     result.set(source.name,target.name);
   }

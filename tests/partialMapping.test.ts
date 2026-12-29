@@ -4,7 +4,7 @@ import {ComparisonError} from '../src/shared/utils/comparisonRows';
 import type {ComparisonMapping,ComparisonMappingChoices} from '../src/shared/types/rowComparison';
 
 const columns=(names:string[])=>names.map((name,i)=>({name,type:'int',primaryKey:i===0}));
-const catalog:ComparisonMappingChoices={kind:'mapping',stamp:'stamp',
+const catalog:ComparisonMappingChoices={kind:'mapping',engine:'sqlite',stamp:'stamp',
   left:columns(['id','sku','internal','price','extra']),
   right:columns(['id','approval','amount','code','internal'])};
 const pairs=[{left:'sku',right:'code'},{left:'price',right:'amount'}];

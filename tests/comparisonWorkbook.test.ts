@@ -70,6 +70,51 @@ it('lists both physical column names and the key mapping without the host stamp'
   expect(xml(data)).not.toContain('private-proof');
 });
 
+const pricePairs = [
+  { left: 'id', right: 'id' },
+  { left: 'note', right: 'memo' },
+  { left: 'price', right: 'amount',
+    conversion: { engine: 'sqlite', from: 'INTEGER', to: 'TEXT', kind: 'integerToText' } as const },
+];
+const priceReport = () => comparisonWorkbook({
+  ...summary, keys: ['id'], match: { kind: 'primary' },
+  mapping: { kind: 'pairs', key: 'primary', stamp: 'private-proof', pairs: pricePairs },
+  counts: { left: 0, right: 0, changed: 2, same: 0 }, leftRows: 2, rightRows: 2,
+}, left, right, filter, 2);
+const priceRow = (id: number, amount: string, different: string[]): ComparedRow => ({
+  status: 'changed', key: { id }, different,
+  left: { id, note: 'new', price: 18 }, right: { id, note: 'old', price: amount },
+});
+
+it('compares converted prices but exports only changed fields with their original values and types', async () => {
+  const report = priceReport();
+  report.add(priceRow(1, '18', ['note']));
+  report.add(priceRow(2, '0018', ['note', 'price']));
+  const data = Buffer.from(report.finish());
+  const rows = await readSheet(data, '差异报告');
+  expect(rows.slice(1).map(row => [...row.slice(1, 7), row[9]])).toEqual([
+    ['{"id":1}', 'note', 'new', '文本', 'old', '文本', 'memo'],
+    ['{"id":2}', 'note', 'new', '文本', 'old', '文本', 'memo'],
+    ['{"id":2}', 'price', '18', '数字', '0018', '文本', 'amount'],
+  ]);
+  expect(await readSheet(data, '对比范围')).toEqual(expect.arrayContaining([
+    ['字段映射', JSON.stringify(pricePairs)],
+    ['类型转换', expect.stringContaining('明细保留两侧原值')],
+    ['转换列', 'price (INTEGER) → amount (TEXT)'],
+    ['命中记录数', '2'],
+  ]));
+  expect(xml(data)).not.toContain('private-proof');
+});
+
+it('rejects extra or missing price differences after conversion and discards partial output', () => {
+  for (const invalid of [priceRow(2, '18', ['note', 'price']), priceRow(2, '0018', ['note'])]) {
+    const report = priceReport();
+    report.add(priceRow(1, '18', ['note']));
+    expect(() => report.add(invalid)).toThrow(ComparisonError);
+    expect(report.finish).toThrow(ComparisonError);
+  }
+});
+
 it('records unmapped column names on each side without reading omitted values', async()=>{
   const pairs=['price','sku','note','tenant'].map((left,i)=>({left,right:['amount','code','memo','store'][i]}));
   const mapping={kind:'partial' as const,key:'unique' as const,stamp:'private-proof',pairs,

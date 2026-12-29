@@ -39,6 +39,12 @@ const bundle = await build({
           ...Array.from({ length: 501 }, (_, i) => ({ key: key(i+1), status: 'left', different: [], left: values(i+1) })),
           { key: key(800), status: 'right', different: [], right: values(800) }, ...edits,
         ];
+        const priced = [
+          { key:key(1), status:'left', different:[], left:{ ...key(1),title:18,note:'42' } },
+          { key:key(2), status:'left', different:[], left:{ ...key(2),title:null,note:null } },
+          { key:key(700), status:'changed', different:['title','note'],
+            left:{ ...key(700),title:23,note:'7' }, right:{ ...key(700),title:'0018',note:9 } },
+        ];
         const fields = ['title','note'], keys = ['tenant','id'];
         const handle = row => 'r' + row.key.id;
         let report, preview, visibleRows;
@@ -53,7 +59,10 @@ const bundle = await build({
               if (req.action === 'release') return { kind: 'released' };
               if (req.action === 'mapping') {
                 const col = (name, type, primaryKey = false) => ({ name, type, primaryKey });
-                return { kind: 'mapping', stamp: 'd'.repeat(64),
+                if (test.convert) return { kind:'mapping',engine:'postgresql',stamp:'c'.repeat(64),
+                  left: [col('tenant','TEXT',true),col('id','int',true),col('title','integer'),col('note','text')],
+                  right: [col('tenant','TEXT',true),col('id','int',true),col('amount','text'),col('memo','integer')] };
+                return { kind: 'mapping', engine:'postgresql', stamp: 'd'.repeat(64),
                   left: [col('tenant','TEXT',true), col('id','int',true), col('title','text'), col('note','text')],
                   right: [col('target_id','INT',true), col('memo','text'), col('title',' TEXT '), col('owner','text',true)] };
               }
@@ -61,12 +70,13 @@ const bundle = await build({
               if (req.action === 'compare') {
                 const ignored = req.ignored, compared = fields.filter(f => !ignored.includes(f));
                 const project = record => record && Object.fromEntries([...keys, ...compared].map(k => [k, record[k]]));
-                visibleRows = data.map(r => ({ ...r, left: project(r.left), right: project(r.right),
+                visibleRows = (test.convert ? priced : data).map(r => ({ ...r, left: project(r.left), right: project(r.right),
                   different: r.different.filter(f => compared.includes(f)) }))
                   .filter(r => r.status !== 'changed' || r.different.length);
                 report = { kind: 'report', match: { kind: 'primary' }, mapping: req.mapping, token: crypto.randomUUID(), fields: compared, ignored, keys, excluded: [],
                   leftRows: 503, rightRows: 3, counts: { left: 501, right: 1, changed: visibleRows.length - 502, same: 504 - visibleRows.length },
                   sync: { production: test.production || false, disabled: mode === 'disabled' ? '目标连接只读。' : undefined } };
+                if (test.convert) Object.assign(report,{leftRows:3,rightRows:1,counts:{left:2,right:0,changed:1,same:0}});
                 if (mode === 'legacy') delete report.sync;
                 if (mode === 'missing-match') delete report.match;
                 if (mode === 'missing-mapping') delete report.mapping;
@@ -87,12 +97,16 @@ const bundle = await build({
               }
               if (req.action === 'syncPreview') {
                 const rows = req.selected.map(id => {
-                  const row = data.find(r => handle(r) === id);
+                  const row = (test.convert ? priced : data).find(r => handle(r) === id);
                   if (!row || row.status === 'right') throw Error('Cannot sync this row');
                   const add = row.status === 'left';
-                  return add ? { id, action: 'insert', fields: [...keys, ...report.fields, ...report.ignored],
+                  const entry = add ? { id, action: 'insert', fields: [...keys, ...report.fields, ...report.ignored],
                     ignoredValues: Object.fromEntries(report.ignored.map(f => [f, row.left[f]])) } :
                     { id, action: 'update', fields: req.fields.filter(f => row.different.includes(f)) };
+                  if (test.convert) entry.converted=Object.fromEntries(entry.fields.filter(f=>fields.includes(f)).map(f=>[
+                    f,row.left[f]===null?null:f==='title'?String(row.left[f]):Number(row.left[f]),
+                  ]));
+                  return entry;
                 });
                 const insert = rows.filter(r => r.action === 'insert').length;
                 preview = { kind: 'syncPreview', approval: crypto.randomUUID(), production: report.sync.production,
@@ -105,6 +119,13 @@ const bundle = await build({
                 if (mode === 'incomplete-values') delete rows[0].ignoredValues.note;
                 if (mode === 'extra-values') rows[0].ignoredValues.id = 2;
                 if (mode === 'invalid-values') rows[0].ignoredValues.note = undefined;
+                if (mode === 'unexpected-converted') rows[0].converted = {};
+                if (mode === 'legacy-converted') delete rows[0].converted;
+                if (mode === 'mismatched-converted') rows[0].converted.title = 18;
+                if (mode === 'ignored-converted') rows[0].converted.memo = rows[0].converted.note;
+                if (mode === 'missing-converted') delete rows[0].converted.note;
+                if (mode === 'lossy-converted') rows[0].ignoredValues.note = '042';
+                if (mode === 'phantom-converted') rows.at(-1).converted.note = 7;
                 if (mode === 'slow') await new Promise(resolve => { test.finish = resolve; });
                 return preview;
               }
@@ -347,7 +368,7 @@ try {
   await search.fill('private-');
   await search.press('Enter');
   await wait('匹配 0 条');
-  for (const scenario of ['bad-fields', 'incomplete-values', 'extra-values', 'invalid-values']) {
+  for (const scenario of ['bad-fields', 'incomplete-values', 'extra-values', 'invalid-values', 'unexpected-converted']) {
     await mode(scenario);
     await click('预览同步');
     await wait(/同步预览与勾选的记录或字段不符/);
@@ -404,6 +425,61 @@ try {
   await click('清空忽略');
   await click('恢复同名匹配');
   assert.equal(await row(1).count(), 0);
+  await page.evaluate(() => { test.convert = true; document.documentElement.dataset.cbTheme = 'dark'; });
+  await page.setViewportSize({width:380,height:590});
+  await click('字段映射');
+  const allow = field('允许类型转换');
+  assert.ok(!await allow.isChecked());
+  assert.equal(await field('右方列 title').locator('option[value=amount]').count(),0);
+  await allow.check();
+  assert.equal(await field('右方列 tenant').locator('option[value=id]').count(),0);
+  assert.equal(await field('右方列 title').locator('option[value=tenant]').count(),0);
+  await field('右方列 title').selectOption('amount');
+  await field('右方列 note').selectOption('memo');
+  assert.ok(await button('应用映射').isDisabled());
+  await field('已核对类型变化').check();
+  assert.ok(await fits());
+  await click('应用映射');
+  await click('选择忽略列');
+  await field('忽略列 note').check();
+  await start();
+  assert.deepEqual((await requests('compare')).at(-1).mapping.pairs.slice(2),[
+    {left:'title',right:'amount',conversion:{engine:'postgresql',from:'integer',to:'text',kind:'integerToText'}},
+    {left:'note',right:'memo',conversion:{engine:'postgresql',from:'text',to:'integer',kind:'textToInteger'}},
+  ]);
+  await row(1).check();
+  await row(2).check();
+  await row(700).check();
+  assert.equal(await field('更新字段 note').count(),0);
+  assert.match(await dialog.getByRole('table').innerText(),/title → amount（integer → text） = "0018"/);
+  for (const scenario of ['legacy-converted','mismatched-converted','ignored-converted','missing-converted',
+    'lossy-converted','phantom-converted']) {
+    await mode(scenario);
+    await click('预览同步');
+    await wait(/同步预览与勾选的记录或字段不符/);
+    assert.equal(await button('确认同步 3 行').count(),0);
+    assert.equal(await writes.count(),0);
+  }
+  await mode('normal');
+  await click('预览同步');
+  await production.waitFor();
+  assert.deepEqual((await requests('syncPreview')).at(-1).fields,['title']);
+  assert.deepEqual(await writes.locator('th').allTextContents(),['左方列 → 右方写入列','右方原值','左方原值','拟写值']);
+  assert.deepEqual(await inserted.nth(2).locator('td').allTextContents(),['title → amount（integer → text）','无此主键','18','"18"']);
+  assert.deepEqual(await inserted.nth(3).locator('td').allTextContents(),['note → memo（text → integer）忽略列','无此主键','"42"','42']);
+  assert.ok(await fits());
+  await click('下一条');
+  assert.deepEqual(await inserted.nth(2).locator('td').allTextContents(),['title → amount（integer → text）','无此主键','NULL','NULL']);
+  assert.deepEqual(await inserted.nth(3).locator('td').allTextContents(),['note → memo（text → integer）忽略列','无此主键','NULL','NULL']);
+  await click('下一条');
+  assert.deepEqual(await writes.locator('td').allTextContents(),['title → amount（integer → text）','"0018"','23','"23"']);
+  assert.ok(await button('确认同步 3 行').isDisabled());
+  await production.fill('target');
+  assert.ok(await button('确认同步 3 行').isEnabled());
+  assert.ok(await fits());
+  await click('调整选择');
+  await click('恢复同名匹配');
+  await page.evaluate(() => { test.convert = false; });
   await mode('normal');
   await start();
   assert.deepEqual((await requests('compare')).at(-1).ignored, []);
@@ -415,5 +491,5 @@ try {
   assert.equal(await button('确认同步 1 行').count(), 0);
   assert.equal((await requests('syncApply')).length, 4);
   assert.deepEqual(errors, []);
-  console.log('Selected sync UI passed: cross-page selection, 500-row limit, mixed writes, production, expiry, cancel and stale sessions.');
+  console.log('PASS — cross-page selection, mixed writes, typed conversions, rejected lossy previews, production and stale sessions.');
 } finally { await browser.close(); }

@@ -155,6 +155,31 @@ it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在�
   });
 },150000);
 
+const signedConversions = !!process.env.CONNBASE_TEST_DEV_CBP_DIR;
+it.skipIf(!signedConversions || !process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 签名包核对异构字段转换与选中行同步',async()=>{
+  const fixture='./fixtures/isolatedMysql.mjs';
+  const db=await (await import(fixture)).startIsolatedMysql({activity:true});
+  try {
+    const {port,user,password}=db.options;
+    await exercise('mysql',undefined,(registry,config)=>
+      checkMappedComparison(registry,config.id,'shop',undefined,'conversion'),
+    {port,username:user,password,database:'shop'});
+  } finally { await db.close(); }
+},180000);
+
+it.skipIf(!signedConversions || !pgHome)('PostgreSQL 签名包核对异构字段转换与选中行同步',async()=>{
+  await withPostgres(async(_directory,port,password)=>{
+    await exercise('postgresql',undefined,(registry,config)=>
+      checkMappedComparison(registry,config.id,'postgres',undefined,'conversion'),
+    {port,username:'postgres',password,database:'postgres'});
+  });
+},240000);
+
+it.skipIf(!signedConversions)('SQLite 签名包核对异构字段转换与选中行同步',async()=>{
+  await exercise('sqlite',undefined,(registry,config)=>
+    checkMappedComparison(registry,config.id,'main',undefined,'conversion'));
+},60000);
+
 it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在独立临时库中核对异名列映射与选择性写入',async()=>{
   await withPostgres(async(_directory,port,password)=>{
     await exercise('postgresql',undefined,async(registry,config)=>{

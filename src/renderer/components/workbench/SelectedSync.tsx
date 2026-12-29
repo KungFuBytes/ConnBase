@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   comparisonLabels, syncSelectionLimit, type ComparedRow, type ComparisonPage, type ComparisonSummary,
   type ComparisonMapping, type ComparisonMatch, type SelectedSyncPreview,
@@ -6,20 +6,34 @@ import {
 import { Alert, Button, DialogBody, DialogFooter, Field, Input, Select } from '../../design-system';
 import { ComparisonRows, fieldLabel } from './ComparisonRows';
 import { OmittedColumns } from './ComparisonMappingEditor';
+import { mappedConversions } from '../../../shared/utils/comparisonConversion';
 
 export type Selection = Map<string, ComparedRow>;
 export const sameList = (items: string[], expected: string[]) => Array.isArray(items) && items.length === expected.length &&
-  items.every((item, i) => item === expected[i]);
+  expected.every((item, i) => Object.hasOwn(items, i) && item === items[i]);
 
 export function validPage(page: ComparisonPage, report: ComparisonSummary, selected: Selection) {
-  if (!Array.isArray(page.rowIds) || page.rowIds.length !== page.rows.length) return false;
+  if (!Array.isArray(page.rows) || !Array.isArray(page.rowIds) || page.rowIds.length !== page.rows.length ||
+      Object.keys(page.rows).length !== page.rows.length) return false;
   const seen = new Set<string>();
   const columns = [...report.keys, ...report.fields];
+  const conversions = mappedConversions(report.mapping);
+  for (const name of report.ignored) conversions.delete(name);
   return page.rows.every((row, i) => {
     const id = page.rowIds[i];
+    if (!row || !row.key || !Array.isArray(row.different)) return false;
     if (report.match.kind === 'unique' && id !== null && row.status !== 'changed') return false;
     if (Object.keys(row.key).some(k => !report.keys.includes(k)) || row.different.some(k => !report.fields.includes(k)) ||
       [row.left, row.right].some(side => side && Object.keys(side).some(k => !columns.includes(k)))) return false;
+    // The page carries the raw values. Compare them using the same target type
+    // as the host before offering a converted field for an update.
+    try {
+      for (const [name, convert] of conversions) {
+        const a = row.status === 'right' ? undefined : convert.left(row.left?.[name]);
+        const b = row.status === 'left' ? undefined : convert.right(row.right?.[name]);
+        if (row.different.includes(name) !== (row.status === 'changed' && a !== b)) return false;
+      }
+    } catch { return false; }
     if (id === null) return true;
     if (!id || typeof id !== 'string' || seen.has(id) || (row.status !== 'left' && row.status !== 'changed')) return false;
     seen.add(id);
@@ -39,12 +53,24 @@ export function validSyncPreview(plan: SelectedSyncPreview, report: ComparisonSu
   const rows = [...selected];
   const insert = rows.filter(([, r]) => r.status === 'left').length;
   if (report.match.kind === 'unique' && (insert || plan.insert || rows.some(([, r]) => r.status !== 'changed'))) return false;
+  const conversions = mappedConversions(report.mapping);
+  function validConverted(item: SelectedSyncPreview['rows'][number], row: ComparedRow) {
+    const names = item.fields.filter(name => conversions.has(name));
+    if (!names.length) return !Object.hasOwn(item, 'converted');
+    const values = item.converted;
+    if (!Object.hasOwn(item, 'converted') || !values || typeof values !== 'object' || Array.isArray(values) ||
+        Object.keys(values).length !== names.length) return false;
+    try {
+      return names.every(name => Object.hasOwn(values, name) &&
+        Object.is(values[name], conversions.get(name)!.left(originalValue(item, row, name))));
+    } catch { return false; }
+  }
   return typeof plan.approval === 'string' && plan.approval.length > 0 && Number.isSafeInteger(plan.expiresAt) &&
     plan.production === report.sync.production && sameList(plan.fields, fields) && plan.insert === insert &&
     plan.update === rows.length - insert && Array.isArray(plan.rows) && plan.rows.length === rows.length &&
-    plan.rows.every((item, i) => {
-      const [id, row] = rows[i];
-      if (item.id !== id) return false;
+    rows.every(([id, row], i) => {
+      const item = plan.rows[i];
+      if (!item || item.id !== id) return false;
       if (row.status === 'left') {
         if (item.action !== 'insert' || !sameList(item.fields, [...report.keys, ...report.fields, ...report.ignored]))
           return false;
@@ -54,12 +80,16 @@ export function validSyncPreview(plan: SelectedSyncPreview, report: ComparisonSu
             const v = values[k];
             return Object.hasOwn(values, k) && (v === null || typeof v === 'string' || typeof v === 'boolean' ||
               (typeof v === 'number' && Number.isFinite(v)));
-          });
+          }) && validConverted(item, row);
       }
       const expected = fields.filter(k => row.different.includes(k));
       return item.action === 'update' && !Object.hasOwn(item, 'ignoredValues') && expected.length > 0 &&
-        sameList(item.fields, expected);
+        sameList(item.fields, expected) && validConverted(item, row);
     });
+}
+
+function originalValue(item: SelectedSyncPreview['rows'][number], row: ComparedRow, name: string) {
+  return item.action === 'insert' && Object.hasOwn(item.ignoredValues, name) ? item.ignoredValues[name] : row.left![name];
 }
 
 interface ChoicesProps {
@@ -177,6 +207,7 @@ export function SyncReview({ plan, match, mapping, ignored, left, right, table, 
   const row = selected.get(item.id)!;
   const adding = item.action === 'insert';
   const hasIgnored = plan.rows.some(r => r.action === 'insert' && Object.keys(r.ignoredValues).length > 0);
+  const converted = useMemo(() => new Set(plan.rows.flatMap(r => Object.keys(r.converted ?? {}))), [plan]);
   useLayoutEffect(() => { heading.current?.focus(); }, []);
   return <>
     <DialogBody>
@@ -196,6 +227,7 @@ export function SyncReview({ plan, match, mapping, ignored, left, right, table, 
             {!!ignored.length && <p>已忽略 {ignored.length} 列：{ignored.map(k => fieldLabel(k, mapping)).join('、')}</p>}
             <p>未映射列与已忽略的映射列均不会写入。</p>
           </>}
+          {converted.size > 0 && <p>本次类型转换 · {[...converted].map(k => fieldLabel(k, mapping)).join('、')}</p>}
         </div>
         <Alert tone="warning">将提交全部 {plan.rows.length} 条勾选记录，包括其他页和搜索隐藏的记录。
           {match.kind === 'unique' ? '只写入勾选的差异字段，不修改业务键或主键，不新增或删除记录。'
@@ -216,14 +248,21 @@ export function SyncReview({ plan, match, mapping, ignored, left, right, table, 
         </div>
         <p className="select-text font-mono-code">完整{keyLabel} {JSON.stringify(row.key)}</p>
         <table className="cbui-table table-fixed" aria-label="同步写入值">
-          <thead><tr><th className="w-1/4">{mapping.kind !== 'names' ? '左方列 → 右方写入列' : '写入字段'}</th><th>右方原值</th><th>左方新值</th></tr></thead>
+          <thead><tr>
+            <th className="w-1/4">{mapping.kind !== 'names' ? '左方列 → 右方写入列' : '写入字段'}</th>
+            <th>右方原值</th>
+            {item.converted ? <><th>左方原值</th><th>拟写值</th></> : <th>左方新值</th>}
+          </tr></thead>
           <tbody>{item.fields.map(k => {
             const ignored = item.action === 'insert' && Object.hasOwn(item.ignoredValues, k);
-            const source = ignored ? item.ignoredValues : row.left!;
+            const source = originalValue(item, row, k);
             return <tr key={k}>
               <td>{fieldLabel(k, mapping)}{ignored && <strong className="block text-[var(--cb-danger)]">忽略列</strong>}</td>
               <td className="select-text font-mono-code whitespace-pre-wrap">{adding ? '无此主键' : value(row.right![k])}</td>
-              <td className="select-text font-mono-code whitespace-pre-wrap">{value(source[k])}</td>
+              <td className="select-text font-mono-code whitespace-pre-wrap">{value(source)}</td>
+              {item.converted && <td className="select-text font-mono-code whitespace-pre-wrap">
+                {value(Object.hasOwn(item.converted, k) ? item.converted[k] : source)}
+              </td>}
             </tr>;
           })}</tbody>
         </table>

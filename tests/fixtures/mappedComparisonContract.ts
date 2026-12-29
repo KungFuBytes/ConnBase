@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
 import { LargeComparisons } from '../../src/main/io/comparisonReports';
 import { IoJobs } from '../../src/main/io/jobs';
 import type { ComparisonMapping, LargeComparisonRequest } from '../../src/shared/types/rowComparison';
+import { conversionFor } from '../../src/shared/utils/comparisonConversion';
 import { ComparisonError } from '../../src/shared/utils/comparisonRows';
 
 export async function checkMappedComparison(registry: ConnectionRegistry, connectionId: string, database: string,
-    restricted?: string, section: 'all' | 'complete' | 'partial' = 'all') {
+    restricted?: string, section: 'all' | 'complete' | 'partial' | 'conversion' = 'all') {
   const { config, tunnel } = registry.getSession(connectionId);
   if (config.env !== 'local' || config.readOnly || !config.connectorId || tunnel ||
       (config.type !== 'sqlite' && (!['mysql','postgresql'].includes(config.type) ||
@@ -59,6 +60,139 @@ export async function checkMappedComparison(registry: ConnectionRegistry, connec
   };
 
   const text = config.type === 'sqlite' ? 'TEXT' : 'VARCHAR(40)';
+  async function convertedMappings() {
+    const sqlite = config.type === 'sqlite';
+    const integer = config.type === 'postgresql' ? 'SMALLINT' : 'INT';
+    const wide = sqlite ? 'INTEGER' : 'BIGINT';
+    const decimal = config.type === 'postgresql' ? 'NUMERIC' : 'DECIMAL';
+    const title = config.type === 'mysql' ? 'TEXT CHARACTER SET ascii' : 'TEXT';
+    const large = sqlite ? '4567' : '9007199254740993';
+    const price = (value: string) => sqlite ? '' : ',' + value;
+    await query('CREATE TABLE ' + a + ' (source_id INT PRIMARY KEY, quantity ' + integer +
+      ', caption VARCHAR(8), code_text VARCHAR(22), rank_num INT, tag VARCHAR(8)' +
+      price('amount ' + decimal + '(8,2)') + ')');
+    await query('CREATE TABLE ' + b + ' (target_id INT PRIMARY KEY, stock ' + wide +
+      ', title ' + title + ', code_number ' + wide + ', rank_text VARCHAR(16), marker VARCHAR(8)' +
+      price('total_price ' + decimal + '(11,4)') + ')');
+    await query("INSERT INTO " + a + " VALUES (1,-32768,'账单🧾','" + large + "',-7,'keep'" + price('-12345.60') +
+      "),(2,32767,NULL,NULL,0,'new'" + price('999999.99') + "),(3,12,'','23',10,'same'" + price('1.20') + ')');
+    await query("INSERT INTO " + b + " VALUES (1,7,'old',2,'-7','keep'" + price('0') +
+      "),(3,12,'',23,'10','same'" + price('1.2000') + ')');
+    const fields = ['quantity','caption','code_text','rank_num','tag',...(sqlite ? [] : ['amount'])];
+    const sourceNames = ['source_id',...fields];
+    const targetNames = ['target_id','stock','title','code_number','rank_text','marker',
+      ...(sqlite ? [] : ['total_price'])];
+    const compare = async (reverse = false) => {
+      // Use the signed connector's actual catalog, including PostgreSQL's
+      // "character varying" and the SQLite column declarations.
+      const endpoints = reverse ? { left:right, right:left } : {left,right};
+      const info = await run({ action:'mapping', requestId:randomUUID(), ...endpoints });
+      if (info.kind !== 'mapping') throw Error('Missing conversion columns');
+      expect(info.engine).toBe(config.type);
+      expect(info.left.map(c => c.name)).toEqual(reverse ? targetNames : sourceNames);
+      expect(info.right.map(c => c.name)).toEqual(reverse ? sourceNames : targetNames);
+      const expectedKinds = [undefined,'integer','text',reverse ? 'integerToText' : 'textToInteger',
+        reverse ? 'textToInteger' : 'integerToText',undefined,...(sqlite ? [] : ['decimal'])];
+      const pairs = info.left.map((column,i) => {
+        const target = info.right[i];
+        const conversion = conversionFor(info.engine,column,target);
+        expect(conversion?.kind, column.name).toBe(expectedKinds[i]);
+        return {left:column.name,right:target.name,...(conversion && {conversion})};
+      });
+      const mapping = {kind:'pairs' as const,key:'primary' as const,stamp:info.stamp,pairs};
+      const report = await run({action:'compare',requestId:randomUUID(),...endpoints,mapping,
+        match:{kind:'primary'},ignored:[]});
+      if (report.kind !== 'report') throw Error('Missing converted comparison');
+      expect(report.sync.disabled).toBeFalsy();
+      expect(report.mapping).toEqual(mapping);
+      return report;
+    };
+    const changed = ['quantity','caption','code_text',...(sqlite ? [] : ['amount'])];
+    const plan = async () => {
+      const {token,counts} = await compare();
+      expect(counts).toEqual({left:1,right:0,changed:1,same:1});
+      const view = await page(token);
+      expect(view.rows).toMatchObject([
+        {key:{source_id:2},status:'left'},
+        {key:{source_id:1},status:'changed',different:changed},
+      ]);
+      expect(view.rowIds.every(id=>!!id)).toBe(true);
+      const ids = view.rowIds.map(id => id!);
+      const review = await preview(token,ids,fields);
+      if (review.kind !== 'syncPreview') throw Error('Missing converted preview');
+      expect(review.rows).toStrictEqual([
+        {id:ids[0],action:'insert',fields:['source_id',...fields],ignoredValues:{},
+          converted:{quantity:32767,caption:null,code_text:null,rank_num:'0',
+            ...(!sqlite && {amount:'999999.9900'})}},
+        {id:ids[1],action:'update',fields:changed,
+          converted:{quantity:-32768,caption:'账单🧾',code_text:sqlite ? 4567 : large,
+            ...(!sqlite && {amount:'-12345.6000'})}},
+      ]);
+      return {submit:apply(token,review.approval),expiresAt:review.expiresAt};
+    };
+
+    if (config.type === 'mysql') {
+      const asciiRows = await target();
+      await expect(compare()).rejects.toThrow(/字符集/);
+      expect(await target()).toEqual(asciiRows);
+      await query('ALTER TABLE ' + b + ' MODIFY COLUMN title TEXT CHARACTER SET utf8mb4');
+    }
+    // Neither stale side can authorize even the other row's INSERT.
+    const original = await target();
+    const expired = await plan();
+    expect(expired.expiresAt).toBeGreaterThan(Date.now());
+    const clock = vi.spyOn(Date,'now').mockReturnValue(expired.expiresAt);
+    try {
+      await expect(expired.submit()).rejects.toThrow(/确认已失效/);
+    } finally { clock.mockRestore(); }
+    expect(await target()).toEqual(original);
+    const staleSource = await plan();
+    await query("UPDATE " + a + " SET code_text='001' WHERE source_id=1");
+    await rejected(staleSource.submit);
+    await expect(compare()).rejects.toThrow(/前导零/);
+    const overflow = sqlite ? '9007199254740992' : '9223372036854775808';
+    await query("UPDATE " + a + " SET code_text='" + overflow + "' WHERE source_id=1");
+    await expect(compare()).rejects.toThrow(/转换/);
+    expect(await target()).toEqual(original);
+    await query("UPDATE " + a + " SET code_text='" + large + "' WHERE source_id=1");
+    const staleTarget = await plan();
+    await query('UPDATE ' + b + ' SET stock=8 WHERE target_id=1');
+    await rejected(staleTarget.submit);
+
+    const source = () => query('SELECT * FROM ' + a + ' ORDER BY source_id');
+    const before = await source();
+    const accepted = await plan();
+    expect(await accepted.submit()).toEqual({kind:'synced',insert:1,update:1});
+    await rejected(accepted.submit);
+    expect(await source()).toEqual(before);
+    // int8 comes back as decimal text on PostgreSQL and can be a number
+    // elsewhere. Compare decimal spellings without rounding through Number.
+    const rows = (await target()).map(r => ({...r,stock:String(r.stock),
+      code_number:r.code_number === null ? null : String(r.code_number)}));
+    expect(rows).toEqual([
+      {target_id:1,stock:'-32768',title:'账单🧾',code_number:large,rank_text:'-7',marker:'keep',
+        ...(!sqlite && {total_price:'-12345.6000'})},
+      {target_id:2,stock:'32767',title:null,code_number:null,rank_text:'0',marker:'new',
+        ...(!sqlite && {total_price:'999999.9900'})},
+      {target_id:3,stock:'12',title:'',code_number:'23',rank_text:'10',marker:'same',
+        ...(!sqlite && {total_price:'1.2000'})},
+    ]);
+    for (const reverse of [false,true]) {
+      const fresh = await compare(reverse);
+      expect(fresh.counts).toEqual({left:0,right:0,changed:0,same:3});
+      await run({action:'release',requestId:randomUUID(),token:fresh.token});
+    }
+    // In the other direction, the engine must not truncate text or round
+    // decimal places to fit the original declaration, even on a non-strict server.
+    await query("UPDATE " + b + " SET title='12345678🧾' WHERE target_id=1");
+    await expect(compare(true)).rejects.toThrow(/转换.*长度/);
+    if (!sqlite) {
+      await query("UPDATE " + b + " SET title='账单🧾', total_price=12.3401 WHERE target_id=1");
+      await expect(compare(true)).rejects.toThrow(/转换.*舍入/);
+    }
+    expect(await source()).toEqual(before);
+  }
+
   async function completeMappings() {
     // Both familiar names exist in the target, with opposite meanings. The PK order also changes.
     await query('CREATE TABLE ' + a + '(tenant INT NOT NULL,item_id INT NOT NULL,amount INT,label VARCHAR(40),' +
@@ -186,6 +320,7 @@ export async function checkMappedComparison(registry: ConnectionRegistry, connec
   }
 
   try {
+    if (section === 'conversion') return await convertedMappings();
     if (section !== 'partial') await completeMappings();
     if (section === 'complete') return;
     if (section === 'all') await drop();

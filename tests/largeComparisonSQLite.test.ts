@@ -10,7 +10,8 @@ import { LargeComparisons } from '../src/main/io/comparisonReports';
 import { IoJobs } from '../src/main/io/jobs';
 import { tableReader } from '../src/main/io/tableReader';
 import { compareTableRows, comparisonExport } from '../src/renderer/components/workbench/rowComparison';
-import type { LargeComparisonRequest } from '../src/shared/types/rowComparison';
+import type { ComparisonMapping, ComparisonMatch, LargeComparisonRequest } from '../src/shared/types/rowComparison';
+import { conversionFor } from '../src/shared/utils/comparisonConversion';
 import type { IoProgress } from '../src/shared/types/transfer';
 import { attachTestDriver } from './fixtures/connector';
 import { checkBusinessComparison } from './fixtures/businessComparisonContract';
@@ -39,6 +40,87 @@ it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('按复合业务键核对不�
     await checkBusinessComparison(registry,'inventory','memory');
   } finally { await registry.disconnectAll(); }
 },30000);
+
+it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR).each([
+  { partial: true, mode: '局部业务键只更新已配对的列' },
+  { partial: false, mode: '主键插入必须校验忽略列' },
+])('签名 SQLite 异构映射，$mode', async ({ partial }) => {
+  const registry = new ConnectionRegistry();
+  const left = { connectionId: 'convert', database: 'memory', table: 'incoming' };
+  const right = { ...left, table: 'inventory' };
+  const owner = Object.assign(new EventEmitter(), { isDestroyed: () => false, send() {} }) as unknown as WebContents;
+  const jobs = new IoJobs();
+  const comparisons = new LargeComparisons(registry, async () => undefined);
+  const run = (req: LargeComparisonRequest) =>
+    jobs.run(owner, req.requestId, job => comparisons.run(owner, req, job, () => {}));
+  try {
+    const { db, exec } = await connect(registry, left);
+    await exec('CREATE TABLE incoming(id INTEGER PRIMARY KEY, sku TEXT NOT NULL, qty TEXT, reserve TEXT, note TEXT)');
+    await exec('CREATE TABLE inventory(pk INTEGER PRIMARY KEY, code TEXT NOT NULL, stock INTEGER NOT NULL, held INTEGER NOT NULL, note TEXT)');
+    await exec('CREATE UNIQUE INDEX incoming_key ON incoming(sku)');
+    await exec('CREATE UNIQUE INDEX inventory_key ON inventory(code)');
+    await exec("INSERT INTO incoming VALUES(1,'A',NULL,'001','source'),(2,'B','8',NULL,'new')");
+    const pk = partial ? 91 : 1;
+    await exec("INSERT INTO inventory VALUES(" + pk + ",'A',4,6,'keep')");
+    const target = async () => (await db.executeQuery('SELECT * FROM inventory ORDER BY pk')).results[0].rows;
+    const before = await target();
+    const info = await run({ action: 'mapping', requestId: randomUUID(), left, right });
+    if (info.kind !== 'mapping') throw Error('没有字段映射');
+    const pairs = [1, 2, 3].map(i => {
+      const a = info.left[i], b = info.right[i];
+      const conversion = conversionFor(info.engine, a, b);
+      return { left: a.name, right: b.name, ...(conversion && { conversion }) };
+    });
+    const mapping: ComparisonMapping = partial
+      ? { kind: 'partial', key: 'unique', stamp: info.stamp, pairs, omitted: { left: ['note'], right: ['note'] } }
+      : { kind: 'pairs', key: 'primary', stamp: info.stamp, pairs: [
+        { left: 'id', right: 'pk' }, ...pairs, { left: 'note', right: 'note' },
+      ] };
+    let match: ComparisonMatch = { kind: 'primary' };
+    if (partial) {
+      const keys = await run({ action: 'keys', requestId: randomUUID(), left, right, mapping });
+      if (keys.kind !== 'keys') throw Error('没有业务键');
+      expect(keys.options).toEqual([{ leftIndex: 'incoming_key', rightIndex: 'inventory_key', fields: ['sku'] }]);
+      match = { kind: 'unique', ...keys.options[0], stamp: keys.stamp };
+    }
+    const compare = () => run({ action: 'compare', requestId: randomUUID(), left, right, mapping, match, ignored: ['reserve'] });
+    await expect(compare()).rejects.toThrow(/stock.*不接受空值/);
+    await exec("UPDATE incoming SET qty='7' WHERE id=1");
+    const preview = async () => {
+      const report = await compare();
+      if (report.kind !== 'report') throw Error('没有完整报告');
+      const { token } = report;
+      const view = await run({ action: 'page', requestId: randomUUID(), token, page: 1, filter: 'differences', query: '' });
+      if (view.kind !== 'page') throw Error('没有差异页');
+      expect(view.rows.map(row => row.status)).toEqual(['left', 'changed']);
+      expect(view.rowIds).toEqual([partial ? null : expect.any(String), expect.any(String)]);
+      const selected = view.rowIds.filter(id => id !== null);
+      const plan = await run({ action: 'syncPreview', requestId: randomUUID(), token, selected, fields: ['qty'] });
+      if (plan.kind !== 'syncPreview') throw Error('没有同步预览');
+      expect(plan.rows.at(-1)).toEqual({ id: selected.at(-1), action: 'update', fields: ['qty'], converted: { qty: 7 } });
+      if (!partial) expect(plan.rows[0]).toEqual({ id: selected[0], action: 'insert', fields: ['id','sku','qty','note','reserve'],
+        ignoredValues: { reserve: '12' }, converted: { qty: 8, reserve: 12 } });
+      return { token, approval: plan.approval };
+    };
+    if (!partial) {
+      await expect(preview()).rejects.toThrow(/held.*不接受空值/);
+      await exec("UPDATE incoming SET reserve='012' WHERE id=2");
+      await expect(preview()).rejects.toThrow(/前导零/);
+      await exec("UPDATE incoming SET reserve='12' WHERE id=2");
+    }
+    const approval = await preview();
+    expect(await target()).toEqual(before);
+    expect(await run({ action: 'syncApply', requestId: randomUUID(), ...approval, confirmTable: right.table }))
+      .toEqual({ kind: 'synced', insert: partial ? 0 : 1, update: 1 });
+    expect(await target()).toEqual([
+      { pk, code: 'A', stock: 7, held: 6, note: 'keep' },
+      ...(partial ? [] : [{ pk: 2, code: 'B', stock: 8, held: 12, note: 'new' }]),
+    ]);
+  } finally {
+    owner.emit('destroyed');
+    await registry.disconnectAll();
+  }
+}, 30_000);
 
 it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('签名 SQLite 两种对比都限定 main，拒绝 temp 遮蔽与有损文本，保留会话事务', async () => {
   const registry = new ConnectionRegistry();

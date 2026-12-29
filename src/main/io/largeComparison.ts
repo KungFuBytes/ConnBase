@@ -5,6 +5,8 @@ import type { ComparedRow, ComparisonMapping, ComparisonMatch, ComparisonSummary
 import { differenceTypes } from '../../shared/types/rowComparison';
 import type { TransferTable } from '../../shared/types/transfer';
 import { canonical, ComparisonError, comparisonTable, definition, inspect, projection, rowId } from '../../shared/utils/comparisonRows';
+import { mappedConversions } from '../../shared/utils/comparisonConversion';
+import { conversionTargets } from './conversionTargets';
 import { checkSqliteSource } from './sqliteComparison';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { ComparisonSpool } from './comparisonSpool';
@@ -68,6 +70,7 @@ function endpoint(registry: ConnectionRegistry, t: TransferTable) {
 
 export interface ComparisonData {
   summary: ComparisonSummary;
+  checkConverted: Awaited<ReturnType<typeof conversionTargets>>;
   leftColumns: ColumnMeta[];
   rightNames: ReadonlyMap<string,string>|undefined;
   // The encrypted spool retains internal IDs for verification. Only matching columns
@@ -166,6 +169,8 @@ async function comparisonPlan(registry: ConnectionRegistry, left: TransferTable,
     return {keys, fields:[...rightNames.keys()].filter(f=>!keys.includes(f)), excluded:[], identities};
   }
   const { keys, fields, excluded, identities } = layout();
+  if (mapping.kind!=='names' && mapping.pairs.some(p=>p.conversion && keys.includes(p.left)))
+    throw new ComparisonError('主键和业务键必须同型，不能使用类型转换。');
   if (mapping.kind==='partial' && !fields.length) throw new ComparisonError('请在业务键以外至少配对一个普通列。');
   const names = new Set([...keys, ...fields, ...identities?.left ?? [], ...identities?.right ?? []]);
   if ([...names].some(name => unsafeName.test(name))) throw new ComparisonError('列名含不支持的字符。');
@@ -197,6 +202,9 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
   const fields = ordinary.filter(name => !omit.has(name));
   if (mapping.kind==='partial' && !fields.length) throw new ComparisonError('局部映射至少要保留一个普通列参与对比。');
   const rightFields=fields.map(targetName);
+  const conversions=mappedConversions(mapping);
+  const checkConverted=await conversionTargets(b,cb,mapping,job.signal);
+  active();
   const signature = JSON.stringify([definition(ca), definition(cb)]);
   const initial = await captureScope(registry,a.table,b.table,[ca,cb],excluded,job.signal);
   const scope: SyncScope = identities || rightNames ? {
@@ -222,6 +230,10 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
     const primary = index === 0 ? identities?.left : identities?.right;
     const localKeys = index === 0 ? keys : rightKeys;
     const localFields = index === 0 ? ordinary : ordinary.map(targetName);
+    const validate=fields.flatMap(name=>{
+      const converter=conversions.get(name);
+      return converter ? [{source:name,name:index===0?name:targetName(name),read:index===0?converter.left:converter.right}] : [];
+    });
     // Keep ignored values only in the host for whole-row insert previews and conflict checks.
     const projected = new Set([...localKeys, ...localFields, ...primary ?? []]);
     const stream = tableReader(registry, table, columns.filter(c => projected.has(c.name)), undefined, 'comparison');
@@ -234,6 +246,18 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
           rowId(row, primary);
         }
         const key = rowId(row, localKeys);
+        // Validate even one-sided records. Retain only the originals so later
+        // conflict checks and reports have the exact source and target values.
+        for (const {name,source,read} of validate) {
+          try {
+            const value=read(row[name]);
+            if (index===0) checkConverted(source,value);
+          }
+          catch (err) {
+            if (!(err instanceof ComparisonError)) throw err;
+            throw new ComparisonError((index===0?'左方':'右方')+'列「'+name+'」'+err.message);
+          }
+        }
         // Hashes select a partition only. A collision cannot make two keys equal.
         const part = createHash('sha256').update(key).digest()[0] % partitions;
         await input.append(part, row, true);
@@ -303,7 +327,11 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
           if (!l) await save('right', row);
           else {
             pending.delete(id);
-            const diff = fields.filter((f,i) => JSON.stringify(canonical(l[f])) !== JSON.stringify(canonical(row[rightFields[i]])));
+            const diff = fields.filter((f,i) => {
+              const rule=conversions.get(f), right=row[rightFields[i]];
+              return rule ? rule.left(l[f])!==rule.right(right) :
+                JSON.stringify(canonical(l[f]))!==JSON.stringify(canonical(right));
+            });
             if (diff.length) await save('changed', l, diff, row);
             else counts.same++;
           }
@@ -348,7 +376,7 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
     else await verifyMatch(job.signal);
     active();
     return {
-      left: a.table, right: b.table, check, spool, leftColumns:ca, scope, identities, rightNames,
+      left: a.table, right: b.table, check, checkConverted, spool, leftColumns:ca, scope, identities, rightNames,
       summary: { kind: 'report', token: randomUUID(), counts, keys, fields, ignored: ordered, excluded, leftRows, rightRows, match, mapping,
         sync:{...scope.sync} },
     };

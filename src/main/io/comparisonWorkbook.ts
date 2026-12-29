@@ -1,6 +1,7 @@
 import { comparisonLabels, differenceTypes, type ComparedRow, type ComparisonSummary, type DifferenceFilter } from '../../shared/types/rowComparison';
 import type { TransferTable } from '../../shared/types/transfer';
 import { canonical, ComparisonError, rowId } from '../../shared/utils/comparisonRows';
+import { mappedConversions } from '../../shared/utils/comparisonConversion';
 import { textWorkbook, WorkbookError } from './textWorkbook';
 
 function tableName(table: TransferTable) {
@@ -75,6 +76,8 @@ function build(summary: ComparisonSummary, left: TransferTable, right: TransferT
     JSON.stringify(summary.match.fields) === JSON.stringify(keys)));
   const {mapping}=summary;
   ensure(mapping.kind==='names' || mapping.kind==='pairs' || mapping.kind==='partial');
+  const conversions=mappedConversions(mapping);
+  ensure(keys.every(key=>!conversions.has(key)));
   const targets=new Map<string,string>();
   if (mapping.kind!=='names') {
     ensure(mapping.key===summary.match.kind && mapping.pairs.length===names.length);
@@ -109,6 +112,11 @@ function build(summary: ComparisonSummary, left: TransferTable, right: TransferT
   if (mapping.kind!=='names') {
     scope(['右方匹配字段',losslessJson(keys.map(k=>targets.get(k)))]);
     scope(['字段映射',losslessJson(mapping.pairs)]);
+    if (conversions.size) {
+      scope(['类型转换','按右方声明类型核对。明细保留两侧原值，转换仅用于对比和实际写入。']);
+      for (const {left,right,conversion} of mapping.pairs) if (conversion)
+        scope(['转换列',left+' ('+conversion.from+') → '+right+' ('+conversion.to+')']);
+    }
     if (mapping.kind==='partial') {
       scope(['左方未映射列',losslessJson(mapping.omitted.left)]);
       scope(['右方未映射列',losslessJson(mapping.omitted.right)]);
@@ -144,8 +152,9 @@ function build(summary: ComparisonSummary, left: TransferTable, right: TransferT
     }
     const delta: string[] = [];
     for (const f of fields) {
-      const l = row.left && encode(row.left[f]);
-      const r = row.right && encode(row.right[f]);
+      const rule=conversions.get(f);
+      const l = row.left && encode(rule ? rule.left(row.left[f]) : row.left[f]);
+      const r = row.right && encode(rule ? rule.right(row.right[f]) : row.right[f]);
       if (status === 'changed' && l !== r) delta.push(f);
     }
     ensure(Array.isArray(different) && JSON.stringify(different) === JSON.stringify(delta) &&

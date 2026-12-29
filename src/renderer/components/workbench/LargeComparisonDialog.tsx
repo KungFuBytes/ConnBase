@@ -64,6 +64,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
   const customKey = mapping.kind === 'names' ? undefined : mapping.key;
   const label = (name: string) => fieldLabel(name, mapping);
   const available = (name: string) => mapping.kind === 'names' || mapping.pairs.some(pair => pair.left === name);
+  const converted = new Set(mapping.kind === 'names' ? [] : mapping.pairs.filter(p => p.conversion).map(p => p.left));
   const [choices, setChoices] = useState<ComparisonKeyChoices>();
   const [matchId, setMatchId] = useState('primary');
   const business = matchId.startsWith('unique:') ? choices?.options[Number(matchId.slice('unique:'.length))] : undefined;
@@ -305,7 +306,8 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
             req.action === 'fields' || req.action === 'mapping')))
         return setNotice(applying ? '同步已取消，请重新全表对比。' : '操作已取消。');
       if (req.action === 'mapping') {
-        if (result.kind !== 'mapping' || !validMappingChoices(result))
+        if (result.kind !== 'mapping' || !validMappingChoices(result) ||
+            result.engine !== left.dialect || result.engine !== right.dialect)
           return setError('字段映射信息无效，请重新读取表结构。');
         setEditor(result);
         return;
@@ -325,7 +327,8 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
         return;
       }
       if (req.action === 'keys') {
-        if (result.kind !== 'keys' || !validKeys(result) || !result.options.every(key => key.fields.every(available) &&
+        if (result.kind !== 'keys' || !validKeys(result) || !result.options.every(key =>
+          key.fields.every(f => available(f) && !converted.has(f)) &&
           (mapping.kind !== 'partial' || key.fields.length < mapping.pairs.length)))
           return setError('业务键列表无效，请重新加载。');
         setChoices(result);
@@ -444,6 +447,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
             {mapping.kind !== 'names' && <div className="max-h-24 overflow-auto break-all">
               {mapping.pairs.map(p => <span className="inline-block max-w-full mr-3" key={p.left}>{label(p.left)}</span>)}
             </div>}
+            {converted.size > 0 && <p>类型变化 {converted.size} 列 · 按右方类型比较和写入，忽略列不参与比较。</p>}
             {mapping.kind === 'partial' && <div>
               <OmittedColumns omitted={mapping.omitted} />
               <p>未映射列不参与对比或更新。忽略列从已映射的非键字段中选择，至少保留一个非键字段参与对比。</p>

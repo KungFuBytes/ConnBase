@@ -1,6 +1,7 @@
 import {createHmac,randomBytes,randomUUID} from 'node:crypto';
 import type {SqlBatch,SqlMergeObservation} from '../../../sdk/adapter';
 import {ComparisonError,rowId} from '../../shared/utils/comparisonRows';
+import {mappedConversions} from '../../shared/utils/comparisonConversion';
 import {comparisonRightName,syncSelectionLimit,differenceTypes,type ComparedRow,type LargeComparisonRequest,
   type LargeComparisonResult,type SelectedSyncPreview} from '../../shared/types/rowComparison';
 import type {TransferTable} from '../../shared/types/transfer';
@@ -51,7 +52,9 @@ function syncFields({summary:{mapping,keys,fields,ignored},identities}:Compariso
   requireValid(keys.length && targetKeys.length && (!identities || identities.left.length) &&
     [leftFields,rightFields].every(names=>new Set(names).size===names.length &&
       names.every(k=>typeof k==='string' && k.length)));
-  return {visible,leftFields,rightFields,targetKeys,rightName};
+  const conversions=mappedConversions(mapping);
+  requireValid(keys.every(key=>!conversions.has(key)));
+  return {visible,leftFields,rightFields,targetKeys,rightName,conversions};
 }
 type SyncFields=ReturnType<typeof syncFields>;
 
@@ -72,7 +75,7 @@ export class SelectedSync {
   private async resolve({selected,fields}:Selection,layout:SyncFields,check:Check) {
     const {keys,fields:columns,ignored}=this.data.summary;
     const {identities}=this.data;
-    const {visible,leftFields,rightFields,rightName}=layout;
+    const {visible,leftFields,rightFields,rightName,conversions}=layout;
     requireValid(Array.isArray(selected) && selected.length>0 && selected.length<=syncSelectionLimit &&
       selected.every(id=>typeof id==='string' && /^[a-f0-9]{64}$/.test(id)) && new Set(selected).size===selected.length);
     requireValid(Array.isArray(fields) && fields.length<=columns.length && new Set(fields).size===fields.length &&
@@ -101,16 +104,26 @@ export class SelectedSync {
           const key=sqlKey(left,keys);
           requireValid(!normalized.has(key),unusable);
           normalized.add(key);
-          const changed=insert?visible:fields.filter(k=>left[k]!==right![rightName(k)]);
+          const changed=insert?visible:fields.filter(k=>{
+            const rule=conversions.get(k), old=right![rightName(k)];
+            return rule ? rule.left(left[k])!==rule.right(old) : left[k]!==old;
+          });
           requireValid(changed.length,'部分更新行没有勾选发生变化的列，请调整选择。');
+          // An insertion writes the whole mapped record, including ignored
+          // fields. Updates only convert fields selected for this exact row.
+          const converted=Object.fromEntries(changed.filter(k=>conversions.has(k))
+            .map(k=>[k,conversions.get(k)!.left(left[k])]));
+          for (const [name,result] of Object.entries(converted)) this.data.checkConverted(name,result);
+          const value=(k:string)=>Object.hasOwn(converted,k)?converted[k]:left[k];
           // Driver compares normalized bind values. Refuse a type-only difference that it would skip.
-          requireValid(insert || changed.every(k=>left[k]===null || right![rightName(k)]===null ||
-            String(left[k])!==String(right![rightName(k)])),unusable);
+          requireValid(insert || changed.every(k=>value(k)===null || right![rightName(k)]===null ||
+            String(value(k))!==String(right![rightName(k)])),unusable);
           // Overlay only mapped changes on the original target, never on a renamed source row.
-          const write={...right,...Object.fromEntries(changed.map(k=>[rightName(k),left[k]]))};
+          const write={...right,...Object.fromEntries(changed.map(k=>[rightName(k),value(k)]))};
           const request:Change['request']=insert
             ? {id,action:'insert',fields:changed,ignoredValues:Object.fromEntries(ignored.map(k=>[k,left[k]]))}
             : {id,action:'update',fields:changed};
+          if (Object.keys(converted).length) request.converted=converted;
           found.set(id,{request,source:left,before:right??null,write});
         }
       }

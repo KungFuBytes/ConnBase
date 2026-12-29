@@ -26,7 +26,7 @@ export interface SelectedSyncPreview {
   insert:number;
   update:number;
   fields:string[];
-  rows:({id:string;fields:string[]} & (
+  rows:({id:string;fields:string[];converted?:Record<string,string|number|null>} & (
     | {action:'insert';ignoredValues:Row}
     | {action:'update'}
   ))[];
@@ -40,7 +40,14 @@ export function canPairColumns(a:ComparisonColumn,b:ComparisonColumn):boolean {
   if (!left || a.primaryKey!==b.primaryKey || /^(?:USER-DEFINED|ARRAY)$/i.test(left)) return false;
   return /['"`]/.test(left) ? left===right : left.toLowerCase()===right.toLowerCase();
 }
-export type ComparisonPair = { left:string; right:string };
+export type ComparisonEngine = 'mysql'|'postgresql'|'sqlite';
+export interface ComparisonConversion {
+  engine: ComparisonEngine;
+  from: string;
+  to: string;
+  kind: 'integer'|'text'|'integerToText'|'textToInteger'|'decimal';
+}
+export type ComparisonPair = { left:string; right:string; conversion?:ComparisonConversion };
 export type ComparisonMapping = { kind:'names' } | {
   kind:'pairs'; key:'primary'|'unique'; stamp:string; pairs:ComparisonPair[];
 } | {
@@ -48,7 +55,7 @@ export type ComparisonMapping = { kind:'names' } | {
   omitted:{left:string[];right:string[]};
 };
 export interface ComparisonMappingChoices {
-  kind:'mapping'; stamp:string; left:ComparisonColumn[]; right:ComparisonColumn[];
+  kind:'mapping'; engine:ComparisonEngine; stamp:string; left:ComparisonColumn[]; right:ComparisonColumn[];
 }
 
 /** Only mapped fields can be projected. Missing pairs never imply identity mappings. */

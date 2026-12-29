@@ -322,7 +322,7 @@ try {
   const editMapping = () => click('字段映射');
   const target = name => field('右方列 ' + name);
   const col = (name, type = 'TEXT', primaryKey = false) => ({ name, type, primaryKey });
-  const catalog = { kind: 'mapping', stamp: 'a'.repeat(64),
+  const catalog = { kind: 'mapping', engine: 'postgresql', stamp: 'a'.repeat(64),
     left: [col('id', 'INT', true), col('sku'), col('shop'), col('qty',' INT '), col('note')],
     right: [col('region'), col('target_id','INT',true), col('balance','int'), col('memo'), col('product')] };
   const custom = { kind: 'pairs', key: 'unique', stamp: catalog.stamp, pairs: [
@@ -337,7 +337,8 @@ try {
   await dialog.getByText('操作已取消。').waitFor();
   assert.equal(canceled.at(-1), requests.at(-1).requestId);
   assert.equal(await button('应用映射').count(), 0);
-  for (const invalid of [{ ...catalog, stamp: '' }, { ...catalog, left: [col('sku'), col('sku')] }]) {
+  for (const invalid of [{ ...catalog, stamp: '' }, { ...catalog, left: [col('sku'), col('sku')] },
+    { ...catalog, engine: undefined }, { ...catalog, engine: 'sqlite' }, { ...catalog, engine: 'unknown' }]) {
     responses.push(invalid);
     await editMapping();
     await dialog.getByRole('alert').filter({ hasText: '字段映射信息无效' }).waitFor();
@@ -448,6 +449,7 @@ try {
   await click('取消映射');
   responses.push(partialCatalog);
   await editMapping();
+  await partialMode.waitFor();
   assert.equal(await partialMode.locator('option[value=partial]').count(), 1);
   await partialMode.selectOption('partial');
   assert.equal(await target('id').count(), 0);
@@ -584,6 +586,116 @@ try {
   await match.selectOption('unique:0');
   assert.ok(await button('开始全表对比').isEnabled());
   await click('恢复同名匹配');
+
+  // Opt-in is independent of partial mapping approval. Changing a column, mode
+  // or live catalog must never carry over either confirmation.
+  const convertedCatalog = { ...refreshed, stamp: 'k'.repeat(64),
+    right: [col('id','BIGINT',true), col('sku'), col('qty','BIGINT'), col('audit')] };
+  const enable = field('允许类型转换'), verify = field('已核对类型变化');
+  const accept = button('应用映射');
+  responses.push(convertedCatalog);
+  await editMapping();
+  assert.ok(!await enable.isChecked());
+  assert.equal(await target('qty').count(), 0);
+  await enable.focus();
+  await page.keyboard.press('Space');
+  assert.equal(await target('id').count(), 0);
+  assert.equal(await target('qty').inputValue(), '');
+  assert.equal(await target('qty').locator('option[value=id]').count(), 0);
+  assert.match(await target('qty').locator('option[value=qty]').innerText(), /BIGINT.*转换/);
+  await target('qty').selectOption('qty');
+  assert.ok(await verify.isDisabled());
+  await partialMode.selectOption('partial');
+  assert.ok(!await enable.isChecked());
+  assert.equal(await verify.count(), 0);
+  assert.equal(await target('qty').inputValue(), '');
+  await enable.check();
+  await target('qty').selectOption('qty');
+  await confirmOmitted.check();
+  assert.ok(await accept.isDisabled());
+  await verify.check();
+  assert.ok(await accept.isEnabled());
+  await target('qty').selectOption('audit');
+  assert.ok(!await verify.isChecked() && !await confirmOmitted.isChecked());
+  await verify.check();
+  assert.ok(await accept.isDisabled());
+  await enable.uncheck();
+  assert.equal(await target('qty').inputValue(), '');
+  assert.equal(await verify.count(), 0);
+  assert.ok(await accept.isDisabled());
+  await enable.check();
+  await target('qty').selectOption('qty');
+  await verify.check();
+  await confirmOmitted.check();
+  assert.ok(await fits());
+  await accept.click();
+  const conversion = { engine: 'postgresql', kind: 'integer', from: 'INT', to: 'BIGINT' };
+  const convertedMapping = { kind: 'partial', key: 'unique', stamp: convertedCatalog.stamp,
+    pairs: [{ left: 'sku', right: 'sku' }, { left: 'qty', right: 'qty', conversion }],
+    omitted: { left: [], right: ['audit'] } };
+  assert.match(await dialog.innerText(), /qty → qty（INT → BIGINT）/);
+  responses.push({ ...choices, options: [{ ...option, fields: ['qty'] }] });
+  await click('加载业务键');
+  await dialog.getByRole('alert').filter({ hasText: '业务键列表无效' }).waitFor();
+  assert.deepEqual(requests.at(-1).mapping, convertedMapping);
+  assert.ok(await button('开始全表对比').isDisabled());
+  const validKey = { ...option, fields: ['sku'] };
+  responses.push({ ...choices, options: [validKey] });
+  await click('加载业务键');
+  await match.selectOption('unique:0');
+  const convertedReport = { ...report, token: 'converted', mapping: convertedMapping, keys: ['sku'],
+    fields: ['qty'], match: { ...unique, ...validKey }, counts: { left: 0, right: 0, changed: 1, same: 1 } };
+  for (const bad of [undefined, { ...conversion, to: 'text' }, { ...conversion, kind: 'integerToText' },
+    { ...conversion, extra: true }]) {
+    responses.push({ ...convertedReport, mapping: { ...convertedMapping, pairs: [
+      convertedMapping.pairs[0], { left: 'qty', right: 'qty', conversion: bad },
+    ] } });
+    await compareNow();
+    await dialog.getByRole('alert').filter({ hasText: '对比报告与字段映射' }).waitFor();
+    assert.equal(requests.at(-1).action, 'release');
+    assert.equal(requests.at(-1).token, 'converted');
+  }
+  const convertedPage = qty => ({ kind: 'page', page: 1, matched: 1, rowIds: ['c1'], rows: [
+    { key: { sku:'001' }, status:'changed', different:['qty'], left:{sku:'001',qty:18}, right:{sku:'001',qty} },
+  ] });
+  // A BIGINT string can be equal to the source INT, or invalid even before a preview.
+  for (const qty of ['18', '018']) {
+    responses.push(convertedReport, convertedPage(qty));
+    await compareNow();
+    await dialog.getByRole('alert').filter({ hasText: '差异页缺少行标识或记录不一致' }).waitFor();
+    assert.equal(requests.at(-1).action, 'release');
+    assert.equal(await field('同步 {"sku":"001"}').count(), 0);
+  }
+  responses.push(convertedReport, convertedPage('10'));
+  await compareNow();
+  await field('同步 {"sku":"001"}').check();
+  assert.match(await dialog.getByRole('table').innerText(), /qty → qty（INT → BIGINT） = "10"/);
+  const update = { ...plan, rows: [{id:'c1',action:'update',fields:['qty'],converted:{qty:18}}] };
+  for (const converted of [undefined, {}, {qty:'18'}, {qty:18,sku:'001'}]) {
+    responses.push({ ...update, rows:[{...update.rows[0],converted}] });
+    await click('预览同步');
+    await dialog.getByRole('alert').filter({ hasText: '同步预览' }).waitFor();
+    assert.equal(await button('确认同步 1 行').count(), 0);
+  }
+  responses.push(update);
+  await click('预览同步');
+  await confirmation.waitFor();
+  assert.deepEqual(await dialog.getByRole('table',{name:'同步写入值'}).locator('td').allTextContents(),
+    ['qty → qty（INT → BIGINT）','"10"','18','18']);
+  assert.ok(await fits());
+  await click('调整选择');
+  responses.push(convertedCatalog);
+  await editMapping();
+  assert.ok(await enable.isChecked());
+  assert.equal(await target('qty').inputValue(),'qty');
+  assert.ok(!await verify.isChecked() && !await confirmOmitted.isChecked());
+  await click('取消映射');
+  responses.push({ ...convertedCatalog, stamp: 'another' });
+  await editMapping();
+  assert.ok(!await enable.isChecked());
+  assert.equal(await target('qty').inputValue(), '');
+  await click('取消映射');
+  await click('恢复同名匹配');
   responses.push(choices);
   await click('加载业务键');
   assert.deepEqual(requests.at(-1).mapping, names);
@@ -602,5 +714,5 @@ try {
   assert.equal(await sync.count(), 0);
   assert.equal(responses.length, 0);
   assert.deepEqual(errors, []);
-  console.log('PASS — full and partial business-key mapping, omissions, update-only review, release and stale responses');
+  console.log('PASS — full and partial business-key mapping, omissions, opt-in conversions, update review and stale responses');
 } finally { await browser.close(); }
