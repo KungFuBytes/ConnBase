@@ -83,6 +83,8 @@ export interface NexusApi {
     list: () => Promise<LocalTool[]>;
     preview: () => Promise<ToolPreview | null>;
     verifyPackage: (id:string,version:string) => Promise<import('./localTools').PackageReceipt>;
+    publisherStatus: () => Promise<import('./localTools').CatalogStatus>;
+    importCatalog: () => Promise<(import('./localTools').CatalogStatus & {blocked:string[]})|null>;
     official: () => Promise<import('./localTools').OfficialEntry[]>;
     previewOfficial: (id:string,source:import('./localTools').OfficialSource) => Promise<ToolPreview>;
     cancelPreview: () => Promise<void>;

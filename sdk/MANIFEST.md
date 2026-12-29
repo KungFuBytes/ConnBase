@@ -22,6 +22,24 @@
 
 可选的 `author` 最多 100 字符。使用公开署名。清单、示例与插件代码不要包含真实主机、账号、密码、令牌或私钥。
 
+## 第三方工具签名
+
+`kind` 为 `tool` 时可以使用 `publisher`。此时必须显式填写 `author`，并在 CBP 中提供 `publisher.ed25519`。下面是清单中的字段示意，须改用自己的标识、指纹和源码仓库。
+
+```text
+"id": "yourname.format",
+"author": "Your Name",
+"publisher": {
+  "keyId": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "githubUrl": "https://github.com/yourname/format",
+  "giteeUrl": ""
+}
+```
+
+三个字段都必填。`keyId` 是 Ed25519 公钥 SPKI DER 的 SHA-256，以 64 位小写十六进制表示。至少一个仓库非空，使用 GitHub 或 Gitee 的 HTTPS 公开仓库首页，不带凭据、`.git`、分支或参数。`drivers`、`tools`、`connbase`、`builtin`、`binlog` 及其以点或连字符分隔的子标识不可用于作者签名。
+
+签名不改变权限。驱动仍须独立的官方签名，协议连接器也不能使用工具作者签名。没有 `publisher` 的本地开发工具不能附带作者签名或占用已审核工具的标识。`schemaVersion`、插件版本、最低客户端版本与发行目录序号分别校验。
+
 ## 运行方式和匹配规则
 
 | `extension.runtime.type` | 入口或配置 | 基础权限 | 如何选择连接 |

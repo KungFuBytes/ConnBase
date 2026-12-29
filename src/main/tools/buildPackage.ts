@@ -6,12 +6,13 @@ import { inspectToolPackage } from './localTools';
 
 /** Only the SDK explicitly supplies code. Uploading a JSON file never reads adjacent files. */
 export function buildToolPackage(manifest: Buffer, code?: Buffer, panel?: Buffer, signDriver?: (checksums: Buffer) => Buffer,
-  assets:ReadonlyMap<string,Buffer>=new Map()): Buffer {
+  assets:ReadonlyMap<string,Buffer>=new Map(),signPublisher?:(sums:Buffer)=>Buffer): Buffer {
   requireValid(Buffer.isBuffer(manifest) && manifest.length > 0 && manifest.length <= 64 * 1024,
     '请选择非空的 UTF-8 JSON 清单，大小上限为 64 KB');
 
   const entries: Array<[string,Buffer]> = [['manifest.json', manifest]];
   const spec = parseManifestBytes(manifest);
+  requireValid(Object.hasOwn(spec,'publisher')===!!signPublisher && !(signDriver && signPublisher),'作者签名和清单必须匹配，禁止混用驱动签名');
   if (packageEntry(spec) === 'driver.cjs') requireValid(code && signDriver, '连接器需要 driver.cjs 及受信任的签名');
   if (code !== undefined) {
     const entry = packageEntry(spec);
@@ -37,6 +38,7 @@ export function buildToolPackage(manifest: Buffer, code?: Buffer, panel?: Buffer
   const sums = Buffer.from(JSON.stringify(checksums));
   entries.push(['checksums.json', sums]);
   if (packageEntry(spec) === 'driver.cjs') entries.push(['signature.ed25519', signDriver!(sums)]);
+  if(signPublisher)entries.push(['publisher.ed25519',signPublisher(sums)]);
   const records: Buffer[] = [];
   const directory: Buffer[] = [];
   let offset = 0;

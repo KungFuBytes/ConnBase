@@ -103,7 +103,7 @@ function Review({preview, remove, busy, error, onClose, onConfirm}: {
         <PluginSpec item={item}/>
       </div>
       {preview?.warning && <p className="ct-notice">{preview.warning}</p>}
-      <p>{item.connector ? '已验证 ConnBase 驱动签名。' : preview?.integrity ? '已核对官方发行包摘要。' : '本地包未验证作者身份。'}
+      <p>{item.publisher ? '已核对作者签名、仓库与审核发行摘要。' : item.connector ? '已验证 ConnBase 驱动签名。' : preview?.integrity ? '已核对官方发行包摘要。' : '本地包未验证作者身份。'}
         {item.extension ? '请核对权限和依赖。安装不会自动授权调用或启动本机程序。'
           : item.connector ? '此包包含已验签的驱动，使用连接时在桌面主进程中运行，具有本机文件和网络访问权限，可读取该连接的凭据。'
           : item.script ? '运行时会在本机隔离执行包内脚本。请只安装来源可信的插件，并避免输入敏感信息。'

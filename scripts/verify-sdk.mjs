@@ -129,6 +129,31 @@ try {
     });
   `],{cwd:filebox,timeout:15000,windowsHide:true});
   console.log('PASS generated filesystem connector and loopback example, pagination, truncation and conflict');
+  {
+    const signed=join(tmp,'signed');
+    cli('init','signed');
+    const authorKey=join(tmp,'author.pem');
+    const {keyId}=JSON.parse(cli('publisher-key',authorKey));
+    const publisher={keyId,githubUrl:'https://github.com/example/sample',giteeUrl:'https://gitee.com/example/sample'};
+    const settings=join(signed,'manifest.json');
+    const manifestWithSigner={...JSON.parse(readFileSync(settings,'utf8')),id:'sample.signed',author:'Demo',publisher};
+    writeFileSync(settings,JSON.stringify(manifestWithSigner));
+    const keyed=(pem,...args)=>execFileSync(process.execPath,[join(sdk,'cli.cjs'),...args],{
+      encoding:'utf8',cwd:tmp,timeout:12000,windowsHide:true,stdio:'pipe',
+      env:{...process.env,CONNBASE_PUBLISHER_KEY:pem},
+    });
+    assert.throws(()=>keyed('','pack','signed','missing.cbp'),/CONNBASE_PUBLISHER_KEY/);
+    cli('publisher-key','other.pem');
+    assert.throws(()=>keyed('other.pem','pack','signed','wrong.cbp'),/不匹配/);
+    cli('publisher-key','signed/local.pem');
+    assert.throws(()=>keyed('signed/local.pem','pack','signed','inside.cbp'),/目录外/);
+    const packed=JSON.parse(keyed(authorKey,'pack','signed','signed.cbp'));
+    assert.deepEqual(packed.publisher,publisher);
+    assert.deepEqual(JSON.parse(cli('check','signed.cbp')),packed);
+    assert.equal(readFileSync(join(tmp,'signed.cbp')).includes('PRIVATE KEY'),false);
+    assert.deepEqual(readdirSync(tmp).filter(f=>/^(?:missing|wrong|inside)\.cbp$/.test(f)),[]);
+    console.log('PASS standalone publisher-key, fingerprint pinning, signed CBP, no missing or in-source key');
+  }
   cli('init','author');
   cli('check','author');
   writeFileSync(join(tmp,'author','index.mjs'),"export function run({text}) { return {type:'text', text:[...text].reverse().join('')} }");

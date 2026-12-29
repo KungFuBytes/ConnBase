@@ -142,11 +142,13 @@ export type ExtensionRuntime = ConnectorRuntime | ComputeRuntime | ProtocolRunti
   | { type: 'binlog'; entry: 'index.mjs' }
   | { type: 'binlog-filter'; filter: BinlogFilter };
 
+export interface ToolPublisher {keyId:string;githubUrl:string;giteeUrl:string}
 interface Manifest<R extends ExtensionRuntime, P extends string[], UI extends boolean = false, AI extends boolean = false>
   extends Identity {
   schemaVersion: '1.3';
   minAppVersion: string;
   kind: R extends ConnectorRuntime | ProtocolRuntime ? 'connector' : 'tool';
+  publisher?: R extends ConnectorRuntime | ProtocolRuntime ? never : ToolPublisher;
   targets: R extends { type: 'binlog' | 'binlog-filter' } ? ['mysql'] : [];
   permissions: P;
   assets?: UI extends true ? [string,...string[]] : never;

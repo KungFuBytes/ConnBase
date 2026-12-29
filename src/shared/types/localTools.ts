@@ -147,7 +147,10 @@ export function isScriptProfile(value: unknown): value is ScriptProfile {
 }
 
 /** Only data crosses the IPC boundary. A local tool never receives a driver or credentials. */
+export interface PublisherStatus {serial:number;releases:number;revokedKeys:number;revokedVersions:number}
 export interface LocalTool {
+  publisher?:import('../../../sdk').ToolPublisher;
+  publisherBlock?:string;
   localizations?:import('../../../sdk').PluginLocalizations;
   assets?:string[];
   id: string;
@@ -178,7 +181,15 @@ export interface OfficialEntry {
   tool?:LocalTool;
   problem?:string;
 }
+export interface CatalogStatus {
+  serial:number;
+  releases:number;
+  revokedKeys:number;
+  revokedVersions:number;
+}
+
 export interface PackageReceipt {
+  publisher?:import('../../../sdk').ToolPublisher;
   sha256:string;
   signed:boolean;
   source:string;

@@ -56,6 +56,14 @@ CBP 是 ZIP 文件。根目录包含 `manifest.json`、声明的固定入口、�
 
 `check` 和 `pack` 校验清单、摘要及签名，不执行驱动。已签名 CBP 的 `check` 无需私钥。普通工具的 `run` 示例见 SDK 的 README.md。
 
+## 第三方签名与发行目录
+
+`publisher.ed25519` 由 44 字节 Ed25519 公钥 SPKI DER 和 64 字节签名拼接。签名内容是 UTF-8 前缀 `ConnBase/publisher/1\n` 后直接拼接 `checksums.json` 的原始字节，`\n` 表示单个 LF。摘要清单覆盖 `manifest.json` 及全部包内内容，不包含自身或签名文件。公钥指纹必须与清单一致。驱动包原有的 `signature.ed25519` 单独验签，两类签名不能混用。
+
+`.cbtrust` 仅信任桌面内置发行公钥。前 64 字节是 Ed25519 签名，其余为 `JSON.stringify` 产生的 UTF-8 正文。签名输入为 `ConnBase/catalog/1\n` 和正文原始字节。总长不超过 4 MiB。`serial` 为递增正安全整数，`releases` 逐条绑定 `id`、`version`、`author`、`keyId`、`githubUrl`、`giteeUrl` 和整包 `sha256`。`revokedKeys` 存储指纹，`revokedVersions` 存储 `id` 与 `version`。三组记录合计最多 10000 条，追加时保留历史审核及撤销记录。
+
+签名包安装、更新、启用和再次执行均受已导入目录约束。版本撤销只阻止对应版本，密钥撤销阻止该密钥的全部发行。安装文件和已有选择会保留。无法读取或核实本机目录时保留文件并报错。离线安装依赖用户获取最新目录，首次导入时无法判断是否还有更新的目录。
+
 ## 执行接口
 
 | runtime.type | 固定声明 | 接口 |

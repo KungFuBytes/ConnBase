@@ -35,6 +35,16 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   const [connector, filter, text, mysql] = examples;
   const stats=examples.find(x=>x.id==='example.batch-stat');
   expect(validate(stats)).toBe(true);
+  const publisher={keyId:'d'.repeat(64),githubUrl:'https://github.com/alice/sample',giteeUrl:''};
+  expect(validate({...stats,publisher})).toBe(true);
+  expect(validate({...stats,publisher:{...publisher,githubUrl:'',giteeUrl:'https://gitee.com/alice/sample'}})).toBe(true);
+  for(const patch of [{keyId:'fake'},{githubUrl:''},{githubUrl:'https://github.com/alice/sample.git'},
+    {githubUrl:'https://user@github.com/alice/sample'},{giteeUrl:'https://github.com/alice/sample'},{secret:'never'}]){
+    expect(validate({...stats,publisher:{...publisher,...patch}})).toBe(false);
+  }
+  for(const invalid of [{...connector,publisher},{...stats,publisher,id:'drivers.copy'},{...stats,publisher,author:undefined}]){
+    expect(validate(invalid)).toBe(false);
+  }
   for(const patch of [{channels:[]},{channels:['mcp','mcp']},{channels:['unknown']},
     {id:'constructor'},{inputSchema:{type:'object',properties:{},additionalProperties:true}}]){
     const broken=structuredClone(stats);

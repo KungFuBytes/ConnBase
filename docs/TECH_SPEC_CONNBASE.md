@@ -28,6 +28,10 @@ ConnBase 在桌面端建立数据库连接、读取日志并运行插件。Windo
 | 调用插件的计算动作 | [逐项授权与参数预览](本地工具.md#分别授权同一插件的多个动作) | [动作契约与参数校验](../src/shared/utils/pluginActions.ts)、[发现与执行](../src/main/plugins/capabilities.ts)、[授权](../src/main/plugins/extensionGrants.ts) |
 | 调用连接动作 | [选择角色、连接和数据范围](本地工具.md#按连接授权插件动作) | [会话授权与撤销](../src/main/plugins/toolBindings.ts)、[桥接目标校验](../src/main/mcp/localBridgeServer.ts)、[模型会话校验](../src/main/agent/orchestrator.ts) |
 
+## 第三方工具信任
+
+`publishers.ts` 分别验证作者签名和发行方签署的审核目录。目录导入通过主进程文件选择与确认，渲染进程只接收统计、受影响标识和核验结果。`LocalToolStore` 在预览、提交、启用、核验和执行时检查当前策略。密钥与版本撤销会清除调用授权并关闭受影响的面板。格式与离线限制见[第三方签名与发行目录](PLUGIN_API_1_3.md#第三方签名与发行目录)。
+
 ## 本地安全
 
 [AppStore](../src/main/storage/appStore.ts) 通过 [CryptoStore](../src/main/security/cryptoStore.ts) 使用随机密钥和 AES-256-GCM 加密工作台数据，文件头参与认证。工作台密钥和连接凭据必须使用 Electron `safeStorage` 保护。启用应用锁后，用 scrypt 从主密码派生的密钥额外加密工作台密钥。[模型与桥接配置](../src/main/agent/agentStore.ts)单独使用系统安全存储加密。系统安全存储不可用或遇到旧格式时拒绝读取，保留原文件。

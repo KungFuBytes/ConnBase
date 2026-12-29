@@ -9,6 +9,15 @@
     "schemaVersion": { "const": "1.3" },
     "minAppVersion": { "$ref": "#/properties/version" },
     "kind": { "enum": ["connector", "tool"] },
+    "publisher": {
+      "type":"object","additionalProperties":false,"required":["keyId","githubUrl","giteeUrl"],
+      "properties":{
+        "keyId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "githubUrl":{"type":"string","maxLength":220,"pattern":"^(?:$|https://github[.]com/(?!.*[.][.])[A-Za-z0-9][A-Za-z0-9_.-]{0,99}(?<![.])/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}(?<![.])(?<![.][gG][iI][tT]))$"},
+        "giteeUrl":{"type":"string","maxLength":220,"pattern":"^(?:$|https://gitee[.]com/(?!.*[.][.])[A-Za-z0-9][A-Za-z0-9_.-]{0,99}(?<![.])/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}(?<![.])(?<![.][gG][iI][tT]))$"}
+      },
+      "not":{"properties":{"githubUrl":{"const":""},"giteeUrl":{"const":""}}}
+    },
     "id": {
       "type": "string",
       "maxLength": 100,
@@ -53,7 +62,10 @@
       }
     }
   },
-  "allOf":[{"if":{"properties":{"assets":{}},"required":["assets"]},"then":{"properties":{"extension":{"type":"object","properties":{"ui":{"const":true}}}}}}],
+  "allOf":[{"if":{"properties":{"assets":{}},"required":["assets"]},"then":{"properties":{"extension":{"type":"object","properties":{"ui":{"const":true}}}}}},
+    {"if":{"properties":{"publisher":{}},"required":["publisher"]},
+     "then":{"properties":{"kind":{"const":"tool"},"author":{},"id":{"type":"string","pattern":"^(?!(?:drivers|tools)(?:[.-]|$))"}},"required":["author"]}}
+  ],
   "oneOf": [
     {
       "title": "需要连接的工具",

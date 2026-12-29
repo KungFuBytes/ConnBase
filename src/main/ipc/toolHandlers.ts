@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import type { CryptoStore } from '../security/cryptoStore';
 import { writeFile } from 'node:fs/promises';
 import { ScriptHost } from '../plugins/scriptHost';
@@ -12,7 +12,8 @@ import { PluginPanels } from '../plugins/panels';
 import {PanelStorage} from '../plugins/panelStorage';
 import {toolRevision} from '../../shared/utils/binlogAnalysis';
 import { ProtocolHost } from '../plugins/protocolHost';
-import { requireValid } from '../tools/localToolPackage';
+import { readBounded, requireValid } from '../tools/localToolPackage';
+import { catalogLimit } from '../tools/publishers';
 import { resolveMembers } from '../plugins/extensionProgram';
 import {actionGrant,parseGrant} from '../../shared/utils/pluginActions';
 import { supportsGrant, type PluginGrant, type ProtocolProfile, type ScriptRequest } from '../../shared/types/pluginScript';
@@ -348,6 +349,40 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   handle('tools:previewOfficial', (id:string,source:string) => catalog().preview(id,source));
   handle('tools:cancelPreview', resetPreview);
   handle('tools:verifyPackage',(id:string,version:string)=>tools.verifyPackage(id,version));
+  handle('tools:publisherStatus',()=>tools.publisherStatus());
+  handle('tools:importCatalog',async()=>{
+    const epoch=generation,owner=window()!;
+    const selected=await dialog.showOpenDialog(owner,{
+      title:'导入发行目录',properties:['openFile'],filters:[{name:'已签名的发行目录',extensions:['cbtrust']}],
+    });
+    const path=selected.filePaths[0];
+    if(selected.canceled || !path)return null;
+    ensureActive(epoch);
+    requireValid(extname(path).toLowerCase()==='.cbtrust','请选择 .cbtrust 发行目录');
+    const bytes=await readBounded(path,catalogLimit);
+    ensureActive(epoch);
+    const preview=tools.previewPublisherCatalog(bytes);
+    const {serial,releases,revokedKeys,revokedVersions,blocked}=preview;
+    const affected=blocked.length?'\n将停用 '+blocked.length+' 个插件并清除授权\n'+
+      blocked.slice(0,6).join('\n')+(blocked.length>6?'\n…':''):'\n没有需要停用的插件。';
+    if(!await confirm(owner,'导入第 '+serial+' 期发行目录？',
+      '发行签名有效。累计审核 '+releases+' 个版本，撤销 '+revokedVersions+' 个版本、'+revokedKeys+' 把密钥。'+
+      affected+'\n已导入的撤销记录不能回退。','导入目录'))return null;
+    ensureActive(epoch);
+    requireValid(JSON.stringify(tools.previewPublisherCatalog(bytes))===JSON.stringify(preview),
+      '已安装的插件发生变化，请重新核对发行目录');
+    const installedTools=tools.applyPublisherCatalog(bytes);
+    if(blocked.length){
+      invalidate();
+      for(const id of blocked){
+        bindings.clear(undefined,id);
+        scripts.cancelPlugin(id);
+        clearAccess(id,installedTools);
+      }
+      panels.events.plugin('disabled');
+    }
+    return preview;
+  });
   handle('tools:preview', async () => {
     resetPreview();
     const epoch=generation;

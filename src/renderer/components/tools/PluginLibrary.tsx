@@ -134,7 +134,8 @@ function InstalledPlugin({ plugin, item, actions }: {
     </div>
     <div className="ct-summary">
       <p>{item.description}</p>
-      <PluginNeeds plugin={plugin} busy={actions.pending}/>
+      {item.publisherBlock && <p role="alert" className="px-warning">{item.publisherBlock}。请核对发行信息或卸载插件。</p>}
+      {!item.publisherBlock && <PluginNeeds plugin={plugin} busy={actions.pending}/>}
       {item.extension ? <>
         <ExtensionInfo extension={item.extension}/>
         {!!missing.length && <p className="px-warning">请导入或启用 {missing.map(s => s.id + ' v' + s.version).join('、')}</p>}
@@ -145,10 +146,10 @@ function InstalledPlugin({ plugin, item, actions }: {
               {item.script === 'mysql-binlog' && <span>{binlogScope}，禁止联网和文件访问</span>}</>}
       </div>}
       {privileges.controls}
-      {(item.connector || item.script) && <PackageCheck item={item} key={item.id+'/'+item.version}/>}
+      {!item.publisherBlock && (item.connector || item.script || item.publisher) && <PackageCheck item={item} key={item.id+'/'+item.version}/>}
     </div>
     <div className="cb-row pl-actions">
-      <Button size="sm" variant="ghost" disabled={actions.pending || privileges.busy || (!plugin.enabled && !!appVersionIssue(item.minAppVersion))} onClick={() => actions.toggle(plugin)}>
+      <Button size="sm" variant="ghost" disabled={!!item.publisherBlock || actions.pending || privileges.busy || (!plugin.enabled && !!appVersionIssue(item.minAppVersion))} onClick={() => actions.toggle(plugin)}>
         {plugin.enabled ? '停用' : '启用'}
       </Button>
       <Button size="sm" variant="ghost" className="pl-remove" disabled={actions.pending || privileges.busy} aria-label={'卸载 ' + item.name}

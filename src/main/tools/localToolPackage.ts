@@ -1,4 +1,5 @@
 import { DRIVER_PUBLIC_KEY } from './driverTrust';
+import {verifyAuthor} from './publishers';
 import {isAssetPath,maxAssetBytes,maxPanelAssets,maxPanelPackage,validAssetList,validAssetContent} from '../../shared/plugins/panelAssets';
 import { createHash, verify } from 'node:crypto';
 import { open } from 'node:fs/promises';
@@ -10,7 +11,7 @@ export const MAX_PACKAGE = 16 * 1024 * 1024;
 export const MAX_DRIVER = 15 * 1024 * 1024;
 const MAX_SCRIPT_PACKAGE = 256 * 1024;
 
-const FILES = new Set(['manifest.json', 'checksums.json', 'README.md', 'index.mjs', 'index.wasm', 'panel.html', 'driver.cjs', 'signature.ed25519']);
+const FILES = new Set(['manifest.json', 'checksums.json', 'README.md', 'index.mjs', 'index.wasm', 'panel.html', 'driver.cjs', 'signature.ed25519','publisher.ed25519']);
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 export function requireValid(ok: unknown, message: string): asserts ok {
@@ -100,7 +101,7 @@ function unpack(zip: Buffer): Map<string, Buffer> {
     requireValid((FILES.has(name) || isAssetPath(name)) && !files.has(name), '包中有重复或不支持的文件路径');
     requireValid(zip.toString('latin1', local + 30, local + 30 + nameLength) === name, invalid);
     total += size;
-    requireValid(total <= MAX_PACKAGE && size <= (name === 'driver.cjs' ? MAX_DRIVER : name === 'signature.ed25519' ? 64 : isAssetPath(name)?maxAssetBytes:MAX_MANIFEST), '解压后的工具包超出大小限制');
+    requireValid(total <= MAX_PACKAGE && size <= (name === 'driver.cjs' ? MAX_DRIVER : name==='publisher.ed25519' ? 108 : name === 'signature.ed25519' ? 64 : isAssetPath(name)?maxAssetBytes:MAX_MANIFEST), '解压后的工具包超出大小限制');
     const data = zip.subarray(start, start + packed);
     let bytes = data;
     if (method === 8) {
@@ -125,7 +126,7 @@ function unpack(zip: Buffer): Map<string, Buffer> {
   return files;
 }
 
-async function readBounded(filePath: string, max: number): Promise<Buffer> {
+export async function readBounded(filePath: string, max: number): Promise<Buffer> {
   const file = await open(filePath, 'r');
   try {
     const stat = await file.stat();
@@ -189,8 +190,11 @@ export function parseCbpBytes(content: Uint8Array, expectedSha256?: string) {
       spec.assets.length===assets.size && spec.assets.every(path=>assets.has(path)), '面板资源必须逐项声明，不能缺失或多出文件');
     for(const [path,bytes] of assets)requireValid(validAssetContent(path,bytes),'面板资源内容无效或超过大小限制');
   }
+  verifyAuthor(spec,sums,files.get('publisher.ed25519'));
+  files.delete('publisher.ed25519');
   const signature = files.get('signature.ed25519');
   if (entry === 'driver.cjs') {
+    requireValid(!spec.publisher,'作者签名禁止用于连接器');
     requireValid(files.has(entry), '连接器缺少 driver.cjs，旧版声明式连接器无法使用，请安装新版插件。');
     requireValid(signature?.length === 64 && verify(null, sums, DRIVER_PUBLIC_KEY, signature), '连接器签名无效，请使用受信任的驱动包');
     files.delete('signature.ed25519');

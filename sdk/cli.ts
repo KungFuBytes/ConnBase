@@ -1,3 +1,4 @@
+import {checkCatalog,publishCatalog,publisherKey,publisherSigner} from './publisherCli';
 import {boundActions,checkActionInput,toolActions} from '../src/shared/utils/pluginActions';
 import { constants } from 'node:fs';
 import { copyFile, cp, lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -35,6 +36,9 @@ const templates = new Map([
 ]);
 const usage = `ConnBase SDK 1.3
   node cli.cjs init <目录> [--binlog|--wasm|--panel|--panel-state|--observe|--clipboard|--files|--network|--browser|--workspace|--panel-resources|--connection-draft|--panel-ai|--actions|--bound-actions|--filesystem|--protocol|--pipeline|--stdio|--query-data|--bound-tool|--workbench|--estimated-plan|--routine-info]
+  node cli.cjs publisher-key [新私钥文件.pem]
+  node cli.cjs catalog-sign <审核计划.json> <输出.cbtrust>
+  node cli.cjs catalog-check <文件.cbtrust>
   node cli.cjs check <目录或 .cbp>
   node cli.cjs pack <目录> <输出.cbp>
   node cli.cjs run <目录或 .cbp> [输入.json]`;
@@ -87,13 +91,17 @@ async function build(dir:string) {
     return buildToolPackage(manifest,code,panel,sums => sign(null,sums,key));
   }
   const assets=Object.hasOwn(spec,'assets')?await declaredAssets(dir,spec.assets):undefined;
-  return buildToolPackage(manifest,code,panel,undefined,assets);
+  const signer=Object.hasOwn(spec,'publisher')?await publisherSigner(dir,spec):undefined;
+  return buildToolPackage(manifest,code,panel,undefined,assets,signer);
 }
 
 async function main() {
   const [command,path,option,...rest]=process.argv.slice(2);
   if (command === '--help' || !command) {console.log(usage);return;}
+  if(command==='publisher-key' && !option && !rest.length){console.log(JSON.stringify(await publisherKey(path)));return;}
   requireValid(path && !rest.length,usage);
+  if(command==='catalog-sign' && option){console.log(JSON.stringify(await publishCatalog(path,option)));return;}
+  if(command==='catalog-check' && !option){console.log(JSON.stringify((await checkCatalog(path)).data,null,2));return;}
   if (command==='init') {
     const name=templates.get(option ?? '');
     requireValid(name,usage);
@@ -159,6 +167,7 @@ async function main() {
   const sha256=createHash('sha256').update(archive).digest('hex');
   console.log(JSON.stringify({id:tool.id,version:tool.version,minAppVersion:tool.minAppVersion,profile:tool.script ?? (tool.connector?'connector':'binlog-filter'),
     runtime, targets:manifest.targets, permissions:manifest.permissions,
+    publisher:tool.publisher,author:tool.publisher?tool.author:undefined,
     assets:tool.assets,locales:tool.localizations && Object.keys(tool.localizations),
     bindings:tool.extension && 'bindings' in tool.extension.runtime?tool.extension.runtime.bindings:undefined,
     views:tool.extension && 'views' in tool.extension.runtime?tool.extension.runtime.views:undefined,

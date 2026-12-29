@@ -1,3 +1,4 @@
+import { PublisherPolicy, validatePublisher } from './publishers';
 import {validFilesystemDeclarations} from '../../shared/utils/virtualFiles';
 import { pluginCatalog } from '../../shared/plugins/catalog';
 import { bindingTargets } from '../../shared/types/localTools';
@@ -22,7 +23,7 @@ export class UnsupportedPluginIndex extends Error {}
 const MAX_TOOLS = 200;
 const MAX_STORE_BYTES = 1024 * 1024;
 const PREVIEW_TTL = 5 * 60 * 1000;
-const TOOL_KEYS = ['id', 'name', 'author', 'description', 'version', 'minAppVersion', 'localizations', 'assets'];
+const TOOL_KEYS = ['id', 'name', 'author', 'description', 'version', 'minAppVersion', 'localizations', 'assets','publisher'];
 const LOCAL_FIELDS = [...TOOL_KEYS, 'filter', 'connector', 'enabled', 'script', 'scriptHash', 'extension'];
 const MANIFEST_KEYS = [...TOOL_KEYS, 'schemaVersion', 'kind', 'extension', 'targets', 'permissions'];
 type Installed = LocalTool & { archiveHash?: string };
@@ -106,6 +107,10 @@ function validateTool(input: Record<string, unknown>, enabled: unknown): LocalTo
   };
   if (input.script === 'extension') tool.extension = validateExtension(input.extension, id);
   else requireValid(input.extension === undefined, '该插件不允许附加扩展配置');
+  if(Object.hasOwn(input,'publisher')){
+    requireValid(!input.connector && tool.extension?.runtime.type!=='protocol','连接器不能使用工具作者签名');
+    tool.publisher=validatePublisher(input.publisher,id,input.author);
+  }
   if (input.script !== undefined || input.scriptHash !== undefined) {
     requireValid(input.connector === undefined && isRecord(input.filter) && !Object.keys(input.filter).length,
       '脚本插件不能同时声明连接器或筛选条件');
@@ -136,6 +141,8 @@ function validateTool(input: Record<string, unknown>, enabled: unknown): LocalTo
 }
 
 function requireCompatibleUpgrade(current: LocalTool, incoming: LocalTool) {
+  requireValid(isDeepStrictEqual(current.publisher,incoming.publisher) &&
+    (!current.publisher || current.author===incoming.author),'升级不能变更签名作者、密钥或仓库');
   requireValid(!!current.connector === !!incoming.connector && !!current.script === !!incoming.script, '升级不能更改插件类型');
   requireValid(current.script === incoming.script, '升级不能更改脚本权限');
   requireValid(JSON.stringify(current.extension) === JSON.stringify(incoming.extension), '升级不能更改运行方式或扩展配置');
@@ -154,6 +161,9 @@ function requireCompatibleUpgrade(current: LocalTool, incoming: LocalTool) {
 }
 
 export function parsePublishManifest(m: Record<string, unknown>, code?: Buffer, panel?: Buffer, archiveHash?: string): LocalTool {
+  if(isRecord(m) && Object.hasOwn(m,'publisher')){
+    requireValid(m.kind==='tool' && !!archiveHash,'作者签名仅限完整的工具包');
+  }
   requireValid(isRecord(m) && m.schemaVersion === '1.3', '请使用 1.3 版插件清单');
   onlyKeys(m, MANIFEST_KEYS, '插件清单');
   const { extension, ...metadata } = m;
@@ -215,6 +225,7 @@ export function inspectToolPackage(content: Uint8Array): LocalTool {
 }
 
 function samePackage(a: LocalTool, b: LocalTool) {
+  if(!isDeepStrictEqual(a.publisher,b.publisher)||!isDeepStrictEqual(a.filter,b.filter))return false;
   return a.id === b.id && a.version === b.version && a.minAppVersion === b.minAppVersion && a.script === b.script && a.scriptHash === b.scriptHash
     && JSON.stringify(a.connector) === JSON.stringify(b.connector)
     && JSON.stringify(a.extension) === JSON.stringify(b.extension)
@@ -238,12 +249,46 @@ export class LocalToolStore {
   private pending?: { token: string; tool: LocalTool; expires: number; archive?: Buffer };
   private revision = 0;
 
-  constructor(private readonly directory: string) {
+  private readonly publishers: PublisherPolicy;
+
+  constructor(private readonly directory: string,authority?:string) {
+    this.publishers=new PublisherPolicy(directory,authority);
     this.filePath = join(directory, 'plugins.json');
   }
 
   list(): LocalTool[] {
-    return this.installed().map(publicTool);
+    return this.visible(this.installed());
+  }
+
+  publisherStatus(){return this.publishers.status();}
+
+  previewPublisherCatalog(bytes:Buffer){
+    const next=this.publishers.assess(bytes);
+    const current=this.publishers.evaluate();
+    const blocked=this.installed().filter(t=>!current(t,t.archiveHash) && next.problem(t,t.archiveHash)).map(t=>t.id);
+    return {...next.status(),blocked};
+  }
+
+  applyPublisherCatalog(bytes:Buffer){
+    const content=Buffer.from(bytes);
+    const next=this.publishers.assess(content);
+    const result=this.visible(this.installed(),(tool,digest)=>next.problem(tool,digest));
+    mkdirSync(this.directory,{recursive:true});
+    atomicWrite(this.publishers.file,content);
+    this.pending=undefined;
+    this.revision++;
+    return result;
+  }
+
+  private visible(rows:Installed[],problem=this.publishers.evaluate()){
+
+    return rows.map(item=>{
+      const tool=publicTool(item);
+      const reason=problem(item,item.archiveHash);
+      if(reason)return {...tool,enabled:false,publisherBlock:reason};
+      if(tool.publisher && !tool.script)this.verifyArchive(item);
+      return tool;
+    });
   }
 
   private installed(): Installed[] {
@@ -260,7 +305,7 @@ export class LocalToolStore {
           throw new UnsupportedPluginIndex('plugins.json 缺少有效的 minAppVersion，无法加载旧版或无效插件。原文件已保留。请退出客户端，备份并移走 plugins 目录，再安装 1.3 契约的插件。');
         }
         const tool: Installed = validateTool(row, row.enabled);
-        if (tool.script || tool.connector) {
+        if (tool.script || tool.connector || tool.publisher) {
           requireValid(typeof row.archiveHash === 'string' && SHA256.test(row.archiveHash), '脚本归档摘要无效');
           requireValid(!tool.extension || tool.scriptHash === row.archiveHash, '扩展归档摘要无效');
           tool.archiveHash = row.archiveHash;
@@ -285,7 +330,7 @@ export class LocalToolStore {
   }
 
   private discardArchive(tool?: Installed) {
-    if (!tool?.script && !tool?.connector) return;
+    if (!tool?.script && !tool?.connector && !tool?.publisher) return;
     try { unlinkSync(this.archivePath(tool)); } catch { /* An unreferenced file cannot be loaded. */ }
   }
 
@@ -314,14 +359,17 @@ export class LocalToolStore {
       && samePackage(current, tool),
       '脚本插件已变更、停用或卸载，请重新打开');
     requireAppVersion(current.minAppVersion);
+    this.publishers.require(current,current.archiveHash);
     return this.verifyArchive(current);
   }
 
   verifyPackage(id:string,version:string) {
     const current=this.installed().find(item=>item.id===id);
-    requireValid(current && current.version===version && (current.connector || current.script),'插件版本已变化或没有可核验的归档。');
+    requireValid(current && current.version===version && (current.connector || current.script || current.publisher),'插件版本已变化或没有可核验的归档。');
+    this.publishers.require(current,current.archiveHash);
     const {archiveHash:sha256}=this.verifyArchive(current);
     const official=releases.plugins.some(entry=>entry.id===id && entry.version===version && entry.sha256===sha256);
+    if(current.publisher)return {sha256,signed:true,publisher:current.publisher,source:'作者签名有效，已匹配审核发行目录'};
     return {sha256,signed:!!current.connector,source:official?'与官方发行目录完全一致':'本地安装，未匹配本版发行目录'};
   }
 
@@ -366,6 +414,7 @@ export class LocalToolStore {
   }
 
   private review(tool: LocalTool, content?: Uint8Array): ToolPreview {
+    this.publishers.require(tool,content?digest(Buffer.from(content)):undefined);
     requireAppVersion(tool.minAppVersion);
     const rows = this.list();
     const installed = rows.find(t => t.id === tool.id);
@@ -373,7 +422,7 @@ export class LocalToolStore {
     if (installed) {
       requireCompatibleUpgrade(installed, tool);
       requireValid(newer(tool.version, installed.version), '请提供高于当前版本 ' + installed.version + ' 的工具包');
-      tool.enabled = installed.enabled;
+      tool.enabled = installed.publisherBlock ? this.installed().find(t=>t.id===tool.id)!.enabled : installed.enabled;
       if (tool.author !== installed.author) notices.push('作者信息与已安装版本不同，请确认来源。');
       if (!tool.enabled) notices.push('更新后仍会保持停用。');
       const added = tool.connector?.profile.capabilities.filter(cap => !installed.connector?.profile.capabilities.includes(cap));
@@ -396,7 +445,7 @@ export class LocalToolStore {
       requireValid(rows.length < MAX_TOOLS, '本地工具数量已达上限');
     }
     const token = randomUUID();
-    const archive = (tool.script || tool.connector) && content ? Buffer.from(content) : undefined;
+    const archive = (tool.script || tool.connector || tool.publisher) && content ? Buffer.from(content) : undefined;
     this.pending = { token, tool, expires: Date.now() + PREVIEW_TTL, archive };
     return { token, tool: structuredClone(tool), packageHash:archive && digest(archive), warning: notices.join(' ') || undefined };
   }
@@ -406,6 +455,7 @@ export class LocalToolStore {
     requireValid(pending && pending.token === token && Date.now() < pending.expires, '预览已失效，请重新选择工具包');
     this.pending = undefined;
     requireAppVersion(pending.tool.minAppVersion);
+    this.publishers.require(pending.tool,pending.archive && digest(pending.archive));
     const rows = this.installed();
     const current = rows.find(t => t.id === pending.tool.id);
     if (current) {
@@ -414,7 +464,7 @@ export class LocalToolStore {
       pending.tool.enabled = current.enabled;
     }
     const next: Installed = pending.tool;
-    if (next.script || next.connector) {
+    if (next.script || next.connector || next.publisher) {
       requireValid(pending.archive && samePackage(next, inspectToolPackage(pending.archive)),
         '脚本快照与预览不一致');
       next.archiveHash = digest(pending.archive);
@@ -438,6 +488,7 @@ export class LocalToolStore {
     const tool = rows.find(t => t.id === id);
     requireValid(tool, '本地工具不存在');
     if (enabled) requireAppVersion(tool.minAppVersion);
+    if(enabled)this.publishers.require(tool,tool.archiveHash);
     tool.enabled = enabled;
     return this.persist(rows);
   }
@@ -452,12 +503,13 @@ export class LocalToolStore {
   }
 
   private persist(rows: Installed[]): LocalTool[] {
+    const result=this.visible(rows);
     const json = JSON.stringify(rows, null, 2);
     requireValid(rows.length <= MAX_TOOLS && Buffer.byteLength(json) <= MAX_STORE_BYTES, '本地工具配置已达上限');
     mkdirSync(this.directory, { recursive: true });
     atomicWrite(this.filePath, json);
     this.pending = undefined;
     this.revision++;
-    return rows.map(publicTool);
+    return result;
   }
 }

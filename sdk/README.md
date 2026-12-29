@@ -32,6 +32,49 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 
 所有插件使用 `schemaVersion: "1.3"`，以 `minAppVersion` 声明最低客户端版本，例如 `2.0.0-beta.4`。校验、打包允许面向更高版本。试跑前请核对客户端版本。运行配置写入 `extension.runtime`。只有声明式日志筛选器（binlog-filter）可以直接导入 JSON，筛选条件写在 `runtime.filter`。数据库驱动包（connector）需要独立的 `driver.cjs`、`profile` 声明和受信任的 Ed25519 签名。
 
+## 签署第三方工具包
+
+仅用于免费开源的 `kind: "tool"` 工具。先用普通模板完成本地开发和试跑。准备分发时，在 SDK 解压目录运行 PowerShell。只为首次签名生成一次密钥。私钥文件应放在项目外、仅当前作者有读取权限的目录，妥善备份。严禁提交到仓库或随包上传。
+
+```powershell
+node cli.cjs init my-tool --panel-state
+$env:CONNBASE_PUBLISHER_KEY = Join-Path $HOME 'my-tool-author.pem'
+node cli.cjs publisher-key $env:CONNBASE_PUBLISHER_KEY
+```
+
+命令只输出 `keyId`。已有密钥时设置同一环境变量，运行不带路径的 `node cli.cjs publisher-key` 查看指纹。修改 `my-tool/manifest.json`，填写独立的 `id`、`author` 和 [publisher](MANIFEST.md#第三方工具签名)，示例中的指纹与仓库都需要换成实际值。
+
+```powershell
+node cli.cjs pack my-tool my-tool-1.0.0.cbp
+node cli.cjs check my-tool-1.0.0.cbp
+Remove-Item Env:CONNBASE_PUBLISHER_KEY
+```
+
+将完整 CBP、命令输出的 SHA-256、源码版本和开源许可交给审核方，另行核对公钥指纹。`check` 能验证原包签名，不能证明仓库归属或审核状态。审核方生成[独立签名的发行目录](README.md#审核与撤销)，用户在扩展中心先导入目录，再导入 CBP。更新时递增工具版本，保持作者、密钥和仓库不变，重新签名和审核。
+
+## 审核与撤销
+
+仅发行维护者执行。作者无需获得发行私钥。维护者应独立验证作者身份与仓库控制权，检查对应提交、再分发许可、权限和原包内容。以下命令在隔离签名环境执行。`CONNBASE_CATALOG_SIGNING_KEY` 指向与桌面内置发行公钥配对的 Ed25519 私钥文件，无需将其放入 SDK 或提交到服务器。
+
+新建 UTF-8 文件 `review.json`。将示例摘要替换为实际核准的 64 位小写十六进制 SHA-256。包和前序目录的相对路径以计划文件所在目录为准。
+
+```json
+{
+  "serial": 1,
+  "previous": "",
+  "packages": [{"file": "my-tool-1.0.0.cbp", "sha256": "<核准的原包摘要>"}],
+  "revokedKeys": [],
+  "revokedVersions": []
+}
+```
+
+```powershell
+node cli.cjs catalog-sign review.json release-1.cbtrust
+node cli.cjs catalog-check release-1.cbtrust
+```
+
+下一期 `serial` 加一，`previous` 指向前一期签名目录，计划中只填新增内容。`packages` 可以为空。撤销某个版本时在 `revokedVersions` 添加 `{"id":"yourname.format","version":"1.0.0"}`，撤销整把密钥时将完整 `keyId` 加入 `revokedKeys`。旧记录和撤销会自动带入，原文件不会被覆盖。新一期可单独分发给用户。密钥丢失或被撤销后，使用新密钥和新插件标识重新审核。请维护唯一的发行序列，避免分叉。
+
 ## 开发连接器
 
 需要区域、租户、认证令牌等连接参数时，请用 [profile.fields 声明表单](MANIFEST.md#连接器表单与凭据)。桌面端负责显示与校验。签名驱动通过 `DriverLogin.driverOptions` 读取普通参数，通过 `DriverLogin.driverSecrets` 读取本次连接需要的凭据。

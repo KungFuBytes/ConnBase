@@ -136,6 +136,18 @@ export function ExtensionInfo({ extension }: { extension: PluginExtension }) {
 }
 
 export function PluginSpec({ item }: { item: LocalTool }) {
+  return <>
+    {item.publisher && <>
+      <span>签名作者</span><b className="ex-sha">{item.author}</b>
+      <span>公钥指纹</span><code className="ex-sha">{item.publisher.keyId}</code>
+      {item.publisher.githubUrl && <><span>GitHub</span><code className="ex-sha">{item.publisher.githubUrl}</code></>}
+      {item.publisher.giteeUrl && <><span>Gitee</span><code className="ex-sha">{item.publisher.giteeUrl}</code></>}
+    </>}
+    <PluginDetails item={item}/>
+  </>;
+}
+
+function PluginDetails({item}:{item:LocalTool}){
   const connector = item.connector;
   const channels = invocationChannels(item);
   const invocation = channels.length > 0 && <>

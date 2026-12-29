@@ -123,6 +123,8 @@ const api: NexusApi = {
   tools: {
     list: () => ipcRenderer.invoke('tools:list'),
     verifyPackage: (id, version) => ipcRenderer.invoke('tools:verifyPackage',id,version),
+    publisherStatus: () => ipcRenderer.invoke('tools:publisherStatus'),
+    importCatalog: () => ipcRenderer.invoke('tools:importCatalog'),
     preview: () => ipcRenderer.invoke('tools:preview'),
     official: () => ipcRenderer.invoke('tools:official'),
     previewOfficial: (id,source) => ipcRenderer.invoke('tools:previewOfficial',id,source),
