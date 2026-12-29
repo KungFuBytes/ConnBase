@@ -145,6 +145,93 @@ async function state(){
   });
 }
 
+async function credentials(){
+  for(const name of ['sender','receiver']){
+    const home=join(work,name);
+    await mkdir(home);
+    offlineProfile.createOfflineProfile(home,{},name==='sender'?[connection]:[]);
+  }
+  const allow=()=>app.evaluate(({dialog})=>{
+    dialog.showMessageBox=async(_,options)=>{
+      if(options.title!=='确认工作台同步'||options.cancelId!==0||options.defaultId!==0||
+        !options.message.includes('2 项登录凭据'))throw Error('Expected two selected logins');
+      return {response:1};
+    };
+  });
+  const save=(name,replace)=>page.evaluate(({name,replace})=>window.nexusApi.connections.saveNetworkProfile({
+    name,env:'dev',kind:'socks5',host:'gateway.invalid',port:1080,auth:'password',
+    username:'qa',password:crypto.randomUUID(),replace,
+  }),{name,replace});
+  const choose=async()=>{
+    await dialog().locator('summary').filter({hasText:'登录凭据'}).click();
+    for(const label of [/首个代理 · 密码/,/库存工作台 · 密码/]){
+      const item=dialog().getByRole('checkbox',{name:label});
+      assert.ok(!await item.isChecked());
+      await item.check();
+    }
+  };
+  await boot('sender');
+  await allow();
+  const {id,revision}=await save('首个代理');
+  await ready(true,true);
+  await field('定时上传').selectOption('60');
+  await click('选择保存内容');
+  await click('全选网络配置');
+  await choose();
+  await click('使用所选内容');
+  await preview('预览上传');
+  await shot('schedule-logins');
+  await apply('上传并开启定时任务');
+  assert.equal(creates,1);
+  await app.close();
+  await boot('sender');
+  await save('后加代理');
+  await click('同步工作台');
+  await click('立即检查');
+  await dialog().getByText('已上传并核对。').waitFor();
+  assert.equal(updates,1);
+  assert.equal(JSON.parse(remote).version,3);
+  assert.ok([dbSecret,phrase,secret,connection.host].every(s=>!remote.includes(s)));
+  await click('取消');
+  const before=remote,traffic=requests;
+  await save('首个代理',{id,revision});
+  await click('同步工作台');
+  await click('立即检查');
+  await dialog().getByText(/登录凭据已更改/).waitFor();
+  await shot('paused-logins');
+  assert.equal(requests,traffic);
+  assert.ok(remote===before);
+  await app.close();
+  console.log('PASS approved logins with HTTPS WebDAV, restart and metadata change uploaded, rotated credential paused without making a request');
+
+  await boot('receiver');
+  await allow();
+  await ready(false,true);
+  await preview('预览恢复');
+  await dialog().getByText(/快照含 2 项凭据，已选 0 项/).waitFor();
+  await click('选择恢复内容');
+  await choose();
+  assert.equal(await dialog().getByRole('checkbox',{name:/后加代理 · 密码/}).count(),0);
+  await click('更新预览');
+  await dialog().getByText('将恢复 2 项登录凭据').waitFor();
+  await apply('确认恢复');
+  const profiles=await page.evaluate(()=>window.nexusApi.connections.networkProfiles());
+  assert.deepEqual(profiles.map(p=>p.ready),[true,false]);
+  assert.deepEqual((await state()).protected,[true]);
+  const local=join(work,'receiver','nexusdb-store.json');
+  const saved=await readFile(local,'utf8');
+  assert.ok(!saved.includes(dbSecret));
+  const old=JSON.stringify({...JSON.parse(remote),version:2});
+  await writeFile(file,old);
+  await ready(false,false);
+  await click('选择文件并预览');
+  await dialog().getByText(/无法读取快照/).waitFor();
+  assert.ok((await readFile(local,'utf8'))===saved);
+  assert.ok((await readFile(file,'utf8'))===old);
+  assert.deepEqual(errors,[]);
+  console.log('PASS credentials unchecked on receive, later account has metadata only, v2 rejected with source and target preserved');
+}
+
 async function selection(){
   for(const name of ['author','reader','copy']){
     const home=join(work,name);
@@ -374,7 +461,7 @@ async function complete(){
   mode='normal';
   const old=await page.evaluate(async ({url,user,secret,phrase})=>{
     const req={direction:'receive',destination:{kind:'webdav',url,username:user,secret},password:phrase,
-      scope:{connections:'all',snippets:'all',settings:'all',pins:true}};
+      scope:{connections:'all',profiles:'all',connectionSecrets:[],profileSecrets:[],snippets:'all',settings:'all',pins:true}};
     return (await window.nexusApi.workspace.syncPreview(req)).id;
   },{url,user,secret,phrase});
   async function lockAndUnlock(){
@@ -388,7 +475,7 @@ async function complete(){
   await lockAndUnlock();
   mode='normal';
   await assert.rejects(page.evaluate(({url,user,secret,phrase,old})=>window.nexusApi.workspace.syncApply({
-    direction:'receive',destination:{kind:'webdav',url,username:user,secret},password:phrase,scope:{connections:'all',snippets:'all',settings:'all',pins:true},
+    direction:'receive',destination:{kind:'webdav',url,username:user,secret},password:phrase,scope:{connections:'all',profiles:'all',connectionSecrets:[],profileSecrets:[],snippets:'all',settings:'all',pins:true},
   },old),{url,user,secret,phrase,old}),/预览已失效/);
   assert.deepEqual(await state(),kept);
   const cut=stopped;
@@ -522,6 +609,7 @@ try{
   await mkdir(evidence,{recursive:true});
   await serve();
   if(process.argv.includes('--selection'))await selection();
+  else if(process.argv.includes('--credentials'))await credentials();
   else await complete();
 }catch(e){
   console.error([dbSecret,secret,phrase,auth,work].reduce((s,key)=>s.replaceAll(key,'[redacted]'),String(e.stack||e)).slice(0,1100));

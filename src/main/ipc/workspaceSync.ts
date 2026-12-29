@@ -17,6 +17,23 @@ export function registerWorkspaceSync(store:AppStore,access:WorkspaceAccess,onSe
     }
     const result=await dialog.showOpenDialog(owner,{title:'读取加密快照',properties:['openFile'],filters});
     return result.canceled?null:result.filePaths[0]??null;
+  },undefined,undefined,undefined,async review=>{
+    const owner=access.window();
+    if(!owner||owner.isDestroyed()||!access.ready)return false;
+    const send=review.direction==='send';
+    const count=review.logins.length;
+    const pins=send?0:review.pins.length;
+    const message=send?'将 '+count+' 项登录凭据写入加密快照？':
+      [count&&'恢复 '+count+' 项登录凭据',pins&&'信任已核对的 '+pins+' 项 SSH 主机指纹'].filter(Boolean).join('，')+'？';
+    const detail=[
+      (send?'保存到 ':'读取自 ')+review.location,
+      send?'知道同步口令并持有快照的人可以读取这些登录凭据。':'只恢复自己信任的快照。已有连接及其凭据将保留。',
+      review.recurring&&'将按此次范围定时上传，凭据变更后暂停。',
+      pins&&'请先通过可信渠道逐项核对预览中的 SSH 指纹。',
+    ].filter(Boolean).join('\n');
+    const choice=await dialog.showMessageBox(owner,{type:'warning',title:'确认工作台同步',message,detail,
+      buttons:['取消',send?'确认加密保存':'已核对，确认恢复'],defaultId:0,cancelId:0,noLink:true});
+    return choice.response===1;
   });
 
   const changed=()=>{

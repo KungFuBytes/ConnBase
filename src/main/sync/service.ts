@@ -1,3 +1,5 @@
+import {profileItems} from './network';
+import {sensitiveReview,type SensitiveReview} from './review';
 import {randomUUID} from 'node:crypto';
 import type {SnippetDestination,SnippetRef,SyncDestination,SyncScope} from '../../shared/types/sync';
 import {s3Url} from './s3';
@@ -7,7 +9,7 @@ import {makeSnippetTransport,type SnippetTransport} from './snippetTransport';
 import type {RemoteFile} from './transport';
 import {syncIntervals,type SyncRequest,type SyncPreview,type ScheduledDestination,type S3Destination,
   type SchedulePause,type SyncScheduleStatus,type ScheduleResult} from '../../shared/types/sync';
-import {targetKey,contentKey,type StoredSchedule} from './schedule';
+import {targetKey,contentKey,loginApproval,type StoredSchedule} from './schedule';
 import type {AppStore} from '../storage/appStore';
 import {decodeSnapshot,encodeSnapshot} from './envelope';
 import {archiveCatalog,counts,restoreSelection} from './snapshot';
@@ -17,14 +19,14 @@ import {SyncRefusal,checksum,davUrl,readFileTarget,requireTag,webdav,writeFileTa
 type PickFile=(send:boolean)=>Promise<string|null>;
 type Pending={
   id:string;expires:number;revision:number;
-  target:string;path:string;digest?:string;options:string;scope:string;session?:AbortSignal;
+  target:string;path:string;digest?:string;options:string;scope:string;session?:AbortSignal;review?:SensitiveReview;
 };
 const stale='本机或远端内容已变化，请重新预览。';
 function newTarget(d:SyncDestination){
   return d.kind==='snippet'?'留空 ID 新建片段。':'改用新文件名。';
 }
 function remoteChanged(d:SyncDestination){
-  return Error('另一台设备可能已修改远端快照，或所选连接、SQL 和设置范围不符。请完整恢复并保持原范围，或'+newTarget(d));
+  return Error('另一台设备可能已修改远端快照，或所选连接、路由、凭据、SQL 和设置范围不符。请完整恢复并保持原范围，或'+newTarget(d));
 }
 
 function inputs(req:SyncRequest){
@@ -60,7 +62,8 @@ export class SyncService{
   private active?:AbortController;
 
   constructor(private store:AppStore,private pick:PickFile,private dav:SyncTransport=webdav,
-    private snippets:SnippetTransport=makeSnippetTransport(),private s3:S3Transport=makeS3Transport()){}
+    private snippets:SnippetTransport=makeSnippetTransport(),private s3:S3Transport=makeS3Transport(),
+    private approve?:(review:SensitiveReview)=>Promise<boolean>){}
 
   private destination(req:SyncRequest){
     const d=req.destination;
@@ -179,7 +182,8 @@ export class SyncService{
           const content=contentKey(data);
           if(content===job.content)return 'unchanged';
           failure='credentials';
-          const {dest,password}=this.store.openSchedule(id);
+          const {dest,password,approval}=this.store.openSchedule(id);
+          if(loginApproval(data)!==approval)throw new ScopeError();
           const digest=this.store.lastSync(job.target);
           failure='remote';
           if(!digest)throw Error();
@@ -263,16 +267,21 @@ export class SyncService{
       const {data,partial}=send?{data:this.store.syncSnapshot(req.scope),partial:false}:restoreSelection(remote!,req.scope);
       const plan=send?{...counts(data),conflicts:[],skipped:0}:this.store.previewSnapshot(data);
       const id=randomUUID();
-      this.pending={id,path,options,scope:approvedVersion('',req.scope),revision,target,digest,expires:Date.now()+180000,session};
+      const description=sensitiveReview(data,req,path);
+      const review=description.logins.length||(!send&&description.pins.length)?description:undefined;
+      this.pending={id,path,options,review,scope:approvedVersion('',req.scope),revision,target,digest,expires:Date.now()+180000,session};
       const job=this.store.syncSchedule;
       const scheduleEffect=!job?undefined:!send?'pause':req.scheduleMinutes?'replace':job.target===target?'remove':undefined;
+      const names=new Map(data.profiles.map(p=>[p.id,p.name]));
       return {id,location:path,createdAt:data.createdAt,counts:plan,scheduleEffect,
-        items:data.connections.map(c=>({name:c.name,env:c.env,type:c.type,host:c.host,port:c.port})),
+        items:data.connections.map(c=>({route:data.routes[c.id]?.map(n=>names.get(n)!),name:c.name,env:c.env,type:c.type,host:c.host,port:c.port})),
         titles:data.snippets.map(s=>s.title),
         destinationCounts:send&&remote?counts(remote):undefined,
         settings:data.settings,partial,catalog:send?undefined:archiveCatalog(remote!),
         detached:data.snippets.filter(s=>!s.connectionId).length,
-        unbound:data.connections.filter(c=>c.route==='unbound').length};
+        profiles:profileItems(data),hostKeys:[...description.pins],logins:[...description.logins],
+        availableLogins:send?description.logins.length:Object.keys(remote!.profileSecrets).length+Object.keys(remote!.connectionSecrets).length,
+        unbound:data.connections.filter(c=>c.route==='unbound'&&!data.routes[c.id]).length};
     });
   }
 
@@ -289,6 +298,12 @@ export class SyncService{
         if(identity(dest,path)!==p.target || p.revision!==this.store.syncRevision)throw Error(stale);
       };
       check();
+      if(p.review){
+        if(!this.approve||!await this.approve(p.review))throw Error('已取消凭据或 SSH 指纹确认，未同步。');
+        signal.throwIfAborted();
+        if(p.expires<Date.now())throw Error(stale);
+        check();
+      }
       const file=await this.read(dest,path,send,signal);
       check();
       if((file?checksum(file.raw):undefined)!==p.digest)throw Error(stale);

@@ -37,7 +37,7 @@ const reasons:Record<SchedulePause,string>={
   remote:'远端版本、文件或 ETag 无法核实。请先恢复并核对远端快照，或改用新地址。',
   verify:'无法确认上次上传结果。请先下载并核对远端快照，再重新设置定时上传。',
   credentials:'凭据无法读取或 远端拒绝访问。请核对账户权限、访问密钥或应用密码和同步口令，重新设置定时上传。',
-  scope:'所选条目已变化或范围为空，请重新选择上传内容。',
+  scope:'所选条目已变化、登录凭据已更改或范围为空，请重新选择上传内容。',
   snapshot:'无法生成快照。请检查工作台和收藏 SQL 的内容与大小。',
 };
 const time=(value:number)=>new Date(value).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});

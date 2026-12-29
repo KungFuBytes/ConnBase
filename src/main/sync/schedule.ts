@@ -31,6 +31,18 @@ function validLocation(job:StoredSchedule){
   return p.endpoint===current.endpoint && p.region===current.region && job.location===s3Url(p);
 }
 
+// Seal this check with the scheduler credentials. A timer must not start
+// sending different secrets when a profile or its target is edited.
+export function loginApproval(data:Snapshot){
+  const endpoints=new Map(data.profiles.map(({id,...p})=>[id,p]));
+  const connections=data.connections.filter(c=>data.connectionSecrets[c.id]).map(c=>
+    [c.type,c.connectorId,c.connectorSource,c.host,c.port,c.username,c.database,c.authSource,c.env,c.sshAuthMethod,c.ssh,c.ssl,
+      data.routes[c.id]?.map(n=>endpoints.get(n)),data.connectionSecrets[c.id]]);
+  const profiles=data.profiles.filter(p=>data.profileSecrets[p.id]).map(p=>[endpoints.get(p.id),data.profileSecrets[p.id]]);
+  if(!connections.length&&!profiles.length)return undefined;
+  return checksum(JSON.stringify([connections,profiles]));
+}
+
 // The envelope salt and creation time change even for identical workspace content.
 export function contentKey({createdAt,...portable}:Snapshot){
   return checksum(JSON.stringify(portable));
@@ -54,7 +66,7 @@ export function sealSchedule(crypto:CryptoStore,dest:ScheduledDestination,passwo
   const s3=dest.kind==='s3'?{...s3Target(dest),id:dest.profileId}:undefined;
   const credentials=dest.kind==='s3'?{accessKeyId:dest.accessKeyId,secret:dest.secret,
     sessionToken:dest.sessionToken,target:targetKey(dest),password}:{username:dest.username,secret:dest.secret,password};
-  const credential=crypto.encrypt(JSON.stringify(credentials));
+  const credential=crypto.encrypt(JSON.stringify({...credentials,approval:loginApproval(data)}));
   if(!credential)throw Error('无法加密定时上传凭据。');
   return {id:randomUUID(),...(s3?{s3}:{}),location:dest.kind==='s3'?s3Url(dest):davUrl(dest),target:targetKey(dest),credential,scope:structuredClone(scope),minutes,
     lastUpload:Date.now(),content:contentKey(data)};
@@ -70,6 +82,6 @@ export function openSchedule(crypto:CryptoStore,job:StoredSchedule){
       {kind:'webdav',url:job.location,username,secret};
     if(targetKey(dest)!==job.target || typeof password!=='string'||!password.trim()||
       Array.from(password).length<10||Array.from(password).length>128)throw Error();
-    return {dest,password};
+    return {dest,password,approval:saved.approval as string|undefined};
   }catch{throw Error('无法读取定时上传凭据，请重新设置。');}
 }

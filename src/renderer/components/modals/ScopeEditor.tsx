@@ -1,5 +1,6 @@
 import React,{useState} from 'react';
 import type {PreferenceKey,Selection,SyncCatalog,SyncPreferences,SyncScope} from '../../../shared/types/sync';
+import {accessChoices,LoginOptions} from './LoginOptions';
 import {Alert,Button,DialogBody,DialogFooter,Input} from '../../design-system';
 
 const preferences:Record<PreferenceKey,string>={
@@ -12,8 +13,10 @@ export function preferenceSummary(s:SyncPreferences){
 }
 export function scopeSummary(s:SyncScope){
   const amount=(v:Selection,name:string)=>v==='all'?'全部'+name:
-    v.length?v.length+(name==='设置'?' 项':' 条')+name:'不含'+name;
-  return [amount(s.connections,'连接'),amount(s.snippets,'收藏 SQL'),amount(s.settings,'设置')].join(' · ');
+    v.length?v.length+(name==='设置'||name==='网络配置'?' 项':' 条')+name:'不含'+name;
+  const logins=s.profileSecrets.length+s.connectionSecrets.length;
+  return [amount(s.connections,'连接'),s.profiles.length&&amount(s.profiles,'网络配置'),logins&&logins+' 项凭据',
+    amount(s.snippets,'收藏 SQL'),amount(s.settings,'设置')].filter(Boolean).join(' · ');
 }
 
 type Row<T>={id:T;name:string;detail?:string};
@@ -67,18 +70,25 @@ interface Props {
 }
 
 export function ScopeEditor({catalog,scope,send,busy,cancel,confirm}:Props){
-  const [draft,set]=useState(scope);
+  const [draft,update]=useState(scope);
+  const choices=accessChoices(catalog,draft);
+  const set=(value:SyncScope)=>update(accessChoices(catalog,value).selected);
+  const namesById=new Map(catalog.profiles.map(p=>[p.id,p.name]));
+  const profiles=catalog.profiles.map(p=>({id:p.id,name:p.name,detail:[
+    p.kind.toUpperCase(),p.env.toUpperCase(),p.host+':'+p.port,
+  ].join(' · ')}));
   const names=new Map(catalog.connections.map(c=>[c.id,c.name]));
   const chosen=new Set(draft.connections==='all'?names.keys():draft.connections);
   const connections=catalog.connections.map(c=>({id:c.id,name:c.name,
-    detail:[c.type,c.env.toUpperCase(),c.host?c.host+(c.port?':'+c.port:''):''].filter(Boolean).join(' · ')}));
+    detail:[c.type,c.env.toUpperCase(),c.host?c.host+(c.port?':'+c.port:''):'',
+      Array.isArray(c.route)?c.route.map(id=>namesById.get(id)).join(' → '):c.route?'待重新配置路由':''].filter(Boolean).join(' · ')}));
   const snippets=catalog.snippets.map(s=>({id:s.id,name:s.title,detail:[
     s.dbType,s.connectionId&&chosen.has(s.connectionId)?names.get(s.connectionId):'未绑定',
     new Date(s.updatedAt).toLocaleString(),
   ].join(' · ')}));
   const settings=catalog.settings.map(id=>({id,name:preferences[id]}));
   const sqlCount=draft.snippets==='all'?snippets.length:draft.snippets.length;
-  const empty=!chosen.size&&!sqlCount&&!(draft.settings==='all'?settings.length:draft.settings.length);
+  const empty=!chosen.size&&!choices.profiles.length&&!sqlCount&&!(draft.settings==='all'?settings.length:draft.settings.length);
   return <>
     <DialogBody>
       <fieldset disabled={busy} className="min-w-0 space-y-3 text-[length:var(--cb-font-sm)]">
@@ -88,10 +98,18 @@ export function ScopeEditor({catalog,scope,send,busy,cancel,confirm}:Props){
           <input type="checkbox" disabled={!draft.connections.length} checked={!!draft.connections.length&&draft.pins} onChange={e=>set({...draft,pins:e.target.checked})}/>
           包含所选连接的固定对象
         </label>
+        {!!profiles.length&&<>
+          <Options title="网络配置" rows={profiles} value={draft.profiles} onChange={profiles=>set({...draft,profiles})}/>
+          {!!choices.missing.length&&<div className="flex flex-wrap items-center gap-1.5">
+            <p className="mr-auto">缺少 {choices.missing.length} 项网络配置，相关连接将待重新配置。</p>
+            <Button size="sm" onClick={()=>set({...draft,profiles:[...choices.profiles.map(p=>p.id),...choices.missing]})}>补齐所需网络配置</Button>
+          </div>}
+        </>}
+        <LoginOptions choices={choices} send={send} onChange={set}/>
         <Options title="收藏 SQL" rows={snippets} value={draft.snippets} onChange={snippets=>set({...draft,snippets})}/>
         {!!sqlCount&&<p className="text-[var(--cb-secondary)]">没选对应连接的 SQL 会解除绑定，省略库名。正文和说明会保留。</p>}
         <Options title="界面设置" rows={settings} value={draft.settings} onChange={settings=>set({...draft,settings})}/>
-        {empty&&<Alert tone="warning">请至少选择一条连接、收藏 SQL 或设置。</Alert>}
+        {empty&&<Alert tone="warning">请至少选择一项连接、网络配置、收藏 SQL 或设置。</Alert>}
       </fieldset>
     </DialogBody>
     <DialogFooter>

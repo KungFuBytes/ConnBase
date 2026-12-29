@@ -30,7 +30,7 @@ export function validRoute(path?:NetworkRoute) {
   return path===undefined || path==='unbound' || (Array.isArray(path) && path.length>0 &&
     path.length<=MAX_ROUTE_LAYERS && Array.from(path).every(isNetworkRef) && new Set(path.map(p=>p.id)).size===path.length);
 }
-function validLayer(p:NetworkLayer,probe=false) {
+export function validLayer(p:NetworkLayer,probe=false) {
   if(!safe(p.name,56)||!['local','dev','staging','prod'].includes(p.env)||!validEndpoint(p.host,p.port))return false;
   const user=safe(p.username) && !p.username.includes(':') && Buffer.byteLength(p.username)<=255;
   if(p.kind==='ssh')return user && (p.auth==='password'||p.auth==='privateKey') &&
@@ -38,7 +38,7 @@ function validLayer(p:NetworkLayer,probe=false) {
   return (p.kind==='http-connect'||p.kind==='socks5') && p.fingerprint===undefined &&
     (p.auth==='none' ? p.username==='' : p.auth==='password' && user);
 }
-function validSecrets(p:NetworkLogin){
+export function validSecrets(p:NetworkLogin){
   if(p.auth==='privateKey')return p.password===undefined && typeof p.privateKey==='string' &&
     !!p.privateKey.trim() && Buffer.byteLength(p.privateKey)<=1024*1024 &&
     (p.passphrase===undefined || (typeof p.passphrase==='string' && p.passphrase.length<=4096));

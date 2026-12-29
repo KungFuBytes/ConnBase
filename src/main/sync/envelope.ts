@@ -3,8 +3,8 @@ import {passwordKey,seal,unseal} from '../security/cryptoStore';
 import {checkSnapshot,type Snapshot} from './snapshot';
 
 const format='ConnBase Sync';
-const version=2;
-const context='ConnBase Sync v2';
+const version=3;
+const context='ConnBase Sync v3';
 export const maxBytes=12*1024*1024;
 
 export async function encodeSnapshot(data:Snapshot,password:string){

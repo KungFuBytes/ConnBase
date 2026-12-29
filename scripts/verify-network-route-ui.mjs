@@ -1,4 +1,5 @@
 // Only disposable MySQL, SSH, SOCKS5, CONNECT and desktop profiles on loopback.
+import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,rm} from 'node:fs/promises';
 import {createRequire} from 'node:module';
@@ -20,7 +21,7 @@ for(const key of Object.keys(env)){
   if(/^(CONNBASE_|ELECTRON_RUN_AS_NODE|VITE_DEV_SERVER_URL|NEXUS_|DEEPSEEK_)/i.test(key))delete env[key];
 }
 const profile=await mkdtemp(join(tmpdir(),'cb-route-test-'));
-const evidence=join(root,'release','qa','network-route');
+const evidence=resolve(process.env.CONNBASE_TEST_EVIDENCE||join(root,'release','qa','network-route'));
 const resources=[],secrets=[],errors=[];
 const own=async promise=>{
   const instance=await promise;
@@ -33,10 +34,10 @@ const click=(name,parent)=>button(name,parent).click();
 const row=name=>page.locator('.cb-saved > .cb-row').filter({hasText:name});
 const field=(text,parent=page)=>parent.getByLabel(text,{exact:true});
 
-async function start(){
+async function start(home=profile){
   desktop=await _electron.launch({executablePath:exe?resolve(exe):createRequire(import.meta.url)('electron'),
-    cwd:root,env,timeout:35000,args:['--user-data-dir='+profile,...(exe?[]:[root])]});
-  assert.equal(resolve(await desktop.evaluate(({app})=>app.getPath('userData'))),resolve(profile));
+    cwd:root,env,timeout:35000,args:['--user-data-dir='+home,...(exe?[]:[root])]});
+  assert.equal(resolve(await desktop.evaluate(({app})=>app.getPath('userData'))),resolve(home));
   await desktop.evaluate(({BrowserWindow})=>{
     globalThis.fetch=async()=>{throw Error('offline');};
     BrowserWindow.getAllWindows()[0].setSize(1024,660);
@@ -129,6 +130,128 @@ async function shot(name){
   assert.ok(await dialog.evaluate(el=>[el,...el.querySelectorAll('li')].every(n=>n.scrollWidth<=n.clientWidth+2)));
   await dialog.screenshot({path:join(evidence,name+'.png'),scale:'css',animations:'disabled'});
 }
+async function migrate(names,originals,first,last){
+  const pass=randomUUID();
+  secrets.push(pass);
+  const work=join(profile,'copy'),file=join(profile,'network.cbsync');
+  const dialog=()=>page.getByRole('dialog');
+  const setDialog=async(response)=>{
+    await desktop.evaluate(({dialog},{file,response})=>{
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+      dialog.showSaveDialog=async()=>({canceled:false,filePath:file});
+      dialog.showMessageBox=async(_,options)=>{
+        if(options.title!=='确认工作台同步'||options.defaultId!==0||options.cancelId!==0)throw Error('Unexpected confirmation');
+        globalThis.syncApproval={message:options.message,detail:options.detail};
+        return {response};
+      };
+    },{file,response});
+  };
+  const inspect=async()=>{
+    const options=await desktop.evaluate(()=>globalThis.syncApproval);
+    assert.ok(options?.message.includes('6 项登录凭据'));
+    assert.ok(secrets.every(s=>!JSON.stringify(options).includes(s)));
+  };
+  const enter=async(send)=>{
+    await click('同步工作台');
+    if(!send)await field('操作').selectOption('receive');
+    await field('同步口令').fill(pass);
+    if(send)await field('再次输入同步口令').fill(pass);
+  };
+  const selectLogins=async(send)=>{
+    await dialog().locator('summary').filter({hasText:'登录凭据'}).click();
+    const box=text=>dialog().getByRole('checkbox',{name:new RegExp(text+' · 密码')});
+    assert.ok(await box('路由一').isDisabled());
+    for(const name of names){
+      assert.ok(!await box(name).isChecked());
+      await box(name).check();
+    }
+    await box('路由一').focus();
+    await page.keyboard.press('Space');
+    await box('路由二').check();
+    if(send){
+      await box(names[0]).uncheck();
+      assert.ok(!await box('路由一').isChecked()&&await box('路由二').isDisabled());
+      await box(names[0]).check();
+      await box('路由一').check();
+      await box('路由二').check();
+    }
+    await shot(send?'save-selection':'restore-selection');
+  };
+  await setDialog(0);
+  await enter(true);
+  await click('选择保存内容');
+  await click('补齐所需网络配置');
+  await selectLogins(true);
+  await click('使用所选内容');
+  await click('选择文件并预览');
+  await dialog().getByText('将加密保存 6 项登录凭据').waitFor();
+  await click('确认保存');
+  await dialog().getByText(/已取消凭据/).waitFor();
+  await inspect();
+  await assert.rejects(readFile(file),{code:'ENOENT'});
+  await setDialog(1);
+  await click('选择文件并预览');
+  await dialog().getByText('查看快照中的连接和 SQL 标题').click();
+  assert.ok((await dialog().innerText()).includes(names.join(' → ')));
+  await shot('save-review');
+  await click('确认保存');
+  await dialog().waitFor({state:'hidden'});
+  const raw=await readFile(file,'utf8');
+  assert.equal(JSON.parse(raw).version,3);
+  assert.ok([...secrets,...names,'mysql.internal.test'].every(s=>!raw.includes(s)));
+  await desktop.close();
+  console.log('PASS explicit per-hop and connection opt-in, dependent selection cleared, native denial leaves no archive, encrypted v3 file');
+  await mkdir(work);
+  offlineProfile.createOfflineProfile(work);
+  await start(work);
+  await install();
+  await setDialog(0);
+  await enter(false);
+  await click('选择文件并预览');
+  await dialog().getByText(/快照含 6 项凭据，已选 0 项/).waitFor();
+  await click('确认恢复');
+  await dialog().getByText(/已取消凭据/).waitFor();
+  assert.equal((await page.evaluate(()=>window.nexusApi.connections.networkProfiles())).length,0);
+  await setDialog(1);
+  await click('选择文件并预览');
+  await click('选择恢复内容');
+  await selectLogins(false);
+  await click('更新预览');
+  await dialog().getByText('将恢复 6 项登录凭据').waitFor();
+  const review=await dialog().innerText();
+  assert.ok([first.fingerprint,last.fingerprint].every(s=>review.includes(s)));
+  assert.ok(secrets.every(s=>!review.includes(s)));
+  await dialog().getByText('请通过可信渠道核对 SSH 主机指纹').scrollIntoViewIfNeeded();
+  await shot('restore-review');
+  const count=()=>[first.observations.logins,last.observations.logins];
+  const before=count();
+  await click('确认恢复');
+  await dialog().waitFor({state:'hidden'});
+  await inspect();
+  const read=()=>page.evaluate(async()=>({
+    profiles:await window.nexusApi.connections.networkProfiles(),
+    rows:(await window.nexusApi.connections.list()).connections
+  }));
+  const saved=await read();
+  assert.equal(saved.profiles.length,4);
+  assert.equal(saved.rows.length,2);
+  assert.ok(secrets.every(s=>!JSON.stringify(saved).includes(s)));
+  assert.ok(saved.profiles.every(p=>p.ready&&p.uses===2&&originals.every(o=>o.id!==p.id&&o.revision!==p.revision)));
+  assert.ok(saved.rows.every(c=>c.savedSecrets?.includes('password')&&c.route.length===4));
+  assert.deepEqual(count(),before);
+  await desktop.close();
+  const disk=await readFile(join(work,'nexusdb-store.json'),'utf8');
+  assert.ok(secrets.every(s=>!disk.includes(s)));
+  await start(work);
+  assert.deepEqual(await read(),saved);
+  for(const name of ['路由一','路由二']){
+    await click('连接',row(name));
+    await query(name);
+  }
+  assert.deepEqual(count(),before.map(v=>v+1));
+  console.log('PASS rejected trust left copy empty, both pins reviewed, new local references, no automatic connection, restart and two real MySQL 8 queries over restored shared route');
+}
+
 try{
   await mkdir(evidence,{recursive:true});
   const mysql=await own(startIsolatedMysql());
@@ -180,8 +303,9 @@ try{
     await query(name);
   }
   assert.deepEqual([first.observations.logins,last.observations.logins],before.map(v=>v+1));
-  assert.deepEqual(errors,[]);
   console.log('PASS restart, credential restoration, reconnect with fresh shared logins and both queries');
+  if(process.argv.includes('--sync'))await migrate(names,profiles,first,last);
+  assert.deepEqual(errors,[]);
 }catch(error){
   const safe=secrets.reduce((s,t)=>s.replaceAll(t,'[redacted]'),String(error.stack||error));
   console.error(safe);

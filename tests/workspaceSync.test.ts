@@ -39,7 +39,7 @@ it('exports only approved fields with per-archive ids, no stale pins, no automat
   source.saveObjectPin(routed.id,{...pin,name:'previous_name'});
   source.saveConnection({...routed,name:'renamed route'});
   source.addHistory({sql:'not-saved-query'} as never);
-  const snapshot=source.syncSnapshot(allScope()),text=JSON.stringify(snapshot);
+  const snapshot=source.syncSnapshot({...allScope(),profiles:[]}),text=JSON.stringify(snapshot);
   expect(snapshot.pins).toHaveLength(1);
   expect(snapshot.connections[1].route).toBe('unbound');
   for(const avoid of ['previous_name',db.password!,db.id,snippet.id,db.note!,'fixture-proxy-secret',id,revision,

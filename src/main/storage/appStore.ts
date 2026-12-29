@@ -262,7 +262,7 @@ export class AppStore {
 
   syncCatalog(){return localCatalog(this.state);}
 
-  syncSnapshot(scope:SyncScope){return snapshot(this.state,scope);}
+  syncSnapshot(scope:SyncScope){return snapshot(this.state,scope,this.crypto);}
 
   lastSync(target:string){return this.state.syncReceipts?.find(r=>r.target===target)?.digest;}
 
@@ -343,10 +343,10 @@ export class AppStore {
     this.commit({...this.state,syncSchedule,snippetProfiles,syncReceipts:this.receipts(receipt)});
   }
 
-  previewSnapshot(data:Snapshot){return merge(this.state,data).plan;}
+  previewSnapshot(data:Snapshot){return merge(this.state,data,this.crypto).plan;}
 
   mergeSnapshot(data:Snapshot,receipt?:(SyncReceipt & {partial:boolean}),snippet?:StoredSnippet){
-    const {plan,patch,scope}=merge(this.state,data);
+    const {plan,patch,scope}=merge(this.state,data,this.crypto);
     const syncReceipts=!receipt?this.state.syncReceipts:receipt.partial?
       this.state.syncReceipts?.filter(r=>r.target!==receipt.target):
       this.receipts({target:receipt.target,digest:approvedVersion(receipt.digest,scope)});

@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {Cloud} from 'lucide-react';
 import {objectLabel,S3Fields,useS3Fields} from './S3Fields';
+import {NetworkReview} from './NetworkReview';
 import {ScopeEditor,preferenceSummary,scopeSummary} from './ScopeEditor';
 import {initialScope,type SyncCatalog,type SyncScope,syncIntervals,type SyncInterval,type SyncCounts,type SyncPreview,type SyncRequest} from '../../../shared/types/sync';
 import {intervalName,ScheduleInfo,type useSyncSchedule} from './SyncSchedule';
@@ -12,7 +13,7 @@ import {getApi} from '../../services/api';
 import {useAppStore} from '../../store/useAppStore';
 
 function Summary({counts}: {counts:SyncCounts}){
-  return <p>{counts.connections} 条连接 · {counts.groups} 个分组 · {counts.tags} 个标签 · {counts.snippets} 条收藏 SQL · {counts.pins} 个固定对象</p>;
+  return <p>{counts.connections} 条连接{counts.profiles?' · '+counts.profiles+' 项网络配置':''} · {counts.groups} 个分组 · {counts.tags} 个标签 · {counts.snippets} 条收藏 SQL · {counts.pins} 个固定对象</p>;
 }
 function Review({preview:p,request:r}:{preview:SyncPreview;request:SyncRequest}){
   const send=r.direction==='send';
@@ -26,6 +27,8 @@ function Review({preview:p,request:r}:{preview:SyncPreview;request:SyncRequest})
       {p.scheduleEffect==='replace'?'替换本机原有定时任务。':''}本次上传成功后，{intervalName(r.scheduleMinutes)}检查一次。
       有变化时按本次范围替换远端文件。{r.scope.connections==='all'?'包括以后新增的连接。':'只跟踪选中的连接。'}
       {r.scope.snippets==='all'?'包括以后收藏的 SQL。':r.scope.snippets.length?'只跟踪选中的 SQL。':'不含收藏 SQL。'}
+      {r.scope.profiles==='all'&&'包括以后新增的网络配置。'}
+      {!!p.logins.length&&'仅上传本次确认的凭据，凭据变化后暂停。'}
       {r.destination.kind==='s3'?'S3 访问凭据和同步口令仅加密保存在本机。':'应用密码和同步口令仅加密保存在本机。'}
     </Alert>}
     {p.scheduleEffect==='remove'&&<Alert tone="warning">仅上传这一次。成功后将关闭同一目标的定时上传并移除本机保存的同步凭据。</Alert>}
@@ -43,18 +46,18 @@ function Review({preview:p,request:r}:{preview:SyncPreview;request:SyncRequest})
     {!!(p.items.length||p.titles.length) && <details>
       <summary className="cursor-pointer">查看快照中的连接和 SQL 标题</summary>
       <ul className="max-h-36 overflow-y-auto break-all select-text" tabIndex={0}>
-        {p.items.map((c,i)=><li key={'c'+i}>{c.name} · {c.type} · {c.env.toUpperCase()}{c.host?' · '+c.host+(c.port?':'+c.port:''):''}</li>)}
+        {p.items.map((c,i)=><li key={'c'+i}>{c.name} · {c.type} · {c.env.toUpperCase()}{c.host?' · '+c.host+(c.port?':'+c.port:''):''}{c.route&&' · '+c.route.join(' → ')}</li>)}
         {p.titles.map((t,i)=><li key={'s'+i}>SQL · {t}</li>)}
       </ul>
     </details>}
     {!!p.counts.conflicts.length && <div>
       <div className="font-medium">同名内容有差异，保留本机原件并另存 {p.counts.conflicts.length} 份副本</div>
       <ul className="max-h-32 overflow-y-auto break-all" tabIndex={0}>
-        {p.counts.conflicts.map((row,i)=><li key={i}>{row.kind==='connection'?'连接':'SQL'} · {row.copy}</li>)}
+        {p.counts.conflicts.map((row,i)=><li key={i}>{row.kind==='connection'?'连接':row.kind==='profile'?'网络配置':'SQL'} · {row.copy}</li>)}
       </ul>
     </div>}
-    {!!p.unbound && <p>快照含 {p.unbound} 条需重新配置网络路由的连接。</p>}
-    {!send && <Alert tone="info">仍需核对目标、重填凭据并重新选择证书。不会自动执行 SQL 或连接数据库。</Alert>}
+    <NetworkReview preview={p} send={send}/>
+    {!send && <Alert tone="info">核对目标，补齐缺少的凭据和证书。不会自动执行 SQL 或连接数据库。</Alert>}
   </div>;
 }
 
@@ -206,8 +209,8 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
             {send&&<p>{scopeSummary(scope)}{scope.pins?'':' · 不含固定对象'}</p>}
             {send&&sql&&<Alert tone="warning">SQL 正文和说明可能包含密码或业务数据，请先检查收藏内容。</Alert>}
             <p className="text-[var(--cb-secondary)]">{send?
-              '连接含地址、用户名、分组和标签。凭据、授权和本机文件留在原设备。忘记口令将无法解密。':
-              '预览后可逐项选择连接、收藏 SQL 和设置。本机已有内容保留。请只恢复自己信任的快照。'}</p>
+              '连接含地址和用户名。网络配置和登录凭据需单独选择。授权与文件留在本机。忘记口令将无法解密。':
+              '预览后可逐项选择连接、网络配置、登录凭据、收藏 SQL 和设置。本机已有内容保留。请只恢复自己信任的快照。'}</p>
           </div>
         </fieldset>}
       {error && <Alert ref={problem} tone="danger">{error}</Alert>}
