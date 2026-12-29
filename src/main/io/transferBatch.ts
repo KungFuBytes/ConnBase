@@ -122,6 +122,7 @@ export class TransferBatches {
       try {
         if (!this.fromDeployment) throw Error();
         guard=this.fromDeployment(owner,input.reportToken,items);
+        if(guard.needsAtomic && !input.atomic)throw Error();
       } catch {return {kind:'error',message:changed};}
       return this.preview(owner,input.requestId,items,job,check,undefined,guard,undefined,input.atomic);
     }
@@ -306,6 +307,8 @@ export class TransferBatches {
     check();
     job.signal.throwIfAborted();
     try {
+      if (atomic && proofs.every(proof=>proof.total===0))
+        throw new TransferConflict('来源表全部为空，无需传输。');
       const {counts,order}=await refs.finish();
       const schedule=planner?.schedule();
       if (binding && schedule) {

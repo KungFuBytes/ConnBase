@@ -288,7 +288,8 @@ export async function processTransfer(registry:ConnectionRegistry, owner:WebCont
         });
       } else await collect();
       check();
-      if (!count) throw new TransferConflict('传输范围没有数据。');
+      // Only a complete table in an atomic group can be an explicit zero.
+      if (!count && (!atomicTargets || filter)) throw new TransferConflict('传输范围没有数据。');
       if (plan && (count!==plan.total || hash.digest('hex')!==plan.digest)) throw Error(changed);
       if (ordered) {
         if (ordered.order.length!==count) throw Error(changed);

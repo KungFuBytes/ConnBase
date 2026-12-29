@@ -199,6 +199,21 @@ function createStatements(engine:Engine,target:Target,definition:CreateDefinitio
   return {sql,indexSql};
 }
 
+export function cycleStatements(engine:Engine,target:Target,definition:CreateDefinition,group:ReadonlySet<string>) {
+  // Validate every clause in the complete definition before separating internal edges.
+  const full=createStatements(engine,target,definition);
+  if(engine==='sqlite')return {...full,alterSql:null};
+  const deferred=(fk:CreateDefinition['foreignKeys'][number])=>fk.table!==target.table && group.has(fk.table);
+  const base=createStatements(engine,target,{...definition,foreignKeys:definition.foreignKeys.filter(fk=>!deferred(fk))});
+  const qualify=(table:string)=>qualifyTable(table,engine,target.database,target.schema);
+  const columns=(names:string[])=>' ('+names.map(n=>quoteIdent(n,engine)).join(', ')+')';
+  const additions=definition.foreignKeys.filter(deferred).map(fk=>
+    'ADD CONSTRAINT '+quoteIdent(fk.name!,engine)+' FOREIGN KEY'+columns(fk.columns)+' REFERENCES '+
+    qualify(fk.table)+columns(fk.references)+' ON DELETE '+fk.onDelete+' ON UPDATE '+fk.onUpdate);
+  if(!additions.length)throw Error('缺少组内外键。');
+  return {...base,alterSql:'ALTER TABLE '+qualify(target.table)+' '+additions.join(', ')};
+}
+
 export interface CreatePlan {
   mode:'create';
   pair:SchemaPair;
@@ -206,7 +221,9 @@ export interface CreatePlan {
   source:Extract<CreateResult,{kind:'source'}>;
   definition:CreateDefinition;
   target:Extract<CreateResult,{kind:'missing'}>;
-  steps:[DeploymentStep];
+  steps:[DeploymentStep]|[DeploymentStep,DeploymentStep];
+  cycle?:string[];
+  member?:import('../../../sdk/adapter').CycleMember;
   blocked:string[];
 }
 

@@ -79,7 +79,7 @@ export type SqlVerifiedMerge = (
 /** Inspect the actual tables read-only. Apply rechecks that digest inside the target transaction. */
 export type SqlBatchOperation =
   | {action:'inspect'}
-  | {action:'apply';digest:string;
+  | {action:'apply';digest:string;sourceRows:number[];
     work:(push:(index:number,rows:SqlBatch,observe:(entries:SqlMergeObservation[])=>Promise<void>)=>Promise<void>)=>Promise<void>;
     verified:()=>void};
 export type SqlVerifiedBatch = (
@@ -134,6 +134,14 @@ export type CreateResult =
   | {kind:'created';identity:string;definition:CreateDefinition;rows:0};
 export type SqlSchemaCreate=(input:CreateRequest,signal:AbortSignal)=>Promise<CreateResult>;
 
+export type CycleMember={table:string;definition:CreateDefinition;expected:string;sql:string;indexSql:string[];alterSql:string|null};
+export type CycleRequest={database:string;schema?:string;members:CycleMember[]} &
+  ({action:'probe'}|{action:'create';parents:CreateParent[]});
+export type CycleResult={kind:'ready'}|
+  {kind:'created';tables:{table:string;identity:string;definition:CreateDefinition;rows:0}[]}|
+  {kind:'partial';statuses:('applied'|'unknown'|'not-run'|'failed'|'rolled-back')[]};
+export type SqlSchemaCycle=(input:CycleRequest,signal:AbortSignal)=>Promise<CycleResult>;
+
 export type SqlCatalogItem = {
   database:string; schema?:string; name:string; type:'table'|'view'; column?:string;
 };
@@ -162,6 +170,7 @@ export interface SqlAdapter extends BaseAdapter {
     'sql.verified-batch'?: SqlVerifiedBatch;
     'sql.schema-session'?: SqlSchemaSession;
     'sql.schema-create'?: SqlSchemaCreate;
+    'sql.schema-cycle'?: SqlSchemaCycle;
     'sql.catalog-search'?: SqlCatalogSearch;
   }>;
   readonly kind: 'sql';

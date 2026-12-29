@@ -314,6 +314,34 @@ describe('整批事务',()=>{
       confirmTables:['alpha','beta'],requestId:randomUUID(),...extra});
     return {f,approve,batch,adapter,preview,token,submit,written,state};
   }
+  it('整批事务保留空表的预检、审批和回执，只为有数据的表安排写入段',async()=>{
+    const {f,preview,submit,written,approve}=pair();
+    f.data.set('beta',[]);
+    f.data.set('alpha',[]);
+    expect(await preview()).toMatchObject({kind:'error',message:expect.stringContaining('全部为空')});
+    f.data.set('alpha',[{id:1,value:2}]);
+    expect(await preview()).toMatchObject({kind:'error'});
+    f.data.set('alpha',[{id:1,value:null}]);
+    const result=await preview();
+    if(result.kind!=='preview')throw Error(JSON.stringify(result));
+    expect(result.preview.atomic).toEqual({segments:1,first:[{table:'alpha',rows:1}]});
+    expect(result.preview.tables.map(t=>t.total)).toEqual([1,0]);
+    expect(await submit(result.preview.token)).toMatchObject({kind:'report',report:{atomic:true,checks:[
+      {status:'committed',expectedRows:1,verifiedRows:1},{status:'committed',expectedRows:0,verifiedRows:0},
+    ]}});
+    expect(approve).toHaveBeenCalledTimes(2);
+    expect(written).toEqual([1]);
+  });
+  it('预检时为空的表在确认时有数据，写入前拦截整批',async()=>{
+    const {f,preview,submit,batch,approve}=pair();
+    f.data.set('alpha',[{id:1,value:null}]);
+    f.data.set('beta',[]);
+    const result=await preview();
+    if(result.kind!=='preview')throw Error(JSON.stringify(result));
+    approve.mockImplementationOnce(async()=>{f.data.set('beta',[{id:2,value:1}]);});
+    expect(await submit(result.preview.token)).toMatchObject({kind:'error',beforeWrite:true});
+    expect(batch).not.toHaveBeenCalled();
+  });
   it('第二次审批后来源表身份变化，即使行值完全相同也不允许提交',async()=>{
     const {f,batch,approve,token,submit}=pair();
     const key=await token();

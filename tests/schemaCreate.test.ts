@@ -1,9 +1,11 @@
 import {EventEmitter} from 'node:events';
 import {expect,it,vi} from 'vitest';
 import type {WebContents} from 'electron';
-import type {CreateDefinition,SqlSchemaCreate} from '../sdk/adapter';
-import {deploymentOrder,type SchemaDeploymentRequest} from '../src/shared/types/schemaDeployment';
+import type {CreateDefinition,CreateParent,CycleResult,SqlSchemaCreate,SqlSchemaCycle} from '../sdk/adapter';
+import {deploymentGroups,deploymentOrder,deploymentSteps,type DeploymentResult,type SchemaDeploymentRequest} from '../src/shared/types/schemaDeployment';
 import {SchemaDeployments} from '../src/main/ipc/schemaDeployment';
+import {executeCycle,prepareCycle} from '../src/main/ipc/schemaCycle';
+import type {CreatePlan} from '../src/main/ipc/schemaCreate';
 
 function startup() {
   const owner=Object.assign(new EventEmitter(),{isDestroyed:()=>false}) as unknown as WebContents;
@@ -114,7 +116,7 @@ it('独立回读失效时仍保留已生效的建表回执，禁用快捷传输�
   expect(h.saved()).not.toMatch(/transferReady|reportToken|targetId|secret-session/);
 });
 
-it('visits a shared ancestor once, follows declared dependencies and refuses a cycle through either branch',()=>{
+it('orders strong components once and keeps dependencies outside the cycle ahead of the group',()=>{
   const create=(id:string,...dependsOn:string[])=>({mode:'create' as const,
     steps:[{id,dependsOn,name:id,kind:'table' as const,sql:''}]});
   const leaf=create('leaf','second','first'),first=create('first','root');
@@ -124,10 +126,15 @@ it('visits a shared ancestor once, follows declared dependencies and refuses a c
   expect(deploymentOrder(graph)).toEqual(ordered);
   expect(deploymentOrder(ordered)).toEqual(ordered);
   expect(deploymentOrder([leaf,first,second])).toBeUndefined();
-  for(const id of ['first','second','leaf']){
-    root.steps[0].dependsOn=[id];
-    expect(deploymentOrder(graph)).toBeUndefined();
-  }
+  root.steps[0].dependsOn=['first'];
+  expect(deploymentGroups(graph)).toEqual([[first,root],[second],[leaf],[other]]);
+  root.steps[0].dependsOn=['second'];
+  expect(deploymentGroups(graph)).toEqual([[root,second],[first],[leaf],[other]]);
+  root.steps[0].dependsOn=['leaf'];
+  expect(deploymentGroups(graph)).toEqual([[leaf,first,root,second],[other]]);
+  root.steps[0].dependsOn=['root'];
+  expect(deploymentOrder(graph)).toBeUndefined();
+  expect(deploymentOrder([other,other])).toBeUndefined();
 });
 
 function related() {
@@ -162,6 +169,92 @@ function related() {
   };
   return {...h,parent,child,changes,existing};
 }
+
+it('binds the complete reviewed cycle to one driver call, validates each receipt and never falls back',async()=>{
+  for(const fault of ['none','partial','order','denied','drift','missing-proof','lost','duplicate','forged','client']){
+    const h=related();
+    h.parent.foreignKeys=[{...h.child.foreignKeys[0],table:'from_a'}];
+    const writes:string[]=[];
+    const cycle:SqlSchemaCycle=async req=>{
+      if(req.action==='probe')return {kind:'ready'};
+      writes.push(...req.members.map(m=>m.table));
+      if(fault==='lost')throw Error('private table and path');
+      const tables=req.members.map((m,i)=>({table:m.table,identity:(i?'c':'d').repeat(64),definition:m.definition,rows:0 as const}));
+      if(fault==='missing-proof')tables.pop();
+      if(fault==='duplicate')tables[1].identity=tables[0].identity;
+      if(fault==='forged')tables[1].definition.foreignKeys=[];
+      return {kind:'created',tables};
+    };
+    Object.assign(h.adapter.capabilities,{'sql.schema-cycle':cycle});
+    const response=await h.run(h.preview);
+    if(response.kind!=='preview')throw Error(JSON.stringify(response));
+    const {tables,token}=response.plan;
+    expect(tables.map(t=>t.cycle)).toEqual([['to_a','to_b'],['to_a','to_b']]);
+    expect(tables[0].steps[0].sql).toContain('REFERENCES "to_b"');
+    const selected=tables.map(t=>t.steps[0].id),confirmTables=['to_a','to_b'];
+    if(fault==='partial'){selected.pop();confirmTables.pop();}
+    if(fault==='order')selected.reverse();
+    h.approve.mockImplementation(async(_id,{table})=>{
+      if(table==='to_b' && fault==='drift')h.child.foreignKeys[0].onDelete='SET DEFAULT';
+      return fault!=='denied'||table!=='to_b';
+    });
+    const result=await h.run({action:'apply',token,requestId:'cycle',selected,confirmTables,
+      ...(fault==='client'?{cycle:['to_a','to_b']}:{}),
+    });
+    expect(h.writes).toEqual([]);
+    if(['partial','order','denied','drift','client'].includes(fault)){
+      expect(result.kind,fault).toBe('error');
+      expect(writes).toEqual([]);
+      continue;
+    }
+    expect(writes).toEqual(['to_a','to_b']);
+    expect(result).toMatchObject({kind:'report',report:{steps:[0,1].map(()=>({status:fault==='none'?'applied':'unknown'}))}});
+    expect(JSON.stringify(result)).not.toMatch(/private|FOREIGN KEY|secret-session/);
+  }
+});
+
+it('accepts only possible partial results in exact CREATE then ALTER order and never exports a partial proof',async()=>{
+  type Status=Extract<CycleResult,{kind:'partial'}>['statuses'][number];
+  async function check(engine:'postgresql'|'mysql'|'sqlite',statuses:Status[],valid:boolean){
+    const {preview,definition}=startup();
+    const group=preview.pairs.map(({source,target,mode},i):CreatePlan=>{
+      const parent=preview.pairs[1-i];
+      const column={name:'id',type:engine==='mysql'?'int':engine==='postgresql'?'integer':'INTEGER',nullable:false,defaultValue:null};
+      const fk={name:'fk_'+i,columns:['id'],references:['id'],onDelete:'RESTRICT' as const,onUpdate:'RESTRICT' as const};
+      const base={...definition,columns:[column],primaryKey:['id'],
+        ...(engine==='mysql'?{mysql:{charset:'utf8mb4',collation:'utf8mb4_bin'}}:{})};
+      const schema=engine==='postgresql'?{schema:'public'}:{};
+      return {mode,pair:{mode,source:{...source,...schema},target:{...target,...schema}},existingParents:[],blocked:[],
+        source:{kind:'source',identity:String(i).repeat(64),revision:'7'.repeat(64),
+          definition:{...base,foreignKeys:[{...fk,table:parent.source.table}]}},
+        definition:{...base,foreignKeys:[{...fk,table:parent.target.table}]},
+        target:{kind:'missing',identity:String(i+2).repeat(64),sql:'',indexSql:[]},
+        steps:[{kind:'table',id:target.table,name:target.table,sql:'',dependsOn:[parent.target.table]}]};
+    });
+    prepareCycle(engine,group);
+    const results=deploymentSteps(group).map(({step}):DeploymentResult=>({
+      targetTable:step.name,kind:step.kind,name:step.name,status:'not-run'}));
+    const tables=['to_a','to_b'];
+    expect(results.map(row=>row.name)).toEqual(engine==='sqlite'?tables:[...tables,...tables]);
+    expect(results.map(row=>row.kind)).toEqual(engine==='sqlite'?['table','table']:['table','table','foreign-keys','foreign-keys']);
+    const created=new Map<string,CreateParent>();
+    const execute=executeCycle(engine,group,async()=>({kind:'partial',statuses}),new AbortController().signal,[],results,created);
+    if(valid)expect(await execute).toBe(false);
+    else await expect(execute).rejects.toThrow(/不完整/);
+    expect(results.map(row=>row.status)).toEqual(valid?statuses:results.map(()=>'unknown'));
+    expect(created.size).toBe(0);
+  }
+  await check('mysql',['applied','applied','unknown','not-run'],true);
+  await check('mysql',['applied','failed','not-run','not-run'],true);
+  await check('postgresql',['rolled-back','rolled-back','failed','not-run'],true);
+  await check('sqlite',['rolled-back','rolled-back'],true);
+  await check('mysql',['applied','applied','applied','applied'],false);
+  await check('mysql',['rolled-back','failed','not-run','not-run'],false);
+  await check('mysql',['unknown','applied','not-run','not-run'],false);
+  await check('postgresql',['applied','applied','failed','not-run'],false);
+  await check('sqlite',['failed'],false);
+  await check('sqlite',['unknown','not-run'],false);
+});
 
 it('references a reviewed parent without rewriting it, submitting a parent step or exposing its definition',async()=>{
   const h=related();

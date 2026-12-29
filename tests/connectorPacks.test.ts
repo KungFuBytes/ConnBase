@@ -4,6 +4,7 @@ import { checkReplacement } from './fixtures/replaceContract';
 import { checkAtomicBatch } from './fixtures/atomicContract';
 import { checkSchemaDeployment } from './fixtures/schemaDeploymentContract';
 import { checkSchemaCreate } from './fixtures/schemaCreateContract';
+import { checkCycle } from './fixtures/cycleContract';
 import { checkSelectedSync } from './fixtures/selectedSyncContract';
 import { checkMappedComparison } from './fixtures/mappedComparisonContract';
 import { checkCatalog } from './fixtures/catalogContract';
@@ -226,6 +227,27 @@ it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 签名�
     },{port,username:'postgres',password,database:'postgres'});
   });
 },150000);
+
+const staffCases=[{emptyStaff:false},{emptyStaff:true}];
+it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR).each(staffCases)('SQLite 签名包循环建表与整批传输，员工表为空 $emptyStaff',async({emptyStaff})=>{
+  await exercise('sqlite',undefined,(registry,config)=>checkCycle(registry,config,emptyStaff));
+},60000);
+
+it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR).each(staffCases)('PostgreSQL 签名包循环建表与整批传输，员工表为空 $emptyStaff',async({emptyStaff})=>{
+  await withPostgres(async(_dir,port,password)=>{
+    await exercise('postgresql',undefined,(registry,config)=>checkCycle(registry,config,emptyStaff),{port,username:'postgres',password,database:'postgres'});
+  });
+},150000);
+
+it.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME || !process.env.CONNBASE_TEST_DEV_CBP_DIR).each(staffCases)(
+  'MySQL 签名包循环建表与整批传输，员工表为空 $emptyStaff',async({emptyStaff})=>{
+    const fixture='./fixtures/isolatedMysql.mjs';
+    const db=await (await import(fixture)).startIsolatedMysql({foreignTarget:true,replacement:true});
+    try {
+      const {port,user:username,password,database}=db.options;
+      await exercise('mysql',undefined,(registry,config)=>checkCycle(registry,config,emptyStaff),{port,username,password,database});
+    } finally {await db.close();}
+  },150000);
 
 it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('SQLite 签名包整批事务，交错传输和失败回滚',async()=>{
   await exercise('sqlite',undefined,checkAtomicBatch);

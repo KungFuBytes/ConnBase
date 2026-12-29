@@ -106,7 +106,8 @@
 | `sql.verified-append` | 函数 `SqlVerifiedAppend`。仅可写会话使用，独占目标事务，校验主键和目标基表，等待 `produce(push)`。每批通过绑定参数追加并按主键回读比较。生产数据、写入、核验失败或在提交前取消均放弃整笔写入。提交失联时明确报告结果未知。 |
 | `sql.catalog-search` | 函数 `SqlCatalogSearch(req, signal)`，只读和可写会话均需提供。`databases`、`schemas` 返回可见名称。`search` 只查系统目录，按库、可选 Schema、表或视图、对象名或列名筛选，每个命中列单独返回。按确定顺序分页，offset 为 0 到 1,000,000，limit 为 1 到 100，按多读一条计算 hasMore。关键词最多 128 个字符，按字面子串匹配，禁止原始 SQL 和筛选表达式。`resolve` 在打开之前精确复核名称和类型，PostgreSQL 必须指定 Schema。未授权的请求范围、查询失败或取消不得伪装成无匹配。遵循固定库范围和当前账号权限，处理 AbortSignal 并释放查询。 |
 | `sql.schema-session` | 函数 `SqlSchemaSession`。对已限定的单张基表调用并等待一次 `work(session)`，只读连接必须拒绝 `write:true`。范围仅含 database、schema、table 和 write。每次 `inspect()` 返回结构、对象身份和结构修订摘要（各 64 位小写十六进制 SHA-256）、可追加列与普通索引名称。身份在同表变更中稳定，修订覆盖列顺序、索引和约束，不随行值变化。`statement(step)` 与 `execute(step)` 仅接收结构化列或有序非唯一索引，必须生成同一条限定范围的语句。拒绝原始 SQL、跨表操作、并发调用和回调结束后的操作。禁止自动重试。PostgreSQL 和 SQLite 在回调完成后才提交单表，MySQL 逐步生效。 |
-| `sql.schema-create` | 函数 `SqlSchemaCreate`。范围固定为 database、可选 schema、table。只接受 `source`、`probe`、`create` 三种动作，分别返回 `source`、`missing`、`created`。创建空表需独立声明此能力。只读端只用作来源。 |
+| `sql.schema-create` | 函数 `SqlSchemaCreate`。范围固定为 database、可选 schema、table。接受 `source`、`reference`、`probe`、`create` 四种动作，分别返回 `source`、`reference`、`missing`、`created`。创建空表需独立声明此能力。只读端只用作来源。 |
+| `sql.schema-cycle` | 函数 `SqlSchemaCycle`。可写目标端按组创建互相引用的空表，详见[循环外键建表契约](#循环外键建表契约)。 |
 | `sql.committed-stream` | SQLite 来源能力，值为 true，需同时提供 `sql.stream-rows`。桌面传输传入 `requireCommitted:true`，读取前后核对文件状态。发现未结束的事务时拒绝传输，不得提交或回滚用户的事务。 |
 | `sql.verified-merge` | 仅可写目标连接器提供函数 `SqlVerifiedMerge`。要求完整主键。策略 `skip` 跳过已有行，`update` 跳过缺失行，`upsert` 新增或更新。除主键外只允许改动明确映射的字段。每次 `push(rows)` 必须按原顺序调用一次并等待 `observe(entries)`，提供每行的决定和全部映射列原值，缺行以 null 表示。预览 `preview:true` 不得写入。执行时在同一事务中锁定并复核原值，观察失败、回读不符、取消或 `produce` 拒绝时回滚整表。提交失联需报告结果未知。 |
 | `sql.verified-replace` | 仅可写目标会话提供函数 `SqlVerifiedReplace`。整表覆盖单独声明，提供目标全量快照，删除前等待宿主复核，写入后逐批及整表回读，提交前通知宿主。详见[整表覆盖契约](#整表覆盖契约)。 |
@@ -117,12 +118,12 @@
 [adapter.ts](adapter.ts) 定义 `SqlVerifiedBatch(tables, operation, signal): Promise<string>`。宿主先预检全部表，逐表取得所需授权，重新核对原值和引用顺序，再打开写入会话。数据预检使用已有的读流和只读合并预览。没有声明这项能力时禁止改为逐表提交。
 
 - `{action:'inspect'}` 在同一只读会话中核实目标身份、结构和表代际。返回 64 位小写十六进制摘要，绑定全部表、顺序、策略、键和字段。宿主在数据预检前后及审批前核对，不能由渲染端提交摘要。
-- `{action:'apply',digest,work,verified}` 由宿主提供预检摘要。必须在同一写事务里锁定所有目标后，重新核对摘要再调用 `work`，即使新表与已确认的表同名同结构也要拦截。成功提交后返回已核实的同一摘要。拒绝未知字段、旧调用形状和空摘要。
+- `{action:'apply',digest,sourceRows,work,verified}` 由宿主提供预检摘要和每张表的来源行数。必须在同一写事务里锁定所有目标后，重新核对摘要再调用 `work`，即使新表与已确认的表同名同结构也要拦截。成功提交后返回已核实的同一摘要。拒绝未知字段、旧调用形状和空摘要。
 
 1. `tables` 按确认顺序提供 2 至 8 份 `SqlAppendRequest`，各自增加必填的 `mode`，限 `append`、`skip`、`update`、`upsert`。核对目标均不同、完整主键、映射字段、可写权限、约束及事务能力。不得关闭外键检查、提交其他会话的事务或在执行中切换库。
 2. 同一事务内仅调用一次并等待 `work(push)`。宿主串行调用 `await push(index, rows, observe)`，按外键依赖可多次返回同一张表。`index` 从 0 开始，`rows` 每次 1 至 128 行。宿主限制整批合计 10 万行、100 万个映射值、32 MiB 映射数据。
 3. `append` 严格追加，无需观察回调。其他策略在变更前锁定并读取目标行，每次 `push` 按传入顺序调用一次并等待 `observe(entries)`。宿主按来源行位置核对行动和原值，允许执行顺序与来源顺序不同。逐批回读。前面的表不能提前提交。
-4. 必须拒绝同表重复主键、漏表、并发或过期的调用。取消、回读不一致、写入或回调失败时放弃整个事务。所有表均处理成功且 `work` 返回后，提交前同步调用一次 `verified()`。只有提交成功才可正常返回。无法核实提交结果必须报告未知，不能重放。
+4. `sourceRows` 必填，按表顺序列出每表预检行数，包括跳过和没有变化的行。每项为非负安全整数，合计 1 至 10 万。零行表仍需加锁核对，不调用 `push`。逐表比对实际输入数，拒绝少传、多传、重复主键、并发或过期的调用。取消、回读不一致、写入或回调失败时放弃整个事务。所有表均处理成功且 `work` 返回后，提交前同步调用一次 `verified()`。只有提交成功才可正常返回。无法核实提交结果必须报告未知，不能重放。
 
 验收应覆盖互指但可交错写入的行、真正的循环等待、同名重建、最后一组约束冲突和写到一半的取消。操作见[跨库传输](../docs/跨库传输.md#整批事务)。
 
@@ -148,13 +149,23 @@
 2. 无默认值时 `defaultValue` 为 `null`。常量仅接受 `{kind, value}`，如 `{"kind":"number","value":"-12.30"}`。保留十进制文本，不经过 JS 浮点转换。`text` 传解码后的原字符串，布尔值仅限 PostgreSQL 的 `"true"` 或 `"false"`。值最多 4096 个 UTF-16 码元，拒绝控制字符、双向文本控制符和无法按列类型精确表示的值。禁止拼接目录返回的默认表达式或求值。文本生成 SQL 时单引号双写。
 3. `indexes` 每项为 `{"name":"ux_region_sku","columns":["region","sku"],"unique":true}` 这样的对象，普通索引传 `false`。按名称的 UTF-16 码元升序排列，以下两种引擎需保留唯一键冲突的检查顺序。MySQL 先按 `SHOW CREATE TABLE` 顺序列出所有唯一键，再按名列出普通索引。SQLite 保留按名排序后的普通索引位置，剩余位置按来源 `PRAGMA index_list` 的 `seq` 降序依次填入独立唯一索引。若无法复现主键和唯一约束的相对顺序，拒绝生成。每个索引按键序保留列名，不能重复。MySQL 限 1 至 16 列，PostgreSQL 和 SQLite 限 1 至 32 列。
 4. `uniqueConstraints` 每项仅含 `name`、`columns`，不重复列出其内部索引。PostgreSQL 传约束名称并按名升序。SQLite 按声明顺序，无名称传 `null`。MySQL 的唯一键归入 `indexes`，此处恒为空数组。两类合计每表最多 32 项。`primaryKey`、`indexes`、`uniqueConstraints` 均必填，没有时传空数组。不支持的索引及约束须拒绝。
-5. `foreignKeys` 必填，每表最多 32 项，没有时传空数组。例如 `{"name":"fk_parent","columns":["tenant","code"],"table":"catalog","references":["tenant","id"],"onDelete":"CASCADE","onUpdate":"RESTRICT"}`。引用属于当前库与 Schema，子列、父列按位置一一对应。只允许完整主键或唯一键。动作是 NO ACTION、RESTRICT、CASCADE、SET NULL 或 SET DEFAULT，MySQL 禁止 SET DEFAULT。MySQL 与 PostgreSQL 按外键名升序，SQLite 按声明顺序，匿名外键仅 SQLite 允许，名称传 `null`。源定义使用实际父表名，宿主根据表对改写引用和自引用。拒绝缺失的父表映射、跨表循环和无法复现的约束。
+5. `foreignKeys` 必填，每表最多 32 项，没有时传空数组。例如 `{"name":"fk_parent","columns":["tenant","code"],"table":"catalog","references":["tenant","id"],"onDelete":"CASCADE","onUpdate":"RESTRICT"}`。引用属于当前库与 Schema，子列、父列按位置一一对应。只允许完整主键或唯一键。动作是 NO ACTION、RESTRICT、CASCADE、SET NULL 或 SET DEFAULT，MySQL 禁止 SET DEFAULT。MySQL 与 PostgreSQL 按外键名升序，SQLite 按声明顺序，匿名外键仅 SQLite 允许，名称传 `null`。源定义使用实际父表名，宿主根据表对改写引用和自引用。拒绝缺失的父表映射和无法复现的约束。跨表循环只能通过成组建表处理。
 6. `probe` 接收定义，无须提前创建父表。核实可写范围、权限、表与索引名称可用性，返回目标身份、限定表名的单条建表语句 `sql` 及有序数组 `indexSql`。MySQL 将各 `KEY` 或 `UNIQUE KEY` 内联到 `sql`，`indexSql` 固定为空数组。其他两种引擎唯一约束放进建表语句，独立索引每项一条语句。不得将目录读取失败解释为目标缺失。身份和修订均为 64 位小写十六进制摘要。宿主独立重建并逐字核对全部语句。
 7. `reference` 接收与 `source` 相同的数据库、Schema 和表名，仅读取明确指定的目标父表，拒绝只读目标连接。核实结构和引用权限后返回 `{kind:"reference", identity, revision, definition}`。已有表可以非空，不能通过扫描或导出业务行生成证明。宿主核验源父表和目标父表两端的完整唯一键、顺序与类型，保存预览时的结构快照。未被任何子表使用的引用无效。
 8. `create` 必须提交 `parents` 数组，按外键首次出现顺序列出外部父表，去重并排除自引用。没有时传空数组。本次新建的父表传 `{kind:"created", table, identity, definition}`，证据来自创建回执，要求仍为空表。明确复用的父表传 `{kind:"existing", table, identity, revision, definition}`，证据来自 `reference`，允许有数据。缺少 `kind`、键序不符、夹带其他字段或使用过期证据时必须拒绝。驱动在建子表时复查父表身份和定义，已有父表还要核对修订。不得修改已有父表或关闭外键检查。
 9. `create` 同时核对范围、定义、预期身份 `expected`、已审核的 `sql` 与 `indexSql`。重做目标探测并独立重建语句，逐条执行，提交前检查取消信号。拼接文本只供展示。禁止覆盖、使用 `IF NOT EXISTS` 或自动重试。创建后回读对象身份、完整定义和行数，只有验证一致且 `rows: 0` 才能确认成功。结果无法核实时禁止自行删除目标。
 
 例如更新一行可传入 `{ "type":"update", "primaryKeys":{"id":7}, "originalValues":{"city":null}, "changes":{"city":"苏州"} }`。不要把真实数据、密码或会话标识写入清单和日志。
+
+#### 循环外键建表契约
+
+可写的 MySQL、PostgreSQL、SQLite 连接器可单独声明 `sql.schema-cycle`，同时须支持 `sql.schema-create`。同一引擎、库和 Schema 内的 2 至 8 张新表必须能沿外键互相到达。单表自引用使用普通建表。循环组在部署预览、勾选、授权和提交中不可拆分。宿主根据外键计算分组，先处理组外依赖，再按用户添加顺序处理组内表。
+
+1. 传入 `CycleRequest` 的 `database`、可选 `schema`、有序 `members` 与 `action`。成员必填 `table`、完整 `definition`、按完整定义执行单表探测取得的 `expected` 缺表身份、`sql`、`indexSql` 与 `alterSql`。所有引用写成映射后的目标表名。索引和建表合计为一个审阅步骤。
+2. SQLite 在建表时内联全部外键，`alterSql` 为 `null`。其他两种引擎的建表语句保留自引用和组外外键，暂不声明组内跨表外键。全组建表与索引先完成，随后按相同顺序执行每表一条 `ALTER TABLE`，补齐组内跨表外键。驱动独立重建并比对语句、校验依赖和名称，禁止执行未经核验的 SQL。
+3. `probe` 仅核对，成功返回 `{kind:"ready"}`。`create` 还须传入 `parents`，按成员和外键首次出现顺序列出全部组外父表证明，格式与普通建表一致。执行时再检查全部目标和父表。只在整组生效并核实后返回 `{kind:"created",tables}`。每项按成员顺序包含 `table`、新 `identity`、完整 `definition` 和 `rows:0`。
+4. 可核实部分结果时返回 `{kind:"partial",statuses}`，数组长度和顺序必须匹配所有审阅步骤。MySQL 允许前缀 `applied`、一个 `failed` 或 `unknown`，其后均为 `not-run`。PostgreSQL、SQLite 仅在确认回滚后用 `rolled-back` 标注已撤销的步骤，其后可有一个 `failed` 及剩余的 `not-run`。提交结果未知、回执丢失或顺序异常时宿主将整组标为未知。不得生成传输授权、补做或自动删表。
+5. 成功后另行回读并申请数据传输。含循环组的建表交接必须整组选择并单独核准整批事务，建表审批不授予写入数据的权限。
 
 ### 示例三 · 声明适配 ESP32 的网络协议
 

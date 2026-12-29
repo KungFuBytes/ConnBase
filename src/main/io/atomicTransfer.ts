@@ -72,7 +72,8 @@ export async function runAtomic(registry:ConnectionRegistry,owner:WebContents,jo
     const reviews=proofs.map((p,i)=>new TransferReview(p.req.mode,p.keys,p.fields,p.targetDigests,undefined,
       {order:order[i],before:buffer.input[i].before}));
     const total=proofs.reduce((n,p)=>n+p.total,0);
-    const result=await binding.batch(batchTables(proofs),{action:'apply',digest:binding.catalog,work:async push=>{
+    const result=await binding.batch(batchTables(proofs),{action:'apply',digest:binding.catalog,
+      sourceRows:proofs.map(p=>p.total),work:async push=>{
       guard();
       if (working || typeof push!=='function') throw new TransferConflict(stale);
       created?.claim();

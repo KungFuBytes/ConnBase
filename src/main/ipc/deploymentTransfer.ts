@@ -11,6 +11,7 @@ const same=(a:TransferTable,b:TransferTable)=>a.connectionId===b.connectionId &&
   a.schema===b.schema && a.table===b.table;
 
 export interface CreatedGuard {
+  needsAtomic?:true;
   verify:(targets:string[],signal:AbortSignal,check:Check)=>Promise<void>;
   claim:()=>void;
 }
@@ -55,7 +56,13 @@ export async function captureCreated(engine:Engine,plans:CreatePlan[],created:Ma
       selected.set(item.target.table,plan);
     }
     if(!selected.size)throw Error();
+    let needsAtomic=false;
+    for(const plan of selected.values())if(plan.cycle){
+      if(!plan.cycle.every(name=>selected.has(name)))throw Error();
+      needsAtomic=true;
+    }
     return {
+      ...(needsAtomic && {needsAtomic:true as const}),
       async verify(targets,signal,check) {
         const guard=()=>{check();signal.throwIfAborted();current();};
         guard();

@@ -6,10 +6,12 @@ import {inspectMapping,matchingFields,type TransferDraft} from './TransferMappin
 // The validated receipt has no source addresses. Match the approved steps to
 // their original pairs, excluding unchecked tables and existing parent references.
 export function createdPairs(report:DeploymentReport, chosen:DeploymentTable[],pairs:SchemaPair[]) {
-  if(report.steps.length!==chosen.length) return [];
+  if(report.steps.some(step=>step.status!=='applied'))return [];
+  const creations=report.steps.filter(step=>step.kind==='table');
+  if(creations.length!==chosen.length)return [];
   const result:SchemaPair[]=[];
   for(const [i,entry] of chosen.entries()) {
-    const step=report.steps[i];
+    const step=creations[i];
     const pair=pairs.find(p=>p.source.table===entry.sourceTable && p.target.table===entry.targetTable);
     if(entry.mode!=='create'||pair?.mode!=='create'||step.status!=='applied'||step.kind!=='table'||
         step.targetTable!==pair.target.table) return [];

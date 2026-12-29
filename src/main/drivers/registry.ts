@@ -181,11 +181,11 @@ export class ConnectionRegistry {
       }
       task.adapter = candidate;
       if (task.adapter.kind !== plugin.profile.kind) throw new Error('连接器类型与签名清单不符');
-      for (const name of ['sql.safe-mutations','sql.cancel-query','sql.manual-transaction','sql.stream-rows','sql.committed-stream','sql.verified-append','sql.verified-merge','sql.verified-replace','sql.verified-batch','sql.bound-query','sql.schema-session','sql.schema-create','sql.catalog-search']) {
+      for (const name of ['sql.safe-mutations','sql.cancel-query','sql.manual-transaction','sql.stream-rows','sql.committed-stream','sql.verified-append','sql.verified-merge','sql.verified-replace','sql.verified-batch','sql.schema-cycle','sql.bound-query','sql.schema-session','sql.schema-create','sql.catalog-search']) {
         const declared = plugin.profile.capabilities.includes(name);
         const capability = task.adapter.capabilities?.[name];
         const sessionOnly = name === 'sql.manual-transaction' || name === 'sql.verified-append' || name === 'sql.verified-merge' ||
-          name === 'sql.verified-replace' || name === 'sql.verified-batch';
+          name === 'sql.verified-replace' || name === 'sql.verified-batch' || name === 'sql.schema-cycle';
         const callable = sessionOnly || ['sql.stream-rows','sql.bound-query','sql.schema-session','sql.schema-create','sql.catalog-search'].includes(name);
         const available = callable ? typeof capability === 'function' : capability === true;
         if ((declared && plugin.profile.kind !== 'sql') ||

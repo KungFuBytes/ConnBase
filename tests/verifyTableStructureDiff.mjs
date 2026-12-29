@@ -559,7 +559,8 @@ try {
     assert.ok(reads.some(r => r.table === source.table && r.connectionId === source.connectionId));
     assert.ok(reads.some(r => r.table === target.table && r.connectionId === target.connectionId));
   }
-  assert.equal(await transfer.getByRole('checkbox').count(), 2);
+  assert.equal(await transfer.getByRole('checkbox', {name:/^传输目标表 /}).count(), 2);
+  assert.equal(await transfer.getByLabel('整批事务', {exact:true}).isChecked(), false);
   for (const [i,pair] of created.entries()) {
     assert.ok(await selectTable(pair.target.table).isChecked());
     const strategy = transfer.getByLabel('第 ' + (i+1) + ' 张表写入策略', {exact: true});
@@ -742,7 +743,8 @@ try {
   await prepare.click();
   await transfer.waitFor();
   assert.equal((await transferCalls()).length, 3);
-  assert.equal(await transfer.getByRole('checkbox').count(), 1);
+  assert.equal(await transfer.getByRole('checkbox', {name:/^传输目标表 /}).count(), 1);
+  assert.equal(await transfer.getByLabel('整批事务', {exact:true}).isDisabled(), true);
   assert.ok(await selectTable('retry_items').isChecked());
   assert.doesNotMatch(await transfer.innerText(), /→ (retry_notes|archive|unselected)/);
   await preflight.click();

@@ -27,7 +27,8 @@ function hasParents(table:TransferBatchPreview['tables'][number]) {
 
 // Each segment counts source rows, including matches that need no write.
 function validateSegments({atomic,tables}:TransferBatchPreview) {
-  if (!atomic || !Number.isSafeInteger(atomic.segments) || atomic.segments<tables.length ||
+  const nonempty=tables.filter(t=>t.total>0).length;
+  if (!atomic || !nonempty || !Number.isSafeInteger(atomic.segments) || atomic.segments<nonempty ||
       !Array.isArray(atomic.first) || atomic.first.length!==Math.min(atomic.segments,8)) throw Error();
   const remaining=new Map(tables.map(t=>[t.targetTable,t.total]));
   for (const {table,rows} of atomic.first) {
@@ -51,7 +52,8 @@ function orderedReview(plan:TransferBatchPreview, drafts:TransferDraft[],atomic:
   for (const [i,table] of plan.tables.entries()) {
     const entry=targets.get(table.targetTable);
     if (!entry || seen.has(table.targetTable) || (atomic && drafts[i]!==entry) || entry.item.source.table!==table.sourceTable ||
-        !table.total || !validPreview(table,entry.item) || !validNames(table.externalParents) ||
+        !validPreview(table,entry.item) || (!table.total && (!atomic || entry.item.filter || table.verifiedReferences!==0)) ||
+        !validNames(table.externalParents) ||
         !validNames(table.dependsOn) || !table.dependsOn.every(parent=>atomic ?
           parent!==table.targetTable && targets.has(parent):seen.has(parent)) ||
         !Object.hasOwn(table,'satisfiedParents') || !validNames(table.satisfiedParents) ||
@@ -117,7 +119,7 @@ function Checks({report}:{report:TransferReport}) {
 interface Props {
   initial:TransferDraft[];
   recovery?:TransferRecoveryRef;
-  deployment?:{reportToken:string;onApplied:()=>void};
+  deployment?:{reportToken:string;onApplied:()=>void;cycles?:string[][]};
   sourcePath:string;
   targetPath:string;
   production:boolean;
@@ -134,7 +136,10 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
   const items=entries.map(entry=>entry.item);
   const [report,setReport]=useState<TransferReport>();
   const [history,setHistory]=useState<TransferReport[]>([]);
-  const [atomic,setAtomic]=useState(false);
+  const [manualAtomic,setAtomic]=useState(false);
+  const cycles=deployment?.cycles??[];
+  const linked=cycles.some(group=>group.some(name=>!omitted.has(name)));
+  const atomic=linked || manualAtomic;
   const [acknowledged,setAcknowledged]=useState(false);
   const [persist,setPersist]=useState(false);
   const [confirmed,setConfirmed]=useState<string[]>([]);
@@ -280,12 +285,13 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
           <p>来源　{sourcePath}</p>
           <p>目标　{targetPath}</p>
           {editable && <label className="cbui-row">
-            <input type="checkbox" checked={atomic} disabled={!!progress || stale || (!atomic && selected.length<2)}
+            <input type="checkbox" checked={atomic} disabled={linked || !!progress || stale || (!atomic && selected.length<2)}
               onChange={e=>{setAtomic(e.target.checked);setPersist(false);resetReview();}}/>
             整批事务
           </label>}
           <p className="text-xs text-[var(--cb-secondary)]">
             {deployment && '仅向本次新建的表按同名字段整表严格追加。'}
+            {linked && '循环外键组须整组选择并使用整批事务。'}
             {atomic ? '整批事务 · 在目标库一次提交全部表。失败整批回滚，不保存续做记录。' :
               '同一对库和 Schema，每表按选定策略独立提交。失败即停，已提交的表保留。'}
           </p>
@@ -319,7 +325,9 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
               {review && <p>{writes?'预计写入 '+writes+' 行。':'无需写入，仅复核并生成报告。'}样本按源表读取顺序显示，含实际行值，请逐表核对。</p>}
             </div>
           </Alert>
-          {deployment && editable && <p>已选 {selected.length} / {items.length} 张表。取消勾选空表前，请先核对外键依赖。</p>}
+          {deployment && editable && <p>已选 {selected.length} / {items.length} 张表。{atomic
+            ? '来源为空的表仍会核对，不写入数据。'
+            : '取消勾选空表前，请先核对外键依赖。'}</p>}
           {review && <div className="space-y-1">
             {review.atomic ? <>
               <strong>执行顺序 · 共 {review.atomic.segments} 段{review.atomic.segments>8 && '，仅显示前 8 段'}</strong>
@@ -338,15 +346,21 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
                 {deployment && editable && <input type="checkbox" aria-label={'传输目标表 '+item.target.table}
                   disabled={!!progress || stale} checked={included[i]} onChange={e=>{
                     const next=new Set(omitted);
-                    if (e.target.checked) next.delete(item.target.table); else next.add(item.target.table);
+                    const members=cycles.find(group=>group.includes(item.target.table))??[item.target.table];
+                    for (const name of members) {
+                      if (e.target.checked) next.delete(name); else next.add(name);
+                    }
                     setOmitted(next);setError('');
                   }}/>}
                 <strong className="min-w-0 flex-1 break-all">{i+1}. {item.source.table} → {item.target.table}</strong>
                 <span>{item.filter?'匹配行':'整表'}{table && ' · '+table.total+' 行'}</span>
+                {table?.total===0 && <span>来源为空，仅核对结构和依赖</span>}
                 {editable && !deployment && i>0 && <Button size="sm" disabled={!!progress} onClick={()=>{
                   setEntries(entries.filter((_,index)=>index!==i));setError('');setPersist(false);
                 }}>移除</Button>}
               </div>
+              {deployment && editable && cycles.some(group=>group.includes(item.target.table)) &&
+                <p className="text-xs break-all">循环外键组　{cycles.find(group=>group.includes(item.target.table))?.join('、')}</p>}
               {table && table.dependsOn.length>0 &&
                 <p className="text-xs break-all">{atomic?'关联的批内父表':'需先处理的批内父表'}　{table.dependsOn.join('、')}</p>}
               {table && table.satisfiedParents.length>0 &&
@@ -370,8 +384,8 @@ export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targ
               {table && <p className="text-xs tabular-nums">{countsText(table.counts)} · 预计写入 {writeRows(table.counts)} 行</p>}
               {item.filter && <pre className="cbui-code max-h-24 overflow-auto">WHERE {item.filter.whereClause}</pre>}
               <details key={review?.token ?? 'mapping'}>
-                <summary>字段映射{table && '与预览样本'}</summary>
-                {table ? <TransferSamples plan={table} columns={entries[i].columns} mapping={item.mapping} label={'第 '+(i+1)+' 张表预览记录'}/> :
+                <summary>字段映射{!!table?.total && '与预览样本'}</summary>
+                {table?.total ? <TransferSamples plan={table} columns={entries[i].columns} mapping={item.mapping} label={'第 '+(i+1)+' 张表预览记录'}/> :
                   <div className="text-xs break-all">{item.mapping.map(m=><p key={m.source}>{m.source} → {m.target ?? '跳过'}</p>)}</div>}
               </details>
               {review && (production || atomic) && <Field label={'确认第 '+(i+1)+' 张目标表名'}>

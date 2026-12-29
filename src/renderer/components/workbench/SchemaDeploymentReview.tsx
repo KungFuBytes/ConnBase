@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import {
-  schemaTableLimit, type DeploymentReport, type DeploymentStatus, type DeploymentTable, type SchemaPair,
+  deploymentSteps, schemaTableLimit, type DeploymentReport, type DeploymentStatus, type DeploymentTable, type SchemaPair,
 } from '../../../shared/types/schemaDeployment';
 import type { DatabaseTree, TableMeta } from '../../../shared/types/database';
 import { Alert, Button, Field, Input, Select } from '../../design-system';
@@ -110,12 +110,50 @@ export function DeploymentPairs({ pairs, sourceTables, targetTables, update }: P
   </div>;
 }
 
-const stepKind = { table: '新建表', column: '新增列', index: '新建索引' };
+const stepKind = { table: '新建表', 'foreign-keys': '补加外键', column: '新增列', index: '新建索引' };
 
-export function DeploymentChoices({ table, names, references, selected, toggle }: {
-  table: DeploymentTable; names: ReadonlyMap<string,string>; selected: Set<string>; toggle?: (id: string) => void;
+interface SelectionProps {
+  names: ReadonlyMap<string,string>; selected: Set<string>; toggle?: (id: string) => void;
   references: ReadonlyMap<string,string>;
-}) {
+}
+
+export function CycleChoices({tables, names, references, selected, toggle}: SelectionProps & {tables:DeploymentTable[]}) {
+  const members = new Set(tables.map(t => t.steps[0].id));
+  const parents = [...new Set(tables.flatMap(t => t.steps[0].dependsOn.filter(id => !members.has(id))))];
+  const missing = parents.filter(id => !selected.has(id));
+  const steps = deploymentSteps(tables);
+  return <section className="space-y-1 break-all">
+    <strong>循环外键 · {tables.length} 张表一起创建</strong>
+    <p>{steps.length > tables.length ? '先建组内全部空表和索引，再补加组内外键。' : '建表时同时声明外键，整组建成后校验。'}
+      {toggle && '勾选或取消任一表会同步整组。'}</p>
+    {!!parents.length && <p className="text-xs text-[var(--cb-secondary)]">
+      {missing.length ? '请先勾选 ' : '依赖 '}{(missing.length ? missing : parents).map(id => names.get(id)).join('、')}
+    </p>}
+    <table className="cbui-table table-fixed" aria-label={'循环外键组 ' + tables.map(t => t.targetTable).join('、')}>
+      <thead><tr><th className="w-2/5">参考表与目标表</th><th>执行顺序与 SQL</th></tr></thead>
+      <tbody>{steps.map(({table,step},i) => {
+        const create = step.kind === 'table';
+        const label = stepKind[step.kind] + ' ' + step.name;
+        return <tr key={step.id} aria-selected={toggle && selected.has(step.id)}>
+          <td>
+            {create && <p>{table.sourceTable} → {table.targetTable}</p>}
+            {create && toggle ? <label className="flex items-start gap-2">
+              <input type="checkbox" className="mt-0.5" checked={selected.has(step.id)} disabled={!!missing.length}
+                aria-label={table.targetTable + ' · ' + label} onChange={() => toggle(step.id)}/>
+              {i+1}. {label}
+            </label> : <p>{i+1}. {label}</p>}
+            {create && table.existingParents?.map(parent => <p className="text-xs" key={parent}>
+              引用已有父表 {references.get(parent)} → {parent}
+            </p>)}
+          </td>
+          <td className="select-text whitespace-pre-wrap font-mono-code [word-break:normal] [overflow-wrap:anywhere]">{step.sql}</td>
+        </tr>;
+      })}</tbody>
+    </table>
+  </section>;
+}
+
+export function DeploymentChoices({ table, names, references, selected, toggle }: SelectionProps & {table:DeploymentTable}) {
   return <section className="space-y-1 break-all">
     <strong>{table.mode === 'create' ? '创建缺表' : '变更已有表'} · {table.sourceTable} → {table.targetTable}</strong>
     {table.existingParents?.map(parent => <p key={parent}>引用已有父表 {references.get(parent)} → {parent}</p>)}
@@ -148,8 +186,8 @@ export const statusText: Record<DeploymentStatus, string> = {
   applied: '已生效', failed: '失败', 'rolled-back': '已回滚', unknown: '结果未知', 'not-run': '未执行',
 };
 
-export function DeploymentResults({ report, hasParents, canResume }: {
-  report: DeploymentReport; hasParents: boolean; canResume: boolean;
+export function DeploymentResults({ report, hasParents, withCycles, canResume }: {
+  report: DeploymentReport; hasParents: boolean; withCycles:boolean; canResume: boolean;
 }) {
   const applied = report.steps.filter(s => s.status === 'applied').length;
   const unknown = report.steps.some(s => s.status === 'unknown');
@@ -160,7 +198,8 @@ export function DeploymentResults({ report, hasParents, canResume }: {
         <p>已生效 {applied} / {report.steps.length} 步 · {canResume
           ? '已建表会保留。请重新预览未执行的表，再勾选和确认。'
           : unknown ? '有步骤结果未知，请回查目标表，确认实际生效的步骤，勿重复提交。' : report.message}</p>
-        {!canResume && !unknown && incomplete && applied > 0 && <p>{hasParents
+        {withCycles && applied !== report.steps.length && <p>请逐表核对空表、索引和外键是否完整。核对前请勿传输数据。</p>}
+        {!withCycles && !canResume && !unknown && incomplete && applied > 0 && <p>{hasParents
           ? '返回对比后，从缺失的子表重新预览，添加表对并选择「引用已有父表」。'
           : '请核对已建表，只为确认缺失的表重新预览。'}</p>}
       </div>

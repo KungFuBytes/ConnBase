@@ -5,13 +5,14 @@ import type {ConnectionRegistry} from '../drivers/registry';
 import {isProduction,reviewDatabase} from '../../shared/utils/production';
 import type {TransferItem,TransferTable} from '../../shared/types/transfer';
 import {captureCreated} from './deploymentTransfer';
-import {deploymentOrder,schemaTableLimit, type DeploymentPlan, type DeploymentResult, type DeploymentStep, type SchemaDeploymentRequest,
+import {deploymentGroups,deploymentSteps,schemaTableLimit, type DeploymentPlan, type DeploymentResult, type DeploymentStep, type SchemaDeploymentRequest,
   type SchemaDeploymentResponse, type SchemaPair} from '../../shared/types/schemaDeployment';
 import {inspectTable,planPair,unchanged,verified,type TablePlan} from './schemaPlan';
 import {CreateRefused,executeCreate,externalParents,planCreate,planReference,sameCreatePlan,validateParent,
   type CreatePlan,type ReferencePlan} from './schemaCreate';
 import {ProductionDeclined,type WriteTarget} from './production';
 import {WindowTickets} from './windowTickets';
+import {cycleParents,executeCycle,prepareCycle,probeCycle} from './schemaCycle';
 
 type Registry=Pick<ConnectionRegistry,'getSession'|'getSqlAdapter'>;
 type Approve=(id:string,target:WriteTarget)=>Promise<boolean>;
@@ -29,6 +30,7 @@ function createReview(table:CreatePlan) {
   const unique=indexes.filter(i=>i.unique).length;
   const defaults=columns.filter(c=>c.defaultValue!==null).length;
   const parts=['新建空表'];
+  if(table.cycle)parts.push('循环外键组 '+table.cycle.join('、')+(table.member?.alterSql?'，建表后补加外键':''));
   if(indexes.length>unique)parts.push((indexes.length-unique)+' 个普通索引');
   if(unique)parts.push(unique+' 个唯一索引');
   if(uniqueConstraints.length)parts.push(uniqueConstraints.length+' 个唯一约束');
@@ -39,6 +41,12 @@ function createReview(table:CreatePlan) {
 }
 function references(table:Plan) {
   return table.mode==='create'&&table.existingParents.length ? {existingParents:[...table.existingParents]} : {};
+}
+function groupOf(table:CreatePlan,tables:Plan[]) {
+  const members=tables.filter((p):p is CreatePlan=>p.mode==='create'&&p.cycle===table.cycle);
+  insist(table.cycle && members.length===table.cycle.length && members.every((p,i)=>p.pair.target.table===table.cycle![i]),
+    '循环外键表组必须一起选择。');
+  return members;
 }
 class Refused extends Error {}
 function insist(condition:unknown,message='结构部署参数无效，请重新预览。'):asserts condition {
@@ -90,9 +98,13 @@ function orderTables(engine:Engine,plans:Plan[]) {
     }
   }
   insist(used.size===existing.size,'选择的已有父表未被任何新建表引用，请移除多余的表对。');
-  const ordered=deploymentOrder(plans);
-  insist(ordered,'表之间有循环外键，无法逐表创建。请手工审核建表和补加外键的顺序。');
-  return ordered;
+  const groups=deploymentGroups(plans);
+  insist(groups,'无法核实新建表之间的外键依赖。');
+  for(const group of groups)if(group.length>1){
+    insist(group.every((p):p is CreatePlan=>p.mode==='create'));
+    prepareCycle(engine,group);
+  }
+  return groups.flat();
 }
 
 function select(batch:Batch,req:Apply) {
@@ -101,7 +113,11 @@ function select(batch:Batch,req:Apply) {
   const ids=new Set(selected);
   const items=batch.tables.filter((t):t is WritePlan=>t.mode!=='reference')
     .map(table=>({table,steps:table.steps.filter(s=>ids.has(s.id))})).filter(x=>x.steps.length);
-  const all=items.flatMap(x=>x.steps);
+  const all=deploymentSteps(batch.tables).map(x=>x.step).filter(s=>ids.has(s.id));
+  for(const {table,steps} of items)if(table.mode==='create' && table.cycle){
+    insist(steps.length===table.steps.length,'请完整选择循环外键表组的建表和约束步骤。');
+    groupOf(table,items.map(i=>i.table));
+  }
   insist(all.length===selected.length && all.every((s,i)=>s.id===selected[i] && s.dependsOn.every(d=>ids.has(d))),
     '所选步骤缺少依赖或顺序不正确，请重新预览。');
   insist(items.length===confirmTables.length && items.every((x,i)=>x.table.pair.target.table===confirmTables[i]),
@@ -252,6 +268,10 @@ export class SchemaDeployments {
     return fn;
   }
 
+  private cycle(t:TransferTable) {
+    return this.registry.getSqlAdapter(t.connectionId).capabilities?.['sql.schema-cycle'];
+  }
+
   private missing(job:Job,engine:Engine,pair:SchemaPair,mapping:ReadonlyMap<string,string>,check:Guard) {
     check();
     return planCreate(engine,pair,mapping,this.creator(pair.source),this.creator(pair.target),job.controller.signal,check);
@@ -315,6 +335,11 @@ export class SchemaDeployments {
       plans.push(plan);
     }
     const tables=orderTables(engine,plans);
+    for(const t of tables)if(t.mode==='create' && t.cycle?.[0]===t.pair.target.table) {
+      job.check();current();
+      await probeCycle(groupOf(t,tables),this.cycle(t.pair.target),job.controller.signal);
+      job.check();current();
+    }
     insist(tables.reduce((n,t)=>n+t.steps.length+(t.mode==='create'?
       t.definition.indexes.length+t.definition.uniqueConstraints.length+t.definition.foreignKeys.length:0),0)<=256 &&
       JSON.stringify(tables).length<=4_000_000,
@@ -325,6 +350,7 @@ export class SchemaDeployments {
     expiresAt=token.expiresAt;
     return {kind:'preview',plan:{...token,engine,production,tables:tables.map(t=>({
       mode:t.mode,sourceTable:t.pair.source.table,targetTable:t.pair.target.table,blocked:t.blocked,...references(t),
+      ...(t.mode==='create' && t.cycle && {cycle:[...t.cycle]}),
       steps:t.steps.map(({id,kind,name,sql,dependsOn})=>({id,kind,name,sql,dependsOn:[...dependsOn]})),
     }))}};
   }
@@ -363,9 +389,15 @@ export class SchemaDeployments {
       insist(unchanged(table.source,await this.read(job,table.pair.source)),stale);
       insist(unchanged(table.target,await this.read(job,table.pair.target)),stale);
     }
+    const plans=selected.map(s=>s.table);
+    for(const t of plans)if(t.mode==='create' && t.cycle?.[0]===t.pair.target.table){
+      check();
+      await probeCycle(groupOf(t,plans),this.cycle(t.pair.target),job.controller.signal);
+    }
     check();
     const results=new Map<DeploymentStep,DeploymentResult>();
-    for (const {table,steps} of selected) for (const step of steps) results.set(step,{
+    const included=new Set(selected.flatMap(s=>s.steps));
+    for (const {table,step} of deploymentSteps(plans)) if(included.has(step))results.set(step,{
       targetTable:table.pair.target.table,kind:step.kind,name:step.name,status:'not-run',...references(table),
     });
     const atomic=batch.engine!=='mysql';
@@ -377,6 +409,24 @@ export class SchemaDeployments {
       try {
         check();
         if (table.mode==='create') {
+          if(table.cycle){
+            if(table.cycle[0]!==target.table)continue;
+            const group=groupOf(table,plans);
+            for(const member of group) {
+              const updated=await this.missing(job,batch.engine,member.pair,batch.mapping,check);
+              insist(sameCreatePlan(member,updated),stale);
+            }
+            const parents:CreateParent[]=[];
+            for(const name of cycleParents(group)){
+              const proof=existing.has(name)?await recheck(name):created.get(name);
+              insist(proof,stale);
+              parents.push(proof);
+            }
+            const rows=deploymentSteps(group).map(({step})=>results.get(step)!);
+            check();
+            if(!await executeCycle(batch.engine,group,this.cycle(target),job.controller.signal,parents,rows,created))break;
+            continue;
+          }
           insist(sameCreatePlan(table,await this.missing(job,batch.engine,table.pair,batch.mapping,check)),stale);
           check();
           const parents:CreateParent[]=[];
@@ -432,7 +482,6 @@ export class SchemaDeployments {
     const completedAt=new Date().toISOString();
     const json=JSON.stringify({engine:batch.engine,completedAt,steps,message},null,2);
     const receipt:Receipt={json};
-    const plans=selected.map(s=>s.table);
     const {source,target}=plans[0].pair;
     if(source.connectionId!==target.connectionId && steps.every(s=>s.status==='applied') &&
         plans.every((p):p is CreatePlan=>p.mode==='create')){
