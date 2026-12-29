@@ -54,7 +54,7 @@ export async function checkCsvUpdates(registry: ConnectionRegistry, connectionId
   const owner = Object.assign(new EventEmitter(), { isDestroyed: () => false }) as unknown as WebContents;
   const approvals: unknown[] = [];
   let duringApproval: (() => Promise<void>) | undefined;
-  const imports = (connections: ConnectionRegistry) => new CsvImports(connections, async () => file, async (target, total, operation) => {
+  const imports = (connections: ConnectionRegistry) => new CsvImports(connections, async () => [file], async (target, total, operation) => {
     await duringApproval?.();
     approvals.push([target.table, total, operation]);
   });

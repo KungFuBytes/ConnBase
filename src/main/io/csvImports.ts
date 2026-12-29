@@ -8,7 +8,7 @@ import type {ConnectionRegistry} from '../drivers/registry';
 import {ProductionDeclined} from '../ipc/production';
 import {CsvInputError,scanCsv} from './csvStream';
 import type {IoJob} from './jobs';
-import {CsvReviews} from './csvReviews';
+import {CsvReviews,type CsvTaskStore} from './csvReviews';
 import {type ApproveCsv,CsvFailure,expired,unknownCommit,requireCsv,targetOf,readSample,readTarget,
   validateMapping,reporter} from './csvSource';
 
@@ -22,9 +22,9 @@ export class CsvImports {
   private readonly plans=new Map<string,Plan>();
   private readonly reviews:CsvReviews;
   private revision=0;
-  constructor(private registry:ConnectionRegistry,private pick:()=>Promise<string|undefined>,private approve:ApproveCsv,
-      saveReport?:()=>Promise<string|undefined>) {
-    this.reviews=new CsvReviews(registry,pick,approve,saveReport);
+  constructor(private registry:ConnectionRegistry,private pick:(multiple:boolean)=>Promise<string[]|undefined>,private approve:ApproveCsv,
+      saveReport?:()=>Promise<string|undefined>,tasks?:CsvTaskStore) {
+    this.reviews=new CsvReviews(registry,pick,approve,saveReport,tasks);
   }
 
   clear() {
@@ -94,9 +94,11 @@ export class CsvImports {
       };
       const {signature,columns}=await inspect();
       if(req.action==='preview'){
-        const file=await this.pick();
+        const paths=await this.pick(false);
         check();
-        if(!file) return {success:false,canceled:true};
+        if(!paths) return {success:false,canceled:true};
+        requireCsv(Array.isArray(paths) && paths.length===1,'严格追加每次只允许选择一份 CSV。');
+        const [file]=paths;
         const {digest,fields,total,sample}=await readSample(file,job,check);
         const token=this.remember({file,digest,total,fields,signature,owner,epoch,route,session,adapter,
           expires:Date.now()+10*60_000});

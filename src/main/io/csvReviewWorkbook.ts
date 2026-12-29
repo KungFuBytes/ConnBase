@@ -3,12 +3,12 @@ import { reviewLabels } from '../../shared/utils/importMapping';
 import { reviewRowWriter } from './reviewWorkbook';
 import { textWorkbook, WorkbookError } from './textWorkbook';
 
-type Summary = { keys: string[]; match: ImportMatch; counts: CsvReviewPage['counts']; filter: CsvReviewFilter };
+type Summary = { keys: string[]; match: ImportMatch; counts: CsvReviewPage['counts']; filter: CsvReviewFilter; grouped?:boolean };
 type Selected = ReadonlyMap<number, ReadonlySet<string>>;
 
-export function csvReviewWorkbook({ keys, match, counts, filter }: Summary, selected: Selected) {
+export function csvReviewWorkbook({ keys, match, counts, filter, grouped }: Summary, selected: Selected) {
   const book = textWorkbook();
-  const write = reviewRowWriter(book, match, selected, keys);
+  const write = reviewRowWriter(book, match, selected, keys, grouped);
   const scope = book.worksheet('对比范围', [24, 76]);
   const statuses = Object.keys(reviewLabels) as ImportDifference['status'][];
   const total = statuses.reduce((sum, status) => sum + counts[status], 0);

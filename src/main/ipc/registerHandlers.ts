@@ -1063,12 +1063,13 @@ export function registerIpcHandlers(params: {
     }
   });
 
-  const csvImports=new CsvImports(registry,async()=>{
+  const csvImports=new CsvImports(registry,async multiple=>{
     const win=getMainWindow();
     if(!win || win.isDestroyed()) throw Error('窗口已关闭。');
-    const result=await dialog.showOpenDialog(win,{title:'选择大文件 CSV',properties:['openFile','dontAddToRecent'],
+    const result=await dialog.showOpenDialog(win,{title:'选择大文件 CSV',
+      properties:multiple?['openFile','multiSelections','dontAddToRecent']:['openFile','dontAddToRecent'],
       filters:[{name:'CSV',extensions:['csv']}]});
-    return result.canceled?undefined:result.filePaths[0];
+    return result.canceled?undefined:result.filePaths;
   },async(target,total,mode)=>{
     await reviewWrite(target.connectionId,{database:target.database,table:[target.schema,target.table].filter(Boolean).join('.'),
       action:(mode==='update'?'CSV 更新已有记录':'CSV 严格追加')+' · '+total+' 行',
@@ -1079,7 +1080,7 @@ export function registerIpcHandlers(params: {
     const result=await dialog.showSaveDialog(win,{title:'导出 CSV 核对结果',defaultPath:'CSV 核对报告.xlsx',
       filters:[{name:'Excel',extensions:['xlsx']}],properties:['dontAddToRecent','showOverwriteConfirmation']});
     return result.canceled?undefined:result.filePath;
-  });
+  },store);
   powerMonitor.on('lock-screen',()=>csvImports.clear());
   powerMonitor.on('suspend',()=>csvImports.clear());
   app.on('before-quit',()=>csvImports.clear());

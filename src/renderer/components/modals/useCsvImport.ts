@@ -76,6 +76,8 @@ export function useCsvImport(target: CsvTarget, enabled: boolean) {
     setStopping(false);
     setCommitting(false);
     setProgress(action === 'export-review' ? '请选择 Excel 保存位置…'
+      : action === 'save-review' ? '正在保存续做任务…'
+      : action === 'review-task' || action === 'forget-review' ? '正在读取本机任务…'
       : action === 'apply' ? '正在准备全量校验…' : action === 'compare' ? '正在核对差异…'
       : action === 'update' ? '正在复核原值…' : action === 'page' ? '正在读取差异页…' : '请选择 UTF-8 CSV 文件…');
     try {
@@ -84,8 +86,8 @@ export function useCsvImport(target: CsvTarget, enabled: boolean) {
       const result = await io.importCsvStream({
         ...target, format: 'csv', requestId, ...command,
       });
-      // Export borrows the report. Cancellation and save failures do not consume it.
-      if (action === 'export-review') {
+      // Saving a task or report borrows the lease. Neither grants permission to update.
+      if (action === 'export-review' || action === 'save-review') {
         const retained = result.reviewExpired ? undefined : previous;
         if (active.current !== job) {
           release(retained);
@@ -95,7 +97,7 @@ export function useCsvImport(target: CsvTarget, enabled: boolean) {
         return result;
       }
       const token = action === 'page' ? command.token :
-        action === 'preview' || action === 'review-preview' ? result.preview?.token :
+        action === 'preview' || action === 'review-preview' || action === 'resume-review' ? result.preview?.token :
         action === 'compare' && result.success ? result.csvReview?.token :
         (action === 'apply' || action === 'compare') && result.canRemap ? command.token : undefined;
       const next: Grant | undefined = token ? { action: cleanup, token } : undefined;
@@ -110,7 +112,7 @@ export function useCsvImport(target: CsvTarget, enabled: boolean) {
       grant.current = next;
       return result;
     } catch (error) {
-      if (action === 'export-review' && active.current === job) grant.current = previous;
+      if ((action === 'export-review' || action === 'save-review') && active.current === job) grant.current = previous;
       else release(previous);
       if (active.current === job) throw error;
     } finally {

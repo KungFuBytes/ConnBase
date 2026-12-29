@@ -9,13 +9,15 @@ import type { ConnectionRegistry } from '../drivers/registry';
 import { exactScalar, keyOf, type BusinessScope } from './businessImport';
 import { ComparisonSpool } from './comparisonSpool';
 import { csvReviewWorkbook } from './csvReviewWorkbook';
-import { CsvInputError, scanCsv } from './csvStream';
+import { CsvInputError } from './csvStream';
+import { CsvFailure } from './csvSource';
+import { type CsvReviewFile, scanReviewFiles } from './csvReviewFiles';
 import { compareImport, readImportKey } from './importReview';
 import type { IoJob } from './jobs';
 import { WorkbookError } from './textWorkbook';
 
 type Options = {
-  file: string; digest: string; total: number;
+  files: CsvReviewFile[]; total: number;
   req: ImportTarget; registry: ConnectionRegistry; columns: ColumnMeta[];
   sources: string[]; mapping: ImportMapping[]; match: ImportMatch;
   keys: string[]; primary: string[]; job: IoJob; check: () => void;
@@ -45,7 +47,7 @@ export class CsvReviewStore {
   private closed = false;
 
   private constructor(private spool: ComparisonSpool<Entry>, private match: ImportMatch,
-    private primary: string[], private keys: string[]) {}
+    private primary: string[], private keys: string[], private grouped:boolean) {}
 
   private primaryOf(identity?: Values) {
     ensure(identity && Object.keys(identity).length === this.primary.length && this.primary.every(k =>
@@ -54,13 +56,8 @@ export class CsvReviewStore {
   }
 
   static async create(options: Options): Promise<CsvReviewStore> {
-    const { file, digest, total, req, registry, columns, sources, mapping, match, keys, primary, job } = options;
+    const { files, total, req, registry, columns, sources, mapping, match, keys, primary, job } = options;
     const check = () => { job.signal.throwIfAborted(); options.check(); };
-    const verify = (result: Awaited<ReturnType<typeof scanCsv>>) => {
-      check();
-      ensure(result.digest === digest && result.total === total &&
-        result.fields.length === sources.length && result.fields.every((name, i) => name === sources[i]), changed);
-    };
     let store: CsvReviewStore | undefined;
     try {
       check();
@@ -80,7 +77,7 @@ export class CsvReviewStore {
       // can only disqualify both records, never authorize an extra update.
       const seen = new Map<string, boolean>();
       let scanned = 0;
-      verify(await scanCsv(file, job.signal, async batch => {
+      await scanReviewFiles(files,sources,total,job.signal,async batch => {
         ensure(scanned + batch.length <= total, changed);
         for (const entry of batch) {
           const row = readImportKey(entry, keys, keyMappings);
@@ -90,13 +87,13 @@ export class CsvReviewStore {
         }
         scanned += batch.length;
         job.progress('preview', scanned, total * 2);
-      }, check));
+      }, check);
 
       const actualKeys = new Set<string>();
       const mode = structuredClone(match);
-      const review = new CsvReviewStore(await ComparisonSpool.create<Entry>(256 * mib), mode, [...primary], [...keys]);
+      const review = new CsvReviewStore(await ComparisonSpool.create<Entry>(256 * mib), mode, [...primary], [...keys],files.length>1);
       store = review;
-      verify(await scanCsv(file, job.signal, async batch => {
+      await scanReviewFiles(files,sources,total,job.signal,async batch => {
         ensure(review.states.length + batch.length <= total, changed);
         const scope: BusinessScope = { keys, primary, identities: new Map(), signal: job.signal };
         const result = await compareImport(req, registry, columns, batch, sources, mapping, match, check, scope, key => {
@@ -122,7 +119,7 @@ export class CsvReviewStore {
           review.counts[row.status]++;
         }
         job.progress('preview', total + review.states.length, total * 2);
-      }, check));
+      }, check);
       ensure(review.states.length === total, changed);
       await review.spool.flush();
       check();
@@ -131,7 +128,7 @@ export class CsvReviewStore {
       await store?.close();
       job.signal.throwIfAborted();
       if (error instanceof CsvReviewError) throw error;
-      if (error instanceof CsvInputError) throw new CsvReviewError(error.message);
+      if (error instanceof CsvInputError || error instanceof CsvFailure) throw new CsvReviewError(error.message);
       throw new CsvReviewError('CSV 核对未完成，请检查字段映射、匹配键、读取权限和临时磁盘空间。');
     }
   }
@@ -229,7 +226,7 @@ export class CsvReviewStore {
     progress(0, matched);
     active();
     try {
-      const book = csvReviewWorkbook({ keys: this.keys, match: this.match, counts: this.counts, filter }, selected);
+      const book = csvReviewWorkbook({ keys: this.keys, match: this.match, counts: this.counts, filter, grouped:this.grouped }, selected);
       for await (const entries of this.blocks(0, matched, mask)) {
         active();
         for (const { row } of entries) {

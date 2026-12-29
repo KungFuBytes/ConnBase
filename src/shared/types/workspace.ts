@@ -131,11 +131,15 @@ export interface ImportMapping {
 }
 
 export type ImportMode = 'append' | 'update';
+export interface CsvTaskInfo { revision:string; updatedAt:string; total:number; fileCount:number }
 export type CsvStreamRequest = ImportTarget & {format:'csv';requestId:string} & (
   | {action:'preview'}
   | {action:'apply';token:string;mapping:ImportMapping[]}
   | {action:'discard';token:string}
   | {action:'review-preview'}
+  | {action:'review-task'}
+  | {action:'save-review';token:string}
+  | {action:'resume-review'|'forget-review';revision:string}
   | {action:'compare';token:string;mapping:ImportMapping[];match:ImportMatch}
   | {action:'page';token:string;page:number;filter:CsvReviewFilter}
   | {action:'export-review';token:string;filter:CsvReviewFilter;selection:ImportSelection[]}
@@ -176,10 +180,13 @@ export type ImportRequest = ImportTarget & (
   | { action: 'recheck' | 'update'; token: string; selection: ImportSelection[] }
 );
 
+export interface CsvSourceLocation { file: string; row: number }
+
 export interface ImportDifference {
   /** Selection identity across the entire batch. Display source for workbooks. */
   position: number;
   source?: ImportSource;
+  csvSource?: CsvSourceLocation;
   matchValues: Record<string, unknown>;
   status: 'changed' | 'unchanged' | 'unmatched' | 'duplicate' | 'missing' | 'conflict' | 'invalid';
   cells: { field: string; original: unknown; proposed: unknown }[];
@@ -195,6 +202,7 @@ export interface ImportReview {
 
 export type CsvReviewFilter = 'all' | ImportDifference['status'];
 export interface CsvReviewPage extends ImportReview {
+  savedTask?: CsvTaskInfo;
   page: number;
   pageSize: number;
   filter: CsvReviewFilter;
@@ -209,7 +217,8 @@ export interface ImportPreview {
   total: number;
   selectedSheets?: string[];
   columnLinks?: ExcelColumnLink[];
-  sample: { position: number; source?: ImportSource; values: Record<string, unknown> }[];
+  csvFiles?: { name: string; total: number }[];
+  sample: { position: number; source?: ImportSource; csvSource?: CsvSourceLocation; values: Record<string, unknown> }[];
   mapping: ImportMapping[];
   columns?: ColumnMeta[];
   script?: string;
@@ -224,6 +233,8 @@ export interface ImportResult {
   preview?: ImportPreview;
   review?: ImportReview;
   csvReview?: CsvReviewPage;
+  csvTask?: CsvTaskInfo;
+  resumeMatch?: ImportMatch;
   exportedCount?: number;
   reviewExpired?: boolean;
   canRemap?: boolean;

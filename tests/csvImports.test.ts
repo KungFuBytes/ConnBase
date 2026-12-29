@@ -35,7 +35,7 @@ function setup(){
   const session={adapter,config};
   const registry={getSession:()=>session,getSqlAdapter:()=>adapter};
   const origin=owner();
-  const pick=vi.fn(async()=>file);
+  const pick=vi.fn(async()=>[file]);
   const approve=vi.fn(async()=>{});
   const service=new CsvImports(registry as never,pick,approve);
   const abort=new AbortController();

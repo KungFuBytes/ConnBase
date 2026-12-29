@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto';
-import { lstat } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import { basename, extname } from 'node:path';
 import type { WebContents } from 'electron';
-import type { CsvStreamRequest, ImportMatch, ImportResult } from '../../shared/types/workspace';
+import type { CsvStreamRequest, CsvTaskInfo, ImportMapping, ImportMatch, ImportResult } from '../../shared/types/workspace';
+import type { AppStore } from '../storage/appStore';
+import { csvTaskInfo, type StoredCsvTask } from '../storage/csvTasks';
 import type { TransferTable } from '../../shared/types/transfer';
 import { checkMapping, checkUpdateFields } from '../../shared/utils/importMapping';
 import type { ConnectionRegistry } from '../drivers/registry';
@@ -10,39 +11,38 @@ import { ProductionDeclined } from '../ipc/production';
 import { updateBusiness, type BusinessScope } from './businessImport';
 import { tableGeneration } from './comparisonMapping';
 import { CsvReviewError, CsvReviewStore } from './csvReviewStore';
-import { type ApproveCsv, CsvFailure, expired, readSample, readTarget, reporter, requireCsv,
+import { type ApproveCsv, CsvFailure, expired, readTarget, reporter, requireCsv,
   unknownCommit, validateMapping } from './csvSource';
-import { CsvInputError, scanCsv } from './csvStream';
+import { CsvInputError } from './csvStream';
+import { type CsvReviewFile, previewCsvFiles, scanReviewFiles, verifyCsvFiles } from './csvReviewFiles';
 import { publishFile } from './importExport';
 import { tableUniqueKeys } from './importKeys';
 import { verifyUpdates } from './importReview';
 import type { IoJob } from './jobs';
 
 type Request = Exclude<CsvStreamRequest, { action:'apply'|'preview'|'discard' }>;
-type Reviewed = { match:ImportMatch; keys:string[]; primary:string[]; store:CsvReviewStore; restriction?:string };
+export type CsvTaskStore=Pick<AppStore,'connectionRevision'|'csvTask'|'changeCsvTask'>;
+type Reviewed = { match:ImportMatch; mapping:ImportMapping[]; keys:string[]; primary:string[]; store:CsvReviewStore; restriction?:string };
 type Source = {
-  file:string; identity:string; digest:string; total:number; fields:string[]; signature:string;
+  files:CsvReviewFile[]; total:number; fields:string[]; signature:string;
   session:object; adapter:object; config:string; owner:WebContents; epoch:number; route:string; expires:number;
-  reviewed?:Reviewed;
+  reviewed?:Reviewed; saved?:CsvTaskInfo; binding?:string;
 };
 type Lease = Source & { detach:()=>void; release:()=>void };
 const changed = '目标表、唯一键或价格等原值已变化，请重新核对。';
 const denied = '无法核实目标表身份或写入权限，仅可核对。';
 const message = '无法完成 CSV 核对，请检查目标表、连接器和读取权限。';
 const lifetime = 10 * 60_000;
-
-async function fileIdentity(path:string) {
-  const st=await lstat(path,{bigint:true});
-  requireCsv(st.isFile());
-  return [st.dev,st.ino,st.size,st.ctimeNs,st.mtimeNs].join('/');
-}
+const staleTask='续做任务不存在或已变化，请重新查看。';
+const changedTask='连接、驱动或目标列与原任务不符，请新建核对。';
+const fileSet=(files:CsvReviewFile[])=>files.map(f=>f.digest).sort();
 
 // The renderer receives file positions and review cells only. Neither a path nor
 // a proposed value supplied by the renderer may be used to construct an update.
 export class CsvReviews {
   private readonly plans=new Map<string,Lease>();
-  constructor(private registry:ConnectionRegistry,private pick:()=>Promise<string|undefined>,
-    private approve:ApproveCsv,private saveReport?:()=>Promise<string|undefined>) {}
+  constructor(private registry:ConnectionRegistry,private pick:(multiple:boolean)=>Promise<string[]|undefined>,
+    private approve:ApproveCsv,private saveReport?:()=>Promise<string|undefined>,private tasks?:CsvTaskStore) {}
 
   clear() {
     for(const plan of this.plans.values()) plan.release();
@@ -82,7 +82,7 @@ export class CsvReviews {
       const {connectionId:id}=target;
       const route=JSON.stringify([req.dbType,target]);
       // Reserve synchronously. No other call may submit a page token being checked.
-      if(req.action!=='review-preview') {
+      if('token' in req) {
         const plan=this.plans.get(req.token);
         requireCsv(plan && plan.owner===owner && plan.epoch===epoch && plan.route===route);
         const {detach,release,...source}=plan;
@@ -103,6 +103,32 @@ export class CsvReviews {
           reserved.adapter===adapter && reserved.config===policy);
       };
       const check=()=>{signal.throwIfAborted();live();};
+      if(req.action==='review-task' || req.action==='forget-review') {
+        check();
+        const saved=this.tasks?.csvTask(target);
+        requireCsv(this.tasks && saved,staleTask);
+        if(req.action==='review-task') return {success:true,csvTask:csvTaskInfo(saved)};
+        requireCsv(req.revision===saved.revision,staleTask);
+        this.tasks.changeCsvTask(target,saved.revision);
+        return {success:true};
+      }
+      if(req.action==='save-review') {
+        requireCsv(reserved?.reviewed && reserved.binding && this.tasks);
+        check();
+        const task:StoredCsvTask={target,binding:reserved.binding,total:reserved.total,digests:fileSet(reserved.files),
+          revision:randomUUID(),updatedAt:new Date().toISOString(),match:reserved.reviewed.match,mapping:reserved.reviewed.mapping};
+        let result:ImportResult;
+        try {
+          this.tasks.changeCsvTask(target,reserved.saved?.revision,task);
+          reserved.saved=csvTaskInfo(task);
+          result={success:true,csvTask:reserved.saved};
+        } catch {
+          result={success:false,error:'保存失败。请检查任务是否已变化、存储空间和数量上限（20 份）。'};
+        }
+        this.keep(reserved,req.token);
+        dispose=undefined;
+        return result;
+      }
       if(req.action==='export-review') {
         requireCsv(reserved?.reviewed && this.saveReport);
         const {store,restriction}=reserved.reviewed;
@@ -157,25 +183,45 @@ export class CsvReviews {
         check();
         const proof=JSON.stringify([signature,keys.stamp,generation]);
         if(reserved) requireCsv(proof===reserved.signature,changed);
-        return {columns,options:keys.options,generation,proof};
+        // A saved mapping is a starting point only. Rebuild the live proof,
+        // including the current table generation, for every new comparison.
+        const binding=this.tasks && createHash('sha256').update(JSON.stringify([
+          this.tasks.connectionRevision(id),session.driver,session.jump,req.dbType,signature,keys.options,
+        ])).digest('hex');
+        if(reserved) requireCsv(binding===reserved.binding,changedTask);
+        return {columns,options:keys.options,generation,proof,binding};
       };
-      if(req.action==='review-preview') {
-        const file=await this.pick();
+      if(req.action==='review-preview' || req.action==='resume-review') {
+        const saved=this.tasks?.csvTask(target);
+        const restore=req.action==='resume-review';
+        if(restore) requireCsv(saved && saved.revision===req.revision,staleTask);
+        const paths=await this.pick(true);
         check();
-        if(!file) return {success:false,canceled:true};
-        const identity=await fileIdentity(file);
-        const {sample,digest,fields,total}=await readSample(file,job,check,100_000);
-        requireCsv(await fileIdentity(file)===identity);
-        const {columns,options,proof}=await inspect();
+        if(!paths) return {success:false,canceled:true};
+        const {sample,files,fields,total}=await previewCsvFiles(paths,job,check);
+        const {columns,options,proof,binding}=await inspect();
+        if(restore) {
+          requireCsv(saved && saved.revision===this.tasks?.csvTask(target)?.revision,staleTask);
+          requireCsv(saved.binding===binding,changedTask);
+          requireCsv(saved.total===total && JSON.stringify(fileSet(files))===JSON.stringify(saved.digests),
+            'CSV 文件数量或内容与已保存任务不符，请重新选择原文件。');
+          requireCsv(fields.length===saved.mapping.length && fields.every(f=>saved.mapping.some(m=>m.source===f)),changedTask);
+        }
+        check();
         const token=randomUUID();
-        this.keep({file,identity,digest,fields,total,signature:proof,session,adapter,config:policy,
+        this.keep({files,fields,total,signature:proof,session,adapter,config:policy,binding,saved:saved && csvTaskInfo(saved),
           owner,epoch,route,expires:Date.now()+lifetime},token);
-        return {success:true,filePath:basename(file),preview:{token,total,columns,uniqueKeys:options,sample,
-          mapping:fields.map(source=>({source,conversion:'preserve',target:columns.some(c=>c.name===source)?source:''}))}};
+        const csvFiles=files.map(({file,total})=>({name:basename(file),total}));
+        const filePath=files.length===1?csvFiles[0].name:files.length+' 份 CSV';
+        return {success:true,filePath,...(restore && saved && {resumeMatch:saved.match}),
+          preview:{token,total,columns,uniqueKeys:options,sample,
+          ...(files.length>1 && {csvFiles}),
+          mapping:restore && saved ? fields.map(source=>saved.mapping.find(m=>m.source===source)!) :
+            fields.map(source=>({source,conversion:'preserve',target:columns.some(c=>c.name===source)?source:''}))}};
       }
       requireCsv(reserved);
       const plan=reserved;
-      requireCsv(await fileIdentity(plan.file)===plan.identity);
+      await verifyCsvFiles(plan.files,check);
       const {columns,options,generation}=await inspect();
       if(req.action==='compare') {
         const {mapping,match}=req;
@@ -194,17 +240,18 @@ export class CsvReviews {
           this.keep(plan,req.token);
           return {success:false,canRemap:true,error:error instanceof Error?error.message:'请核对字段映射。'};
         }
-        const store=await CsvReviewStore.create({file:plan.file,digest:plan.digest,total:plan.total,req,
+        const store=await CsvReviewStore.create({files:plan.files,total:plan.total,req,
           registry:this.registry,columns,sources:plan.fields,mapping,match,keys,primary,job,check});
         dispose=store;
-        requireCsv(await fileIdentity(plan.file)===plan.identity);
+        await verifyCsvFiles(plan.files,check);
         await inspect();
         const token=randomUUID();
         const csvReview=await store.page(token,1,'all',check);
         check();
         const restriction=csvReview.writeRestriction || (!generation?denied:undefined);
         if(restriction) csvReview.writeRestriction=restriction;
-        this.keep({...plan,reviewed:{match,keys,primary,store,restriction},expires:Date.now()+lifetime},token);
+        if(plan.saved) csvReview.savedTask=plan.saved;
+        this.keep({...plan,reviewed:{match,mapping,keys,primary,store,restriction},expires:Date.now()+lifetime},token);
         dispose=undefined;
         return {success:true,csvReview};
       }
@@ -218,12 +265,11 @@ export class CsvReviews {
         check();
         const report=reporter(job,'preview');
         let count=0;
-        const {total,digest}=await scanCsv(plan.file,signal,async batch=>{
+        await scanReviewFiles(plan.files,plan.fields,plan.total,signal,async batch=>{
           count+=batch.length;
           requireCsv(count<=plan.total);
           report(count,plan.total);
         },check);
-        requireCsv(total===plan.total && digest===plan.digest && await fileIdentity(plan.file)===plan.identity);
         await inspect();
         const result=await verifyUpdates(req,this.registry,{token:req.token,rows,match},req.selection,check,scope);
         check();
@@ -235,12 +281,12 @@ export class CsvReviews {
       await this.approve(target,rows.length,'update');
       const updates=await verify();
       await inspect();
-      requireCsv(await fileIdentity(plan.file)===plan.identity);
+      await verifyCsvFiles(plan.files,check);
       check();
       const importedCount=await updateBusiness(req,this.registry,scope,updates,check,job);
       return {success:true,importedCount};
     } catch(error) {
-      if(req.action==='export-review') return {success:false,reviewExpired:true,error:expired};
+      if(req.action==='export-review' || req.action==='save-review') return {success:false,reviewExpired:true,error:expired};
       if(error instanceof Error && error.message===unknownCommit) return {success:false,error:unknownCommit};
       if(signal.aborted || error instanceof ProductionDeclined) return {success:false,canceled:true};
       return {success:false,error:error instanceof CsvFailure || error instanceof CsvReviewError ||

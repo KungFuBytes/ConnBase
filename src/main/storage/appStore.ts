@@ -7,6 +7,7 @@ import { DEFAULT_GROUPS, isLabelName, labelKey, normalizeTagNames } from '../../
 import { assertLocalSource, isConnection, isConnectionGroup, parseConnectionExport } from './exportConnection';
 import { CryptoStore } from '../security/cryptoStore';
 import { pinRevision, validObjectPins, type StoredObjectPin } from './objectPins';
+import { csvTargetKey, validCsvTasks, type StoredCsvTask } from './csvTasks';
 import {
   updateActivityArchive, validActivityArchives, type ArchiveCommand, type ArchiveScope, type StoredActivityArchive,
 } from './activityArchive';
@@ -20,6 +21,7 @@ import {
 } from './connectionVault';
 
 interface PersistedState {
+  csvTasks?: StoredCsvTask[];
   objectPins?: StoredObjectPin[];
   transferRecoveries?: StoredTransferRecovery[];
   activityArchives?: StoredActivityArchive[];
@@ -118,11 +120,12 @@ export class AppStore {
       const parsed = JSON.parse(this.crypto.openWorkspace(raw)) as PersistedState;
       if (parsed?.version !== STORE_VERSION ||
           !Object.keys(parsed).every(key => ['version', 'connections', 'groups', 'tagNames', 'history', 'snippets',
-            'settings', 'objectPins', 'transferRecoveries', 'activityArchives'].includes(key)) ||
+            'settings', 'objectPins', 'transferRecoveries', 'activityArchives', 'csvTasks'].includes(key)) ||
           !Array.isArray(parsed.connections) ||
           !parsed.connections.every(isStoredConnection) ||
           !validObjectPins(parsed.objectPins, parsed.connections) ||
           !validTransferRecoveries(parsed.transferRecoveries, parsed.connections) ||
+          !validCsvTasks(parsed.csvTasks, parsed.connections) ||
           !validActivityArchives(parsed.activityArchives, parsed.connections) ||
           new Set(parsed.connections.map(c => c.config.id)).size !== parsed.connections.length ||
           !Array.isArray(parsed.groups) ||
@@ -252,6 +255,7 @@ export class AppStore {
       throw new Error('请先在其他连接中解除对这台共享跳板机的引用。');
     }
     this.commit({ ...this.state, connections: this.state.connections.filter(c => c.config.id !== id),
+      csvTasks: this.state.csvTasks?.filter(task=>task.target.connectionId!==id),
       activityArchives: this.state.activityArchives?.filter(entry => entry.connectionId !== id),
       transferRecoveries: this.state.transferRecoveries?.filter(record => !record.entries.some(({ item }) =>
         item.source.connectionId === id || item.target.connectionId === id)),
@@ -267,6 +271,23 @@ export class AppStore {
 
   connectionRevision(id: string): string {
     return pinRevision(this.state.connections, id);
+  }
+
+  csvTask(target:StoredCsvTask['target']) {
+    const key=csvTargetKey(target);
+    return structuredClone(this.state.csvTasks?.find(task=>csvTargetKey(task.target)===key));
+  }
+
+  changeCsvTask(target:StoredCsvTask['target'],revision:string|undefined,value?:StoredCsvTask) {
+    const state=this.state,key=csvTargetKey(target);
+    if (this.csvTask(target)?.revision!==revision || (!value && !revision)) throw Error('续做任务已变化。');
+    const next=(state.csvTasks??[]).filter(task=>csvTargetKey(task.target)!==key);
+    if (value) {
+      if (csvTargetKey(value.target)!==key) throw Error('续做目标不一致。');
+      next.unshift(structuredClone(value));
+    }
+    if (!validCsvTasks(next,state.connections)) throw Error('CSV 续做任务无效或已达上限。');
+    this.commit({...state,csvTasks:next});
   }
 
   listTransferRecoveries(): StoredTransferRecovery[] {

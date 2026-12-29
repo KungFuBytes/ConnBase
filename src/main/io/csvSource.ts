@@ -16,14 +16,16 @@ export function requireCsv(ok:unknown,message=expired):asserts ok {
 }
 export function targetOf(req:CsvStreamRequest):TransferTable {
   const fields=['action','requestId','connectionId','database','schema','tableOrCollection','dbType','format'];
-  if(req.action!=='preview' && req.action!=='review-preview') fields.push('token');
+  if(req.action==='resume-review' || req.action==='forget-review') fields.push('revision');
+  else if(req.action!=='preview' && req.action!=='review-preview' && req.action!=='review-task') fields.push('token');
   if(req.action==='compare') fields.push('mapping','match');
   if(req.action==='page') fields.push('page','filter');
   if(req.action==='export-review') fields.push('filter','selection');
   if(req.action==='update') fields.push('selection');
   if(req.action==='apply') fields.push('mapping');
   const {connectionId,database,schema,tableOrCollection:table,dbType}=req;
-  requireCsv(['preview','apply','discard','review-preview','compare','page','export-review','update','discard-review'].includes(req.action) && req.format==='csv' &&
+  requireCsv(['preview','apply','discard','review-preview','review-task','resume-review','save-review','forget-review',
+    'compare','page','export-review','update','discard-review'].includes(req.action) && req.format==='csv' &&
     ['mysql','postgresql','sqlite'].includes(dbType) && Object.keys(req).every(k=>fields.includes(k)) &&
     (schema===undefined || dbType==='postgresql') &&
     [connectionId,database,table,...(schema===undefined?[]:[schema])].every(n=>

@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Upload } from 'lucide-react';
 import type { DbType } from '../../../shared/types/connection';
-import type { ExcelColumnLink } from '../../../shared/types/workspace';
+import type { CsvTaskInfo, ExcelColumnLink } from '../../../shared/types/workspace';
 import type { CsvReviewPage, ImportFormat, ImportMapping, ImportMatch, ImportMode, ImportPreview, ImportRequest, ImportReview, ImportSelection, ImportWorkbook } from '../../../shared/types/workspace';
 import { formatError } from '../../../shared/utils/formatters';
 import { checkCsvMapping, checkMapping, checkUpdateFields, convertImportValue, importConversions, mapCsvRow, mapImportRow } from '../../../shared/utils/importMapping';
@@ -114,6 +114,8 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
   const canStream = canCheckCsv && !readOnly && !connection?.readOnly;
   const streamEnabled = streaming && (checkingCsv ? canCheckCsv : canStream);
   const [csvReview, setCsvReview] = useState<CsvReviewPage>();
+  const [savedCsv, setSavedCsv] = useState<CsvTaskInfo>();
+  const [forgetCsv, setForgetCsv] = useState(false);
   const [review, setReview] = useState<ImportReview>();
   const writeRestriction = review?.writeRestriction || (readOnly || connection?.readOnly ? '只读连接仅可核对差异或导出报告。' : '');
   const [index, setIndex] = useState(0);
@@ -137,10 +139,47 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
 
   function clearPreview() {
     if (streaming) csv.discard();
+    setSavedCsv(undefined);
+    setForgetCsv(false);
     setCsvReview(undefined);
     clearMapping();
     setWorkbook(undefined);
     setFilePath('');
+  }
+
+  async function csvTask(action: 'review-task' | 'resume-review' | 'forget-review') {
+    if (!checkingCsv || preview || busy || (action !== 'review-task' && !savedCsv)) return;
+    setBusy(true);
+    setError('');
+    setForgetCsv(false);
+    try {
+      const result = await csv.run(action === 'review-task' ? { action } : { action, revision: savedCsv!.revision });
+      if (!mounted.current || !result || result.canceled) return;
+      if (!result.success) {
+        setSavedCsv(undefined);
+        return setError(result.error || '无法读取续做任务。');
+      }
+      if (action === 'forget-review') {
+        setSavedCsv(undefined);
+        pushToast({ level: 'success', title: '已移除本机核对任务' });
+      } else if (action === 'review-task') {
+        setSavedCsv(result.csvTask);
+      } else {
+        if (!result.preview || !result.resumeMatch || result.preview.total !== savedCsv!.total) {
+          clearPreview();
+          return setError('任务与文件不一致，请重新核对。');
+        }
+        setPreview(result.preview);
+        setMapping(result.preview.mapping);
+        setMatch(result.resumeMatch);
+        setFilePath(result.filePath ?? '');
+        setIndex(0);
+      }
+    } catch {
+      setError('无法读取本机续做任务，请重新核对。');
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
   }
 
   function changeField(i: number, patch: Partial<ImportMapping>) {
@@ -208,6 +247,8 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
         return;
       }
       if (action === 'preview' || action === 'sheets') {
+        setSavedCsv(undefined);
+        setForgetCsv(false);
         if (!res.preview) throw new Error('未收到文件预览。');
         if (format === 'xlsx' && (res.review || res.preview.token === workbook?.token ||
             (action === 'sheets' && res.filePath !== undefined && res.filePath !== filePath) ||
@@ -319,6 +360,8 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
               : format === 'json' ? 'UTF-8，单个对象或对象数组。长编号和高精度金额请用双引号。' : '仅执行可信来源的 SQL 文件。'}>
               <Select value={format} disabled={busy} onChange={e => {
                 setFormat(e.target.value as ImportFormat);
+                setSavedCsv(undefined);
+                setForgetCsv(false);
                 if (e.target.value === 'xlsx') setChoice('update');
                 else if (streaming || e.target.value === 'sql') setChoice(readOnly ? 'update' : 'append');
                 setError('');
@@ -332,7 +375,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
             {isSqlDb(dbType) && format !== 'sql' && (
               <Field label="导入方式" hint={mode === 'update' ? '预览后可选择完整主键或可用的唯一索引。空白字段默认保留原值，不新增记录。' : undefined}>
                 <Select disabled={busy || format === 'xlsx' || (readOnly && !canCheckCsv)} value={choice}
-                  onChange={e => { setChoice(e.target.value as ImportChoice); setError(''); }}>
+                  onChange={e => { setChoice(e.target.value as ImportChoice); setSavedCsv(undefined); setForgetCsv(false); setError(''); }}>
                   {!readOnly && <option value="append">追加记录</option>}
                   {canStream && <option value="stream">大文件严格追加</option>}
                   {canCheckCsv && <option value="stream-review">大文件核对已有记录</option>}
@@ -341,7 +384,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
               </Field>
             )}
             <p className="text-xs text-[var(--cb-secondary)]">
-              {checkingCsv ? '文件最多 1 GiB、10 万条、256 列，每条记录最多 256 KiB。目标表须有主键。'
+              {checkingCsv ? '可多选 1 至 32 份 CSV，按列名合并查重。列名须一致，顺序不限。文件合计最多 1 GiB、10 万条，每份最多 256 列，每条记录最多 256 KiB。目标表须有主键。'
                 : streaming ? '文件最多 1 GiB，最多 256 列，每条记录最多 256 KiB。须显式映射完整主键，主键值不能为空。'
                 : format === 'xlsx' ? '文件最多 8 MiB，解压后最多 32 MiB，最多 128 列。'
                 : mode === 'update' ? '文件最多 32 MiB，一次最多核对 10,000 条。' : '文件最多 32 MiB。'}
@@ -357,6 +400,12 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
                 }}>重新选择工作表</Button>}
                 <Button size="sm" disabled={busy} onClick={clearPreview}>{format === 'xlsx' ? '重新选择文件' : '重新选择'}</Button>
               </div>
+              {checkingCsv && savedCsv && <p className="text-xs">已恢复映射和匹配键。请再次核对差异，已更新到相同值的字段不会再被选中。</p>}
+              {checkingCsv && preview.csvFiles && <details open className="text-xs break-all">
+                <summary>合并查重 · {preview.csvFiles.length} 份文件</summary>
+                <div className="max-h-24 overflow-auto">{preview.csvFiles.map(({name,total}) =>
+                  <p key={name}>{name} · {total.toLocaleString()} 条</p>)}</div>
+              </details>}
               {preview.selectedSheets && <p className="text-xs break-all">已选工作表 · {preview.selectedSheets.join('、')}</p>}
               {!!preview.columnLinks?.length && <details className="text-xs break-all">
                 <summary>已确认的异名列 · {preview.columnLinks.length} 列</summary>
@@ -395,6 +444,7 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
                       <Select size="sm" aria-label="切换预览记录" value={index} disabled={busy} onChange={e => setIndex(Number(e.target.value))}>
                         {preview.sample.map((row, i) => (
                           <option key={row.position} value={i}>{row.source ? excelLocation(row.source)
+                            : row.csvSource ? row.csvSource.file + ' · 第 ' + row.csvSource.row + ' 行'
                             : '预览第 ' + row.position + (format === 'json' ? ' 项' : ' 行')}</option>
                         ))}
                       </Select>
@@ -454,8 +504,21 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
               )}
             </>
           )}
+          {checkingCsv && !preview && savedCsv && <div className="space-y-2 break-all">
+            <p>本机任务 · {new Date(savedCsv.updatedAt).toLocaleString()} · {savedCsv.fileCount} 份 CSV · {savedCsv.total.toLocaleString()} 条</p>
+            <p>请重新选择全部原文件。按内容核验后恢复字段映射和匹配键，重新计算差异。</p>
+            <div className="cbui-row">
+              {forgetCsv ? <>
+                <Button size="sm" disabled={busy} onClick={() => setForgetCsv(false)}>保留任务</Button>
+                <Button size="sm" disabled={busy} onClick={() => csvTask('forget-review')}>确认移除本机任务</Button>
+              </> : <>
+                <Button size="sm" disabled={busy} onClick={() => csvTask('resume-review')}>重选原文件并恢复映射</Button>
+                <Button size="sm" disabled={busy} onClick={() => setForgetCsv(true)}>移除任务</Button>
+              </>}
+            </div>
+          </div>}
           {checkingCsv && <Alert>
-            按完整主键或业务唯一键逐批核对。匹配键只保留原值或转为文本，文件中重复的匹配键全部排除。
+            按完整主键或业务唯一键逐批核对。匹配键只保留原值或转为文本，所有文件中重复的匹配键全部排除。
             {readOnly || connection?.readOnly ? '只读连接仅可查看差异。' : '只更新已勾选的差异字段，不新增或删除记录。'}
           </Alert>}
           {choice === 'stream' && <Alert tone="warning">
@@ -469,6 +532,8 @@ function ImportDialog({ connectionId, dbType, database, schema, tableOrCollectio
           <span role="status" aria-label="导入进度" className="flex-1 min-w-0 text-xs">{csv.progress}</span>
           <Button onClick={csv.stop} disabled={csv.stopping || csv.committing}>停止导入</Button>
         </> : <>
+          {checkingCsv && !preview && !savedCsv &&
+            <Button onClick={() => csvTask('review-task')} disabled={busy}>继续上次核对</Button>}
           <Button onClick={onClose} disabled={busy}>取消</Button>
           <Button variant="primary" busy={busy} disabled={!ready}
             onClick={() => submit(!preview ? 'preview' : mode === 'update' ? 'compare' : 'apply')}>

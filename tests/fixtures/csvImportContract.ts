@@ -30,7 +30,7 @@ export async function checkCsvImport(registry:ConnectionRegistry,connectionId:st
     {source:'编号',target:'item_id',conversion:'integer'},{source:'名称',target:'label',conversion:'text'}];
   const lines=['\ufeff批次,编号,名称',...Array.from({length:259},(_,i)=>'7,'+i+',"商品 ""00'+i+'"",元"')];
   const changes:number[]=[];
-  const service=new CsvImports(registry,async()=>file,async(target,total)=>{
+  const service=new CsvImports(registry,async()=>[file],async(target,total)=>{
     expect(target.table).toBe(table);
     changes.push(total);
   });

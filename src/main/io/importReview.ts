@@ -59,9 +59,10 @@ async function lookup(req: ImportTarget, registry: ConnectionRegistry, keys: str
 }
 
 // Both CSV passes and the in-memory importer must canonicalize keys identically.
-export function readImportKey({ position, values, source }: ImportPreview['sample'][number],
+export function readImportKey({ position, values, source, csvSource }: ImportPreview['sample'][number],
     keys: string[], keyMappings: ImportMapping[]): ImportDifference {
-  const row: ImportDifference = { position, ...(source && {source}), matchValues: {}, cells: [], status: 'missing' };
+  const row: ImportDifference = { position, ...(source && {source}), ...(csvSource && {csvSource}),
+    matchValues: {}, cells: [], status: 'missing' };
   try {
     row.matchValues = Object.fromEntries(keyMappings.map(({ target, source, conversion }) => {
       const raw = Object.hasOwn(values, source) ? values[source] : undefined;

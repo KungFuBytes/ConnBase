@@ -1,4 +1,4 @@
-// node scripts/verify-large-csv.mjs <signed sqlite.cbp> [--review]
+// node scripts/verify-large-csv.mjs <signed sqlite.cbp> [--review|--group-review]
 // Use only newly created fixtures. Each scenario has a fresh process and SQLite image.
 import assert from 'node:assert/strict';
 import {fork} from 'node:child_process';
@@ -143,7 +143,7 @@ async function scenarioTest(scenario,plugin) {
       ssh:{enabled:false,host:'',port:22,username:'',authMethod:'password'},ssl:{enabled:false,rejectUnauthorized:true},
     });
     assert.equal(state.status,'connected');
-    const imports=new CsvImports(registry,async()=>file,async (table,total)=>{
+    const imports=new CsvImports(registry,async()=>[file],async (table,total)=>{
       assert.equal(table.connectionId,connectionId);
       assert.equal(table.database,'main');
       assert.equal(table.table,'imported');
@@ -228,7 +228,7 @@ async function scenarioTest(scenario,plugin) {
   }
 }
 
-async function reviewCapacity(plugin) {
+async function reviewCapacity(plugin,group) {
   const {DatabaseSync}=await import('node:sqlite');
   const {products}=await import('./verify-business-key.mjs');
   const {ConnectionRegistry,CsvImports,IoJobs,parsePublishManifest,parseCbpBytes}=loadHost();
@@ -244,12 +244,14 @@ async function reviewCapacity(plugin) {
   assert.equal(dirname(dir),temp);
   assert.equal(await realpath(dir),dir);
   const file=join(dir,'price.csv');
+  const second=join(dir,'other.csv');
+  const files=[file];
   const progress=[];
   const owner=Object.assign(new EventEmitter(),{isDestroyed:()=>false,send:(_channel,p)=>{
     if(p.phase!=='preview') progress.push([p.phase,p.rows]);
   }});
   let approvals=0;
-  const service=new CsvImports(registry,async()=>file,async(table,n,mode)=>{
+  const service=new CsvImports(registry,async()=>files,async(table,n,mode)=>{
     assert.equal(table.table,'products');
     assert.equal(mode,'update');
     assert.equal(n,500);
@@ -289,17 +291,32 @@ async function reviewCapacity(plugin) {
     assert.equal(approvals,0);
     await registry.disconnect(connectionId);
     assert.equal((await registry.connect({...cfg,readOnly:false})).status,'connected');
-    const csv=header+Array.from({length:n},(_,i)=>price(i+1)).join('\n');
-    await writeFile(file,csv+'\n'+price(n+1));
+    const first=group?n/2:n;
+    const csv=header+Array.from({length:first},(_,i)=>price(i+1)).join('\n');
+    if(group) {
+      // The duplicate spans a physical file boundary, with a different header
+      // order and an invalid price on one side of the duplicate.
+      files.push(second);
+      await writeFile(file,csv);
+    }
+    const tail=group?'price,sku\ninvalid,050000-A\n'+Array.from({length:first-1},(_,i)=>
+      price(first+2+i).split(',').reverse().join(',')).join('\n'):csv;
+    await writeFile(files.at(-1),tail+'\n'+(group?'99,100001-A':price(n+1)));
     const overflow=await command({action:'review-preview'});
     assert.equal(overflow.success,false);
     assert.match(overflow.error,/100,000/);
-    await writeFile(file,csv);
+    await writeFile(files.at(-1),tail);
     const view=await compare();
-    assert.equal(view.counts.changed,n);
+    assert.equal(view.counts.changed,group?n-2:n);
+    if(group) {
+      const duplicates=await command({action:'page',token:view.token,page:1,filter:'duplicate'});
+      assert.deepEqual(duplicates.csvReview.rows.map(row=>row.csvSource),[
+        {file:basename(file),row:50001},{file:basename(second),row:2},
+      ]);
+    }
     const selection=[];
     for(const page of [1,2,3,4,5,1996,1997,1998,1999,2000]){
-      const report=await command({action:'page',token:view.token,page,filter:'changed'});
+      const report=await command({action:'page',token:view.token,page,filter:group?'all':'changed'});
       for(const row of report.csvReview.rows) selection.push({position:row.position,fields:['price']});
     }
     const saved=await command({action:'update',token:view.token,selection});
@@ -333,9 +350,9 @@ async function reviewCapacity(plugin) {
 }
 
 try {
-  if(process.argv.length===4 && process.argv[3]==='--review') {
+  if(process.argv.length===4 && ['--review','--group-review'].includes(process.argv[3])) {
     stage='十万行核对及跨页勾选';
-    await reviewCapacity(resolve(process.argv[2]));
+    await reviewCapacity(resolve(process.argv[2]),process.argv[3]==='--group-review');
   } else if(process.send && process.argv.length===4 && cases.includes(process.argv[3])) {
     console.log(JSON.stringify(await scenarioTest(process.argv[3],process.argv[2])));
   } else {

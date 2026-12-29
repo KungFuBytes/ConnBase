@@ -2,7 +2,7 @@
 // Exercise the packaged import dialog. Only setup and progress observation use the app API.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdtemp,readFile,realpath,rm,stat} from 'node:fs/promises';
+import {mkdtemp,readFile,realpath,rm,stat,writeFile} from 'node:fs/promises';
 import {createWriteStream} from 'node:fs';
 import {pipeline} from 'node:stream/promises';
 import {DatabaseSync} from 'node:sqlite';
@@ -309,6 +309,78 @@ try {
     assert.equal(count,200000);
   } finally {db.close();}
   console.log('PASS 10,001 CSV records and 200,000 products verified independently, exactly three prices changed');
+
+  const a=join(profile,'门店甲.csv'),b=join(profile,'门店乙.csv');
+  await writeFile(a,'sku,price\n000003-A,23\n000004-A,25\n000005-A,10',{flag:'wx'});
+  await writeFile(b,'price,sku\n47,000006-A\ninvalid,000004-A',{flag:'wx'});
+  const group=async resume=>{
+    await desktop.close();
+    await launch();
+    assert.equal(await page.evaluate(async id=>(await window.nexusApi.connections.connect(id)).status,id),'connected');
+    await page.reload();
+    await page.getByLabel('搜索数据源',{exact:true}).fill('products');
+    await page.getByRole('button',{name:/^打开 .*products$/}).click();
+    await page.getByRole('cell',{name:'200000-A',exact:true}).waitFor();
+    await button(page,'导入').click();
+    const input=page.getByRole('dialog',{name:'导入数据 · products',exact:true});
+    await input.getByLabel('导入方式').selectOption('stream-review');
+    if(resume) {
+      await button(input,'继续上次核对').click();
+      await input.getByText(/本机任务 .*2 份 CSV .*5 条/).waitFor();
+    }
+    await desktop.evaluate(({dialog},paths)=>{
+      const open=dialog.showOpenDialog;
+      dialog.showOpenDialog=async (_owner,options)=>{
+        dialog.showOpenDialog=open;
+        if(!options.properties.includes('multiSelections')) throw Error('CSV group picker is single-select');
+        return {canceled:false,filePaths:paths};
+      };
+    },resume?[b,a]:[a,b]);
+    await button(input,resume?'重选原文件并恢复映射':'选择文件并预览').click();
+    await input.getByText('合并查重 · 2 份文件',{exact:true}).or(input.getByRole('alert').filter({hasText:/不符|失败/})).waitFor();
+    assert.equal(await input.getByText('合并查重 · 2 份文件',{exact:true}).count(),1,await input.innerText());
+    const match=input.getByLabel('匹配键',{exact:true}),conversion=input.getByLabel('price 的转换方式',{exact:true});
+    if(!resume){
+      await match.selectOption('unique:ux_products_sku');
+      await conversion.selectOption('integer');
+    }
+    assert.equal(await match.inputValue(),'unique:ux_products_sku');
+    assert.equal(await conversion.inputValue(),'integer');
+    await button(input,'核对差异').click();
+    const panel=page.getByRole('dialog',{name:'大文件核对 · products',exact:true});
+    await panel.getByText('重复匹配键 2',{exact:true}).waitFor();
+    await panel.getByText(resume?'有差异 1':'有差异 2',{exact:true}).waitFor();
+    assert.ok(await button(panel,'复核已选').isDisabled());
+    const rowKey=resume?'门店乙.csv · 第 2 行':'门店甲.csv · 第 2 行';
+    const otherKey=resume?'门店甲.csv · 第 2 行':'门店乙.csv · 第 2 行';
+    if(!resume) {
+      await button(panel,'保存续做任务').click();
+      await panel.getByText(/已保存。下次/).waitFor();
+      assert.equal(await panel.getByLabel(otherKey+' price',{exact:true}).count(),1);
+    } else {
+      assert.equal(await panel.getByLabel(otherKey+' price',{exact:true}).count(),0);
+      await panel.getByText('无变化 2',{exact:true}).waitFor();
+    }
+    await panel.getByLabel(rowKey+' price',{exact:true}).check();
+    await button(panel,'复核已选').click();
+    await panel.getByRole('table',{name:'核对更新值'}).getByText(rowKey,{exact:true}).waitFor();
+    const submit=button(panel,'确认更新 1 条');
+    assert.ok(await submit.isDisabled());
+    await panel.getByLabel('已核对目标与全部更新值',{exact:true}).check();
+    await submit.click();
+    await page.getByText('已更新 1 条记录',{exact:true}).waitFor();
+    await panel.waitFor({state:'hidden'});
+    await page.evaluate(async id=>window.nexusApi.connections.disconnect(id),id);
+    const stored=new DatabaseSync(file,{readOnly:true});
+    try {
+      assert.deepEqual(stored.prepare("SELECT sku,price,note FROM products WHERE sku BETWEEN '000003-A' AND '000006-A' ORDER BY sku")
+        .all().map(Object.values),[['000003-A',23,'原备注'],['000004-A',10,'原备注'],['000005-A',10,'原备注'],
+          ['000006-A',resume?47:10,'原备注']]);
+    } finally {stored.close();}
+    console.log('PASS',resume?'resumed reversed files after real restart, remaining cell only':'globally deduplicated two files and saved task, first update only');
+  };
+  await group(false);
+  await group(true);
   assert.deepEqual(errors,[]);
   console.log('PASS full validation and single commit, refreshed grid and 261 independently checked rows');
 } finally {

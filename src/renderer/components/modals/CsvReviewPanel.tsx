@@ -14,6 +14,8 @@ const countOf = ({ filter, total, counts }: CsvReviewPage) => filter === 'all' ?
 const scalar = (v: unknown) => typeof v === 'string' || typeof v === 'boolean' ||
   (typeof v === 'number' && Number.isFinite(v)) || v === null;
 const show = (v: unknown) => v === null ? 'NULL' : JSON.stringify(v) ?? '缺失';
+const location = (row: ImportDifference) => row.csvSource
+  ? row.csvSource.file + ' · 第 ' + row.csvSource.row + ' 行' : '第 ' + row.position + ' 行';
 
 export function validCsvPage(data: CsvReviewPage, match: ImportMatch, keys: string[], mapping: ImportMapping[],
   total: number, page: number, filter: CsvReviewFilter) {
@@ -30,6 +32,9 @@ export function validCsvPage(data: CsvReviewPage, match: ImportMatch, keys: stri
   const seen = new Set<number>();
   return data.rows.every(row => {
     if (!row || !Number.isSafeInteger(row.position) || row.position < 2 || seen.has(row.position) ||
+      (row.csvSource !== undefined && (!row.csvSource || typeof row.csvSource.file !== 'string' ||
+        !row.csvSource.file.trim() || /[\\/]/.test(row.csvSource.file) ||
+        !Number.isSafeInteger(row.csvSource.row) || row.csvSource.row < 2)) ||
       !statuses.includes(row.status) || !data.counts[row.status] || (filter !== 'all' && row.status !== filter) ||
       !row.matchValues || Object.keys(row.matchValues).some(k => !keys.includes(k)) ||
       !Array.isArray(row.cells) || new Set(row.cells.map(c => c.field)).size !== row.cells.length ||
@@ -62,6 +67,7 @@ const unknown = '无法确认提交结果，请先核对目标表，不要重复
 function matchesSelection(row: ImportDifference, selected: Selection) {
   const prior = selected.get(row.position)?.row;
   return !prior || (row.status === 'changed' &&
+    prior.csvSource?.file === row.csvSource?.file && prior.csvSource?.row === row.csvSource?.row &&
     JSON.stringify(prior.matchValues) === JSON.stringify(row.matchValues) &&
     prior.cells.every(cell => row.cells.some(c => c.field === cell.field &&
       c.original === cell.original && c.proposed === cell.proposed)));
@@ -73,7 +79,9 @@ export function CsvReviewPanel({ initial, matchFields, target, table, file, mapp
   const [selected, setSelected] = useState<Selection>(new Map());
   const [reviewing, setReviewing] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
-  const [task, setTask] = useState<'page' | 'update' | 'export' | ''>('');
+  const [task, setTask] = useState<'page' | 'update' | 'export' | 'save' | ''>('');
+  const [saved, setSaved] = useState(false);
+  const [replace, setReplace] = useState(false);
   const busy = !!task;
   const exporting = task === 'export';
   const [notice, setNotice] = useState('');
@@ -192,6 +200,25 @@ export function CsvReviewPanel({ initial, matchFields, target, table, file, mapp
     }
   }
 
+  async function saveTask() {
+    if (busy || reviewing || saved || (initial.savedTask && !replace)) return;
+    if (Date.now() >= expires.current) return onReset(expired);
+    setTask('save');
+    setError('');
+    try {
+      const result = await csv.run({ action: 'save-review', token: initial.token });
+      if (!result) return;
+      if (result.reviewExpired) return onReset(expired);
+      if (!result.success || result.csvTask?.total !== initial.total)
+        return setError(result.error || '未能保存核对任务。');
+      setSaved(true);
+    } catch {
+      setError('未能保存核对任务。');
+    } finally {
+      setTask('');
+    }
+  }
+
   async function update() {
     if (!writable || !reviewing || !confirmed || busy || !chosen.length || chosen.length > limit) return;
     if (Date.now() >= expires.current) return onReset(expired);
@@ -234,9 +261,18 @@ export function CsvReviewPanel({ initial, matchFields, target, table, file, mapp
           </Select>
           <span>当前筛选 {formatCount(count)} 条</span>
           <Button size="sm" disabled={busy || !count} onClick={exportReview}>导出筛选结果</Button>
+          {!saved && !replace && <Button size="sm" disabled={busy}
+            onClick={() => initial.savedTask ? setReplace(true) : saveTask()}>保存续做任务</Button>}
+          {!saved && replace && <>
+            <span>将替换本表 {new Date(initial.savedTask!.updatedAt).toLocaleString()} 的本机核对任务。</span>
+            <Button size="sm" disabled={busy} onClick={() => setReplace(false)}>取消替换</Button>
+            <Button size="sm" disabled={busy} onClick={saveTask}>确认替换</Button>
+          </>}
+          {saved && <span role="status">已保存。下次在本表选择「继续上次核对」。</span>}
           {notice && <span role="status">{notice}</span>}
         </div>
         <p className="text-[var(--cb-secondary)]">Excel 包含当前筛选的全部页，文件含明文数据。勾选仅作标记，不代表已更新。</p>
+        {!saved && <p className="text-[var(--cb-secondary)]">续做任务在本机加密保存文件摘要、目标和映射。重新选文件后核对，不保存行值或勾选。</p>}
         {restriction ? <Alert tone="warning">{restriction}</Alert> : <>
           <div className="cbui-row">
             <strong>已选 {selected.size} / {limit} 条 · {formatCount(cellCount)} 个单元格 · 当前页外 {hidden} 条</strong>
@@ -272,17 +308,18 @@ export function CsvReviewPanel({ initial, matchFields, target, table, file, mapp
         </div>}
         <div className="max-h-[45vh] overflow-auto">
         <table aria-label={reviewing ? '核对更新值' : '核对结果'} className="cbui-table table-fixed min-w-[590px]">
-          <thead className="sticky top-0"><tr><th className="w-20">行号</th><th className="w-1/4">匹配键</th>
+          <thead className="sticky top-0"><tr><th className={initial.rows[0]?.csvSource ? 'w-1/4' : 'w-20'}>
+            {initial.rows[0]?.csvSource ? '源文件与行号' : '行号'}</th><th className="w-1/4">匹配键</th>
             <th className="w-28">状态</th><th>数据库旧值 → 文件拟写值</th></tr></thead>
           <tbody>{displayed.map(row => <tr key={row.position}>
-            <td>{row.position}</td>
+            <td>{row.csvSource ? location(row) : row.position}</td>
             <td className="font-mono-code whitespace-pre-wrap">
               {matchFields.map(k => k + '=' + show(row.matchValues[k])).join('、')}
             </td>
             <td className="whitespace-nowrap">{reviewLabels[row.status]}</td>
             <td>{row.reason || row.cells.map(c => <label key={c.field} className="flex items-start gap-2 py-1">
               {!reviewing && writable && row.status === 'changed' && <input type="checkbox"
-                aria-label={'第 ' + row.position + ' 行 ' + c.field} checked={checked(row, c.field)}
+                aria-label={location(row) + ' ' + c.field} checked={checked(row, c.field)}
                 disabled={busy || (selected.size >= limit && !selected.has(row.position))}
                 onChange={e => toggle([row], c.field, e.target.checked)}/>}
               <span className="font-mono-code whitespace-pre-wrap min-w-0">{c.field} · {show(c.original)} → {show(c.proposed)}</span>

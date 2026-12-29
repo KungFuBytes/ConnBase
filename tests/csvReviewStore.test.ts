@@ -7,6 +7,7 @@ import { readSheet } from 'read-excel-file/universal-single-thread';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
 import { CsvReviewError, CsvReviewStore } from '../src/main/io/csvReviewStore';
+import { csvFileIdentity } from '../src/main/io/csvReviewFiles';
 
 type Options = Parameters<typeof CsvReviewStore.create>[0];
 const check = () => {};
@@ -37,7 +38,8 @@ async function fixture(lines: string[]) {
     },
   };
   const options: Options = {
-    file, digest: createHash('sha256').update(csv).digest('hex'), total: lines.length,
+    files:[{file,identity:(await csvFileIdentity(file)).identity,digest:createHash('sha256').update(csv).digest('hex'),total:lines.length}],
+    total: lines.length,
     req: { connectionId: 'local', dbType: 'mysql', database: 'test', tableOrCollection: 'products', format: 'csv' },
     registry: { getSqlAdapter: () => adapter, getSession: () => ({ config: { readOnly: false } }) } as unknown as ConnectionRegistry,
     columns: ['id', 'sku', 'price', 'note'].map(name => ({
@@ -196,17 +198,17 @@ describe('CSV 全文件核对', () => {
 
   it('checks the preview digest before sending keys and rejects file drift during the lookup pass', async () => {
     const { options, open, adapter, requested } = await fixture(['001,11,old']);
-    const { digest } = options;
+    const { digest } = options.files[0];
     options.total = 100001;
     await expect(open()).rejects.toThrow(/100,000/);
     options.total = 1;
-    options.digest = '0'.repeat(64);
+    options.files[0].digest = '0'.repeat(64);
     await expect(open()).rejects.toThrow(/文件已变化/);
     expect(requested).toEqual([]);
-    options.digest = digest;
+    options.files[0].digest = digest;
     const execute = adapter.capabilities['sql.bound-query'];
     adapter.capabilities['sql.bound-query'] = async (...args) => {
-      await writeFile(options.file, 'code,price,note\n001,15,changed\n');
+      await writeFile(options.files[0].file, 'code,price,note\n001,15,changed\n');
       return execute(...args);
     };
     await expect(open()).rejects.toThrow(/文件已变化/);
@@ -228,7 +230,7 @@ describe('CSV 核对 Excel 导出', () => {
       ...Array.from({ length: 50 }, (_, i) => 'p' + i + ',12,old'), '007,12,=3+4']);
     const store = await open();
     const count = requested.length;
-    await rm(options.file);
+    await rm(options.files[0].file);
     const progress: number[][] = [];
     const result = await store.workbook('changed', [{ position: 53, fields: ['note'] }],
       check, (done, total) => progress.push([done, total]));
