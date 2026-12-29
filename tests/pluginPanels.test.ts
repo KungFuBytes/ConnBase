@@ -34,9 +34,11 @@ function deferred<T>(){
   return {promise,resolve};
 }
 const bounds={x:100,y:100,width:600,height:400};
-async function fixture(native=false,observe=false){
+async function fixture(native=false,observe=false,workspace=false){
   const tool:LocalTool={...extensionBase,author:'Example',enabled:true,filter:{},scriptHash:'a'.repeat(64),
-    extension:{runtime:native?runtimes.stdio:observe?{...runtimes.quickjs,services:['events:queries','events:plugins','clipboard:read','files:read','network:https://api.example.org','browser:https://api.example.org']}:runtimes.quickjs,ui:true,ai:false}};
+    extension:{runtime:native?runtimes.stdio:workspace?
+      {...runtimes.quickjs,services:['workspace:tabs','workspace:files'],views:[
+        {id:'review',label:'复核',slot:'workbench'},{id:'rows',label:'数据',slot:'result'}]}:observe?{...runtimes.quickjs,services:['events:queries','events:plugins','clipboard:read','files:read','network:https://api.example.org','browser:https://api.example.org']}:runtimes.quickjs,ui:true,ai:false}};
   const done=deferred<{result:string}>(),answer=deferred<boolean>();
   const scripts={run:vi.fn((_request:{requestId:string})=>done.promise),cancel:vi.fn()};
   const lookup=vi.fn(()=>tool);
@@ -58,6 +60,43 @@ async function fixture(native=false,observe=false){
   const hide=()=>panels.place(owner,token,null);
   return {panels,tool,lookup,scripts,confirm,answer,done,window,parent,owner,token,mount,view,sender,run,show,hide,handlers,pin};
 }
+
+it('limits workspace requests to this foreground instance, declared workbenches and current grants',async()=>{
+  expect((await fixture()).handlers.has('panels:workspace')).toBe(false);
+  const f=await fixture(false,false,true);
+  Object.assign(f.window,{isFocused:()=>true,isVisible:()=>true,isMinimized:()=>false,focus:vi.fn(),show:vi.fn()});
+  const issue=f.handlers.get('panels:workspace')!;
+  const event={sender:f.sender,senderFrame:f.sender.mainFrame};
+  const open={op:'openPanel',viewId:'review',context:'only this'};
+  expect(()=>issue(event,open)).toThrow();
+  f.show();
+  expect(()=>issue(event,open)).toThrow();
+  f.sender.isFocused=()=>true;
+  expect(()=>issue({...event,senderFrame:{}},open)).toThrow();
+  expect(()=>issue(event,{...open,toolId:'other'})).toThrow();
+  expect(()=>issue(event,{op:'beginDrag'})).toThrow();
+  expect(()=>issue(event,{op:'openFiles',path:'/private'})).toThrow();
+  f.pin.mockReturnValueOnce(()=>false);
+  expect(await issue(event,open)).toHaveProperty('error');
+  for(const viewId of ['rows','missing'])expect(await issue(event,{...open,viewId})).toHaveProperty('error');
+  expect(f.parent.send).not.toHaveBeenCalled();
+  expect(await issue(event,open)).toEqual({value:null});
+  expect(f.parent.send).toHaveBeenCalledWith('extensions:panelRoute',expect.objectContaining({...open,toolId:f.tool.id}));
+  await issue(event,{op:'openFiles'});
+  expect(f.parent.send).toHaveBeenCalledWith('extensions:panelRoute',expect.objectContaining({op:'openFiles',toolId:f.tool.id}));
+  const base=await issue(event,{op:'getTitle'});
+  await issue(event,{op:'setTitle',title:'修订'});
+  expect(await issue(event,{op:'getTitle'})).toEqual({value:f.tool.name+' · 修订'});
+  expect(f.parent.send).toHaveBeenCalledWith('extensions:panelAction',f.token,{title:f.tool.name+' · 修订'});
+  f.panels.revokeWorkspace(f.tool.id,'workspace:tabs');
+  expect(await issue(event,{op:'getTitle'})).toEqual(base);
+  f.hide();
+  expect(()=>issue(event,{op:'close'})).toThrow();
+  f.show();
+  await issue(event,{op:'close'});
+  expect(f.parent.send).toHaveBeenCalledWith('extensions:panelAction',f.token,'dismiss');
+  expect(f.view.closed).toBe(true);
+});
 
 it('activates the browser handler only for the visible owner and notifies only matching origins',async()=>{
   expect((await fixture()).handlers.has('panels:openUrl')).toBe(false);

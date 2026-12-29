@@ -18,6 +18,7 @@ function placement(node:HTMLElement):PanelBounds|null{
 }
 
 export function EmbeddedPanel({tab}:{tab:ToolWorkspaceTab}){
+  const entry=tab.viewId===null?tab.entry:undefined;
   const active=useAppStore(s=>s.page==='workbench' && !s.agentPanelOpen && s.activeTabId===tab.id);
   const tool=useAppStore(s=>s.localTools.find(t=>t.id===tab.toolId));
   const slot=useRef<HTMLDivElement>(null);
@@ -32,6 +33,12 @@ export function EmbeddedPanel({tab}:{tab:ToolWorkspaceTab}){
     const release=(id:string)=>void api.releasePanel(id).catch(()=>{});
     const stop=api.onPanelAction((id,action)=>{
       if(disposed || id!==instance)return;
+      if(typeof action==='object')return useAppStore.getState().setPanelTitle(tab.id,action.title);
+      if(action==='dismiss'){
+        instance='';
+        useAppStore.getState().closeTab(tab.id);
+        return;
+      }
       if(action==='closed'){
         instance='';setToken('');setError('面板已关闭，请重新打开。');
       }else if(action==='palette')useAppStore.getState().setCommandPaletteOpen(true);
@@ -40,7 +47,7 @@ export function EmbeddedPanel({tab}:{tab:ToolWorkspaceTab}){
     // Do not start a guest for a discarded React mount.
     queueMicrotask(()=>{
       if(disposed)return;
-      void api.mountPanel(tab.toolId,tab.revision).then(id=>{
+      void api.mountPanel(tab.toolId,tab.revision,entry).then(id=>{
         if(disposed)return release(id);
         instance=id;
         setToken(id);
@@ -51,7 +58,7 @@ export function EmbeddedPanel({tab}:{tab:ToolWorkspaceTab}){
       stop();
       if(instance)release(instance);
     };
-  },[tab.id,tab.toolId,tab.revision,attempt]);
+  },[tab.id,tab.toolId,tab.revision,entry,attempt]);
 
   useLayoutEffect(()=>{
     const node=slot.current;

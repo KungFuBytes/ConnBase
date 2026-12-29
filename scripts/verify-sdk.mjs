@@ -252,6 +252,7 @@ try {
     files:['files',['index.mjs','panel.html']],
     network:['network',['index.mjs','panel.html']],
     browser:['browser',['index.mjs','panel.html']],
+    workspace:['workspace',['index.mjs','panel.html']],
     protocol: ['protocol',['index.mjs']],
     pipeline: ['pipeline',[]],
     stdio: ['stdio',['main.go']],
@@ -269,6 +270,19 @@ try {
       writeFileSync(file,JSON.stringify(spec));
     }
     const dir = JSON.parse(cli('check',folder));
+    if(runtime==='workspace'){
+      assert.deepEqual(dir.services,['workspace:tabs','workspace:floating','workspace:files']);
+      assert.deepEqual(dir.permissions,['ui:panel',...dir.services]);
+      const path=join(tmp,folder,'manifest.json');
+      const original=readFileSync(path,'utf8');
+      const spec=JSON.parse(original);
+      for(const bad of ['workspace:*','workspace:windows','workspace:tab']){
+        spec.extension.runtime.services[0]=spec.permissions[1]=bad;
+        writeFileSync(path,JSON.stringify(spec));
+        assert.throws(()=>cli('check',folder));
+      }
+      writeFileSync(path,original);
+    }
     if(runtime==='browser'){
       assert.deepEqual(dir.services,['browser:https://github.com','browser:https://gitee.com']);
       assert.deepEqual(dir.permissions,['ui:panel',...dir.services]);

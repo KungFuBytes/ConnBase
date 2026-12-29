@@ -3,6 +3,8 @@ import { scriptLimits } from '../../shared/types/pluginScript';
 import {isClipboardCommand} from '../../shared/utils/panelClipboard';
 import {dropBridge,installPanelFiles} from './panelFileBridge';
 import {installPanelNetwork} from './panelNetworkBridge';
+import {installPanelWorkspace} from './panelWorkspaceBridge';
+import type {PanelSurface} from '../../../sdk';
 import {browserTarget} from '../../shared/utils/panelBrowser';
 import type {PanelEventBatch,PanelUnsubscribed,PanelService} from '../../../sdk';
 import type { AppSettings } from '../../shared/types/workspace';
@@ -45,14 +47,17 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
     ipcRenderer.on('panels:theme', (_event, value: unknown) => {
       if (value !== 'light' && value !== 'dark') return;
       current = value;
+      document.documentElement.dataset.cbTheme=value;
       syncTheme();
     });
     let visible=false,loaded=false;
     const ready=()=>{
-      if(loaded && visible && services.length)frame.contentWindow?.postMessage({type:'connbase.ready',services},'*');
+      if(loaded && visible && services.length)frame.contentWindow?.postMessage({type:'connbase.ready',services,...(surface && {surface})},'*');
     };
     ipcRenderer.on('panels:visible',()=>{visible=true;ready();});
-    const {html,theme,services}:{html:string;theme:Theme;services:PanelService[]}=await ipcRenderer.invoke('panels:load');
+    const {html,theme,services,surface,title}:{html:string;theme:Theme;services:PanelService[];surface?:PanelSurface;
+      title?:string}=await ipcRenderer.invoke('panels:load');
+    if(surface && title)installPanelWorkspace(frame,services,surface,title,styles);
     const storage=services.includes('storage:local');
     installPanelFiles(frame,services);
     installPanelNetwork(frame,services);
@@ -67,6 +72,7 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
       frame.contentWindow?.postMessage(data,'*');
     });
     current ??= theme === 'dark' ? 'dark' : 'light';
+    document.documentElement.dataset.cbTheme=current;
     frame.addEventListener('load', syncTheme);
     frame.addEventListener('load',()=>{loaded=true;ready();});
     frame.srcdoc = '<!DOCTYPE html><html data-cb-theme="'+current+'">'+

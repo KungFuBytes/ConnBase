@@ -104,6 +104,25 @@ try{
     await api.install(token);
     if(!(await api.verifyPackage(tool.id,tool.version)).signed)throw Error('Signature mismatch');
   });
+  await cp(join(root,'examples/sdk/workspace.cbp'),join(dir,'workspace.cbp'));
+  await selectPackage('workspace');
+  await desktop.evaluate(({dialog})=>{
+    const real=dialog.showMessageBox;
+    dialog.showMessageBox=async(...args)=>{
+      dialog.showMessageBox=real;
+      const opts=args.at(-1);
+      if(!opts.detail.includes('example.workspace-notes') || !opts.detail.includes('文件服务') ||
+        opts.defaultId!==0 || opts.cancelId!==0)throw Error('Unexpected workspace approval');
+      return {response:1};
+    };
+  });
+  await page.evaluate(async()=>{
+    const api=window.nexusApi;
+    const {tool,token}=await api.tools.preview();
+    if(tool.id!=='example.workspace-notes')throw Error('Wrong package');
+    await api.tools.install(token);
+    await api.plugins.setAccess(tool.id,'workspace:files',true);
+  });
   await page.reload();
   await page.locator('.cb-engines [data-connector="example.filebox"]').click();
   const field=name=>modal().getByLabel(name,{exact:true});
@@ -274,6 +293,42 @@ try{
   await file().waitFor();
   assert.ok(await btn('新建文件',tab()).isVisible());
   console.log('PASS read-only connection cannot edit even on writable provider, no grant crossing connections');
+  await btn('扩展中心').click();
+  await page.getByRole('button',{name:/^已安装/}).click();
+  const card=page.locator('[data-plugin="example.workspace-notes"]');
+  const [panel]=await Promise.all([desktop.context().waitForEvent('page'),btn('在工作台打开面板',card).click()]);
+  const frame=panel.frameLocator('iframe');
+  await btn('进入面板').click();
+  await frame.locator('body').evaluate(()=>{
+    window.replies=[];
+    window.addEventListener('message',e=>{if(e.source===window.parent)window.replies.push(e.data);});
+  });
+  await btn('文件服务',frame).click();
+  const pick=modal().getByRole('combobox',{name:'连接与文件服务'});
+  await pick.selectOption({label:'临时资料库 · 项目文件'});
+  await btn('打开新标签',modal()).click();
+  await btn('授权浏览',tab()).waitFor();
+  assert.equal(await file().count(),0);
+  assert.equal(await btn('切换标签页 项目文件 · 临时资料库').count(),2);
+  await consent(false);
+  await click('授权浏览');
+  await tab().getByText('已取消浏览。').waitFor();
+  assert.equal(await file().count(),0);
+  await btn('切换标签页 项目文件 · 临时资料库').first().click();
+  await file().waitFor();
+  await btn('切换标签页 工作便笺 · 面板').click();
+  await btn('进入面板').click();
+  const messages=await frame.locator('body').evaluate(()=>window.replies);
+  assert.ok(messages.some(m=>m.type==='connbase.workspaceResult' && m.value===null));
+  assert.doesNotMatch(JSON.stringify(messages),/临时资料库|notes\.txt|example\.filebox|127\.0\.0\.1|项目文件/);
+  await new Promise(resolve=>setTimeout(resolve,350));
+  await btn('文件服务',frame).click();
+  await pick.waitFor();
+  await page.evaluate(()=>window.nexusApi.plugins.setAccess('example.workspace-notes','workspace:files',false));
+  await modal().waitFor({state:'hidden'});
+  await btn('切换标签页 项目文件 · 临时资料库').first().click();
+  await file().waitFor();
+  console.log('PASS shell-only provider choice, no path disclosure, fresh grant per launch and chooser revocation');
   assert.deepEqual(errors,[]);
   console.log('PASS long name, small window, both themes, two independent providers, read-only preview and separate revocation');
 }catch(error){

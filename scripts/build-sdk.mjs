@@ -66,6 +66,7 @@ const sources={
   files:['index.mjs','panel.html'],
   network:['index.mjs','panel.html'],
   browser:['index.mjs','panel.html'],
+  workspace:['index.mjs','panel.html'],
   filesystem:['driver.cjs','demo.cjs'],
   protocol:['index.mjs'], pipeline:[], stdio:['main.go'],
 };

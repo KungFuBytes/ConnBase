@@ -78,6 +78,8 @@ ConnBase 在桌面端建立数据库连接、读取日志并运行插件。Windo
 
 ### 需要用户决定的能力
 
+- **工作台和浮窗**　[面板宿主](../src/main/plugins/panels.ts)按当前包、来源和授权筛选请求。[主窗口](../src/renderer/components/tools/PanelRoutes.tsx)打开本包声明的标签或让用户自行选择文件服务。每个文件页独立授权。[浮窗](../src/main/plugins/floatingWindow.ts)由主进程控制位置，沙箱拿不到系统指针和屏幕布局。详见[工作台联动与浮窗](PLUGIN_API_1_3.md#工作台联动与浮窗)。
+
 - **自定义面板**　[面板宿主](../src/main/plugins/panels.ts)为工作台的 `WebContentsView` 和独立的 `BrowserWindow` 分别创建内存会话。[面板桥接](../src/main/plugins/panelPreload.ts)将 `panel.html` 放在隔离 iframe 内，只接受本插件的运行请求。[工作台组件](../src/renderer/components/tools/EmbeddedPanel.tsx)在切换标签、打开菜单或弹窗时隐藏面板，主进程拒绝隐藏面板的新请求。关闭、换包、停用或锁定时销毁实例、取消请求并丢弃迟到结果。
 - **模型工具**　[授权记录](../src/main/plugins/extensionGrants.ts) 绑定具体插件身份。只有用户授权的计算工具及组合可以注册给模型。每轮生成工具列表，调用前再检查授权和依赖。模型只传入文本，执行结果可能发送给模型服务。撤销授权后已有会话不能继续调用该工具。
 - **本机程序**　用户通过系统文件选择器手动绑定并确认。插件包不能指定程序路径或携带本机可执行文件，调用前会核验程序摘要。绑定的程序拥有操作系统用户权限，不能套用 QuickJS 的隔离假设。
@@ -109,6 +111,8 @@ pnpm build
 | `node scripts/verify-panel-files-ui.mjs` | 先执行 `pnpm run build`。可通过 `CONNBASE_TEST_EXE` 指定 Windows 开发包。在临时目录用真实文件、预设的文件对话框答复和 Chromium 拖放事件核对键盘多选、二进制分块、取消、空文件、文件夹展开、明暗主题及撤权。 |
 | `node scripts/verify-panel-network-ui.mjs` | 先执行 `pnpm run build`。需 OpenSSL，路径可用 `CONNBASE_TEST_OPENSSL` 指定。支持 `CONNBASE_TEST_EXE`。临时配置内模拟 DNS 与原生对话框答复，将请求路由到一次性本机 HTTPS 服务，验证真实 TLS、证书不符、私有地址、重定向、跨域、取消、隐藏与撤权。 |
 | `node scripts/verify-panel-browser-ui.mjs` | 先执行 `pnpm run build`，可设置 `CONNBASE_TEST_EXE`。隔离配置中模拟插件授权提示和系统浏览器调用，实测 ConnBase 确认窗口、键盘取消、拒绝弹窗与表单外发、跨站点授权、长网址、撤权、关窗与明暗主题。 |
+| `node scripts/verify-renderer-preview.mjs` | 构建后用独立的 Chromium 验证浏览器预览可在没有 Electron 的环境切换工作台和扩展中心。 |
+| `node scripts/verify-panel-workspace-ui.mjs` | 先执行 `pnpm run build`，可设置 `CONNBASE_TEST_EXE`。隔离工作区验证入口和标题、浮窗聚焦、拖动停靠、重启、撤权和主题。系统指针采样与权限确认答复由测试提供。另用 `node scripts/verify-virtual-files-ui.mjs` 检查新标签的文件授权隔离。 |
 | `node scripts/verify-virtual-files-ui.mjs` | 先执行 `pnpm run build`。临时签名的独立宿主安装文件柜，连接本机随机端口的内存服务。模拟系统确认答复，实测分页、图片、读写、冲突、目录操作、键盘、明暗主题、小窗口和独立撤权。 |
 | `pnpm demo:binlog` | 启动本机模拟 MySQL 服务和临时桌面配置，供手动检查文件、分页和筛选。 |
 

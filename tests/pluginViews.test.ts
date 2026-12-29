@@ -88,6 +88,26 @@ it('keeps distinct plugins with identical titles apart, and retires only obsolet
   expect(state().activeTabId).toBeNull();
 });
 
+it('isolates a named panel from its script workbench and preserves the first launch context',()=>{
+  const source=fixture('demo.widgets');
+  if(source.extension?.runtime.type!=='quickjs')throw Error('fixture');
+  source.extension.ui=true;
+  source.extension.runtime.services=['workspace:tabs'];
+  state().setLocalTools([source]);
+  state().openPanelTab(source.id,{viewId:'missing'});
+  expect(state().tabs).toHaveLength(0);
+  state().openPanelTab(source.id);
+  state().openPanelTab(source.id,{viewId:'sample',context:'first'});
+  const selected=state().activeTabId;
+  state().openToolWorkbench(source.id,'sample');
+  state().openPanelTab(source.id,{viewId:'sample',context:'second'});
+  expect(state().tabs).toHaveLength(3);
+  expect(state().activeTabId).toBe(selected);
+  expect(state().tabs[1]).toMatchObject({viewId:null,entry:{viewId:'sample',context:'first'}});
+  state().setLocalTools([{...source,scriptHash:'f'.repeat(64)}]);
+  expect(state().tabs).toHaveLength(0);
+});
+
 it('keeps an embedded panel distinct from ordinary workbenches and retires revoked or replaced tabs',()=>{
   const source=fixture('demo.panel'),plain=fixture('demo.plain');
   const panel={...source,extension:{...source.extension!,ui:true}};

@@ -49,7 +49,7 @@ export type ToolWorkspaceTab = Omit<WorkspaceTab,'kind'|'connectionId'|'dbType'>
   revision:string;
 } & (
   | {viewId:string; initial?:BindingLaunch; connectionId?:string; dbType?:DbType}
-  | {viewId:null; initial?:never; connectionId?:never; dbType?:never}
+  | {viewId:null; entry?:import('./pluginScript').PanelEntry; initial?:never; connectionId?:never; dbType?:never}
 );
 
 export interface BinlogLocation {

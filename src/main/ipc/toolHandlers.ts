@@ -15,7 +15,7 @@ import { ProtocolHost } from '../plugins/protocolHost';
 import { requireValid } from '../tools/localToolPackage';
 import { resolveMembers } from '../plugins/extensionProgram';
 import { supportsGrant, type PluginGrant, type ProtocolProfile, type ScriptRequest } from '../../shared/types/pluginScript';
-import {isBrowserService,isClipboardService,isEventService,isFileService,isNetworkService,isPanelService,serviceInfo} from '../../shared/types/localTools';
+import {isBrowserService,isWorkspaceService,isClipboardService,isEventService,isFileService,isNetworkService,isPanelService,serviceInfo} from '../../shared/types/localTools';
 import { pluginCatalog } from '../../shared/plugins/catalog';
 import { app, dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import type { ConnectionRegistry } from '../drivers/registry';
@@ -112,7 +112,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     return tool;
   },theme,(owner,tool)=>
     confirm(owner,'允许面板启动本机程序？',tool.name+'\n'+grants.executable(tool)+'\n该程序以当前用户权限运行。','运行'),
-    new PanelStorage(directory,vault,grants),grants);
+    new PanelStorage(directory,vault,grants),grants,{directory,recheck:async tool=>(await recheck(tool)).panel});
   registry.onSessionEvent=(action,session)=>panels.events.connection(action,session);
   function invalidate() {
     bindings.invalidate();
@@ -166,6 +166,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
         panels.revokeEvent(id,channel);
         return;
       }
+      if(isWorkspaceService(channel))return panels.revokeWorkspace(id,channel);
       if(isFileService(channel))return panels.revokeFiles(id,channel);
       if(isNetworkService(channel))return panels.revokeNetwork(id,channel);
       if(isBrowserService(channel))return panels.revokeBrowser(id,channel);
@@ -206,6 +207,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
         : members.length ? '\n将按顺序调用 '+members.map(p=>p.id+' v'+p.version).join('、')+'。' : '';
       const title=isBrowserService(channel)?'允许插件申请在浏览器打开 '+channel.slice(8)+'？':
         isNetworkService(channel)?'允许插件申请'+label+'？':isEventService(channel)?'允许此插件订阅'+label+'？':
+        isWorkspaceService(channel)?'允许插件申请「'+label+'」权限？':
         isClipboardService(channel) || isFileService(channel)?'允许此插件申请'+label+'？':
         channel==='storage:local'?'允许插件在本机保存面板设置？':'允许 '+label+' 调用此插件？';
       const notice=isEventService(channel)?'\n授权范围为本工作区所有连接。面板打开期间可在后台接收，关闭即停止。':'';
@@ -242,7 +244,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     requireValid(installed(id).extension?.runtime.type==='stdio','此插件没有可解除的绑定');
     grants.clear(id); scripts.cancelPlugin(id);
   });
-  handle('extensions:mountPanel',async(id:string,revision:string)=>{
+  handle('extensions:mountPanel',async(id:string,revision:string,entry?:unknown)=>{
     const epoch=generation;
     const owner=window()!,frame=owner.webContents.mainFrame;
     const tool=available(id);
@@ -250,7 +252,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     const {panel}=await recheck(tool);
     ensureActive(epoch);
     requireValid(panel && window()===owner && owner.webContents.mainFrame===frame,'插件或窗口已更换');
-    return panels.mount(owner,tool,panel);
+    return panels.mount(owner,tool,panel,entry);
   });
   handle('extensions:placePanel',(token:string,bounds:unknown)=>panels.place(window()!,token,bounds));
   handle('extensions:focusPanel',(token:string)=>panels.focus(window()!,token));

@@ -68,10 +68,15 @@ const api: NexusApi = {
     bindProgram:id=>ipcRenderer.invoke('extensions:bind',id),
     unbindProgram:id=>ipcRenderer.invoke('extensions:unbind',id),
     openPanel:id=>ipcRenderer.invoke('extensions:panel',id),
-    mountPanel:(id,revision)=>ipcRenderer.invoke('extensions:mountPanel',id,revision),
+    mountPanel:(id,revision,entry)=>ipcRenderer.invoke('extensions:mountPanel',id,revision,entry),
     placePanel:(token,bounds)=>ipcRenderer.invoke('extensions:placePanel',token,bounds),
     focusPanel:token=>ipcRenderer.invoke('extensions:focusPanel',token),
     releasePanel:token=>ipcRenderer.invoke('extensions:releasePanel',token),
+    onPanelRoute:listener=>{
+      const handler=(_event:IpcRendererEvent,route:import('../shared/types/pluginScript').PanelRoute)=>listener(route);
+      ipcRenderer.on('extensions:panelRoute',handler);
+      return ()=>{ipcRenderer.removeListener('extensions:panelRoute',handler);};
+    },
     onPanelAction:listener=>{
       const handler=(_event:IpcRendererEvent,token:string,action:import('../shared/types/pluginScript').PanelAction)=>
         listener(token,action);

@@ -234,13 +234,31 @@ export type ProtocolRequest = { type: 'json'; value: { hex: string } &
   ({ untilHex: string; length?: never } | { length: number; untilHex?: never }) };
 export type ProtocolRun = (input: ProtocolInput) => ProtocolRequest | ScriptResult;
 export type PanelRequest = { type: 'connbase.run'; id: string; text: string };
-export type PanelReady = {type:'connbase.ready';services:PanelService[]};
+export type WorkspaceService='workspace:tabs'|'workspace:files'|'workspace:floating';
+export type PanelSurface={kind:'tab'|'window'|'floating';viewId:string|null;context?:string};
+export type PanelReady={type:'connbase.ready';services:PanelService[];surface?:PanelSurface};
+export type WorkspaceCommand=
+  | {op:'openPanel';viewId:null}
+  | {op:'openPanel';viewId:string;context?:string}
+  | {op:'openWorkbench';viewId:string}
+  | {op:'openFiles'}
+  | {op:'getTitle'|'close'}
+  | {op:'setTitle';title:string|null}
+  | {op:'openFloating';viewId:string;context?:string;width:number;height:number}
+  | {op:'closeFloating';viewId?:string}
+  | {op:'beginDrag'}
+  | {op:'endDrag';snap?:boolean}
+  | {op:'setSize';width:number;height:number};
+export type WorkspaceRequest={type:'connbase.workspace';id:string} & WorkspaceCommand;
+export type WorkspaceResult={value:null|string|{reused:boolean};error?:never}|{error:string;value?:never};
+export type WorkspaceReply={type:'connbase.workspaceResult';id:string} & WorkspaceResult;
+export type WorkspaceRevoked={type:'connbase.workspaceRevoked';service:WorkspaceService};
 export type EventService='events:connections'|'events:queries'|'events:ai'|'events:transfers'|'events:plugins';
 export type ClipboardService='clipboard:read'|'clipboard:write';
 export type FileService='files:read'|'files:write';
 export type NetworkService=`network:https://${string}`;
 export type BrowserService=`browser:${'http'|'https'}://${string}`;
-export type PanelService='storage:local'|EventService|ClipboardService|FileService|NetworkService|BrowserService;
+export type PanelService='storage:local'|EventService|ClipboardService|FileService|NetworkService|BrowserService|WorkspaceService;
 export type PanelOpenUrlRequest={type:'connbase.openUrl';id:string;url:string};
 export type PanelOpenUrlResult={opened:boolean;error?:never}|{error:string;opened?:never};
 export type PanelOpenUrlReply={type:'connbase.openUrlResult';id:string} & PanelOpenUrlResult;

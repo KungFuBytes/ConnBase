@@ -1,6 +1,7 @@
 import {fileTab} from '../components/workbench/fileTab';
 import { isBinlogTool, connectorFor, matchingConnectors, matchingConnections, toolRequirements, enabledConnectors, pluginCatalog, type Plugin, type ToolPlugin } from '../../shared/plugins/catalog';
-import {connectionBindings,toolViews,type LocalTool} from '../../shared/types/localTools';
+import {connectionBindings,toolViews,panelServices,type LocalTool} from '../../shared/types/localTools';
+import type {PanelEntry} from '../../shared/types/pluginScript';
 import {routineKey,routineLabel,type BindingLaunch} from '../../shared/types/toolBindings';
 import type {ToolWorkspaceTab} from '../../shared/types/workspace';
 import type { BinlogLocation } from '../../shared/types/workspace';
@@ -51,7 +52,8 @@ interface AppStoreState {
   bindingLaunch?:BindingLaunch;
   launchBinding:(target:BindingLaunch)=>void;
   openToolWorkbench:(id:string,viewId:string,initial?:BindingLaunch)=>void;
-  openPanelTab:(id:string)=>void;
+  openPanelTab:(id:string,entry?:PanelEntry)=>void;
+  setPanelTitle:(id:string,title:string)=>void;
   openProtocol:(id:string)=>void;
   dependency?: DependencyTask;
   focusPlugin?: string;
@@ -270,15 +272,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     get().navigate('tools');
     set({bindingLaunch});
   },
-  openPanelTab:id=>{
+  setPanelTitle:(id,title)=>set(s=>({tabs:s.tabs.map(t=>
+    t.kind==='plugin' && t.viewId===null && t.id===id?{...t,title}:t)})),
+  openPanelTab:(id,entry)=>{
     const {tabs,localTools,plugins}=get();
     const tool=localTools.find(item=>item.id===id);
     if(!tool?.extension?.ui || !tool.scriptHash || connectionBindings(tool.extension).length ||
       !plugins.some(p=>p.id===id && p.kind==='tool' && p.available))return;
     const revision=toolRevision(tool);
-    const existing=tabs.find(t=>t.kind==='plugin' && t.viewId===null && t.revision===revision);
+    const label=entry?toolViews(tool.extension,'workbench').find(v=>v.id===entry.viewId)?.label:'面板';
+    if(!label || (entry && !panelServices(tool.extension).includes('workspace:tabs')))return;
+    const existing=tabs.find(t=>t.kind==='plugin' && t.viewId===null && t.revision===revision &&
+      t.entry?.viewId===entry?.viewId);
     const tab:ToolWorkspaceTab={kind:'plugin',id:existing?.id??uuidv4(),toolId:id,viewId:null,
-      title:tool.name+' · 面板',revision};
+      title:tool.name+' · '+label,revision,...(entry && {entry})};
     set({page:'workbench',bindingLaunch:undefined,agentPanelOpen:false,dependency:undefined,
       activeTabId:tab.id,selectedConnectionId:null,...(!existing && {tabs:[...tabs,tab]})});
   },
@@ -343,7 +350,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if(t.kind!=='plugin')return true;
         const tool=localTools.find(row=>row.id===t.toolId);
         return tool && toolRevision(tool)===t.revision &&
-          (t.viewId===null?tool.extension?.ui:toolViews(tool.extension,'workbench').some(v=>v.id===t.viewId)) &&
+          (t.viewId===null?tool.extension?.ui && (!t.entry || (panelServices(tool.extension).includes('workspace:tabs') &&
+            toolViews(tool.extension,'workbench').some(v=>v.id===t.entry?.viewId))):
+            toolViews(tool.extension,'workbench').some(v=>v.id===t.viewId)) &&
           plugins.some(p=>p.id===t.toolId && p.available && p.kind==='tool');
       });
       if(tabs.length===s.tabs.length)return {localTools,plugins};

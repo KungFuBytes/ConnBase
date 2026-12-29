@@ -39,7 +39,12 @@ export function supportsChannel(tool:LocalTool, channel:PluginChannel): boolean 
 export type ExtensionAccess = {ai:boolean; mcp:boolean; cli:boolean; name?:string; program?:string} &
   Partial<Record<PanelService,boolean>>;
 export type PanelBounds={x:number;y:number;width:number;height:number};
-export type PanelAction='palette'|'return'|'closed';
+export type PanelEntry={viewId:string;context?:string};
+export type PanelRoute={toolId:string;revision:string} & (
+  | Extract<import('../../../sdk').WorkspaceCommand,{op:'openPanel'|'openWorkbench'}>
+  | {op:'openFiles'|'cancelFiles';source:string}
+);
+export type PanelAction='palette'|'return'|'closed'|'dismiss'|{title:string};
 
 export interface ExtensionApi extends BindingApi {
   getAccess(id:string): Promise<ExtensionAccess>;
@@ -47,11 +52,12 @@ export interface ExtensionApi extends BindingApi {
   bindProgram(id:string): Promise<void>;
   unbindProgram(id:string): Promise<void>;
   openPanel(id:string): Promise<void>;
-  mountPanel(id:string,revision:string):Promise<string>;
+  mountPanel(id:string,revision:string,entry?:PanelEntry):Promise<string>;
   placePanel(token:string,bounds:PanelBounds|null):Promise<void>;
   focusPanel(token:string):Promise<void>;
   releasePanel(token:string):Promise<void>;
   onPanelAction(listener:(token:string,action:PanelAction)=>void):()=>void;
+  onPanelRoute(listener:(route:PanelRoute)=>void):()=>void;
   protocolList(pluginId:string): Promise<ProtocolProfile[]>;
   protocolCount(): Promise<number>;
   onProtocolChange(listener:(pluginId:string,count:number)=>void): ()=>void;

@@ -30,6 +30,7 @@ import { TableDataTab } from './components/workbench/TableDataTab';
 import { TableDesignerTab } from './components/workbench/TableDesignerTab';
 import { TerminalTab } from './components/workbench/TerminalTab';
 import { WelcomeView } from './components/workbench/WelcomeView';
+import {PanelRoutes} from './components/tools/PanelRoutes';
 import { useAppStore } from './store/useAppStore';
 import { getApi } from './services/api';
 
@@ -236,6 +237,7 @@ function Workspace() {
       <AgentModelModal />
       {securityOpen && <SecurityDialog onClose={() => setSecurityOpen(false)} />}
       <CommandPalette />
+      {electron && <PanelRoutes />}
       <ToastContainer />
     </div>
   );

@@ -147,6 +147,42 @@ ScriptResult 序列化后上限 256 KiB。text 结果只有 type 和字符串 te
 
 桌面切换标签或打开弹窗时，工作台面板保留已有输入和结果，隐藏期间拒绝新调用。按 Esc 把键盘焦点还给桌面，按 Ctrl+K 打开快速跳转。关闭标签或独立窗口、停用或替换插件、锁定工作区时，宿主销毁相应实例、取消任务并丢弃迟到的响应。
 
+### 工作台联动与浮窗
+
+[工作便笺示例](../examples/sdk/workspace/panel.html)使用无连接绑定的 QuickJS 面板。执行 `node cli.cjs init notes --workspace` 可生成完整源码。宿主把操作分成三个独立授权。每个都要同时列在 `runtime.services` 及 `permissions`，按需申请。
+
+面板收到 `connbase.ready` 时，声明了任一工作台服务的包还会收到 `surface`。`kind` 为 `tab`、`window` 或 `floating`，`viewId` 为本包声明的工作台标识，默认面板为 `null`。`context` 只包含发起面板主动提供的文本，长度上限 4096 UTF-8 字节。重新显示时可能再次收到就绪消息，只在首次初始化时写入草稿。按普通文本处理，切勿拼接到 HTML 或脚本。
+
+```js
+const id = 'count-1'
+window.addEventListener('message', ({source, data}) => {
+  if (source !== parent || data?.type !== 'connbase.workspaceResult' || data.id !== id) return
+  statusNode.textContent = data.error ?? (data.value.reused ? '已切回浮窗' : '已打开浮窗')
+})
+pinButton.onclick = () => parent.postMessage({
+  type: 'connbase.workspace', id, op: 'openFloating',
+  viewId: 'count', context: note.value, width: 440, height: 294
+}, '*')
+```
+
+每次使用独立请求标识，格式同 `connbase.run`。成功回复的 `value` 默认为 `null`，失败返回 `error`。打开工作台或选择框只表示主进程转发了请求。关闭当前实例时不要等待回复。除读写标题和结束拖动外，操作需由可见面板内的键盘或指针交互触发。连续打开至少间隔 300 毫秒。只接受表中列出的参数。
+
+| 权限 | 操作与参数 | 宿主行为 |
+|---|---|---|
+| `workspace:tabs` | `openPanel`，`viewId`、可选 `context` | 打开本包同一份 `panel.html` 的独立标签。传 `null` 回到默认面板，回到默认面板时不能附带文本。 |
+| `workspace:tabs` | `openWorkbench`，`viewId` | 走桌面的脚本工作台入口。用户手动输入和执行，不自动调用脚本。 |
+| `workspace:tabs` | `setTitle`，`title` 为短文本或 `null`。`getTitle`、`close` 无参数 | 标题最多 48 个 UTF-16 单元，禁止首尾空格、控制字符、格式字符和换行。保留工具名，传 `null` 恢复默认。读取返回完整标题。只能关闭当前面板。 |
+| `workspace:files` | `openFiles`，无参数 | 主窗口列出已连接的文件服务，由用户自行选择。新标签单独授权，面板永远收不到选项、授权、路径或文件数据。 |
+| `workspace:floating` | `openFloating`，`viewId`、`width`、`height`、可选 `context` | 每个入口一个置顶窗口，`value.reused` 表示是否聚焦了原窗口。尺寸用逻辑像素，优先恢复已保存的位置和大小。 |
+| `workspace:floating` | `closeFloating`，可选 `viewId` | 只关闭本包指定入口的浮窗。不指定时，在浮窗内只关闭自己，其他面板关闭本包所有浮窗。 |
+| `workspace:floating` | `setSize`，`width` 和 `height`。`beginDrag` 无参数。`endDrag` 可带布尔值 `snap` | 仅当前浮窗可用。尺寸为 1 至 16384 的整数，宿主限制到 240 × 120 至 960 × 720 和可用工作区。拖动把手按下后捕获指针，移动后请求开始，松手请求结束。宿主跟随系统指针，失焦或指针停止移动时自动结束。默认吸附触及的边缘，传 `false` 可取消吸附。 |
+
+`viewId` 必须出现在本包的 `runtime.views` 中且 `slot` 为 `workbench`。普通脚本标签、自定义面板和浮窗相互独立。同类型重复打开同一入口保留原输入，不会注入新的 `context`。主进程按已安装包和当前窗口检查来源。不得传入插件标识、连接标识、窗口句柄、路径或任意系统窗口参数。
+
+浮窗保留宿主标题栏和关闭按钮。拖至没有任务栏和相邻显示器遮挡的边缘后，指针离开约 2.5 秒收起，悬停在 8 像素窄条上展开。主机只记录位置、尺寸和停靠边，按安装包与入口隔离。显示器移除后回到可见工作区。位置文件损坏时保留原件并拒绝打开。
+
+存活的其他面板会收到 `{type:'connbase.workspaceRevoked',service}`。撤回标签权限关闭由面板打开的子面板并还原标题。撤回浮窗权限关闭本包浮窗。撤回文件服务入口权限关闭本包待选窗口，已打开文件页的授权由用户在对应页单独撤回。试用步骤见[打开子面板与浮窗](../sdk/README.md#打开子面板与浮窗)。
+
 ### 面板的本机存储
 
 示例用 `node cli.cjs init settings --panel-state` 生成。QuickJS 或 Wasm 工具需要 `ui: true`、`runtime.services: ["storage:local"]` 和顺序一致的 `permissions: ["ui:panel", "storage:local"]`。如需 AI，将 `ai:tool` 加在末尾。禁止同时声明连接绑定。面板存储默认为关闭，用户在「调用权限」中确认后生效。

@@ -43,6 +43,9 @@ const fixedServices:Record<Exclude<PanelService,NetworkService|BrowserService>,{
   'clipboard:write':{label:'写入剪贴板',detail:'每次确认后用纯文本或 PNG 图片替换剪贴板内容，不能读取已有内容。'},
   'files:read':{label:'读取文件',detail:'面板可分块读取你选中的文件，或确认拖入的文件和文件夹。会提供文件名、大小和文件夹内的相对路径。'},
   'files:write':{label:'保存文件',detail:'每次在系统对话框中选择保存位置。完成后替换所选文件，取消保留原文件。'},
+  'workspace:tabs':{label:'工作台标签',detail:'打开本插件声明的工作台和子面板，修改或关闭当前面板。撤销会关闭子面板。'},
+  'workspace:files':{label:'打开文件服务',detail:'在主窗口提示你选择文件服务。插件不能读取连接、路径或文件。'},
+  'workspace:floating':{label:'置顶浮窗',detail:'打开本插件的置顶小窗，调整尺寸和位置。撤销会关闭这些浮窗。'},
 };
 // Canonical ASCII DNS names only. No credentials, path, suffix matching or redundant default port.
 const networkOrigin=/^network:https:\/\/(?=.{1,253}(?::|$))(?:(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?!(?:local|localhost|internal|localdomain|home|lan|arpa|onion|invalid|test)(?::|$))[a-z]{2,63}(?::(?!443$)(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$/;
@@ -71,6 +74,9 @@ export function isEventService(value:unknown):value is EventService{
 }
 export function isClipboardService(value:unknown):value is import('../../../sdk').ClipboardService{
   return value==='clipboard:read' || value==='clipboard:write';
+}
+export function isWorkspaceService(value:unknown):value is import('../../../sdk').WorkspaceService{
+  return value==='workspace:tabs' || value==='workspace:files' || value==='workspace:floating';
 }
 export function isFileService(value:unknown):value is import('../../../sdk').FileService{
   return value==='files:read' || value==='files:write';
