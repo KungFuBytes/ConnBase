@@ -5,7 +5,7 @@ import {afterEach, beforeEach, expect, it} from 'vitest';
 import {AppStore} from '../src/main/storage/appStore';
 import {SyncService} from '../src/main/sync/service';
 import {decodeSnapshot,encodeSnapshot} from '../src/main/sync/envelope';
-import type {SyncRequest} from '../src/shared/types/sync';
+import {allScope,initialScope,type SyncRequest} from '../src/shared/types/sync';
 import type {ConnectionConfig} from '../src/shared/types/connection';
 import {testCrypto} from './fixtures/testCrypto';
 
@@ -20,7 +20,7 @@ const db:ConnectionConfig={id:'old-host-id',name:'订单',type:'mysql',env:'dev'
 const snippet={id:'old-sql-id',title:'每月',content:'SELECT 177',tags:[],dbType:'mysql',
   createdAt:'',updatedAt:'',connectionId:db.id,database:'orders'};
 const pin={type:'table' as const,name:'monthly_orders',database:'orders'};
-const send:SyncRequest={direction:'send',destination:{kind:'file'},password:'sample passphrase',includeSql:true,applySettings:true};
+const send:SyncRequest={direction:'send',destination:{kind:'file'},password:'sample passphrase',scope:allScope()};
 const receive:SyncRequest={...send,direction:'receive'};
 beforeEach(()=>{
   dir=mkdtempSync(join(tmpdir(),'connbase-sync-'));
@@ -39,13 +39,13 @@ it('exports only approved fields with per-archive ids, no stale pins, no automat
   source.saveObjectPin(routed.id,{...pin,name:'previous_name'});
   source.saveConnection({...routed,name:'renamed route'});
   source.addHistory({sql:'not-saved-query'} as never);
-  const snapshot=source.syncSnapshot(true),text=JSON.stringify(snapshot);
+  const snapshot=source.syncSnapshot(allScope()),text=JSON.stringify(snapshot);
   expect(snapshot.pins).toHaveLength(1);
   expect(snapshot.connections[1].route).toBe('unbound');
   for(const avoid of ['previous_name',db.password!,db.id,snippet.id,db.note!,'fixture-proxy-secret',id,revision,
     'internal-proxy.test','private-ca.pem','proxy-label','proxy-login','confirmBeforeDestructive','not-saved-query'])
     expect(text).not.toContain(avoid);
-  expect(source.syncSnapshot(false).snippets).toEqual([]);
+  expect(source.syncSnapshot(initialScope(true)).snippets).toEqual([]);
   const raw=await encodeSnapshot(snapshot,send.password);
   for(const value of [send.password,db.host,pin.name,snippet.content])expect(raw).not.toContain(value);
   expect(await decodeSnapshot(raw,send.password)).toEqual(snapshot);
@@ -55,14 +55,14 @@ it('exports only approved fields with per-archive ids, no stale pins, no automat
 },12000);
 
 it('invalid snapshots, embedded secrets, unfamiliar formats and dangling references cannot overwrite the vault',()=>{
-  const snap=source.syncSnapshot(true);
+  const snap=source.syncSnapshot(allScope());
   const before=vault('second');
   for(const bad of [{...snap,version:0},{...snap,extensions:[]},{...snap,connections:[{...snap.connections[0],uri:'secret'}]},
     {...snap,settings:{...snap.settings,confirmBeforeDestructive:false}},
     {...snap,groups:[{...snap.groups[0],secret:'other'}]}, {...snap,connections:[]},
     {...snap,snippets:[{...snap.snippets[0],content:{}}]}, {...snap,tagNames:['bad\nname']},
     {...snap,pins:[{...snap.pins[0],revision:'local'}]}])
-    expect(()=>target.mergeSnapshot(bad as typeof snap,true)).toThrow();
+    expect(()=>target.mergeSnapshot(bad as typeof snap)).toThrow();
   expect(vault('second')).toEqual(before);
   expect(target.getConnections()).toHaveLength(0);
 });
@@ -70,8 +70,8 @@ it('invalid snapshots, embedded secrets, unfamiliar formats and dangling referen
 it('copies conflicts only once with fresh ids, never reuses grants or secrets, preserves security settings',()=>{
   target.saveConnection({...db,id:'present',host:'kept.test',password:'kept-secret'});
   target.saveSnippet({...snippet,id:'local',connectionId:'present',content:'SELECT 123'});
-  const snapshot=source.syncSnapshot(true);
-  const first=target.mergeSnapshot(snapshot,true);
+  const snapshot=source.syncSnapshot(allScope());
+  const first=target.mergeSnapshot(snapshot);
   expect(first.conflicts).toHaveLength(2);
   expect(first).toMatchObject({connections:1,snippets:1,pins:1});
   const again=load('second');
@@ -83,7 +83,7 @@ it('copies conflicts only once with fresh ids, never reuses grants or secrets, p
   expect(again.getObjectPins(copy.id)[0].object).toEqual(pin);
   expect(again.getSnippets().find(s=>s.content===snippet.content)?.connectionId).toBe(copy.id);
   expect(again.getSettings()).toMatchObject({sidebarWidth:312,theme:'dark',confirmBeforeDestructive:true});
-  expect(again.mergeSnapshot(snapshot,false)).toMatchObject({connections:0,snippets:0,pins:0});
+  expect(again.mergeSnapshot(snapshot)).toMatchObject({connections:0,snippets:0,pins:0});
   expect(again.getSnippets()).toHaveLength(2);
   expect(again.getConnections()).toHaveLength(2);
 });
@@ -91,9 +91,9 @@ it('copies conflicts only once with fresh ids, never reuses grants or secrets, p
 it('keeps distinct source connections after credential stripping and rebinds each saved query once',()=>{
   source.saveConnection({...db,id:'second-source',password:'another-local-only'});
   source.saveSnippet({...snippet,id:'second-sql',connectionId:'second-source'});
-  const snap=source.syncSnapshot(true);
-  expect(target.mergeSnapshot(snap,true)).toMatchObject({connections:2,snippets:2});
-  expect(target.mergeSnapshot(snap,true)).toMatchObject({connections:0,snippets:0});
+  const snap=source.syncSnapshot(allScope());
+  expect(target.mergeSnapshot(snap)).toMatchObject({connections:2,snippets:2});
+  expect(target.mergeSnapshot(snap)).toMatchObject({connections:0,snippets:0});
   const rows=target.getConnections();
   expect(rows.every(c=>!c.savedSecrets)).toBe(true);
   expect(new Set(target.getSnippets().map(s=>s.connectionId))).toEqual(new Set(rows.map(c=>c.id)));

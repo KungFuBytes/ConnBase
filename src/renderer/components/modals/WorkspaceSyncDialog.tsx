@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {Cloud} from 'lucide-react';
-import {syncIntervals,type SyncInterval,type SyncCounts,type SyncPreview,type SyncRequest} from '../../../shared/types/sync';
+import {ScopeEditor,preferenceSummary,scopeSummary} from './ScopeEditor';
+import {initialScope,type SyncCatalog,type SyncScope,syncIntervals,type SyncInterval,type SyncCounts,type SyncPreview,type SyncRequest} from '../../../shared/types/sync';
 import {intervalName,ScheduleInfo,type useSyncSchedule} from './SyncSchedule';
 import type {SnippetProvider,SnippetRef} from '../../../shared/types/sync';
 import {providers,SnippetFields,SnippetReview,SnippetSaved,useSnippetFields} from './SnippetFields';
@@ -21,7 +22,8 @@ function Review({preview:p,request:r}:{preview:SyncPreview;request:SyncRequest})
     {r.destination.kind==='snippet'&&<SnippetReview dest={r.destination} send={send}/>}
     {r.scheduleMinutes&&<Alert tone="info">
       {p.scheduleEffect==='replace'?'替换本机原有定时任务。':''}本次上传成功后，{intervalName(r.scheduleMinutes)}检查一次。
-      有变化时按本次范围替换远端文件，{r.includeSql?'包括以后收藏的 SQL。':'不含收藏 SQL。'}
+      有变化时按本次范围替换远端文件。{r.scope.connections==='all'?'包括以后新增的连接。':'只跟踪选中的连接。'}
+      {r.scope.snippets==='all'?'包括以后收藏的 SQL。':r.scope.snippets.length?'只跟踪选中的 SQL。':'不含收藏 SQL。'}
       应用密码和同步口令仅加密保存在本机。
     </Alert>}
     {p.scheduleEffect==='remove'&&<Alert tone="warning">仅上传这一次。成功后将关闭同一目标的定时上传并移除本机保存的同步凭据。</Alert>}
@@ -32,7 +34,9 @@ function Review({preview:p,request:r}:{preview:SyncPreview;request:SyncRequest})
     </Alert>}
     <div><div className="font-medium">{send?'本次保存':'本机将新增'}</div><Summary counts={p.counts}/>
       {!!p.counts.skipped && <p>已跳过 {p.counts.skipped} 个相同项。</p>}
-      {(send||r.applySettings) && <p>工作台设置 · {p.theme==='dark'?'深色':'浅色'}主题 · 侧栏 {p.sidebarWidth} px</p>}
+      <p>{preferenceSummary(p.settings)}</p>
+      {!!p.detached&&<p>{p.detached} 条 SQL 未绑定连接，不含库名。</p>}
+      {p.partial&&r.destination.kind!=='file'&&<Alert tone="warning">仅恢复所选内容。完整恢复后才能更新这份远端快照。</Alert>}
     </div>
     {!!(p.items.length||p.titles.length) && <details>
       <summary className="cursor-pointer">查看快照中的连接和 SQL 标题</summary>
@@ -61,16 +65,19 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
   const web=place==='webdav',online=place!=='file';
   const [url,setUrl]=useState(''),[username,setUsername]=useState(''),[secret,setSecret]=useState('');
   const [password,setPassword]=useState(''),[repeat,setRepeat]=useState('');
-  const [sql,setSql]=useState(false),[settings,setSettings]=useState(true);
+  const [scope,setScope]=useState<SyncScope>(()=>initialScope(true));
+  const [picker,setPicker]=useState<SyncCatalog>();
+  const sql=scope.snippets==='all'||scope.snippets.length>0;
   const [preview,setPreview]=useState<SyncPreview|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
   const initial=useRef<HTMLSelectElement>(null);
+  const choose=useRef<HTMLButtonElement>(null);
   const back=useRef<HTMLButtonElement>(null);
   const problem=useRef<HTMLDivElement>(null);
   useEffect(()=>{if(preview)back.current?.focus();},[preview]);
   useEffect(()=>{if(error)problem.current?.scrollIntoView({block:'nearest'});},[error]);
   const api=getApi().workspace;
-  const request:SyncRequest={direction:send?'send':'receive',password,includeSql:sql,applySettings:settings,
+  const request:SyncRequest={direction:send?'send':'receive',password,scope,
     scheduleMinutes:send&&web?minutes:undefined,
     destination:snippet.dest??(web?{kind:'webdav',url:url.trim(),username:username.trim(),secret}:{kind:'file'})};
   const action=send?(online?'上传':'保存'):'恢复';
@@ -82,6 +89,31 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
   const cancel=()=>{
     void api.syncCancel().catch(()=>{});
     if(!busy)close();
+  };
+  const discardPreview=()=>{
+    setPreview(null);
+    if(!send)setScope({...initialScope(false),settings:scope.settings==='all'?'all':[]});
+  };
+  const edit=async()=>{
+    setError('');setBusy(true);
+    try{setPicker(send?await api.syncCatalog():preview?.catalog);}
+    catch(e){setError(formatError(e));}
+    finally{setBusy(false);}
+  };
+  const leavePicker=()=>{
+    setPicker(undefined);
+    requestAnimationFrame(()=>choose.current?.focus());
+  };
+  const update=async(next:SyncScope)=>{
+    if(send){setScope(next);leavePicker();return;}
+    if(!preview||busy)return;
+    setBusy(true);
+    try{
+      const refreshed=await api.syncPreview({...request,scope:next},preview.id);
+      if(!refreshed)throw Error('预览已失效，请重新预览。');
+      setScope(next);setPreview(refreshed);
+    }catch(e){discardPreview();setError(formatError(e));}
+    finally{setPicker(undefined);setBusy(false);}
   };
   const submit=async()=>{
     if(!ready||busy)return;
@@ -100,9 +132,13 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
       close();
     }catch(e){
       setError(formatError(e));
-      setPreview(null);
+      discardPreview();
     }finally{setBusy(false);}
   };
+  if(picker)return <Dialog key="scope" open title={send?'选择保存内容':'选择恢复内容'} width={556} icon={<Cloud size={18}/>}
+    onClose={()=>busy?cancel():leavePicker()}>
+    <ScopeEditor scope={scope} catalog={picker} busy={busy} send={send} cancel={leavePicker} confirm={next=>void update(next)}/>
+  </Dialog>;
   if(result)return <Dialog open title="同步工作台" width={496} icon={<Cloud size={18}/>} onClose={close}>
     <DialogBody><SnippetSaved result={result}/></DialogBody>
     <DialogFooter><Button variant="primary" onClick={close}>完成</Button></DialogFooter>
@@ -111,10 +147,12 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
     <DialogBody>
       {!preview&&schedule.failed&&<Alert tone="warning">无法读取定时上传状态。<Button size="sm" onClick={schedule.refresh}>重试</Button></Alert>}
       {!preview&&schedule.job&&<ScheduleInfo key={schedule.job.id} job={schedule.job} disabled={busy}/>}
-      {preview?<Review preview={preview} request={request}/>:
+      {preview?<><Review preview={preview} request={request}/>
+        {!send&&<Button ref={choose} className="mt-3" size="sm" disabled={busy} onClick={()=>void edit()}>选择恢复内容</Button>}
+      </>:
         <fieldset disabled={busy||snippet.removing} className="grid grid-cols-2 min-w-0 gap-3" onChange={()=>setError('')}>
           <Field label="操作">
-            <Select ref={initial} value={send?'send':'receive'} onChange={e=>{setSend(e.target.value==='send');setRepeat('');setMinutes(undefined);}}>
+            <Select ref={initial} value={send?'send':'receive'} onChange={e=>{setSend(e.target.value==='send');setScope(initialScope(e.target.value==='send'));setRepeat('');setMinutes(undefined);}}>
               <option value="send">保存快照</option><option value="receive">恢复快照</option>
             </Select>
           </Field>
@@ -153,21 +191,25 @@ export function WorkspaceSyncDialog({close,schedule}:{close:()=>void;schedule:Re
             </Select>
           </Field>}
           <div className="col-span-2 space-y-2 text-[length:var(--cb-font-sm)] leading-normal">
-            {send?<label className="flex items-center gap-2"><input type="checkbox" checked={sql}
-              onChange={e=>setSql(e.target.checked)}/>包含收藏的 SQL</label>:
-              <label className="flex items-center gap-2"><input type="checkbox" checked={settings}
-                onChange={e=>setSettings(e.target.checked)}/>应用快照中的主题、布局、编辑器和插件语言设置</label>}
+            {send?<div className="flex flex-wrap items-center gap-2">
+              <label className="mr-auto flex items-center gap-2"><input type="checkbox" checked={sql}
+                onChange={e=>setScope({...scope,snippets:e.target.checked?'all':[]})}/>包含收藏的 SQL</label>
+              <Button ref={choose} size="sm" onClick={()=>void edit()}>选择保存内容</Button>
+            </div>:
+              <label className="flex items-center gap-2"><input type="checkbox" checked={scope.settings==='all'}
+                onChange={e=>setScope({...scope,settings:e.target.checked?'all':[]})}/>应用快照中的主题、布局、编辑器和插件语言设置</label>}
+            {send&&<p>{scopeSummary(scope)}{scope.pins?'':' · 不含固定对象'}</p>}
             {send&&sql&&<Alert tone="warning">SQL 正文和说明可能包含密码或业务数据，请先检查收藏内容。</Alert>}
             <p className="text-[var(--cb-secondary)]">{send?
-              '包含连接地址、用户名、分组、标签、固定对象和界面设置。连接凭据、授权和本机文件留在原设备。忘记口令将无法解密。':
-              '先预览新增和冲突项。已有连接和收藏的 SQL 会保留。请只恢复自己信任的快照。'}</p>
+              '连接含地址、用户名、分组和标签。凭据、授权和本机文件留在原设备。忘记口令将无法解密。':
+              '预览后可逐项选择连接、收藏 SQL 和设置。本机已有内容保留。请只恢复自己信任的快照。'}</p>
           </div>
         </fieldset>}
       {error && <Alert ref={problem} tone="danger">{error}</Alert>}
     </DialogBody>
     <DialogFooter>
       {preview && <Button ref={back} disabled={busy} className="mr-auto" onClick={()=>{
-        void api.syncCancel().catch(()=>{});setPreview(null);
+        void api.syncCancel().catch(()=>{});discardPreview();
       }}>返回修改</Button>}
       <Button onClick={cancel}>{busy?'停止':'取消'}</Button>
       <Button variant="primary" busy={busy} disabled={!ready} onClick={()=>void submit()}>

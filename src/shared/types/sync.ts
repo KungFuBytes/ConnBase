@@ -1,11 +1,33 @@
+import type {AppSettings} from './workspace';
+
+export const preferenceKeys=['theme','sidebarWidth','fontSize','defaultPageSize','pluginLocale'] as const;
+export type PreferenceKey=typeof preferenceKeys[number];
+export type SyncPreferences=Partial<Pick<AppSettings,PreferenceKey>>;
+
+export type Selection<T extends string=string>='all'|T[];
+export interface SyncScope {
+  connections:Selection;
+  snippets:Selection;
+  pins:boolean;
+  settings:Selection<PreferenceKey>;
+}
+export const allScope=():SyncScope=>({connections:'all',snippets:'all',settings:'all',pins:true});
+export const initialScope=(send:boolean):SyncScope=>({...allScope(),snippets:send?[]:'all'});
+
+export interface SyncCatalog {
+  connections:{id:string;name:string;env:string;type:string;host:string;port:number}[];
+  snippets:{id:string;title:string;connectionId?:string;dbType:string;updatedAt:string}[];
+  settings:PreferenceKey[];
+}
+
 export const syncIntervals=[1,5,15,30,60,360,1440] as const;
 export type SyncInterval=typeof syncIntervals[number];
-export type SchedulePause='restored'|'remote'|'verify'|'credentials'|'snapshot';
+export type SchedulePause='restored'|'remote'|'verify'|'credentials'|'snapshot'|'scope';
 export interface SyncScheduleStatus {
   id:string;
   location:string;
   minutes:SyncInterval;
-  includeSql:boolean;
+  scope:SyncScope;
   lastUpload:number;
   nextCheck:number;
   running:boolean;
@@ -37,8 +59,7 @@ export interface SyncRequest {
   direction:'send'|'receive';
   destination:SyncDestination;
   password:string;
-  includeSql:boolean;
-  applySettings:boolean;
+  scope:SyncScope;
   scheduleMinutes?:SyncInterval;
 }
 
@@ -60,8 +81,10 @@ export interface SyncPreview {
   createdAt:string;
   counts:SyncPlan;
   destinationCounts?:SyncCounts;
-  theme:'light'|'dark';
-  sidebarWidth:number;
+  settings:SyncPreferences;
+  catalog?:SyncCatalog;
+  partial:boolean;
+  detached:number;
   unbound:number;
   items:{name:string;env:string;type:string;host:string;port:number}[];
   titles:string[];

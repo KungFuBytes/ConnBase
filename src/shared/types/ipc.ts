@@ -336,7 +336,8 @@ export interface NexusApi {
 
   // History, Snippets, Settings
   workspace: {
-    syncPreview: (request:import('./sync').SyncRequest)=>Promise<import('./sync').SyncPreview|null>;
+    syncCatalog: ()=>Promise<import('./sync').SyncCatalog>;
+    syncPreview: (request:import('./sync').SyncRequest,reviewId?:string)=>Promise<import('./sync').SyncPreview|null>;
     syncApply: (request:import('./sync').SyncRequest,id:string)=>Promise<import('./sync').SnippetRef|void>;
     syncProfiles: ()=>Promise<import('./sync').SnippetProfile[]>;
     syncForget: (ref:import('./sync').SnippetRef)=>Promise<void>;

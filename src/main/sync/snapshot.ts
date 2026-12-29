@@ -2,7 +2,8 @@ import {isDeepStrictEqual} from 'node:util';
 import {randomUUID,createHash} from 'node:crypto';
 import type {ConnectionConfig,ConnectionGroup} from '../../shared/types/connection';
 import type {AppSettings,SavedSnippet} from '../../shared/types/workspace';
-import type {SyncCounts,SyncPlan} from '../../shared/types/sync';
+import {coverage,restoredScope,ScopeError,selected,validCoverage,validScope,type Coverage} from './scope';
+import {preferenceKeys,type SyncCatalog,type SyncCounts,type SyncPlan,type SyncPreferences,type SyncScope} from '../../shared/types/sync';
 import {validPluginLocale} from '../../shared/plugins/localization';
 import {validObjectIdentity,sqlObjectKey,type SqlObjectIdentity} from '../../shared/types/objectPins';
 import {isLabelName,labelKey,normalizeTagNames} from '../../shared/utils/connectionLabels';
@@ -26,14 +27,15 @@ interface Catalog {
   objectPins?:StoredObjectPin[];
 }
 export interface Snapshot {
-  version:1;
+  version:2;
+  coverage:Coverage;
   createdAt:string;
   groups:ConnectionGroup[];
   tagNames:string[];
   connections:ConnectionConfig[];
   snippets:SavedSnippet[];
   pins:{connectionId:string;object:SqlObjectIdentity}[];
-  settings:Omit<AppSettings,'confirmBeforeDestructive'>;
+  settings:SyncPreferences;
 }
 
 function allowed(value:object,keys:string[]){
@@ -42,19 +44,25 @@ function allowed(value:object,keys:string[]){
 const date=(s:string)=>typeof s==='string' && Number.isFinite(Date.parse(s));
 const list=(items:unknown[],limit=4096)=>Array.isArray(items) && items.length<=limit;
 const labels=(names:string[])=>list(names) && names.every(isLabelName) && new Set(names.map(labelKey)).size===names.length;
-function validPreferences(s:Snapshot['settings']){
-  return allowed(s,['fontSize','theme','defaultPageSize','pluginLocale','sidebarWidth']) &&
-    ['light','dark'].includes(s.theme) && (s.pluginLocale===undefined || validPluginLocale(s.pluginLocale)) &&
-    Number.isInteger(s.fontSize) && s.fontSize>=6 && s.fontSize<=96 &&
-    Number.isInteger(s.defaultPageSize) && s.defaultPageSize>0 && s.defaultPageSize<=10000 &&
-    typeof s.sidebarWidth==='number' && Number.isInteger(s.sidebarWidth) && s.sidebarWidth>=210 && s.sidebarWidth<=480;
+function validPreferences(s:SyncPreferences,full:boolean){
+  if(!allowed(s,[...preferenceKeys]))return false;
+  if(full && !preferenceKeys.every(k=>k==='pluginLocale'||Object.hasOwn(s,k)))return false;
+  const integer=(n:unknown,min:number,max:number)=>typeof n==='number'&&Number.isInteger(n)&&n>=min&&n<=max;
+  return (!Object.hasOwn(s,'theme')||s.theme==='light'||s.theme==='dark') &&
+    (!Object.hasOwn(s,'pluginLocale')||validPluginLocale(s.pluginLocale)) &&
+    (!Object.hasOwn(s,'fontSize')||integer(s.fontSize,6,96)) &&
+    (!Object.hasOwn(s,'defaultPageSize')||integer(s.defaultPageSize,1,10000)) &&
+    (!Object.hasOwn(s,'sidebarWidth')||integer(s.sidebarWidth,210,480));
 }
 
 export function checkSnapshot(data:Snapshot){
   const invalid=()=>{throw Error('快照包含不支持的字段或无效引用。');};
-  if(!allowed(data,['version','createdAt','settings','groups','tagNames','connections','snippets','pins']) ||
-    data.version!==1 || !date(data.createdAt) || !validPreferences(data.settings) || !list(data.groups) ||
+  if(!allowed(data,['version','createdAt','coverage','settings','groups','tagNames','connections','snippets','pins']) ||
+    data.version!==2 || !date(data.createdAt) || !validCoverage(data.coverage) ||
+    !validPreferences(data.settings,data.coverage.allSettings) || !list(data.groups) ||
     !labels(data.tagNames) || !list(data.connections) || !list(data.snippets) || !list(data.pins,16384))invalid();
+  if(!data.coverage.pins && data.pins.length)invalid();
+  if(!Object.keys(data.settings).length && !data.groups.length && !data.tagNames.length && !data.connections.length && !data.snippets.length)invalid();
   if(!data.groups.every((g,i)=>allowed(g,['id','name','order','color']) && g.id==='g'+i && isConnectionGroup(g)) ||
     !labels(data.groups.map(g=>g.name)))invalid();
   const groups=new Set(data.groups.map(g=>g.id));
@@ -67,12 +75,17 @@ export function checkSnapshot(data:Snapshot){
       (c.tags!==undefined && (!labels(c.tags) || !c.tags.every(t=>tags.has(labelKey(t))))))invalid();
     ids.add(c.id);
   });
+  if(!data.coverage.allConnections){
+    const usedGroups=new Set(data.connections.map(c=>c.groupId));
+    const usedTags=new Set(data.connections.flatMap(c=>c.tags??[]).map(labelKey));
+    if(data.groups.some(g=>!usedGroups.has(g.id)) || data.tagNames.some(t=>!usedTags.has(labelKey(t))))invalid();
+  }
   if(!data.snippets.every((s,i)=>allowed(s,['id','connectionId','title','description','content','tags','dbType','database','createdAt','updatedAt']) &&
     s.id==='s'+i && typeof s.title==='string' && !!s.title.trim() && typeof s.content==='string' &&
     typeof s.dbType==='string' && !!s.dbType && date(s.createdAt) && date(s.updatedAt) && labels(s.tags) &&
     (s.connectionId===undefined || ids.has(s.connectionId)) &&
     (s.description===undefined || typeof s.description==='string') &&
-    (s.database===undefined || (typeof s.database==='string' && s.dbType!=='sqlite'))))invalid();
+    (s.database===undefined || (!!s.connectionId && typeof s.database==='string' && s.dbType!=='sqlite'))))invalid();
   const pins=new Set<string>();
   for(const p of data.pins){
     if(!allowed(p,['connectionId','object']) || !ids.has(p.connectionId) || !validObjectIdentity(p.object))invalid();
@@ -82,35 +95,86 @@ export function checkSnapshot(data:Snapshot){
   }
 }
 
-// Re-number all references within the archive. Local credentials, trust and capabilities stay in this process.
-export function snapshot(state:Catalog,includeSql:boolean):Snapshot{
-  const aliases=new Map(state.connections.map(({config},i)=>[config.id,'c'+i]));
-  const sections=new Map(state.groups.map((g,i)=>[g.id,'g'+i]));
-  const {pluginLocale,theme,fontSize,defaultPageSize,sidebarWidth}=state.settings;
+type Material=Pick<Snapshot,'groups'|'tagNames'|'connections'|'snippets'|'pins'|'settings'|'createdAt'>;
+
+function available(settings:SyncPreferences){
+  return preferenceKeys.filter(key=>settings[key]!==undefined);
+}
+
+function live(state:Catalog):Material{
   const revisions=new Map<string,string>();
   const pins:Snapshot['pins']=[];
   for(const pin of state.objectPins??[]){
     const id=pin.connectionId;
     const rev=revisions.get(id)??pinRevision(state.connections,id);
     revisions.set(id,rev);
-    if(rev===pin.revision)pins.push({connectionId:aliases.get(id)!,object:pin.object});
+    if(rev===pin.revision)pins.push({connectionId:id,object:pin.object});
   }
+  return {connections:state.connections.map(c=>c.config),snippets:state.snippets,
+    groups:state.groups,tagNames:state.tagNames,pins,createdAt:new Date().toISOString(),
+    settings:{...state.settings,sidebarWidth:state.settings.sidebarWidth??244}};
+}
+
+// The picker only needs labels and stable references. No query text, credentials or file paths.
+function catalog(data:Pick<Material,'connections'|'snippets'|'settings'>):SyncCatalog{
+  return {
+    connections:data.connections.map(c=>{
+      const {id,name,env,type,host,port}=exportConnection(c);
+      return {id,name,env,type,host,port};
+    }),
+    snippets:data.snippets.map(({id,title,connectionId,dbType,updatedAt})=>({id,title,connectionId,dbType,updatedAt})),
+    settings:available(data.settings),
+  };
+}
+
+export function localCatalog(state:Catalog){return catalog(live(state));}
+export function archiveCatalog(data:Snapshot){return catalog(data);}
+
+// Filter before serializing or enforcing size limits. Renumber only selected rows.
+function project(data:Material,scope:SyncScope,source?:Coverage):Snapshot{
+  if(!validScope(scope))throw new ScopeError();
+  const rows=selected(data.connections,scope.connections,c=>c.id);
+  const snippets=selected(data.snippets,scope.snippets,s=>s.id);
+  const keys=selected(available(data.settings),scope.settings,k=>k);
+  const aliases=new Map(rows.map((c,i)=>[c.id,'c'+i]));
+  const used=new Set(rows.map(c=>c.groupId));
+  const tags=new Set(rows.flatMap(c=>c.tags??[]).map(labelKey));
+  const groups=scope.connections==='all'?data.groups:data.groups.filter(g=>used.has(g.id));
+  const sections=new Map(groups.map((g,i)=>[g.id,'g'+i]));
+  const tagNames=scope.connections==='all'?data.tagNames:data.tagNames.filter(t=>tags.has(labelKey(t)));
+  if(!rows.length&&!snippets.length&&!groups.length&&!tagNames.length&&!keys.length)throw new ScopeError();
+  const policy=coverage(scope);
+  if(source && !source.allSettings)policy.allSettings=false;
   const result:Snapshot=JSON.parse(JSON.stringify({
-    version:1,createdAt:new Date().toISOString(),pins,
-    settings:{pluginLocale,theme,fontSize,defaultPageSize,sidebarWidth:sidebarWidth??244},
-    groups:state.groups.map(({id,name,color,order})=>({id:sections.get(id),name,color,order})),
-    tagNames:state.tagNames,
-    connections:state.connections.map(({config:c})=>({...exportConnection(c),
-      id:aliases.get(c.id),groupId:c.groupId?sections.get(c.groupId):undefined})),
-    snippets:includeSql?state.snippets.map((s,i)=>({
-      id:'s'+i,title:s.title,description:s.description,content:s.content,tags:s.tags,dbType:s.dbType,
-      connectionId:s.connectionId?aliases.get(s.connectionId):undefined,
-      database:s.dbType==='sqlite'?undefined:s.database,createdAt:s.createdAt,updatedAt:s.updatedAt,
+    version:2,createdAt:data.createdAt,coverage:policy,
+    settings:Object.fromEntries(keys.map(k=>[k,data.settings[k]])),
+    groups:groups.map(({id,name,color,order})=>({id:sections.get(id),name,color,order})),
+    tagNames,
+    connections:rows.map(c=>({...exportConnection(c),id:aliases.get(c.id),groupId:c.groupId?sections.get(c.groupId):undefined})),
+    pins:scope.pins?data.pins.filter(p=>aliases.has(p.connectionId)).map(p=>({
+      connectionId:aliases.get(p.connectionId),object:p.object,
     })):[],
+    snippets:snippets.map((s,i)=>{
+      const connectionId=s.connectionId?aliases.get(s.connectionId):undefined;
+      return {id:'s'+i,title:s.title,description:s.description,content:s.content,tags:s.tags,dbType:s.dbType,
+        connectionId,database:connectionId && s.dbType!=='sqlite'?s.database:undefined,
+        createdAt:s.createdAt,updatedAt:s.updatedAt};
+    }),
   }));
   checkSnapshot(result);
   if(Buffer.byteLength(JSON.stringify(result))>8*1024*1024)throw Error('工作台快照超过 8 MiB，请减少收藏的 SQL。');
   return result;
+}
+
+export function snapshot(state:Catalog,scope:SyncScope){return project(live(state),scope);}
+
+export function restoreSelection(source:Snapshot,scope:SyncScope){
+  checkSnapshot(source);
+  const picked=project(source,scope,source.coverage);
+  const partial=!isDeepStrictEqual(counts(picked),counts(source))||
+    Object.keys(picked.settings).length!==Object.keys(source.settings).length;
+  // On a complete restore retain the sender's policy so the same selection can be updated.
+  return {data:partial?picked:source,partial};
 }
 
 export const counts=(s:Snapshot):SyncCounts=>({connections:s.connections.length,snippets:s.snippets.length,
@@ -146,7 +210,7 @@ function matchIndex(rows:{id:string;name:string;value:unknown}[]){
 const configValue=(c:ConnectionConfig)=>({...exportConnection(c),id:undefined,name:undefined,createdAt:undefined,updatedAt:undefined});
 const sqlValue=(s:SavedSnippet)=>[s.dbType,s.connectionId,s.dbType==='sqlite'?undefined:s.database,s.content,s.description,s.tags];
 
-export function merge(state:Catalog,data:Snapshot,applySettings:boolean){
+export function merge(state:Catalog,data:Snapshot){
   checkSnapshot(data);
   const plan:SyncPlan={connections:0,groups:0,tags:0,pins:0,snippets:0,skipped:0,conflicts:[]};
   const groups=state.groups.slice(),sections=new Map<string,string>();
@@ -170,11 +234,12 @@ export function merge(state:Catalog,data:Snapshot,applySettings:boolean){
     connections.push({config:structuredClone({...config,id,name}),credentials:{}});
     plan.connections++;
   }
-  const snippets=state.snippets.slice();
+  const snippets=state.snippets.slice(),sqlIds:string[]=[];
   const similar=matchIndex(snippets.map(s=>({id:s.id,name:s.title,value:sqlValue(s)})));
   for(const row of data.snippets){
     const s={...row,connectionId:row.connectionId?aliases.get(row.connectionId):undefined};
     const {id,name,fresh}=similar(s.title,sqlValue(s));
+    sqlIds.push(id);
     if(!fresh){plan.skipped++;continue;}
     if(name!==s.title)plan.conflicts.push({kind:'snippet',name:s.title,copy:name});
     snippets.push(structuredClone({...s,id,title:name}));
@@ -193,6 +258,7 @@ export function merge(state:Catalog,data:Snapshot,applySettings:boolean){
     objectPins.push({id:randomUUID(),connectionId,revision,object:structuredClone(pin.object)});
     plan.pins++;
   }
-  const settings=applySettings?{...state.settings,...data.settings}:state.settings;
-  return {plan,patch:{connections,groups,tagNames,settings,snippets,objectPins}};
+  const settings={...state.settings,...data.settings};
+  const scope=restoredScope(data.coverage,[...aliases.values()],sqlIds,available(data.settings));
+  return {plan,scope,patch:{connections,groups,tagNames,settings,snippets,objectPins}};
 }

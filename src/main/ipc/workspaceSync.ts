@@ -57,12 +57,13 @@ export function registerWorkspaceSync(store:AppStore,access:WorkspaceAccess,onSe
     sync.removeSchedule(id);
     changed();
   });
-  handle('workspace:syncPreview',(_e,req:SyncRequest)=>sync.preview(req,access.session));
+  handle('workspace:syncCatalog',()=>store.syncCatalog());
+  handle('workspace:syncPreview',(_e,req:SyncRequest,reviewId?:string)=>sync.preview(req,access.session,reviewId));
   handle('workspace:syncCancel',()=>sync.cancel());
   handle('workspace:syncApply',async (_e,req:SyncRequest,id:string)=>{
     const result=await sync.apply(req,id,access.session);
     changed();
-    if(req.direction==='receive' && req.applySettings)onSettings();
+    if(req.direction==='receive' && req.scope.settings.length)onSettings();
     return result;
   });
 }

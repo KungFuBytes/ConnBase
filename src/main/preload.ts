@@ -343,7 +343,8 @@ const api: NexusApi = {
     },
   },
   workspace: {
-    syncPreview: request => ipcRenderer.invoke('workspace:syncPreview', request),
+    syncCatalog: () => ipcRenderer.invoke('workspace:syncCatalog'),
+    syncPreview: (request,reviewId) => ipcRenderer.invoke('workspace:syncPreview', request,reviewId),
     syncApply: (request,id) => ipcRenderer.invoke('workspace:syncApply', request,id),
     syncProfiles: ()=>ipcRenderer.invoke('workspace:syncProfiles'),
     syncForget: ref=>ipcRenderer.invoke('workspace:syncForget',ref),

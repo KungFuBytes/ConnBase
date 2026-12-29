@@ -8,15 +8,15 @@ import {SyncService} from '../src/main/sync/service';
 import {DavRefusal} from '../src/main/sync/transport';
 import {decodeSnapshot} from '../src/main/sync/envelope';
 import type {RemoteFile,SyncTransport} from '../src/main/sync/transport';
-import type {SyncRequest} from '../src/shared/types/sync';
+import {allScope,initialScope,type SyncRequest} from '../src/shared/types/sync';
 import {testCrypto} from './fixtures/testCrypto';
 
 const dest={kind:'webdav' as const,url:'https://sync.example.test/group/work.cbsync',
   username:'schedule-test-user',secret:randomUUID()};
 const send:SyncRequest={direction:'send',destination:dest,password:randomUUID(),
-  includeSql:false,applySettings:true,scheduleMinutes:1};
+  scope:initialScope(true),scheduleMinutes:1};
 const manual:SyncRequest={...send,scheduleMinutes:undefined};
-const receive:SyncRequest={...manual,direction:'receive'};
+const receive:SyncRequest={...manual,direction:'receive',scope:allScope()};
 const item={id:'one',title:'标题',tags:[],content:'SELECT 729',createdAt:'',updatedAt:'',dbType:'mysql'};
 let dir:string,store:AppStore,service:SyncService,remote:RemoteFile|undefined,writes:number,reads:number;
 let dav:SyncTransport;
@@ -49,7 +49,7 @@ it('only enables an approved WebDAV schedule after readback, binding interval, S
     await expect(service.preview(req as SyncRequest)).rejects.toThrow();
   }
   expect(reads).toBe(0);
-  for(const change of [{scheduleMinutes:5 as const},{includeSql:true},{password:randomUUID()},
+  for(const change of [{scheduleMinutes:5 as const},{scope:allScope()},{password:randomUUID()},
     {destination:{...dest,secret:randomUUID()}}]){
     const preview=await service.preview(send);
     expect(service.status()).toBeNull();
@@ -66,7 +66,7 @@ it('only enables an approved WebDAV schedule after readback, binding interval, S
 it('resumes on restart, skips unchanged snapshots, limits SQL, retains encrypted credentials locally only',async()=>{
   await sync(send);
   const status=service.status()!;
-  expect(status).toMatchObject({location:dest.url,minutes:1,includeSql:false,running:false});
+  expect(status).toMatchObject({location:dest.url,minutes:1,scope:initialScope(true),running:false});
   const stored=JSON.parse(testCrypto(dir).openWorkspace(disk()));
   for(const s of [dest.secret,send.password,dest.username]){
     for(const value of [disk(),JSON.stringify(stored),JSON.stringify(status),remote!.raw])expect(value).not.toContain(s);
@@ -181,7 +181,7 @@ it('stops after a server refuses the saved credentials instead of repeatedly sen
 });
 
 it('protects against forwarding restored data, allows explicit replacement and clears with local credentials',async()=>{
-  await sync({...send,includeSql:true});
+  await sync({...send,scope:allScope()});
   const old=service.status()!;
   store.saveSnippet(item);
   expect(await service.scheduled(undefined,old.id)).toBe('uploaded');
@@ -189,12 +189,12 @@ it('protects against forwarding restored data, allows explicit replacement and c
   await sync(receive);
   expect(service.status()?.paused).toBe('restored');
   later();expect(await service.scheduled()).toBe('deferred');
-  await sync({...send,includeSql:true,scheduleMinutes:60});
+  await sync({...send,scope:allScope(),scheduleMinutes:60});
   expect(service.status()?.id).not.toBe(old.id);
   await expect(service.scheduled(undefined,old.id)).rejects.toThrow();
-  await sync({...manual,includeSql:true});
+  await sync({...manual,scope:allScope()});
   expect(service.status()).toBeNull();
-  await sync({...send,includeSql:true});
+  await sync({...send,scope:allScope()});
   store.clearCredentials();
   load();expect(service.status()).toBeNull();
 },20000);
@@ -204,7 +204,7 @@ it('rejects corrupted schedules on disk without overwriting the original workspa
   const crypto=testCrypto(dir);
   const state=JSON.parse(crypto.openWorkspace(disk()));
   for(const patch of [{minutes:2},{credential:'plaintext'},{password:'invalid'},{location:'http://test.invalid/a.cbsync'},
-    {paused:'unknown'},{lastUpload:-1},{includeSql:'false'}]){
+    {paused:'unknown'},{lastUpload:-1},{scope:{...allScope(),settings:['invalid']}}]){
     const bad=crypto.sealWorkspace(JSON.stringify({...state,syncSchedule:{...state.syncSchedule,...patch}}));
     writeFileSync(join(dir,'nexusdb-store.json'),bad);
     expect(load).toThrow(/原文件已保留/);

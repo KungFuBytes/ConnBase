@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import type {SnippetDestination,SnippetRef,SyncDestination} from '../../shared/types/sync';
+import type {SnippetDestination,SnippetRef,SyncDestination,SyncScope} from '../../shared/types/sync';
 import {snippetKey} from './snippetProfiles';
 import {makeSnippetTransport,type SnippetTransport} from './snippetTransport';
 import type {RemoteFile} from './transport';
@@ -8,25 +8,26 @@ import {syncIntervals,type SyncRequest,type SyncPreview,type WebDavDestination,
 import {targetKey,contentKey,type StoredSchedule} from './schedule';
 import type {AppStore} from '../storage/appStore';
 import {decodeSnapshot,encodeSnapshot} from './envelope';
-import {counts} from './snapshot';
+import {archiveCatalog,counts,restoreSelection} from './snapshot';
+import {approvedVersion,ScopeError,validScope} from './scope';
 import {DavRefusal,checksum,davUrl,readFileTarget,requireTag,webdav,writeFileTarget,type SyncTransport} from './transport';
 
 type PickFile=(send:boolean)=>Promise<string|null>;
 type Pending={
   id:string;expires:number;revision:number;
-  target:string;path:string;digest?:string;options:string;session?:AbortSignal;
+  target:string;path:string;digest?:string;options:string;scope:string;session?:AbortSignal;
 };
 const stale='本机或远端内容已变化，请重新预览。';
 function newTarget(d:SyncDestination){
   return d.kind==='snippet'?'留空 ID 新建片段。':'改用新文件名。';
 }
 function remoteChanged(d:SyncDestination){
-  return Error('另一台设备可能已修改远端快照。请先下载并确认恢复，或'+newTarget(d));
+  return Error('另一台设备可能已修改远端快照，或所选连接、SQL 和设置范围不符。请完整恢复并保持原范围，或'+newTarget(d));
 }
 
 function inputs(req:SyncRequest){
-  if(!req || !['send','receive'].includes(req.direction) || typeof req.includeSql!=='boolean' ||
-     typeof req.applySettings!=='boolean'|| !['file','webdav','snippet'].includes(req.destination?.kind))throw Error('同步选项无效。');
+  if(!req || !['send','receive'].includes(req.direction) || !validScope(req.scope) ||
+     Object.keys(req).some(k=>!['direction','destination','password','scope','scheduleMinutes'].includes(k)) || !['file','webdav','snippet'].includes(req.destination?.kind))throw Error('同步选项无效。');
   const password=req.password;
   if(typeof password!=='string'||!password.trim()||password.length>256||Array.from(password).length<10||
     Array.from(password).length>128 || Buffer.from(password).toString()!==password)
@@ -35,8 +36,8 @@ function inputs(req:SyncRequest){
   if(d.kind==='webdav')davUrl(d);
   if(req.scheduleMinutes!==undefined && (d.kind!=='webdav'||req.direction!=='send'||!syncIntervals.includes(req.scheduleMinutes)))
     throw Error('定时上传仅支持保存到 WebDAV，请核对间隔。');
-  return checksum(JSON.stringify([d.kind,req.direction,req.includeSql,req.applySettings,req.scheduleMinutes,
-    password,d.kind==='webdav'?d.secret:d.kind==='snippet'?[d.provider,d.instance,d.id,d.remember,d.token]:undefined]));
+  return checksum(JSON.stringify([d.kind,req.direction,req.scheduleMinutes,
+    password,d.kind==='webdav'?[d.url,d.username,d.secret]:d.kind==='snippet'?[d.provider,d.instance,d.id,d.remember,d.token]:undefined]));
 }
 function identity(d:SyncDestination,path:string){
   if(d.kind==='snippet')return snippetKey(d);
@@ -73,7 +74,7 @@ export class SyncService{
     this.pending=undefined;
   }
 
-  private async writeSnippet(d:SnippetDestination,signal:AbortSignal,raw:string,prior:string|undefined,
+  private async writeSnippet(d:SnippetDestination,signal:AbortSignal,raw:string,scope:SyncScope,prior:string|undefined,
     check:()=>void):Promise<SnippetRef>{
     const profile=this.store.prepareSnippet(d);
     // These providers have no common conditional write. Narrow the race after encryption.
@@ -89,7 +90,7 @@ export class SyncService{
       const saved=await this.snippets.read({...d,id},signal);
       check();
       if(saved!==raw)throw Error();
-      this.store.recordSync({target:snippetKey(ref),digest:checksum(raw)},{snippet:{...profile,id}});
+      this.store.recordSync({target:snippetKey(ref),digest:approvedVersion(checksum(raw),scope)},{snippet:{...profile,id}});
     }catch{throw Error('片段写入后未能确认版本。请在服务端核对最新片段，勿重复上传。');}
     return ref;
   }
@@ -100,9 +101,9 @@ export class SyncService{
   status():SyncScheduleStatus|null{
     const job=this.store.syncSchedule;
     if(!job)return null;
-    const {id,location,minutes,includeSql,lastUpload}=job;
+    const {id,location,minutes,scope,lastUpload}=job;
     const tick=this.clock?.id===id?this.clock:undefined;
-    return {id,location,minutes,includeSql,lastUpload,paused:job.paused??tick?.paused,
+    return {id,location,minutes,scope:structuredClone(scope),lastUpload,paused:job.paused??tick?.paused,
       running:this.automatic===id,retry:!!tick?.retry,nextCheck:tick?.next??lastUpload+minutes*60000};
   }
 
@@ -118,7 +119,7 @@ export class SyncService{
   }
 
   /** Only a successful conditional write followed by an exact readback advances the receipt. */
-  private async upload(dest:WebDavDestination,signal:AbortSignal,raw:string,tag?:string,job?:StoredSchedule){
+  private async upload(dest:WebDavDestination,signal:AbortSignal,raw:string,scope:SyncScope,tag?:string,job?:StoredSchedule){
     const target=targetKey(dest);
     await this.dav.write(dest,signal,raw,tag);
     try{
@@ -127,7 +128,7 @@ export class SyncService{
       signal.throwIfAborted();
       if(saved?.raw!==raw)throw Error();
       if(job)requireTag(saved);
-      this.store.recordSync({target,digest:checksum(raw)},{schedule:job && {...job,lastUpload:Date.now()}});
+      this.store.recordSync({target,digest:approvedVersion(checksum(raw),scope)},{schedule:job && {...job,lastUpload:Date.now()}});
     }catch{throw Error('上传后未能确认版本。请重新下载核对，勿直接重复上传。');}
   }
 
@@ -146,7 +147,7 @@ export class SyncService{
       return await this.run<ScheduleResult>(session,async signal=>{
         let failure:SchedulePause|'retry'='snapshot';
         try{
-          const data=this.store.syncSnapshot(job.includeSql);
+          const data=this.store.syncSnapshot(job.scope);
           const content=contentKey(data);
           if(content===job.content)return 'unchanged';
           failure='credentials';
@@ -158,7 +159,7 @@ export class SyncService{
           const existing=await this.dav.read(dest,signal);
           signal.throwIfAborted();
           failure='remote';
-          if(!existing || checksum(existing.raw)!==digest)throw Error();
+          if(!existing || approvedVersion(checksum(existing.raw),job.scope)!==digest)throw Error();
           const tag=requireTag(existing);
           if(this.store.syncRevision!==revision)return 'deferred';
           failure='snapshot';
@@ -166,10 +167,11 @@ export class SyncService{
           signal.throwIfAborted();
           if(this.store.syncRevision!==revision)return 'deferred';
           failure='verify';
-          await this.upload(dest,signal,raw,tag,{...job,content});
+          await this.upload(dest,signal,raw,job.scope,tag,{...job,content});
           return 'uploaded';
         }catch(error){
           if(signal.aborted && failure!=='verify')return 'deferred';
+          if(error instanceof ScopeError)failure='scope';
           if(error instanceof DavRefusal)failure=error.reason;
           if(failure==='retry'){
             this.clock={id,next:next(),retry:true};
@@ -207,36 +209,41 @@ export class SyncService{
     }finally{this.active=undefined;}
   }
 
-  preview(req:SyncRequest,session?:AbortSignal):Promise<SyncPreview|null>{
+  preview(req:SyncRequest,session?:AbortSignal,reviewId?:string):Promise<SyncPreview|null>{
     return this.run(session,async signal=>{
+      const previous=this.pending;
       this.pending=undefined;
       const options=inputs(req),dest=this.destination(req),send=req.direction==='send';
-      const path=dest.kind==='file'?await this.pick(send):address(dest);
+      if(reviewId!==undefined && (send || !previous || previous.id!==reviewId || previous.session!==session ||
+        previous.options!==options || previous.expires<Date.now() || previous.revision!==this.store.syncRevision))throw Error(stale);
+      const path=reviewId!==undefined?previous!.path:dest.kind==='file'?await this.pick(send):address(dest);
       signal.throwIfAborted();
       if(!path)return null;
       const target=identity(dest,path),revision=this.store.syncRevision;
+      if(reviewId!==undefined && previous!.target!==target)throw Error(stale);
       const receipt=dest.kind!=='file'?this.store.lastSync(target):undefined;
       const file=await this.read(dest,path,send,signal);
       signal.throwIfAborted();
       const digest=file?checksum(file.raw):undefined;
-      if(send && digest!==receipt)throw remoteChanged(dest);
+      if(reviewId!==undefined && previous!.digest!==digest)throw Error(stale);
+      if(send && (digest?approvedVersion(digest,req.scope):undefined)!==receipt)throw remoteChanged(dest);
       if(!send && !file)throw Error('未找到要恢复的快照。请核对文件地址。');
       if(send && file && dest.kind==='webdav')requireTag(file);
       const remote=file?await decodeSnapshot(file.raw,req.password):undefined;
       signal.throwIfAborted();
-      if(send && remote?.snippets.length && !req.includeSql)throw Error('已有快照包含收藏的 SQL。请勾选同步 SQL 或'+newTarget(dest));
       if(revision!==this.store.syncRevision)throw Error(stale);
-      const data=send?this.store.syncSnapshot(req.includeSql):remote!;
+      const {data,partial}=send?{data:this.store.syncSnapshot(req.scope),partial:false}:restoreSelection(remote!,req.scope);
       const plan=send?{...counts(data),conflicts:[],skipped:0}:this.store.previewSnapshot(data);
       const id=randomUUID();
-      this.pending={id,path,options,revision,target,digest,expires:Date.now()+180000,session};
+      this.pending={id,path,options,scope:approvedVersion('',req.scope),revision,target,digest,expires:Date.now()+180000,session};
       const job=this.store.syncSchedule;
       const scheduleEffect=!job?undefined:!send?'pause':req.scheduleMinutes?'replace':job.target===target?'remove':undefined;
       return {id,location:path,createdAt:data.createdAt,counts:plan,scheduleEffect,
         items:data.connections.map(c=>({name:c.name,env:c.env,type:c.type,host:c.host,port:c.port})),
         titles:data.snippets.map(s=>s.title),
         destinationCounts:send&&remote?counts(remote):undefined,
-        theme:data.settings.theme,sidebarWidth:data.settings.sidebarWidth!,
+        settings:data.settings,partial,catalog:send?undefined:archiveCatalog(remote!),
+        detached:data.snippets.filter(s=>!s.connectionId).length,
         unbound:data.connections.filter(c=>c.route==='unbound').length};
     });
   }
@@ -246,7 +253,7 @@ export class SyncService{
       const p=this.pending;
       this.pending=undefined;
       const options=inputs(req);
-      if(!p || p.id!==id || p.expires<Date.now() || p.session!==session || p.options!==options)throw Error('预览已失效，请重新预览。');
+      if(!p || p.id!==id || p.expires<Date.now() || p.session!==session || p.options!==options || p.scope!==approvedVersion('',req.scope))throw Error('预览已失效，请重新预览。');
       const dest=this.destination(req),send=req.direction==='send';
       const path=dest.kind==='file'?p.path:address(dest);
       const check=()=>{
@@ -260,22 +267,23 @@ export class SyncService{
       if(send){
         if(file)await decodeSnapshot(file.raw,req.password);
         check();
-        const data=this.store.syncSnapshot(req.includeSql);
+        const data=this.store.syncSnapshot(req.scope);
         const raw=await encodeSnapshot(data,req.password);
         check();
         if(dest.kind==='file')return writeFileTarget(path,raw,signal);
-        if(this.store.lastSync(p.target)!==p.digest)throw remoteChanged(dest);
-        if(dest.kind==='snippet')return this.writeSnippet(dest,signal,raw,p.digest,check);
+        if(this.store.lastSync(p.target)!==(p.digest?approvedVersion(p.digest,req.scope):undefined))throw remoteChanged(dest);
+        if(dest.kind==='snippet')return this.writeSnippet(dest,signal,raw,req.scope,p.digest,check);
         const job=req.scheduleMinutes?
-          this.store.prepareSchedule(dest,req.password,req.scheduleMinutes,req.includeSql,data):undefined;
-        await this.upload(dest,signal,raw,file?requireTag(file):undefined,job);
+          this.store.prepareSchedule(dest,req.password,req.scheduleMinutes,req.scope,data):undefined;
+        await this.upload(dest,signal,raw,req.scope,file?requireTag(file):undefined,job);
       }else{
         if(!file || !p.digest)throw Error(stale);
         const remote=await decodeSnapshot(file.raw,req.password);
         check();
-        const receipt=dest.kind==='file'?undefined:{target:p.target,digest:p.digest};
+        const {data,partial}=restoreSelection(remote,req.scope);
+        const receipt=dest.kind==='file'?undefined:{target:p.target,digest:p.digest,partial};
         const profile=dest.kind==='snippet'?this.store.prepareSnippet(dest):undefined;
-        this.store.mergeSnapshot(remote,req.applySettings,receipt,profile);
+        this.store.mergeSnapshot(data,receipt,profile);
       }
     });
   }

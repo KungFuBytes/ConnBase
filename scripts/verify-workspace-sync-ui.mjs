@@ -19,7 +19,7 @@ for(const key of Object.keys(env)){
   if(/^(CONNBASE_|ELECTRON_RUN_AS_NODE|VITE_DEV_SERVER_URL|NEXUS_|DEEPSEEK_|NODE_TLS_REJECT_UNAUTHORIZED)/i.test(key))delete env[key];
 }
 const work=await mkdtemp(join(tmpdir(),'cb-sync-qa-'));
-const evidence=join(project,'release','qa','sync');
+const evidence=resolve(process.env.CONNBASE_TEST_EVIDENCE||join(project,'release','qa','sync'));
 const file=join(work,'workspace.cbsync');
 const user='local-tester',secret=randomUUID(),phrase=randomUUID(),dbSecret=randomUUID();
 const auth='Basic '+Buffer.from(user+':'+secret).toString('base64');
@@ -145,9 +145,132 @@ async function state(){
   });
 }
 
-try{
-  await mkdir(evidence,{recursive:true});
-  await serve();
+async function selection(){
+  for(const name of ['author','reader','copy']){
+    const home=join(work,name);
+    await mkdir(home);
+    offlineProfile.createOfflineProfile(home,{},name==='author'?[connection,{...connection,id:randomUUID(),
+      name:'保留在原机',host:'private.example.test',tags:['本机标签']}]:[]);
+  }
+  const choose=label=>dialog().getByRole('checkbox',{name:label});
+  const schedule=()=>page.evaluate(()=>window.nexusApi.workspace.syncStatus());
+  await boot('author');
+  await page.locator('button[title="切换深色主题"]').click();
+  await page.getByRole('separator',{name:'调整侧栏宽度'}).press('ArrowRight');
+  for(let i=1;i<=7;i++)await saveQuery('未选查询 '+i,'SELECT '+i);
+  const title='月度库存';
+  await saveQuery(title,'SELECT 37');
+  await ready(true,true);
+  await field('定时上传').selectOption('1');
+  await click('选择保存内容');
+  await click('清空连接');
+  await click('清空收藏 SQL');
+  await click('清空界面设置');
+  assert.ok(await button('使用所选内容').isDisabled());
+  await choose(/库存工作台/).focus();
+  await page.keyboard.press('Space');
+  await click('全选收藏 SQL');
+  await field('搜索收藏 SQL').fill('月度');
+  await click('只选匹配项');
+  assert.ok(await choose(/月度库存/).isChecked());
+  await field('搜索收藏 SQL').fill('');
+  assert.equal(await dialog().getByRole('checkbox',{name:/未选查询/}).count(),7);
+  assert.equal(await dialog().getByRole('checkbox',{name:/未选查询/,checked:true}).count(),0);
+  await field('搜索收藏 SQL').fill('月度');
+  await choose('主题').check();
+  await shot('scope-editor');
+  await click('使用所选内容');
+  await click('选择保存内容');
+  await click('全选连接');
+  await click('放弃修改');
+  await preview('预览上传');
+  await dialog().getByText('查看快照中的连接和 SQL 标题').click();
+  const review=await dialog().innerText();
+  for(const s of ['库存工作台','月度库存','深色主题','只跟踪选中的 SQL'])assert.ok(review.includes(s));
+  for(const s of ['保留在原机','未选查询','SELECT 37','private.example.test','侧栏'])assert.ok(!review.includes(s));
+  await shot('scope-send');
+  await apply('上传并开启定时任务');
+  const job=await schedule();
+  assert.equal(job.scope.connections.length,1);
+  assert.equal(job.scope.snippets.length,1);
+  assert.deepEqual(job.scope.settings,['theme']);
+  assert.equal(creates,1);
+  assert.equal(updates,0);
+  const sent=remote;
+  await app.close();
+  await boot('author');
+  await saveQuery('重启后新增','SELECT 55');
+  const before=requests;
+  await click('同步工作台');
+  await click('立即检查');
+  await dialog().getByText(/内容没有变化/).waitFor();
+  assert.equal(requests,before);
+  await click('取消');
+  await page.evaluate(async id=>{
+    const api=window.nexusApi.workspace;
+    const item=(await api.getSnippets()).find(s=>s.id===id);
+    await api.saveSnippet({...item,content:'SELECT 42'});
+  },job.scope.snippets[0]);
+  await click('同步工作台');
+  await click('立即检查');
+  await dialog().getByText('已上传并核对。').waitFor();
+  assert.equal(updates,1);
+  assert.ok(remote!==sent);
+  await click('取消');
+  await page.evaluate(id=>window.nexusApi.workspace.deleteSnippet(id),job.scope.snippets[0]);
+  const saved=remote,traffic=requests;
+  await click('同步工作台');
+  await click('立即检查');
+  await dialog().getByText(/所选条目已变化/).waitFor();
+  assert.equal((await schedule()).paused,'scope');
+  assert.equal(requests,traffic);
+  assert.ok(remote===saved);
+  await shot('scope-paused');
+  console.log('PASS picker search, keyboard, discard, selected upload, restart, ignored additions and removed selection pause');
+  await app.close();
+  await boot('reader');
+  await ready(false,true);
+  await preview('预览恢复');
+  await click('选择恢复内容');
+  await click('清空连接');
+  await click('清空界面设置');
+  await shot('scope-receive');
+  await click('更新预览');
+  await dialog().getByText(/仅恢复所选内容/).waitFor();
+  await dialog().getByText(/未绑定连接/).waitFor();
+  assert.deepEqual((await state()).queries,[]);
+  await shot('scope-partial');
+  await apply('确认恢复');
+  const partial=await state();
+  assert.deepEqual(partial.queries,['SELECT 42']);
+  assert.deepEqual(partial.names,[]);
+  assert.equal(partial.settings.theme,'light');
+  assert.equal(await page.evaluate(async()=>(await window.nexusApi.workspace.getSnippets())[0].connectionId),undefined);
+  await ready(true,true);
+  await click('预览上传');
+  await dialog().getByText(/完整恢复/).waitFor();
+  assert.ok(remote===saved);
+  await click('取消');
+  await app.close();
+  await boot('copy');
+  await ready(false,true);
+  await preview('预览恢复');
+  await apply('确认恢复');
+  const full=await state();
+  assert.deepEqual(full.queries,['SELECT 42']);
+  assert.deepEqual(full.names,[connection.name]);
+  assert.deepEqual(full.protected,[false]);
+  assert.equal(full.settings.theme,'dark');
+  assert.notEqual(full.settings.sidebarWidth,256);
+  assert.ok(await page.evaluate(async()=>{
+    const {workspace,connections}=window.nexusApi;
+    return (await workspace.getSnippets())[0].connectionId===(await connections.list()).connections[0].id;
+  }));
+  assert.deepEqual(errors,[]);
+  console.log('PASS second workspace restores only unbound SQL, cannot overwrite, full restore keeps intended binding and theme only');
+}
+
+async function complete(){
   for(const name of ['a','b']){
     const home=join(work,name);
     await mkdir(home);
@@ -251,7 +374,7 @@ try{
   mode='normal';
   const old=await page.evaluate(async ({url,user,secret,phrase})=>{
     const req={direction:'receive',destination:{kind:'webdav',url,username:user,secret},password:phrase,
-      includeSql:false,applySettings:true};
+      scope:{connections:'all',snippets:'all',settings:'all',pins:true}};
     return (await window.nexusApi.workspace.syncPreview(req)).id;
   },{url,user,secret,phrase});
   async function lockAndUnlock(){
@@ -265,7 +388,7 @@ try{
   await lockAndUnlock();
   mode='normal';
   await assert.rejects(page.evaluate(({url,user,secret,phrase,old})=>window.nexusApi.workspace.syncApply({
-    direction:'receive',destination:{kind:'webdav',url,username:user,secret},password:phrase,includeSql:false,applySettings:true,
+    direction:'receive',destination:{kind:'webdav',url,username:user,secret},password:phrase,scope:{connections:'all',snippets:'all',settings:'all',pins:true},
   },old),{url,user,secret,phrase,old}),/预览已失效/);
   assert.deepEqual(await state(),kept);
   const cut=stopped;
@@ -306,7 +429,7 @@ try{
   const prior=remote;
   await setup();
   const scheduled=await schedule();
-  assert.ok(scheduled.minutes===1 && scheduled.includeSql && scheduled.location===url);
+  assert.ok(scheduled.minutes===1 && scheduled.scope.snippets==='all' && scheduled.location===url);
   assert.equal(scheduled.nextCheck-scheduled.lastUpload,60000);
   for(const value of [user,secret,phrase,auth,dbSecret,'SELECT 37']){
     assert.ok(!JSON.stringify(scheduled).includes(value));
@@ -394,6 +517,12 @@ try{
   assert.ok(remote===savedRemote);
   assert.deepEqual(errors,[]);
   console.log('PASS lock aborts automatic read, remote conflict and refused access pause, disable and clear remove local schedule only');
+}
+try{
+  await mkdir(evidence,{recursive:true});
+  await serve();
+  if(process.argv.includes('--selection'))await selection();
+  else await complete();
 }catch(e){
   console.error([dbSecret,secret,phrase,auth,work].reduce((s,key)=>s.replaceAll(key,'[redacted]'),String(e.stack||e)).slice(0,1100));
   if(page&&!page.isClosed()){

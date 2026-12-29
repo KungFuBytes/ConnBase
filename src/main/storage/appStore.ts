@@ -1,8 +1,9 @@
-import {snapshot,merge,validReceipts,type SyncReceipt,type Snapshot} from '../sync/snapshot';
+import {approvedVersion} from '../sync/scope';
+import {snapshot,merge,localCatalog,validReceipts,type SyncReceipt,type Snapshot} from '../sync/snapshot';
 import {validSchedule,openSchedule,sealSchedule,type StoredSchedule} from '../sync/schedule';
 import {validSnippetProfiles,resolveSnippet,sealSnippet,withSnippet,sameSite,snippetKey,type StoredSnippet} from '../sync/snippetProfiles';
 import type {SnippetDestination,SnippetRef} from '../../shared/types/sync';
-import type {SyncInterval,WebDavDestination,SchedulePause} from '../../shared/types/sync';
+import type {SyncScope,SyncInterval,WebDavDestination,SchedulePause} from '../../shared/types/sync';
 import {validPluginLocale} from '../../shared/plugins/localization';
 import {isNetworkRef,openProfile,routeProfiles,sealProfile,validProfiles,type StoredProfile} from './networkProfiles';
 import type {NetworkDraft,NetworkProfile} from '../../shared/types/network';
@@ -256,7 +257,9 @@ export class AppStore {
     this.changeCount++;
   }
 
-  syncSnapshot(includeSql:boolean){return snapshot(this.state,includeSql);}
+  syncCatalog(){return localCatalog(this.state);}
+
+  syncSnapshot(scope:SyncScope){return snapshot(this.state,scope);}
 
   lastSync(target:string){return this.state.syncReceipts?.find(r=>r.target===target)?.digest;}
 
@@ -287,8 +290,8 @@ export class AppStore {
 
   get syncSchedule(){return this.state.syncSchedule && {...this.state.syncSchedule};}
 
-  prepareSchedule(dest:WebDavDestination,password:string,minutes:SyncInterval,includeSql:boolean,data:Snapshot){
-    return sealSchedule(this.crypto,dest,password,minutes,includeSql,data);
+  prepareSchedule(dest:WebDavDestination,password:string,minutes:SyncInterval,scope:SyncScope,data:Snapshot){
+    return sealSchedule(this.crypto,dest,password,minutes,scope,data);
   }
 
   openSchedule(id:string){
@@ -312,11 +315,13 @@ export class AppStore {
     this.commit({...this.state,syncSchedule,snippetProfiles,syncReceipts:this.receipts(receipt)});
   }
 
-  previewSnapshot(data:Snapshot){return merge(this.state,data,false).plan;}
+  previewSnapshot(data:Snapshot){return merge(this.state,data).plan;}
 
-  mergeSnapshot(data:Snapshot,applySettings:boolean,receipt?:SyncReceipt,snippet?:StoredSnippet){
-    const {plan,patch}=merge(this.state,data,applySettings);
-    const syncReceipts=receipt?this.receipts(receipt):this.state.syncReceipts;
+  mergeSnapshot(data:Snapshot,receipt?:(SyncReceipt & {partial:boolean}),snippet?:StoredSnippet){
+    const {plan,patch,scope}=merge(this.state,data);
+    const syncReceipts=!receipt?this.state.syncReceipts:receipt.partial?
+      this.state.syncReceipts?.filter(r=>r.target!==receipt.target):
+      this.receipts({target:receipt.target,digest:approvedVersion(receipt.digest,scope)});
     // Never automatically forward newly restored data to a previously approved endpoint.
     const previous=this.state.syncSchedule;
     const snippetProfiles=withSnippet(this.state.snippetProfiles,snippet);

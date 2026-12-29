@@ -1,5 +1,6 @@
 import React,{useEffect,useState} from 'react';
 import type {SchedulePause,SyncScheduleStatus} from '../../../shared/types/sync';
+import {scopeSummary} from './ScopeEditor';
 import {formatError} from '../../../shared/utils/formatters';
 import {Alert,Button} from '../../design-system';
 import {getApi,isElectronAvailable} from '../../services/api';
@@ -35,6 +36,7 @@ const reasons:Record<SchedulePause,string>={
   remote:'远端版本、文件或 ETag 无法核实。请先恢复并核对远端快照，或改用新地址。',
   verify:'无法确认上次上传结果。请先下载并核对远端快照，再重新设置定时上传。',
   credentials:'凭据无法读取或 WebDAV 拒绝访问。请核对账户权限、应用密码和同步口令，重新设置定时上传。',
+  scope:'所选条目已变化或范围为空，请重新选择上传内容。',
   snapshot:'无法生成快照。请检查工作台和收藏 SQL 的内容与大小。',
 };
 const time=(value:number)=>new Date(value).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
@@ -70,7 +72,7 @@ export function ScheduleInfo({job,disabled}:{job:SyncScheduleStatus;disabled:boo
         <Button size="sm" variant="ghost" disabled={disabled} onClick={()=>setRemoving(true)}>关闭定时上传</Button></>}
     </div>
     <div className="max-h-16 overflow-auto break-all select-text" dir="ltr">{job.location}</div>
-    <p className="text-[var(--cb-secondary)]">{job.includeSql?'包含收藏 SQL':'不含收藏 SQL'} · 上次上传 {time(job.lastUpload)}
+    <p className="text-[var(--cb-secondary)]">{scopeSummary(job.scope)}{job.scope.pins?'':' · 不含固定对象'} · 上次上传 {time(job.lastUpload)}
       {!job.paused&&!job.running&&' · 下次检查 '+time(job.nextCheck)}</p>
     {removing?<Alert tone="warning">确认后停止定时上传并移除本机保存的应用密码和同步口令。远端文件保留。</Alert>:
       job.paused?<Alert tone="warning">{reasons[job.paused]}</Alert>:

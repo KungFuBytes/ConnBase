@@ -3,14 +3,14 @@ import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {afterEach,beforeEach,expect,it} from 'vitest';
-import type {SyncRequest} from '../src/shared/types/sync';
+import {allScope,initialScope,type SyncRequest} from '../src/shared/types/sync';
 import {SyncService} from '../src/main/sync/service';
 import {davUrl,requireTag,type RemoteFile,type SyncTransport} from '../src/main/sync/transport';
 import {AppStore} from '../src/main/storage/appStore';
 import {testCrypto} from './fixtures/testCrypto';
 
 const destination={kind:'webdav' as const,url:'https://example.invalid/snapshots/work.cbsync',username:'fixture-admin',secret:randomUUID()};
-const send:SyncRequest={direction:'send',destination,password:randomUUID(),includeSql:true,applySettings:true};
+const send:SyncRequest={direction:'send',destination,password:randomUUID(),scope:allScope()};
 const receive:SyncRequest={...send,direction:'receive'};
 const item={id:'one',title:'report',tags:[],content:'SELECT 29',createdAt:'',updatedAt:'',dbType:'mysql'};
 let dir:string,remote:RemoteFile|undefined,uploads:number;
@@ -67,7 +67,7 @@ it('two workspaces require confirmed restore, remember only successful syncs and
   expect(second.store.getSnippets()[0].content).toBe(item.content);
   const stale=await first.service.preview(send);
   const next=open('b');
-  await expect(next.service.preview({...send,includeSql:false})).rejects.toThrow(/SQL/);
+  await expect(next.service.preview({...send,scope:initialScope(true)})).rejects.toThrow(/SQL/);
   next.store.saveSnippet({...item,id:'two',content:'SELECT 31'});
   await next.run(send);
   const latest=remote!.raw;

@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {validate as uuid} from 'uuid';
-import {syncIntervals,type SchedulePause,type SyncInterval,type WebDavDestination} from '../../shared/types/sync';
+import {validScope} from './scope';
+import {syncIntervals,type SyncScope,type SchedulePause,type SyncInterval,type WebDavDestination} from '../../shared/types/sync';
 import type {CryptoStore} from '../security/cryptoStore';
 import type {Snapshot} from './snapshot';
 import {checksum,davLocation,davUrl} from './transport';
@@ -10,7 +11,7 @@ export interface StoredSchedule {
   target:string;
   location:string;
   minutes:SyncInterval;
-  includeSql:boolean;
+  scope:SyncScope;
   lastUpload:number;
   content:string;
   credential:string;
@@ -27,21 +28,21 @@ export function contentKey({createdAt,...portable}:Snapshot){
 export function validSchedule(job?:StoredSchedule){
   if(job===undefined)return true;
   try{
-    return !!job && Object.keys(job).every(k=>['id','target','location','minutes','includeSql','lastUpload',
+    return !!job && Object.keys(job).every(k=>['id','target','location','minutes','scope','lastUpload',
       'content','credential','paused'].includes(k)) &&
-      uuid(job.id) && syncIntervals.includes(job.minutes) && typeof job.includeSql==='boolean' &&
+      uuid(job.id) && syncIntervals.includes(job.minutes) && validScope(job.scope) &&
       typeof job.credential==='string' && /^enc:safe:[a-zA-Z0-9+/]+={0,2}$/.test(job.credential) &&
       job.location===davLocation(job.location) && [job.content,job.target].every(key=>typeof key==='string' && /^[a-f0-9]{64}$/.test(key)) &&
       Number.isSafeInteger(job.lastUpload) && job.lastUpload>0 && Number.isFinite(new Date(job.lastUpload).getTime()) &&
-      (job.paused===undefined || ['restored','remote','verify','credentials','snapshot'].includes(job.paused));
+      (job.paused===undefined || ['restored','remote','verify','credentials','snapshot','scope'].includes(job.paused));
   }catch{return false;}
 }
 
 export function sealSchedule(crypto:CryptoStore,dest:WebDavDestination,password:string,minutes:SyncInterval,
-  includeSql:boolean,data:Snapshot):StoredSchedule{
+  scope:SyncScope,data:Snapshot):StoredSchedule{
   const credential=crypto.encrypt(JSON.stringify({username:dest.username,secret:dest.secret,password}));
   if(!credential)throw Error('无法加密定时上传凭据。');
-  return {id:randomUUID(),location:davUrl(dest),target:targetKey(dest),credential,includeSql,minutes,
+  return {id:randomUUID(),location:davUrl(dest),target:targetKey(dest),credential,scope:structuredClone(scope),minutes,
     lastUpload:Date.now(),content:contentKey(data)};
 }
 
