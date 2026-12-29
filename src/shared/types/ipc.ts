@@ -330,6 +330,7 @@ export interface NexusApi {
     transferData: (req: import('./transfer').TransferRequest) => Promise<import('./transfer').TransferResult>;
     transferBatch: (req: import('./transfer').TransferBatchRequest) => Promise<import('./transfer').TransferBatchResult>;
     transferRecovery: (req: import('./transfer').TransferRecoveryRequest) => Promise<import('./transfer').TransferRecovery[]>;
+    replaceTable: (req: import('./transfer').ReplaceRequest) => Promise<import('./transfer').ReplaceResult>;
     compareRows: (req: import('./rowComparison').LargeComparisonRequest) => Promise<import('./rowComparison').LargeComparisonResult>;
     exportTransferReport: (token:string) => Promise<boolean>;
     cancelJob: (requestId: string) => Promise<void>;

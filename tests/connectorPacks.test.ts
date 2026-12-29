@@ -1,5 +1,6 @@
 import { once } from 'node:events';
 import { checkTransfers } from './fixtures/transferContract';
+import { checkReplacement } from './fixtures/replaceContract';
 import { checkSchemaDeployment } from './fixtures/schemaDeploymentContract';
 import { checkSchemaCreate } from './fixtures/schemaCreateContract';
 import { checkSelectedSync } from './fixtures/selectedSyncContract';
@@ -224,6 +225,26 @@ it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 签名�
     },{port,username:'postgres',password,database:'postgres'});
   });
 },150000);
+
+it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('SQLite 签名包整表覆盖、并发复核与失败回滚',async()=>{
+  await exercise('sqlite',undefined,checkReplacement);
+},60000);
+
+it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 签名包整表覆盖、并发复核与失败回滚',async()=>{
+  await withPostgres(async(_dir,port,password)=>{
+    await exercise('postgresql',undefined,checkReplacement,{port,username:'postgres',password,database:'postgres'});
+  });
+},150000);
+
+it.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME || !process.env.CONNBASE_TEST_DEV_CBP_DIR)(
+  'MySQL 签名包整表覆盖、并发复核与失败回滚',async()=>{
+    const fixture='./fixtures/isolatedMysql.mjs';
+    const db=await (await import(fixture)).startIsolatedMysql({replacement:true});
+    try {
+      const {port,user:username,password,database}=db.options;
+      await exercise('mysql',undefined,checkReplacement,{port,username,password,database});
+    } finally {await db.close();}
+  },150000);
 
 it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('SQLite 签名包按来源创建空表并阻止名称冲突',async()=>{
   await exercise('sqlite',undefined,async(registry,config)=>{

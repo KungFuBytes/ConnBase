@@ -21,7 +21,7 @@ async function ephemeralPort() {
   return port;
 }
 
-export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls=false,activity=false,slowLog=false,secondDatabase=false,foreignTarget=false,limitedTriggerTarget=false,partialRevokes=false,nonStrict=false}={}){
+export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls=false,activity=false,slowLog=false,secondDatabase=false,foreignTarget=false,limitedTriggerTarget=false,partialRevokes=false,nonStrict=false,replacement=false}={}){
   if (!['FULL','MINIMAL'].includes(rowImage)) throw Error('Unsupported test row image.');
   const home=process.env.CONNBASE_TEST_MYSQL_HOME;
   if (!home) throw Error('Set CONNBASE_TEST_MYSQL_HOME to the local MySQL 8 distribution.');
@@ -78,6 +78,7 @@ export async function startIsolatedMysql({rowImage='FULL',logging=true,binlogTls
       ...provision(options,'ALL'),...provision(reader,'SELECT'),...provision(limited,'SELECT'),...provision(listing,'SELECT'),
       "GRANT REPLICATION CLIENT ON *.* TO 'cb_list'@'127.0.0.1';",
       "GRANT RELOAD, REPLICATION CLIENT, REPLICATION SLAVE ON *.* TO 'cb_test'@'127.0.0.1';",
+      ...(replacement ? ["GRANT SELECT, PROCESS ON *.* TO 'cb_test'@'127.0.0.1';"] : []),
       ...(limitedTriggerTarget ? [
         'CREATE TABLE shop.cb_hidden_target (id INT PRIMARY KEY, label VARCHAR(40) NOT NULL) ENGINE=InnoDB;',
         "GRANT INSERT ON shop.cb_hidden_target TO 'cb_read'@'127.0.0.1';"

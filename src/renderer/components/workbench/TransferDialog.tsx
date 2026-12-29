@@ -13,6 +13,7 @@ import { erCatalog } from './erDiagram';
 import { pasteCatalog } from './pasteCatalog';
 import { inspectMapping, matchingFields, TransferMappingPanel, type Choices } from './TransferMappingPanel';
 import { TransferBatchDialog, TransferReportExport } from './TransferBatchDialog';
+import { ReplaceTableDialog, type ReplaceTarget } from './ReplaceTableDialog';
 import {
   countsText, modes, referenceCheckNotice, TransferModeField, TransferReferences, TransferSamples,
   usePreviewExpiry, validPreview, writeRows,
@@ -76,6 +77,7 @@ export function TransferDialog({ source, revision, columns, matching, remembered
   const [notice, setNotice] = useState('');
   const [completed, setCompleted] = useState<TransferCounts>();
   const [batch,setBatch] = useState(false);
+  const [replacement, setReplacement] = useState<ReplaceTarget>();
   const [reportToken,setReportToken] = useState('');
   const [progress, setProgress] = useState<IoProgress>();
   const [stopping, setStopping] = useState(false);
@@ -95,6 +97,11 @@ export function TransferDialog({ source, revision, columns, matching, remembered
   const emptyScope = filter?.totalRows === 0;
   const ready = !!mapping && !loading && !refreshing && !stale && !emptyScope &&
     (scope === 'table' || !!matching);
+  const dirty = useAppStore(s => s.tabs.some(t => t.kind === 'sql-table' && t.dirty && [source, target].some(side =>
+    t.connectionId === side.connectionId && t.database === side.database && t.table === side.table &&
+    (t.schema ?? 'public') === (side.schema ?? 'public'))));
+  const fullMapping = !!mapping && !!definition && mapping.filter(m => m.target !== null).length === definition.columns.length;
+  const canReplace = ready && selected && scope === 'table' && fullMapping;
 
   useEffect(() => {
     if (error) alert.current?.focus();
@@ -230,6 +237,10 @@ export function TransferDialog({ source, revision, columns, matching, remembered
     sourcePath={path(sourceConnection,{...source,table:''})}
     targetPath={path(definition?.config ?? connection,{...target,table:''})} production={production}
     stale={!!stale || !mapping} onBack={()=>setBatch(false)} onClose={close} />;
+  if (replacement) return <ReplaceTableDialog {...replacement} dirty={dirty}
+    stale={!canReplace || production !== replacement.production ||
+      JSON.stringify([source, target, mapping]) !== JSON.stringify([replacement.source, replacement.target, replacement.mapping])}
+    back={() => setReplacement(undefined)} close={close}/>;
   return (
     <Dialog open title="跨库传输" width={800} initialFocusRef={initialFocus} onClose={close} icon={<DatabaseZap size={16} />}>
       <DialogBody>
@@ -380,6 +391,15 @@ export function TransferDialog({ source, revision, columns, matching, remembered
             </span>
             <Button disabled={progress.phase === 'commit'} busy={stopping} onClick={stop}>停止传输</Button>
           </> : <>
+            {!preview && scope === 'table' && selected && definition && <Button className="mr-auto"
+              title={dirty ? '请先处理未提交编辑' : !fullMapping ? '覆盖需要映射全部目标字段' : '删除目标表全部记录后写入整表数据'}
+              disabled={!canReplace || dirty} onClick={() => {
+                if (!canReplace || !mapping || dirty) return;
+                reset();
+                setReplacement({ source, target, mapping, production, sourcePath: path(sourceConnection, source), targetPath,
+                  sqliteTarget: definition.config.type === 'sqlite',
+                  fields: definition.columns.map(c => c.name), keys: definition.columns.filter(c => c.primaryKey).map(c => c.name) });
+              }}>覆盖整表…</Button>}
             <Button onClick={close}>取消</Button>
             {!preview && <Button disabled={!ready} title="先完成首表映射，再按顺序加入同库的其他表"
               onClick={()=>setBatch(true)}>添加更多表</Button>}

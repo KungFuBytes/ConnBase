@@ -29,6 +29,18 @@ export interface TransferMapping {
   target: string | null;
 }
 
+export const replacePageSize=25;
+export type ReplaceRequest={requestId:string} & (
+  | {action:'preview';source:TransferTable;target:TransferTable;mapping:TransferMapping[]}
+  | {action:'page';token:string;side:'before'|'after';offset:number}
+  | {action:'apply';token:string;confirmTable:string;confirmRows:number}
+);
+export type ReplaceResult =
+  | {kind:'preview';token:string;before:number;after:number;fields:string[];keys:string[]}
+  | {kind:'page';side:'before'|'after';offset:number;rows:Record<string,unknown>[]}
+  | {kind:'done';deleted:number;inserted:number}
+  | {kind:'error';message:string;unknown?:true};
+
 export interface TransferItem {
   mode: TransferMode;
   source: TransferTable;

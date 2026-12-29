@@ -16,12 +16,16 @@ export function comparisonTable(t: TransferTable, type: SqlDialect) {
 export async function verifySqliteTable(name: string, read: (query: string) => Promise<Row[]>) {
   if (/[;\\\0\ufffd]|--|\/\*/.test(name)) throw new ComparisonError('表名包含不支持的字符。');
   const literal = escapeSqlLiteral(name, 'sqlite');
-  const rows = await read("SELECT COUNT(*) AS cb_main FROM main.sqlite_master WHERE type='table' AND name=" +
+  // hex(TEXT) exposes the database encoding. UTF-16 bytes can also form valid
+  // but entirely different UTF-8 strings, so rejecting malformed UTF-8 is insufficient.
+  const rows = await read("SELECT COUNT(*) AS cb_main,(SELECT encoding FROM pragma_encoding()) AS cb_encoding " +
+    "FROM main.sqlite_master WHERE type='table' AND name=" +
     literal + " AND NOT EXISTS (SELECT 1 FROM temp.sqlite_master WHERE type IN ('table','view') AND name=" +
     literal + ' COLLATE NOCASE)');
   if (rows.length !== 1 || rows[0].cb_main !== 1) {
     throw new ComparisonError('无法确认 SQLite 主库表，或当前会话存在同名临时表或视图。请先核对 main 和 temp。');
   }
+  if (rows[0].cb_encoding!=='UTF-8') throw new ComparisonError('仅支持 UTF-8 编码的 SQLite 数据库，请先核对主库编码。');
 }
 
 export const definition = (columns: ColumnMeta[]) => columns.map(c => [c.name, c.type, c.primaryKey]);

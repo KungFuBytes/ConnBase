@@ -60,6 +60,12 @@ export type SqlVerifiedAppend = (
   req: SqlAppendRequest, produce: (push: SqlPush) => Promise<void>, signal: AbortSignal
 ) => Promise<void>;
 export type SqlMergeMode = 'skip' | 'update' | 'upsert';
+/** One isolated target snapshot. Review once before deletion. Verify once before commit. */
+export type SqlVerifiedReplace = (
+  req: SqlAppendRequest & {preview:boolean},
+  review: (state:{identity:string;rows:SqlBatch})=>Promise<SqlBatch|undefined>,
+  verified: ()=>void, signal:AbortSignal
+)=>Promise<void>;
 export type SqlMergeObservation = {
   action: 'insert' | 'update' | 'skip' | 'unchanged';
   before: Record<string,unknown> | null;
@@ -141,6 +147,7 @@ export interface SqlAdapter extends BaseAdapter {
     'sql.committed-stream'?: boolean;
     'sql.verified-append'?: SqlVerifiedAppend;
     'sql.verified-merge'?: SqlVerifiedMerge;
+    'sql.verified-replace'?: SqlVerifiedReplace;
     'sql.schema-session'?: SqlSchemaSession;
     'sql.schema-create'?: SqlSchemaCreate;
     'sql.catalog-search'?: SqlCatalogSearch;

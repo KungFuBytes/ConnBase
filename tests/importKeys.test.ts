@@ -6,6 +6,7 @@ import type { SqlBoundQuery, SqlSchemaSession } from '../sdk/adapter';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
 import type { ImportTarget } from '../src/shared/types/workspace';
 import { importKeys } from '../src/main/io/importKeys';
+import { businessLookup } from '../src/main/io/businessImport';
 
 const target: ImportTarget = {
   connectionId: 'local', dbType: 'sqlite', database: 'main', tableOrCollection: 'products', format: 'xlsx',
@@ -34,6 +35,13 @@ describe('unique business keys for import review', () => {
     const { columns } = await db.getTableStructure('main', 'products');
     return importKeys(target, registryFor(db), columns);
   }
+
+  it('refuses UTF-16 before matching SQLite business keys as UTF-8 bytes',async()=>{
+    await run("PRAGMA encoding='UTF-16le';CREATE TABLE products(id INTEGER PRIMARY KEY, sku TEXT UNIQUE);"+
+      "INSERT INTO products VALUES (1,char(27721))");
+    await expect(businessLookup(target,registryFor(db),{primary:['id'],keys:['sku'],identities:new Map()},
+      ['sku'],[{sku:'汉'}],()=>{})).rejects.toThrow('UTF-8');
+  });
 
   it('offers the whole UNIQUE in index order and excludes aliases of the primary key', async () => {
     await run(`CREATE TABLE products(id INTEGER PRIMARY KEY, sku TEXT, code TEXT, shop TEXT, UNIQUE(shop,code));

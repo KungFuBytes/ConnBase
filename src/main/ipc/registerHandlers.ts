@@ -48,6 +48,8 @@ import type { LargeComparisonRequest, LargeComparisonResult } from '../../shared
 import { TableTransfers } from '../io/transfer';
 import { TransferBatches } from '../io/transferBatch';
 import { TransferRecoveries } from '../io/transferRecovery';
+import { TableReplacements } from '../io/tableReplacement';
+import type { ReplaceRequest, ReplaceResult } from '../../shared/types/transfer';
 import type { TransferRecoveryRequest } from '../../shared/types/transfer';
 import type { TransferBatchRequest, TransferBatchResult } from '../../shared/types/transfer';
 import type { TransferRequest, TransferResult } from '../../shared/types/transfer';
@@ -930,6 +932,29 @@ export function registerIpcHandlers(params: {
       action:'传输并写入目标表 · '+method+' · 新增 '+counts.insert+' 行，更新 '+counts.update+' 行'});
   };
   const recoveries=new TransferRecoveries(store,registry);
+  const replacements=new TableReplacements(registry,async(target,before,after)=>{
+    const table=target.schema ? target.schema+'.'+target.table : target.table;
+    await reviewWrite(target.connectionId,{database:target.database,table,
+      action:'覆盖整表 · 删除全部 '+before+' 行，重新写入 '+after+' 行'});
+  },(left,right)=>{
+    const a=store.getConnectionById(left)?.filePath,b=store.getConnectionById(right)?.filePath;
+    if (!a || !b) throw Error();
+    if (a===':memory:' || b===':memory:') return false;
+    const source=fs.statSync(a,{bigint:true}),target=fs.statSync(b,{bigint:true});
+    return source.dev===target.dev && source.ino===target.ino;
+  });
+  handle('io:replaceTable',async (event,req:ReplaceRequest):Promise<ReplaceResult>=>{
+    const epoch=params.access.epoch;
+    try {
+      return await jobs.run(event.sender,req.requestId,job=>replacements.run(event.sender,req,job,()=>{
+        params.access.requireOpen(epoch);
+        params.access.requireOwner(event);
+      },epoch));
+    } catch {
+      return req?.action==='apply'?{kind:'error',unknown:true,message:'无法确认覆盖结果，请先回查目标表。'}:
+        {kind:'error',message:'无法完成覆盖审阅，请重新预览。'};
+    }
+  });
   handle('io:transferRecovery',(_event,req:TransferRecoveryRequest)=>{
     try {return recoveries.manage(req);}
     catch {throw Error('无法操作传输记录，请核对两端连接和记录状态。');}

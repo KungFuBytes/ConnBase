@@ -109,6 +109,23 @@
 | `sql.schema-create` | 函数 `SqlSchemaCreate`。范围固定为 database、可选 schema、table。只接受 `source`、`probe`、`create` 三种动作，分别返回 `source`、`missing`、`created`。创建空表需独立声明此能力。只读端只用作来源。 |
 | `sql.committed-stream` | SQLite 来源能力，值为 true，需同时提供 `sql.stream-rows`。桌面传输传入 `requireCommitted:true`，读取前后核对文件状态。发现未结束的事务时拒绝传输，不得提交或回滚用户的事务。 |
 | `sql.verified-merge` | 仅可写目标连接器提供函数 `SqlVerifiedMerge`。要求完整主键。策略 `skip` 跳过已有行，`update` 跳过缺失行，`upsert` 新增或更新。除主键外只允许改动明确映射的字段。每次 `push(rows)` 必须按原顺序调用一次并等待 `observe(entries)`，提供每行的决定和全部映射列原值，缺行以 null 表示。预览 `preview:true` 不得写入。执行时在同一事务中锁定并复核原值，观察失败、回读不符、取消或 `produce` 拒绝时回滚整表。提交失联需报告结果未知。 |
+| `sql.verified-replace` | 仅可写目标会话提供函数 `SqlVerifiedReplace`。整表覆盖单独声明，提供目标全量快照，删除前等待宿主复核，写入后逐批及整表回读，提交前通知宿主。详见[整表覆盖契约](#整表覆盖契约)。 |
+
+##### 整表覆盖契约
+
+[adapter.ts](adapter.ts) 定义 `SqlVerifiedReplace(req, review, verified, signal): Promise<void>`。清单声明 `sql.verified-replace`，可写适配器在 `capabilities` 的同名键实现函数，只读会话不提供该函数。严禁把覆盖作为追加、合并的策略值或在能力缺失时改用普通 SQL 执行。
+
+1. **核实范围**　`req` 只含 `database`、可选 `schema`、`table`、`fields`、`keys` 和布尔值 `preview`。`fields` 为全部目标列，`keys` 为完整主键，逐一核对真实表结构。拒绝筛选、原始 SQL、重复或遗漏字段，以及无法排除触发器、生成列、入站或出站外键副作用的目标。
+2. **删除前复核**　在隔离的目标会话中按主键稳定排序，读取全部旧记录，调用并等待一次 `review({identity, rows})`。`identity` 为非空字符串，须能核对目标对象及结构修订。`rows` 为按目标字段名组织的 `SqlBatch`，允许空数组。预览与执行各自读取，执行时从读旧值到提交须防止并发改写或插入。宿主核对身份及全部旧值，回调拒绝时停止。
+3. **只读预览**　`preview: true` 时，`review` 必须返回 `undefined`。释放快照，不得写入或调用 `verified`。宿主负责分页和用户确认，连接器无需跨预览持锁。
+4. **执行覆盖**　`preview: false` 时，`review` 返回非空的完整拟写 `SqlBatch`。先验证全部拟写值，再执行事务内的 `DELETE` 并核对删除行数。禁止 `TRUNCATE`。每批最多 128 行，绑定参数写入并按主键回读。最后再核对整表的记录数和全部字段值。原记录、拟写记录各限 10 万行、100 万个单元格、32 MiB，拒绝空主键、重复主键和不能无损核对的值。
+5. **提交边界**　全部回读一致后，在提交前同步调用一次 `verified()`。宿主据此切换到提交阶段。处理 `AbortSignal`，提交前取消、校验失败或回调抛错都要回滚整个目标事务或丢弃 SQLite 私有副本。只有提交确认后才可正常返回。无法确认提交时抛出以「提交结果未知」开头的错误，禁止自动重放。
+
+来源需要 `sql.stream-rows`，SQLite 另需 `sql.committed-stream`。两端都是 SQLite 时须使用独立文件。MySQL 和 PostgreSQL 来源还需 `sql.schema-session` 以核实基表身份和修订。同引擎、同库、同 Schema 的同名表还要核对目标身份，禁止两个连接指向同一张表。PostgreSQL 来源启用行级安全时必须拒绝。
+
+在 ConnBase-Plugins 仓库运行 `pnpm exec vitest run connectors/replaceRows.test.ts connectors/mysql/verifiedReplace.test.ts connectors/postgresql/verifiedReplace.test.ts connectors/sqlite/verifiedReplace.test.ts`，验证预览与执行的回调顺序、取消、回读失败和各驱动的目标限制。运行 `pnpm test:connectors` 核对清单、可写实现和只读会话。签名包还须按桌面仓库的《跨库传输》执行实库验收。
+
+##### 建表契约
 
 建表契约见 [adapter.ts](adapter.ts) 中的 `CreateRequest`、`CreateDefinition` 和 `CreateResult`。
 

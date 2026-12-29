@@ -9,6 +9,7 @@ import { ConnectionRegistry } from '../src/main/drivers/registry';
 import { LargeComparisons } from '../src/main/io/comparisonReports';
 import { IoJobs } from '../src/main/io/jobs';
 import { tableReader } from '../src/main/io/tableReader';
+import { checkSqliteSource } from '../src/main/io/sqliteComparison';
 import { compareTableRows, comparisonExport } from '../src/renderer/components/workbench/rowComparison';
 import type { ComparisonMapping, ComparisonMatch, LargeComparisonRequest } from '../src/shared/types/rowComparison';
 import { conversionFor } from '../src/shared/utils/comparisonConversion';
@@ -32,6 +33,20 @@ async function connect(registry: ConnectionRegistry, source: { connectionId: str
   };
   return { db, exec };
 }
+
+it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR).each(['UTF-16le','UTF-16be'])('拒绝把 %s 的 SQLite 原始字节当 UTF-8',async encoding=>{
+  const registry=new ConnectionRegistry();
+  const source={connectionId:'encoded',database:'memory',table:'words'};
+  try {
+    const {db,exec}=await connect(registry,source);
+    await exec("PRAGMA encoding='"+encoding+"'");
+    await exec('CREATE TABLE words (id INTEGER PRIMARY KEY, label TEXT)');
+    await exec('INSERT INTO words VALUES (1,char(27721))');
+    const result=await db.executeQuery('SELECT label,hex(label) AS bytes FROM words');
+    expect(result.results[0].rows).toEqual([{label:'汉',bytes:encoding==='UTF-16le'?'496C':'6C49'}]);
+    await expect(checkSqliteSource(db,source,new AbortController().signal)).rejects.toThrow('UTF-8');
+  } finally {await registry.disconnectAll();}
+});
 
 it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('按复合业务键核对不同主键，只更新已有目标，拒绝两端换绑', async () => {
   const registry = new ConnectionRegistry();

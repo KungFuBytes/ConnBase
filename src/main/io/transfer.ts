@@ -41,13 +41,13 @@ function safeTransferFailure(error:unknown,signal:AbortSignal):never {
   throw Error('传输未完成。请检查目标表主键或唯一键冲突、触发器、字段类型、权限和连接状态后重新预览。');
 }
 
-function checkTable(table: TransferTable) {
+export function checkTable(table: TransferTable) {
   if (!table || Object.keys(table).some(k=>!['connectionId','database','schema','table'].includes(k)) ||
     [table.connectionId,table.database,table.table,...(table.schema===undefined?[]:[table.schema])]
       .some(name=>typeof name!=='string'||!name||name.length>512||name.includes('\0'))) throw Error('请指定有效的连接、库和表。');
 }
 
-function checkMapping(mapping: TransferMapping[], source: ColumnMeta[], target: ColumnMeta[],mode:TransferMode) {
+export function checkMapping(mapping: TransferMapping[], source: ColumnMeta[], target: ColumnMeta[],mode:TransferMode) {
   const keys = target.filter(c=>c.primaryKey).map(c=>c.name);
   const sources = new Map(source.map(c=>[c.name,c]));
   const targets = new Map(target.map(c=>[c.name,c]));

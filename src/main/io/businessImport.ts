@@ -3,7 +3,7 @@ import type { ImportTarget } from '../../shared/types/workspace';
 import { qualifyTable, quoteIdent } from '../../shared/utils/sqlUtils';
 import type { ConnectionRegistry } from '../drivers/registry';
 import type { IoJob } from './jobs';
-import { decodeSqliteText, sqliteProjection } from './sqliteComparison';
+import { checkSqliteSource, decodeSqliteText, sqliteProjection } from './sqliteComparison';
 
 type Values = Record<string, unknown>;
 export interface BusinessScope {
@@ -33,6 +33,10 @@ export async function businessLookup(req: ImportTarget, registry: ConnectionRegi
   const adapter = registry.getSqlAdapter(connectionId);
   const execute = adapter.capabilities?.['sql.bound-query'];
   if (!execute || (dbType !== 'mysql' && dbType !== 'sqlite' && dbType !== 'postgresql')) throw Error(unavailable);
+  if (dbType==='sqlite') {
+    await checkSqliteSource(adapter,{connectionId,database,table,schema},scope.signal??new AbortController().signal);
+    check();
+  }
   const quote = (name: string) => quoteIdent(name, dbType);
   const target = dbType === 'sqlite' ? 'main.' + quote(table) : qualifyTable(table, dbType, database, schema);
   const { primary, keys } = scope;
