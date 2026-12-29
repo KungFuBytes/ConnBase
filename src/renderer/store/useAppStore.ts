@@ -2,6 +2,7 @@ import {fileTab} from '../components/workbench/fileTab';
 import { isBinlogTool, connectorFor, matchingConnectors, matchingConnections, toolRequirements, enabledConnectors, pluginCatalog, type Plugin, type ToolPlugin } from '../../shared/plugins/catalog';
 import {connectionBindings,toolViews,panelServices,type LocalTool} from '../../shared/types/localTools';
 import type {PanelEntry} from '../../shared/types/pluginScript';
+import {defaultPluginLocale,localizedTool,validPluginLocale} from '../../shared/plugins/localization';
 import {routineKey,routineLabel,type BindingLaunch} from '../../shared/types/toolBindings';
 import type {ToolWorkspaceTab} from '../../shared/types/workspace';
 import type { BinlogLocation } from '../../shared/types/workspace';
@@ -65,6 +66,8 @@ interface AppStoreState {
   connectionTool?: Pick<ToolPlugin, 'id' | 'version'> & {binding?:{role:string;created:(id:string)=>void}};
   requestedConnector: string | null;
   localTools: LocalTool[];
+  toolManifests: LocalTool[];
+  setPluginLocale: (value:string)=>Promise<void>;
   setLocalTools: (tools: LocalTool[]) => void;
   openBinlog: (connectionId: string, toolId?: string, at?: BinlogLocation, target?: BinlogTable) => void;
   ready: boolean;
@@ -341,9 +344,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
   localTools: [],
+  toolManifests: [],
+  setPluginLocale:async value=>{
+    if(!validPluginLocale(value))throw Error('请选择有效的插件语言');
+    if(isElectronAvailable())await getApi().workspace.saveSettings({pluginLocale:value});
+    set(s=>({settings:{...s.settings,pluginLocale:value}}));
+    get().setLocalTools(get().toolManifests);
+  },
   plugins: pluginCatalog(),
   requestedConnector: null,
-  setLocalTools: (localTools) => {
+  setLocalTools: (toolManifests) => {
+    const locale=get().settings.pluginLocale??defaultPluginLocale;
+    const localTools=toolManifests.map(t=>localizedTool(t,locale));
     const plugins = pluginCatalog(localTools);
     set(s=>{
       const tabs=s.tabs.filter(t=>{
@@ -355,9 +367,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             toolViews(tool.extension,'workbench').some(v=>v.id===t.viewId)) &&
           plugins.some(p=>p.id===t.toolId && p.available && p.kind==='tool');
       });
-      if(tabs.length===s.tabs.length)return {localTools,plugins};
+      for(let i=0;i<tabs.length;i++){
+        const tab=tabs[i];
+        if(tab.kind!=='plugin' || tab.viewId===null)continue;
+        const tool=localTools.find(row=>row.id===tab.toolId)!;
+        const label=toolViews(tool.extension,'workbench').find(v=>v.id===tab.viewId)!.label;
+        const initial=tab.initial,table=initial?.table;
+        const role=connectionBindings(tool.extension).find(r=>r.role===initial?.role);
+        const name=s.connections.find(c=>c.id===tab.connectionId)?.name;
+        const title=[label,role?.label,name,table?.database,table?.schema,table?.table,
+          initial?.routine && routineLabel(initial.routine)].filter(Boolean).join(' · ');
+        if(tab.title!==title)tabs[i]={...tab,title};
+      }
+      if(tabs.length===s.tabs.length)return {toolManifests,localTools,plugins,tabs};
       const active=tabs.find(t=>t.id===s.activeTabId)??tabs.at(-1);
-      return {localTools,plugins,tabs,activeTabId:active?.id??null,
+      return {toolManifests,localTools,plugins,tabs,activeTabId:active?.id??null,
         ...(active?.id!==s.activeTabId && {selectedConnectionId:active?.connectionId??null})};
     });
     for (const conn of get().connections) {
@@ -431,15 +455,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           api.mcp.getStatus().catch(() => null),
         ]);
 
-      const localTools = await api.tools.list().catch((err) => {
+      const toolManifests = await api.tools.list().catch((err) => {
         get().pushToast({ level: 'error', title: '加载本地工具失败', detail: formatError(err) });
         return [];
       });
       applyTheme(settings.theme);
+      const localTools=toolManifests.map(t=>localizedTool(t,settings.pluginLocale??defaultPluginLocale));
       set({
         ready: true,
         electronMode: true,
-        localTools,
+        toolManifests,localTools,
         plugins:pluginCatalog(localTools),
         sidebarVisible: connections.length > 0,
         connections,

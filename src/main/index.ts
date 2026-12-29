@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
-import { app, BrowserWindow, dialog, ipcMain, safeStorage } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage } from 'electron';
+import {assetScheme} from './plugins/panelAssets';
 import { windowIcon } from './windowIcon';
 import { AgentStore } from './agent/agentStore';
 import { AgentOrchestrator } from './agent/orchestrator';
@@ -84,6 +85,9 @@ function createMainWindow(): void {
   }
 }
 
+protocol.registerSchemesAsPrivileged([{scheme:assetScheme,
+  privileges:{standard:true,secure:true,supportFetchAPI:true,corsEnabled:true}}]);
+
 app.whenReady().then(async () => {
   if (!ownsProfile) return;
   const userDataDir = app.getPath('userData');
@@ -103,6 +107,7 @@ app.whenReady().then(async () => {
     const activeWindow = () => access.ready ? mainWindow : null;
     const { scripts, panels, snapshots, shutdown } = registerToolHandlers(
       activeWindow, userDataDir, registry, store.getSettings().theme, vault, () => agentStore.getConfig().schemaOnlyPrivacy);
+    panels.setEnvironment(store.getSettings());
     const orchestrator = new AgentOrchestrator(store, registry, agentStore, signal => scripts.capabilities.agentTools(signal));
     const cliScriptPath = app.isPackaged
       ? path.join(process.resourcesPath, 'app.asar.unpacked', 'dist-electron', 'cli.cjs')
@@ -112,7 +117,7 @@ app.whenReady().then(async () => {
     registerIpcHandlers({
       access, getMainWindow: activeWindow, store, registry, snapshots, agentStore, orchestrator, mcpBridge: bridge,
       events:panels.events,
-      onThemeChanged: theme => panels.setTheme(theme),
+      onPanelSettingsChanged: settings => panels.setEnvironment(settings),
     });
     return { store, agentStore, bridge, orchestrator, shutdown };
   }

@@ -253,6 +253,7 @@ try {
     network:['network',['index.mjs','panel.html']],
     browser:['browser',['index.mjs','panel.html']],
     workspace:['workspace',['index.mjs','panel.html']],
+    'panel-resources':['panel-resources',['index.mjs','panel.html','assets']],
     protocol: ['protocol',['index.mjs']],
     pipeline: ['pipeline',[]],
     stdio: ['stdio',['main.go']],
@@ -270,6 +271,20 @@ try {
       writeFileSync(file,JSON.stringify(spec));
     }
     const dir = JSON.parse(cli('check',folder));
+    if(runtime==='panel-resources'){
+      assert.deepEqual(dir.locales,['zh-CN','en']);
+      assert.deepEqual(dir.services,['panel:fullscreen']);
+      const path=join(tmp,folder,'manifest.json');
+      const original=readFileSync(path,'utf8');
+      const spec=JSON.parse(original);
+      for(const bad of ['../index.mjs','assets/../index.mjs','assets/Missing.js','assets/chart.svg','assets/chart.css/child.js']){
+        spec.assets[0]=bad;
+        writeFileSync(path,JSON.stringify(spec));
+        assert.throws(()=>cli('check',folder));
+      }
+      writeFileSync(path,original);
+      assert.equal(dir.assets.length,5);
+    }
     if(runtime==='workspace'){
       assert.deepEqual(dir.services,['workspace:tabs','workspace:floating','workspace:files']);
       assert.deepEqual(dir.permissions,['ui:panel',...dir.services]);

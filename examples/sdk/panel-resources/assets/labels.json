@@ -1,0 +1,24 @@
+{
+  "zh-CN": {
+    "title": "行长分析",
+    "input": "待分析文本",
+    "run": "比较行长",
+    "hint": "输入多行文本，最多显示前 64 行。",
+    "fullscreen": "全屏",
+    "exit": "退出全屏",
+    "denied": "请先在调用权限中授权面板全屏。",
+    "failed": "无法显示，请检查面板资源和权限。",
+    "total": "已统计行数"
+  },
+  "en": {
+    "title": "Line lengths",
+    "input": "Text to analyze",
+    "run": "Compare lines",
+    "hint": "Enter text. The chart shows up to 64 lines.",
+    "fullscreen": "Full screen",
+    "exit": "Exit full screen",
+    "denied": "Allow panel fullscreen in plugin permissions first.",
+    "failed": "Check panel assets and permissions.",
+    "total": "Lines shown"
+  }
+}

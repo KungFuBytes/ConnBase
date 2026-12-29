@@ -1,3 +1,4 @@
+import {validPluginLocale} from '../../shared/plugins/localization';
 import fs from 'node:fs';
 import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
@@ -45,7 +46,8 @@ const STORE_VERSION = 2;
 const MAX_HISTORY_ENTRIES = 300;
 
 function validSettings(settings: AppSettings): boolean {
-  return !!settings && Object.keys(settings).every(key => Object.hasOwn(DEFAULT_SETTINGS, key)) &&
+  return !!settings && Object.keys(settings).every(key => key === 'pluginLocale' || Object.hasOwn(DEFAULT_SETTINGS, key)) &&
+    (!Object.hasOwn(settings,'pluginLocale') || validPluginLocale(settings.pluginLocale)) &&
     ['light', 'dark'].includes(settings.theme) && Number.isFinite(settings.fontSize) &&
     Number.isFinite(settings.defaultPageSize) && typeof settings.confirmBeforeDestructive === 'boolean';
 }

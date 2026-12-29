@@ -4,24 +4,37 @@ import {isClipboardCommand} from '../../shared/utils/panelClipboard';
 import {dropBridge,installPanelFiles} from './panelFileBridge';
 import {installPanelNetwork} from './panelNetworkBridge';
 import {installPanelWorkspace} from './panelWorkspaceBridge';
-import type {PanelSurface} from '../../../sdk';
+import type {PanelEnvironment,PanelSurface} from '../../../sdk';
+import {installPanelAssets,styleBridge} from './panelAssetBridge';
 import {browserTarget} from '../../shared/utils/panelBrowser';
 import type {PanelEventBatch,PanelUnsubscribed,PanelService} from '../../../sdk';
-import type { AppSettings } from '../../shared/types/workspace';
 import styles from '../../../design-system/connbase.css';
 
-type Theme = AppSettings['theme'];
-
-// Runs inside the opaque-origin iframe. Only the trusted parent can change the theme.
+// The trusted wrapper announces changes without replacing the sandbox document.
 const panelBridge = `<script>
+  // Chromium can leave a refused request pending forever. Reject known denials immediately.
+  // The host independently checks the effective grant and native window focus for every request.
+  (()=>{
+    let allowed=false;
+    const request=Element.prototype.requestFullscreen;
+    window.addEventListener('message',event=>{
+      if(event.source===window.parent && event.data?.type==='connbase.environment')
+        allowed=event.data.fullscreen===true;
+    });
+    if(request)Element.prototype.requestFullscreen=function(options){
+      if(!allowed)return Promise.reject(new DOMException('Panel fullscreen is not allowed','NotAllowedError'));
+      return request.call(this,options);
+    };
+  })();
   for (const eventType of ['error','unhandledrejection']) {
     window.addEventListener(eventType, () => window.parent.postMessage({type:'connbase.panelFailed'}, '*'), {once:true});
   }
   window.addEventListener('message', function (event) {
-    if (event.source !== this.parent || event.data?.type !== 'connbase.theme') return;
-    event.stopImmediatePropagation();
-    const theme = event.data.theme;
-    if (theme === 'dark' || theme === 'light') this.document.documentElement.dataset.cbTheme = theme;
+    if (event.source !== this.parent || event.data?.type !== 'connbase.environment') return;
+    const root = this.document.documentElement;
+    root.dataset.cbTheme = event.data.theme;
+    root.lang = event.data.locale;
+    root.style.setProperty('--cb-editor-font-size',event.data.fontSize+'px');
   });
 </script>`;
 
@@ -40,23 +53,30 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
     frame.setAttribute('sandbox','allow-scripts allow-forms');
     frame.referrerPolicy = 'no-referrer';
     frame.style.cssText = 'border:none;width:100vw;height:100vh;display:block';
-    const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'";
-    let current: Theme | undefined;
-    const syncTheme = () => frame.contentWindow?.postMessage({type:'connbase.theme', theme:current}, '*');
-    // Capture changes during both the IPC request and the first iframe navigation.
-    ipcRenderer.on('panels:theme', (_event, value: unknown) => {
-      if (value !== 'light' && value !== 'dark') return;
-      current = value;
-      document.documentElement.dataset.cbTheme=value;
-      syncTheme();
+    let current:PanelEnvironment|undefined;
+    const applyEnvironment=()=>{
+      if(!current)return;
+      document.documentElement.dataset.cbTheme=current.theme;
+      document.documentElement.lang=current.locale;
+      frame.contentWindow?.postMessage({type:'connbase.environment',...current},'*');
+    };
+    ipcRenderer.on('panels:environment',(_event,env:PanelEnvironment)=>{
+      current=env;
+      applyEnvironment();
+    });
+    ipcRenderer.on('panels:exitFullscreen',()=>{
+      if(document.fullscreenElement)void document.exitFullscreen().catch(reportFailure);
     });
     let visible=false,loaded=false;
     const ready=()=>{
-      if(loaded && visible && services.length)frame.contentWindow?.postMessage({type:'connbase.ready',services,...(surface && {surface})},'*');
+      if(loaded && visible)frame.contentWindow?.postMessage({type:'connbase.ready',services,...current,...(surface && {surface})},'*');
     };
     ipcRenderer.on('panels:visible',()=>{visible=true;ready();});
-    const {html,theme,services,surface,title}:{html:string;theme:Theme;services:PanelService[];surface?:PanelSurface;
-      title?:string}=await ipcRenderer.invoke('panels:load');
+    const {html,environment,services,surface,title}:{html:string;environment:PanelEnvironment;services:PanelService[];
+      surface?:PanelSurface;title?:string}=await ipcRenderer.invoke('panels:load');
+    current??=environment;
+    if(services.includes('panel:fullscreen') && surface?.kind!=='floating')frame.allowFullscreen=true;
+    installPanelAssets(frame,current.assets??[]);
     if(surface && title)installPanelWorkspace(frame,services,surface,title,styles);
     const storage=services.includes('storage:local');
     installPanelFiles(frame,services);
@@ -71,13 +91,16 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
       else outstanding.delete(data.service);
       frame.contentWindow?.postMessage(data,'*');
     });
-    current ??= theme === 'dark' ? 'dark' : 'light';
-    document.documentElement.dataset.cbTheme=current;
-    frame.addEventListener('load', syncTheme);
-    frame.addEventListener('load',()=>{loaded=true;ready();});
-    frame.srcdoc = '<!DOCTYPE html><html data-cb-theme="'+current+'">'+
-      '<meta http-equiv="Content-Security-Policy" content="'+policy+'">'+
-      '<style>'+styles+'</style>'+panelBridge+dropBridge+html;
+    applyEnvironment();
+    frame.addEventListener('load',()=>{loaded=true;applyEnvironment();ready();});
+    const base=current.assetBase;
+    const origin=base?' '+base:'';
+    const policy="default-src 'none'; script-src 'unsafe-inline'"+origin+"; style-src 'unsafe-inline'"+origin+
+      "; img-src data:"+origin+"; font-src "+(base??"'none'")+"; connect-src 'none'; base-uri "+(base??"'none'")+
+      "; form-action 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'";
+    frame.srcdoc = '<!DOCTYPE html><html lang="'+current.locale+'" data-cb-theme="'+current.theme+'">'+
+      '<meta http-equiv="Content-Security-Policy" content="'+policy+'">'+(base?'<base href="'+base+'">':'')+
+      '<style>'+styles+'</style>'+panelBridge+dropBridge+(base?styleBridge:'')+html;
     let busy=false,saving=false,started=0,count=0;
     let observeStart=0,observeCount=0;
     let copying=false;

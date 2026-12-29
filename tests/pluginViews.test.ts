@@ -63,6 +63,25 @@ it('matches a task view only for its declared source and output shape',()=>{
   expect(()=>validate({...compute,views:[task],bindings:[binding]})).toThrow();
 });
 
+it('renames an open workbench without changing its selection, source manifest or plugin identity',async()=>{
+  const tool={...fixture('demo.localized'),localizations:{en:{name:'Tool',views:{sample:'Sample'}}}};
+  state().setLocalTools([tool]);
+  state().openToolWorkbench(tool.id,'sample');
+  const first=state().activeTabId;
+  await state().setPluginLocale('en');
+  expect(state().localTools[0].name).toBe('Tool');
+  expect(state().tabs).toMatchObject([{id:first,toolId:tool.id,title:'Sample'}]);
+  expect(state().activeTabId).toBe(first);
+  state().setLocalTools([tool]);
+  expect(state().tabs[0].title).toBe('Sample');
+  await expect(state().setPluginLocale('en_US')).rejects.toThrow();
+  expect(state().settings.pluginLocale).toBe('en');
+  await state().setPluginLocale('zh-CN');
+  expect(state().tabs).toMatchObject([{id:first,toolId:tool.id,title:'采样分析'}]);
+  expect(state().localTools[0].name).toBe(tool.name);
+  expect(state().toolManifests[0]).toBe(tool);
+});
+
 it('keeps distinct plugins with identical titles apart, and retires only obsolete tabs',()=>{
   const a=fixture('demo.alpha'),b=fixture('demo.beta',false,'Bob');
   state().setLocalTools([a,b]);

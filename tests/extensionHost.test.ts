@@ -113,7 +113,7 @@ it('a protocol plugin codes binary frames on a real session and cannot send with
     await expect(api.send(entry.id,'hello',randomUUID())).rejects.toThrow(/取消/);
     await expect(api.send(entry.id,'a'.repeat(65537),randomUUID())).rejects.toThrow(/输入过大/);
     expect(report).not.toHaveBeenCalled();
-    vi.spyOn(store,'extensionFiles').mockReturnValueOnce({code:Buffer.from(
+    vi.spyOn(store,'extensionFiles').mockReturnValueOnce({assets:new Map(),code:Buffer.from(
       "export function run(){return {type:'text',text:'bad frame'}}")});
     await expect(api.send(entry.id,'private input',randomUUID())).rejects.toThrow(/JSON 帧/);
     expect(report.mock.calls).toEqual([['protocol_failed',{id:plugin.id,version:plugin.version}]]);

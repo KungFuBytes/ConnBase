@@ -52,7 +52,7 @@
 
 connector、binlog-filter、binlog、protocol 的 ui 和 ai 都必须为 false。stdio 不得声明 ai。授权绑定插件标识、版本和脚本摘要，升级后重新授权。
 
-CBP 是 ZIP 文件。根目录包含 `manifest.json`、声明的固定入口、可选的 `panel.html` 和 SDK 生成的 `checksums.json`。普通插件的各文件上限 64 KiB，完整包和解压后总量的上限均为 256 KiB。签名连接器还必须有 `signature.ed25519`，其 `driver.cjs` 上限为 15 MiB，完整包和解压后总量上限均为 16 MiB。禁止使用任意文件路径或启动命令。
+CBP 是 ZIP 文件。根目录包含 `manifest.json`、声明的固定入口、可选的 `panel.html` 和 SDK 生成的 `checksums.json`。普通插件根目录各文件上限 64 KiB，完整包和解压后总量各限 256 KiB。已声明 `assets` 的面板可包含 `assets/` 下的文件，每个资源上限 1 MiB，该类包的完整包和解压后总量各限 4 MiB。签名连接器还必须有 `signature.ed25519`，其 `driver.cjs` 上限为 15 MiB，完整包和解压后总量上限均为 16 MiB。禁止使用任意文件路径或启动命令。
 
 `check` 和 `pack` 校验清单、摘要及签名，不执行驱动。已签名 CBP 的 `check` 无需私钥。普通工具的 `run` 示例见 SDK 的 README.md。
 
@@ -141,11 +141,28 @@ ScriptResult 序列化后上限 256 KiB。text 结果只有 type 和字符串 te
 
 在 body 上设置 `class="cbui-panel cbui-stack"`，布局、标题、输入框和主操作分别使用 `cbui-row`、`cbui-title`、`cbui-input` 和 `class="cbui-button" data-variant="primary"`。自定义布局可使用 `--cb-space-1` 至 `--cb-space-8` 的 4 px 间距刻度。颜色选用 `--cb-text`、`--cb-secondary`、`--cb-panel`、`--cb-border` 和 `--cb-danger` 等语义变量。样例由 `node cli.cjs init panel --panel` 生成。主题样式不计入 panel.html 的 64 KiB 上限，面板仍只允许一个 HTML 文件。
 
-声明 `extension.ui: true` 和 `ui:panel` 时必须包含 `panel.html`。用户可在工作台标签或独立窗口打开同一个包。每个实例使用独立的内存会话和沙箱 iframe，可使用内联 CSS 和 JavaScript，不加载外部资源。面板没有桌面 IPC、凭据、当前连接或其他插件的接口。
+声明 `extension.ui: true` 和 `ui:panel` 时必须包含 `panel.html`。用户可在工作台标签或独立窗口打开同一个包。每个实例使用独立的内存会话和沙箱 iframe，可使用内联 CSS、JavaScript 和已声明的包内资源，不加载外部资源。面板没有桌面 IPC、凭据、当前连接或其他插件的接口。
 
 面板用 `parent.postMessage({type:"connbase.run",id:"run-1",text:"输入"},"*")` 请求运行本插件。id 长度 1 至 80，使用英文字母、数字、短横线和下划线。响应为 `{type:"connbase.result",id,result}` 或 `{type:"connbase.result",id,error}`。面板应核对 `event.source === parent` 和 id，用 `textContent` 显示结果。同一实例一次只运行一个任务，stdio 面板每次调用仍需用户确认。
 
 桌面切换标签或打开弹窗时，工作台面板保留已有输入和结果，隐藏期间拒绝新调用。按 Esc 把键盘焦点还给桌面，按 Ctrl+K 打开快速跳转。关闭标签或独立窗口、停用或替换插件、锁定工作区时，宿主销毁相应实例、取消任务并丢弃迟到的响应。
+
+### 面板环境与资源
+
+在 [行长分析示例](../examples/sdk/panel-resources/panel.html) 中，`connbase.ready` 先告诉可见面板当前的 `services` 和环境，面板再读取包内词典。后续用 `connbase.environment` 更新显示，保留输入和结果。两种消息均须检查 `event.source === parent`。切换标签可能再次收到就绪通知，避免重复初始化。
+
+| 字段 | 含义 |
+| --- | --- |
+| `locale` | 扩展中心选择的插件语言。未选择时为 `zh-CN`。根元素 `lang` 同步更新。 |
+| `theme`、`fontSize` | 当前 `light` 或 `dark` 主题与编辑器字号。读取公共样式变量和 `--cb-editor-font-size` 即可随设置变化。 |
+| `fullscreen` | 当前包获准在该实例使用全屏。仍需用户在前台点击。 |
+| `assetBase`、`assets` | 仅有资源的包提供。当前面板的资源根地址和路径列表，不能保存到下次打开或交给另一个面板使用。 |
+
+**引用资源**　在[清单](../sdk/MANIFEST.md#插件语言与包内资源)逐个列出资源。使用 `./assets/chart.svg`、`./assets/chart.css` 和 `import('./assets/render.mjs')` 等相对地址。模块内部可以相对导入其他已声明的模块。Vite 构建使用 `base: "./"`。普通包内样式链接会生成带 `@import` 的 `style`，保留 `id`、`media` 和 `data-*` 标记，字体和图片相对于原样式表解析。用 `style.sheet.disabled` 切换。公开 CDN、开发服务器和磁盘路径均不可用。
+
+**读取字节**　发送 `parent.postMessage({type:"connbase.readAsset",id:"labels",path:"assets/labels.json"},"*")`。路径须与清单完全相同，不能加 `./`。响应为 `{type:"connbase.assetResult",id,mime,bytes}` 或 `{type:"connbase.assetResult",id,error}`。`bytes` 为 `Uint8Array`，文本用 `new TextDecoder().decode(bytes)` 读取。按请求 ID 关联响应，每个实例最多同时 4 个请求，每秒最多 32 次。该操作只读取核验过的包内文件，无需本机文件权限。
+
+**进入全屏**　在 `extension.runtime.services` 和 `permissions` 中列出 `panel:fullscreen`，等待授权。在用户点击事件内检查 `fullscreen` 与 `document.fullscreenEnabled`，再调用并等待 `document.documentElement.requestFullscreen()`。通过 `fullscreenchange` 更新按钮，退出调用 `document.exitFullscreen()`。用户按 Esc、隐藏面板或撤销授权会退出全屏。置顶浮窗不开放全屏。
 
 ### 工作台联动与浮窗
 

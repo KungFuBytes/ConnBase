@@ -28,17 +28,22 @@ import {isWorkspaceService,serviceInfo,toolViews} from '../../shared/types/local
 import {FloatingWindow,floatingLayout} from './floatingWindow';
 import {requireValid} from '../tools/localToolPackage';
 import {panelBounds} from './panelGeometry';
+import {PanelAssets} from './panelAssets';
+import {PanelFullscreen} from './panelFullscreen';
+import {localizedTool,defaultPluginLocale} from '../../shared/plugins/localization';
 
 const shell='data:text/html;charset=utf-8,'+encodeURIComponent('<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0"></body></html>');
 const expired='面板已关闭或插件已变更，请重新打开';
 
-function preferences():WebPreferences {
+function preferences(assets:PanelAssets):WebPreferences {
   const isolated=session.fromPartition('panel-'+randomUUID(),{cache:false});
-  isolated.setPermissionCheckHandler(()=>false);
-  isolated.setPermissionRequestHandler((_wc,_permission,done)=>done(false));
+  assets.install(isolated);
+  // The per-instance permission handlers are installed before the first navigation.
   isolated.on('will-download',event=>event.preventDefault());
   isolated.webRequest.onBeforeRequest((request,done)=>{
-    done({cancel:request.url!==shell && request.url!=='about:srcdoc' && request.url!=='about:blank'});
+    const resource=['script','stylesheet','image','font'].includes(request.resourceType) &&
+      assets.accepts(request.url,request.method);
+    done({cancel:!resource && request.url!==shell && request.url!=='about:srcdoc' && request.url!=='about:blank'});
   });
   return {preload:join(__dirname,'panel-preload.cjs'),session:isolated,
     sandbox:true,contextIsolation:true,nodeIntegration:false,nodeIntegrationInSubFrames:false,
@@ -56,6 +61,8 @@ interface Panel {
   browser?:PanelBrowser;
   floating?:FloatingWindow;
   entry?:PanelEntry;
+  fullscreen:PanelFullscreen;
+  refresh():void;
   revokeWorkspace(service:WorkspaceService):void;
   cancelExternal():void;
   close():void;
@@ -65,28 +72,36 @@ export class PluginPanels {
   readonly events=new PanelEvents();
   private readonly clipboard:PanelClipboard;
   private panels=new Map<string,Panel>();
+  private locale=defaultPluginLocale;
+  private fontSize=13;
   constructor(private scripts:ScriptHost,private lookup:(id:string)=>LocalTool,
     private theme:AppSettings['theme'],
     private confirmNative:(owner:BrowserWindow,tool:LocalTool)=>Promise<boolean>,
     private storage:Pick<PanelStorage,'request'>,private grants:Pick<ExtensionGrants,'pin'>,
-    private windows?:{directory:string;recheck:(tool:LocalTool)=>Promise<string|undefined>}) {
+    private windows?:{directory:string;recheck:(tool:LocalTool)=>Promise<{panel?:string;assets:Map<string,Buffer>}>}) {
     this.clipboard=new PanelClipboard(grants);
   }
 
-  setTheme(theme:AppSettings['theme']) {
-    if(theme===this.theme)return;
+  setEnvironment({theme,pluginLocale=defaultPluginLocale,fontSize}:AppSettings) {
+    if(theme===this.theme && pluginLocale===this.locale && fontSize===this.fontSize)return;
+    this.locale=pluginLocale;
+    this.fontSize=fontSize;
     this.theme=theme;
-    for(const {contents} of this.panels.values()){
-      if(!contents.isDestroyed())contents.send('panels:theme',theme);
+    for(const panel of this.panels.values())panel.refresh();
+  }
+
+  updateFullscreen(id:string){
+    for(const panel of this.panels.values()){
+      if(panel.tool.id===id)panel.refresh();
     }
   }
 
-  async open(owner:BrowserWindow,tool:LocalTool,html:string) {
+  async open(owner:BrowserWindow,tool:LocalTool,html:string,assets:Map<string,Buffer>=new Map()) {
     this.invalidate();
     const key='window/'+tool.id;
     const previous=this.panels.get(key);
     if(previous)return BrowserWindow.fromWebContents(previous.contents)?.focus();
-    await this.create(owner,tool,html,key,false);
+    await this.create(owner,tool,html,key,false,assets);
   }
 
   private async float(owner:BrowserWindow,tool:LocalTool,command:Extract<WorkspaceCommand,{op:'openFloating'}>,
@@ -95,7 +110,7 @@ export class PluginPanels {
     const {viewId,width,height,context}=command;
     const key='floating/'+identity(tool)+'/'+viewId;
     try{
-      const html=await this.windows.recheck(tool);
+      const {panel:html,assets}=await this.windows.recheck(tool);
       requireValid(html && current(),expired);
       const previous=this.panels.get(key);
       if(previous?.floating){
@@ -104,12 +119,12 @@ export class PluginPanels {
       }
       const layout=floatingLayout(this.windows.directory,identity(tool),viewId,width,height);
       const entry={viewId,...(context!==undefined && {context})};
-      await this.create(owner,tool,html,key,false,entry,layout);
+      await this.create(owner,tool,html,key,false,assets,entry,layout);
       return {value:{reused:false}};
     }catch{return {error:'无法打开浮窗，请检查插件状态、调用权限或浮窗位置文件'};}
   }
 
-  async mount(owner:BrowserWindow,tool:LocalTool,html:string,input?:unknown) {
+  async mount(owner:BrowserWindow,tool:LocalTool,html:string,input?:unknown,assets:Map<string,Buffer>=new Map()) {
     let entry:PanelEntry|undefined;
     if(input!==undefined){
       const item=input as PanelEntry;
@@ -122,7 +137,7 @@ export class PluginPanels {
     }
     this.invalidate();
     const token=randomUUID();
-    await this.create(owner,tool,html,token,true,entry);
+    await this.create(owner,tool,html,token,true,assets,entry);
     return token;
   }
 
@@ -148,7 +163,7 @@ export class PluginPanels {
         panel.view.setVisible(false);
       }
     }
-    view.setBounds(rect);
+    this.panels.get(token)!.fullscreen.place(rect);
     if(!view.getVisible()){
       view.setVisible(true);
       view.webContents.send('panels:visible');
@@ -166,14 +181,17 @@ export class PluginPanels {
     if(entry?.view && entry.owner===owner)entry.close();
   }
 
-  private async create(owner:BrowserWindow,tool:LocalTool,html:string,key:string,embedded:boolean,
+  private async create(owner:BrowserWindow,tool:LocalTool,html:string,key:string,embedded:boolean,assets:Map<string,Buffer>,
     entry?:PanelEntry,layout?:ReturnType<typeof floatingLayout>){
     const {id,version,scriptHash}=tool;
     requireValid(tool.extension?.ui && scriptHash && html,'插件不包含自定义面板');
     requireValid(identity(this.lookup(id))===identity(tool),expired);
     const parent=owner.webContents;
     const frame=parent.mainFrame;
-    const webPreferences=preferences();
+    requireValid((tool.assets?.length??0)===assets.size && (tool.assets??[]).every(path=>assets.has(path)),
+      '面板资源声明与安装包不匹配');
+    const resources=new PanelAssets(assets);
+    const webPreferences=preferences(resources);
     const target=embedded?new WebContentsView({webPreferences}):new BrowserWindow({
       icon:windowIcon(),title:'ConnBase · '+tool.name,show:false,webPreferences,
       ...(layout?.options??{parent:owner,width:780,height:600}),
@@ -195,28 +213,44 @@ export class PluginPanels {
     const host=win??owner;
     const active=()=>!closed && current() && !contents.isDestroyed() && !host.isDestroyed() &&
       host.isVisible() && (!view || view.getVisible()) && identity(this.lookup(id))===identity(tool);
+    const canExpand=()=>!floating && services.includes('panel:fullscreen') && this.grants.pin(tool,'panel:fullscreen')();
+    const fullscreen=new PanelFullscreen(host,contents,view,webPreferences.session!,canExpand,active);
+    const environment=()=>({locale:this.locale,theme:this.theme,fontSize:this.fontSize,fullscreen:canExpand(),
+      ...(assets.size && {assetBase:resources.base,assets:[...assets.keys()]})});
     const files=services.some(isFileService)?new PanelFiles(host,tool,this.grants,active):undefined;
     const network=services.some(isNetworkService)?new PanelNetwork(host,tool,this.grants,active):undefined;
     const browser=services.some(isBrowserService)?new PanelBrowser(host,tool,this.grants,active,()=>this.theme):undefined;
     const cancelExternal=()=>{
+      fullscreen.exit();
       network?.cancel();
       browser?.cancel();
     };
-    if(network || browser){
+    if(network || browser || services.includes('panel:fullscreen')){
       host.on('hide',cancelExternal);
       host.on('minimize',cancelExternal);
     }
     const send=(action:PanelAction)=>{
       if(view && current())parent.send('extensions:panelAction',key,action);
     };
-    const baseTitle=tool.name+' · '+(entry?toolViews(tool.extension,'workbench').find(v=>v.id===entry.viewId)!.label:'面板');
-    let title=baseTitle,choosing=false;
+    let display=localizedTool(tool,this.locale);
+    const defaultTitle=()=>display.name+' · '+(entry?toolViews(display.extension,'workbench').find(v=>v.id===entry.viewId)!.label:'面板');
+    let title=defaultTitle(),customTitle:string|null=null,choosing=false;
     const setTitle=(label:string|null)=>{
-      title=label===null?baseTitle:tool.name+' · '+label;
+      customTitle=label;
+      title=label===null?defaultTitle():display.name+' · '+label;
       if(win && !win.isDestroyed()){
         win.setTitle('ConnBase · '+title);
         if(floating && !contents.isDestroyed())contents.send('panels:title',title);
       }else send({title});
+    };
+    const refresh=()=>{
+      if(closed || contents.isDestroyed())return;
+      const env=environment();
+      if(!env.fullscreen)fullscreen.exit();
+      const before=title;
+      display=localizedTool(tool,this.locale);
+      if(before!==(customTitle===null?defaultTitle():display.name+' · '+customTitle))setTitle(customTitle);
+      contents.send('panels:environment',env);
     };
     const surface:PanelSurface={kind:floating?'floating':view?'tab':'window',viewId:null,...entry};
     const route=(message:PanelRoute)=>{
@@ -243,7 +277,7 @@ export class PluginPanels {
       if(service==='workspace:files')cancelChooser();
       if(service==='workspace:tabs'){
         if(view && entry)return dismiss();
-        if(title!==baseTitle)setTitle(null);
+        if(customTitle!==null)setTitle(null);
       }
       if(!contents.isDestroyed())contents.send('panels:workspaceRevoked',service);
     };
@@ -252,11 +286,13 @@ export class PluginPanels {
       closed=true;
       cancelChooser();
       floating?.dispose();
+      fullscreen.dispose();
+      resources.dispose(webPreferences.session!);
       this.panels.delete(key);
       for(const sub of subscriptions.values())sub.close();
       subscriptions.clear();
       void files?.close().catch(()=>reportPluginFailure('panel_failed',tool));
-      if(network || browser){
+      if(network || browser || services.includes('panel:fullscreen')){
         host.off('hide',cancelExternal);
         host.off('minimize',cancelExternal);
         network?.close();
@@ -275,7 +311,7 @@ export class PluginPanels {
     const navigate=(event:Electron.WebContentsDidStartNavigationEventParams)=>{
       if(event.isMainFrame && !event.isSameDocument)close();
     };
-    this.panels.set(key,{tool,owner,contents,view,entry,floating,revokeWorkspace,close,subscriptions,files,network,browser,cancelExternal});
+    this.panels.set(key,{tool,owner,contents,view,entry,fullscreen,refresh,floating,revokeWorkspace,close,subscriptions,files,network,browser,cancelExternal});
     owner.once('closed',close);
     parent.on('did-start-navigation',navigate);
     parent.once('render-process-gone',close);
@@ -286,7 +322,7 @@ export class PluginPanels {
     });
     contents.on('page-title-updated',event=>event.preventDefault());
     if(view)contents.on('before-input-event',(event,input)=>{
-      if(input.type!=='keyDown' || input.isComposing || !view.getVisible() || !current())return;
+      if(fullscreen.visible || input.type!=='keyDown' || input.isComposing || !view.getVisible() || !current())return;
       const palette=(input.control || input.meta) && input.key.toLowerCase()==='k';
       if(!palette && input.key!=='Escape')return;
       event.preventDefault();
@@ -314,7 +350,12 @@ export class PluginPanels {
     const workspace=services.some(isWorkspaceService);
     contents.ipc.handle('panels:load',event=>{
       check(event);
-      return {html,theme:this.theme,services,...(workspace && {surface,title})};
+      return {html,environment:environment(),services,...(workspace && {surface,title})};
+    });
+    if(assets.size)contents.ipc.handle('panels:asset',(event,path:unknown)=>{
+      check(event);
+      requireValid(active(),'请先切换到插件面板');
+      return resources.read(path);
     });
     if(workspace){
       contents.ipc.handle('panels:workspace',(event,command:WorkspaceCommand):WorkspaceResult|Promise<WorkspaceResult>=>{
@@ -457,7 +498,7 @@ export class PluginPanels {
     try{
       await contents.loadURL(shell);
       requireValid(!closed && current(),expired);
-      if(win){win.show(); contents.send('panels:visible');}
+      if(win){win.setTitle('ConnBase · '+title);win.show();contents.send('panels:visible');}
       this.events.plugin('activated');
     }catch(error){fault('panel_failed');close();throw error;}
   }

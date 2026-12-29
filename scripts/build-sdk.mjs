@@ -67,13 +67,18 @@ const sources={
   network:['index.mjs','panel.html'],
   browser:['index.mjs','panel.html'],
   workspace:['index.mjs','panel.html'],
+  'panel-resources':['index.mjs','panel.html','assets/chart.svg','assets/chart.css','assets/labels.json','assets/lengths.js','assets/render.mjs'],
   filesystem:['driver.cjs','demo.cjs'],
   protocol:['index.mjs'], pipeline:[], stdio:['main.go'],
 };
 for (const [name,files] of Object.entries(sources)) {
   const template=join(out,'templates',name);
   await mkdir(template,{recursive:true});
-  for (const file of ['manifest.json',...files]) await copyFile(join(root,'examples/sdk',name,file),join(template,file));
+  for(const file of ['manifest.json',...files]){
+    const dest=join(template,file);
+    await mkdir(dirname(dest),{recursive:true});
+    await copyFile(join(root,'examples/sdk',name,file),dest);
+  }
 }
 for (const file of ['manifest.schema.json','index.d.ts']) {
   await copyFile(join(root,'sdk',file),join(out,file));

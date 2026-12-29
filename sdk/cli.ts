@@ -1,5 +1,6 @@
 import { constants } from 'node:fs';
-import { copyFile, lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { copyFile, cp, lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import {maxAssetBytes,maxPanelPackage,validAssetList} from '../src/shared/plugins/panelAssets';
 import { createHash, createPrivateKey, sign } from 'node:crypto';
 import { join } from 'node:path';
 import { buildToolPackage } from '../src/main/tools/buildPackage';
@@ -24,10 +25,11 @@ const templates = new Map([
   ['--network','network'],
   ['--browser','browser'],
   ['--workspace','workspace'],
+  ['--panel-resources','panel-resources'],
   ['--filesystem','filesystem'],
 ]);
 const usage = `ConnBase SDK 1.3
-  node cli.cjs init <目录> [--binlog|--wasm|--panel|--panel-state|--observe|--clipboard|--files|--network|--browser|--workspace|--filesystem|--protocol|--pipeline|--stdio|--query-data|--bound-tool|--workbench|--estimated-plan|--routine-info]
+  node cli.cjs init <目录> [--binlog|--wasm|--panel|--panel-state|--observe|--clipboard|--files|--network|--browser|--workspace|--panel-resources|--filesystem|--protocol|--pipeline|--stdio|--query-data|--bound-tool|--workbench|--estimated-plan|--routine-info]
   node cli.cjs check <目录或 .cbp>
   node cli.cjs pack <目录> <输出.cbp>
   node cli.cjs run <目录或 .cbp> [输入.json]`;
@@ -36,6 +38,28 @@ async function bounded(path:string, max=65536) {
   const stat=await lstat(path);
   requireValid(stat.isFile() && stat.size>0 && stat.size<=max,'文件缺失、为空、是链接或过大，请检查 '+path);
   return readFile(path);
+}
+
+async function declaredAssets(dir:string,paths:unknown){
+  requireValid(validAssetList(paths),'assets 只接受规范的包内资源相对路径');
+  const result=new Map<string,Buffer>();
+  let total=0;
+  for(const path of paths){
+    let folder=dir;
+    const parts=path.split('/');
+    const file=parts.pop()!;
+    for(const part of parts){
+      requireValid((await readdir(folder)).includes(part),'资源目录名和大小写必须与声明一致');
+      folder=join(folder,part);
+      requireValid((await lstat(folder)).isDirectory(),'资源目录不能是链接');
+    }
+    requireValid((await readdir(folder)).includes(file),'资源文件名和大小写必须与声明一致');
+    const content=await bounded(join(folder,file),maxAssetBytes);
+    total+=content.length;
+    requireValid(total<=maxPanelPackage,'面板资源过大');
+    result.set(path,content);
+  }
+  return result;
 }
 
 async function build(dir:string) {
@@ -47,7 +71,7 @@ async function build(dir:string) {
   for (const file of ['index.mjs','index.wasm','driver.cjs']) {
     requireValid(!files.includes(file) || entry===file,'发现未声明的入口 '+file);
   }
-  // Never interpret a manifest-supplied path or package supporting source files.
+  // Read only listed files inside real directories. No recursive packing or project-wide globbing.
   const code=entry && files.includes(entry) ? await bounded(join(dir,entry),entry === 'driver.cjs' ? MAX_DRIVER : undefined) : undefined;
   const panel=files.includes('panel.html') ? await bounded(join(dir,'panel.html')) : undefined;
   if (entry === 'driver.cjs') {
@@ -57,7 +81,8 @@ async function build(dir:string) {
     requireValid(key.asymmetricKeyType === 'ed25519', '请使用 Ed25519 签名密钥');
     return buildToolPackage(manifest,code,panel,sums => sign(null,sums,key));
   }
-  return buildToolPackage(manifest,code,panel);
+  const assets=Object.hasOwn(spec,'assets')?await declaredAssets(dir,spec.assets):undefined;
+  return buildToolPackage(manifest,code,panel,undefined,assets);
 }
 
 async function main() {
@@ -73,6 +98,7 @@ async function main() {
     for (const file of ['manifest.json','index.mjs','index.wasm','panel.html','uppercase.wat','main.go','driver.cjs','demo.cjs']) {
       if (files.includes(file)) await copyFile(join(template,file),join(path,file),constants.COPYFILE_EXCL);
     }
+    if(files.includes('assets'))await cp(join(template,'assets'),join(path,'assets'),{recursive:true,force:false,errorOnExist:true});
     console.log('已创建 '+path+'，发布前请修改清单中的 id、名称和描述。');
     return;
   }
@@ -122,6 +148,7 @@ async function main() {
   const sha256=createHash('sha256').update(archive).digest('hex');
   console.log(JSON.stringify({id:tool.id,version:tool.version,minAppVersion:tool.minAppVersion,profile:tool.script ?? (tool.connector?'connector':'binlog-filter'),
     runtime, targets:manifest.targets, permissions:manifest.permissions,
+    assets:tool.assets,locales:tool.localizations && Object.keys(tool.localizations),
     bindings:tool.extension && 'bindings' in tool.extension.runtime?tool.extension.runtime.bindings:undefined,
     views:tool.extension && 'views' in tool.extension.runtime?tool.extension.runtime.views:undefined,
     services:tool.extension && 'services' in tool.extension.runtime?tool.extension.runtime.services:undefined,

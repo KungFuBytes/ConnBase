@@ -41,6 +41,7 @@
 
 | 用途 | 服务 | 授权和范围 |
 | --- | --- | --- |
+| [面板全屏](../docs/PLUGIN_API_1_3.md#面板环境与资源) | `panel:fullscreen` | 授权后仅允许前台面板响应用户点击。按 Esc 退出。 |
 | 本机偏好 | `storage:local` | 只保存当前包的面板设置。 |
 | 工作区事件 | `events:connections`、`events:queries`、`events:transfers`、`events:ai`、`events:plugins` | 分别授权和订阅。接收模型任务状态不会赋予 AI 调用工具的权限。 |
 | 剪贴板 | `clipboard:read`、`clipboard:write` | 读写分别授权，每次操作需要用户确认。 |
@@ -58,6 +59,28 @@
 用 `node cli.cjs init repo --network` 生成示例。使用小写 ASCII 公网域名，省略尾斜杠与默认端口。非默认端口视作不同来源。禁止通配符、凭据、路径、查询、片段、IP 和本地保留后缀。JSON Schema 用于检查结构和格式，打包前用 CLI 核对来源数量、内容及顺序。
 
 不使用面板服务时省略 `services` 和对应权限。空数组、重复值、未知服务、缺少面板、权限增减或顺序不符均会被拒绝。用 `node cli.cjs init settings --panel-state`、`node cli.cjs init monitor --observe`、`node cli.cjs init note --clipboard` 或 `node cli.cjs init transfer --files` 生成示例，使用 `node cli.cjs check transfer` 核验声明与权限顺序。
+
+### 插件语言与包内资源
+
+[行长分析清单](../examples/sdk/panel-resources/manifest.json)同时声明两个可选的顶层字段。用 `node cli.cjs init chart --panel-resources` 生成可运行的示例。
+
+`localizations` 按语言放置译文，最多 16 种。键由两到三个小写字母、可选的四字母文字代码和可选地区组成，例如 `en`、`zh-CN`、`zh-Hant-TW` 和 `es-419`。按设置的完整语言键查找，缺少的文字沿用原文。每个对象至少填一项。文本不能留空、首尾带空白或包含控制字符。
+
+| 翻译位置 | 键与内容 |
+| --- | --- |
+| `name`、`description` | 插件名至多 64 个字符，说明至多 512 个字符。 |
+| `views`、`bindings` | 按已声明的视图 ID 或绑定角色写标签，最多 64 个字符。同一位置的视图名不能重复。 |
+| `actions`、`filesystems` | 按连接器表单操作或文件服务 ID 写标签，最多 64 个字符。 |
+| `fields` | 按表单字段 key 写 `label`、`description`，上限分别为 64、256 个字符。文本、密码与多行输入可翻译 `placeholder`，最多 128 个字符。单选和下拉框可在 `options` 里按既有选项值写标签，最多 64 个字符。 |
+
+译文只影响显示。禁止更改 ID、选项值、连接目标、权限或默认值。宿主不会自动翻译 HTML 内的文案。请依据[面板环境](../docs/PLUGIN_API_1_3.md#面板环境与资源)切换语言。
+
+`assets` 是启用面板后可选的文件路径数组。每个文件都计入 `checksums.json`。不使用资源时省略整个字段。
+
+- 1 至 64 个文件，每个文件非空且不超过 1 MiB。带资源的 CBP 原包和解压后总量各不超过 4 MiB，清单、普通入口和面板仍各限 64 KiB。
+- 从 `assets/` 开始，最多再嵌套四层目录，完整路径不超过 160 个字符。每段以英文字母、数字或下划线开头，后续可用短横线和分隔扩展名的点。禁止目录回退、空段、Windows 设备名、符号链接和仅大小写不同的重名文件。
+- 使用小写扩展名。`js`、`mjs`、`css`、`txt`、`json`、`svg` 必须是非空白 UTF-8 文本且不能含 NUL。另可使用 `png`、`jpg`、`jpeg`、`gif`、`webp`、`woff` 和 `woff2`。
+- SDK 只收集清单列出的资源。包内资源多出、缺失、路径大小写不符或摘要不匹配都会被拒绝。不要打包密钥、连接配置、用户文件或调试目录。
 
 ### 工作台标签和结果视图
 

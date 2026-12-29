@@ -1,4 +1,5 @@
 import { DRIVER_PUBLIC_KEY } from './driverTrust';
+import {isAssetPath,maxAssetBytes,maxPanelAssets,maxPanelPackage,validAssetList,validAssetContent} from '../../shared/plugins/panelAssets';
 import { createHash, verify } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { extname } from 'node:path';
@@ -61,7 +62,7 @@ function unpack(zip: Buffer): Map<string, Buffer> {
   requireValid(end >= min, invalid);
   const entries = u16(end + 10);
   const directory = u32(end + 16);
-  requireValid(u32(end + 4) === 0 && u16(end + 8) === entries && entries <= FILES.size, invalid);
+  requireValid(u32(end + 4) === 0 && u16(end + 8) === entries && entries <= FILES.size+maxPanelAssets, invalid);
   requireValid(directory + u32(end + 12) === end, invalid);
 
   const files = new Map<string, Buffer>();
@@ -96,10 +97,10 @@ function unpack(zip: Buffer): Map<string, Buffer> {
     requireValid(!ranges.has(local), invalid);
     ranges.set(local, endOfEntry);
     const name = zip.toString('latin1', cursor + 46, cursor + 46 + nameLength);
-    requireValid(FILES.has(name) && !files.has(name), '包中有重复或不支持的文件路径');
+    requireValid((FILES.has(name) || isAssetPath(name)) && !files.has(name), '包中有重复或不支持的文件路径');
     requireValid(zip.toString('latin1', local + 30, local + 30 + nameLength) === name, invalid);
     total += size;
-    requireValid(total <= MAX_PACKAGE && size <= (name === 'driver.cjs' ? MAX_DRIVER : name === 'signature.ed25519' ? 64 : MAX_MANIFEST), '解压后的工具包超出大小限制');
+    requireValid(total <= MAX_PACKAGE && size <= (name === 'driver.cjs' ? MAX_DRIVER : name === 'signature.ed25519' ? 64 : isAssetPath(name)?maxAssetBytes:MAX_MANIFEST), '解压后的工具包超出大小限制');
     const data = zip.subarray(start, start + packed);
     let bytes = data;
     if (method === 8) {
@@ -182,6 +183,12 @@ export function parseCbpBytes(content: Uint8Array, expectedSha256?: string) {
   requireValid(manifest && sums, '工具包根目录需要 manifest.json 和 checksums.json');
   const spec = parseManifestBytes(manifest);
   const entry = packageEntry(spec);
+  const assets=new Map([...files].filter(([path])=>isAssetPath(path)));
+  if(assets.size || Object.hasOwn(spec,'assets')){
+    requireValid(isRecord(spec.extension) && spec.extension.ui===true && validAssetList(spec.assets) &&
+      spec.assets.length===assets.size && spec.assets.every(path=>assets.has(path)), '面板资源必须逐项声明，不能缺失或多出文件');
+    for(const [path,bytes] of assets)requireValid(validAssetContent(path,bytes),'面板资源内容无效或超过大小限制');
+  }
   const signature = files.get('signature.ed25519');
   if (entry === 'driver.cjs') {
     requireValid(files.has(entry), '连接器缺少 driver.cjs，旧版声明式连接器无法使用，请安装新版插件。');
@@ -190,7 +197,9 @@ export function parseCbpBytes(content: Uint8Array, expectedSha256?: string) {
   } else {
     requireValid(!signature && !files.has('driver.cjs'), '普通插件禁止包含驱动或签名');
     const expanded = [...files.values()].reduce((sum, bytes) => sum + bytes.length, 0);
-    requireValid(snapshot.length <= MAX_SCRIPT_PACKAGE && expanded <= MAX_SCRIPT_PACKAGE, '普通插件上限为 256 KB');
+    const limit=assets.size?maxPanelPackage:MAX_SCRIPT_PACKAGE;
+    requireValid(snapshot.length<=limit && expanded<=limit,
+      assets.size?'面板资源包上限为 4 MiB':'普通插件上限为 256 KB');
   }
   const checksums = parseJson(sums, 'checksums.json');
   files.delete('checksums.json');
@@ -207,7 +216,7 @@ export function parseCbpBytes(content: Uint8Array, expectedSha256?: string) {
     requireValid(!files.has(name) || entry === name, '工具包包含未声明的代码入口');
   }
   if (entry) requireValid(files.has(entry), '工具包缺少 ' + entry);
-  return { manifest: spec, code: entry ? files.get(entry) : undefined, panel, archiveHash };
+  return { manifest: spec, code: entry ? files.get(entry) : undefined, panel, assets, archiveHash };
 }
 
 export async function readLocalPackage(filePath: string, expectedSha256?: string) {

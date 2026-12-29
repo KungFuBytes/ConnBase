@@ -46,6 +46,7 @@ const fixedServices:Record<Exclude<PanelService,NetworkService|BrowserService>,{
   'workspace:tabs':{label:'工作台标签',detail:'打开本插件声明的工作台和子面板，修改或关闭当前面板。撤销会关闭子面板。'},
   'workspace:files':{label:'打开文件服务',detail:'在主窗口提示你选择文件服务。插件不能读取连接、路径或文件。'},
   'workspace:floating':{label:'置顶浮窗',detail:'打开本插件的置顶小窗，调整尺寸和位置。撤销会关闭这些浮窗。'},
+  'panel:fullscreen':{label:'面板全屏',detail:'允许在面板中主动进入全屏。按 Esc 返回。置顶浮窗禁止全屏。'},
 };
 // Canonical ASCII DNS names only. No credentials, path, suffix matching or redundant default port.
 const networkOrigin=/^network:https:\/\/(?=.{1,253}(?::|$))(?:(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?!(?:local|localhost|internal|localdomain|home|lan|arpa|onion|invalid|test)(?::|$))[a-z]{2,63}(?::(?!443$)(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$/;
@@ -144,6 +145,8 @@ export function isScriptProfile(value: unknown): value is ScriptProfile {
 
 /** Only data crosses the IPC boundary. A local tool never receives a driver or credentials. */
 export interface LocalTool {
+  localizations?:import('../../../sdk').PluginLocalizations;
+  assets?:string[];
   id: string;
   name: string;
   description: string;

@@ -13,6 +13,8 @@ import { requireAppVersion } from '../../shared/utils/pluginCompatibility';
 import { isToolVersion, newer } from '../../shared/utils/toolVersion';
 import { isRecord, MAX_PACKAGE, parseCbpBytes, readLocalPackage, requireValid } from './localToolPackage';
 import { checkExtensionFiles, isPluginId, requireUtf8File, validateExtension } from './localToolExtension';
+import {checkLocalizations} from '../../shared/plugins/localization';
+import {validAssetList} from '../../shared/plugins/panelAssets';
 export { isPluginId } from './localToolExtension';
 
 export class UnsupportedPluginIndex extends Error {}
@@ -20,7 +22,7 @@ export class UnsupportedPluginIndex extends Error {}
 const MAX_TOOLS = 200;
 const MAX_STORE_BYTES = 1024 * 1024;
 const PREVIEW_TTL = 5 * 60 * 1000;
-const TOOL_KEYS = ['id', 'name', 'author', 'description', 'version', 'minAppVersion'];
+const TOOL_KEYS = ['id', 'name', 'author', 'description', 'version', 'minAppVersion', 'localizations', 'assets'];
 const LOCAL_FIELDS = [...TOOL_KEYS, 'filter', 'connector', 'enabled', 'script', 'scriptHash', 'extension'];
 const MANIFEST_KEYS = [...TOOL_KEYS, 'schemaVersion', 'kind', 'extension', 'targets', 'permissions'];
 type Installed = LocalTool & { archiveHash?: string };
@@ -122,6 +124,14 @@ function validateTool(input: Record<string, unknown>, enabled: unknown): LocalTo
   } else {
     tool.filter = validateFilter(input.filter);
   }
+  if(Object.hasOwn(input,'localizations')){
+    checkLocalizations(tool,input.localizations);
+    tool.localizations=input.localizations;
+  }
+  if(Object.hasOwn(input,'assets')){
+    requireValid(tool.extension?.ui && validAssetList(input.assets),'面板资源清单无效');
+    tool.assets=input.assets;
+  }
   return tool;
 }
 
@@ -208,6 +218,7 @@ function samePackage(a: LocalTool, b: LocalTool) {
   return a.id === b.id && a.version === b.version && a.minAppVersion === b.minAppVersion && a.script === b.script && a.scriptHash === b.scriptHash
     && JSON.stringify(a.connector) === JSON.stringify(b.connector)
     && JSON.stringify(a.extension) === JSON.stringify(b.extension)
+    && JSON.stringify(a.localizations)===JSON.stringify(b.localizations) && JSON.stringify(a.assets)===JSON.stringify(b.assets)
     && a.name === b.name && a.description === b.description && a.author === b.author;
 }
 
@@ -284,10 +295,10 @@ export class LocalToolStore {
     return this.readArchive(tool).code!.toString('utf8');
   }
 
-  extensionFiles(tool: LocalTool): { code?: Buffer; panel?: string } {
+  extensionFiles(tool: LocalTool): { code?: Buffer; panel?: string;assets:Map<string,Buffer> } {
     requireValid(tool.script === 'extension' && tool.extension, '只允许读取 1.3 扩展文件');
-    const { code, panel } = this.readArchive(tool);
-    return { code, panel: panel?.toString('utf8') };
+    const { code, panel, assets } = this.readArchive(tool);
+    return { code, assets, panel: panel?.toString('utf8') };
   }
 
   driverSource(tool: LocalTool): Buffer {
@@ -319,9 +330,9 @@ export class LocalToolStore {
     try {
       const file = lstatSync(path);
       requireValid(file.isFile() && file.size > 0 && file.size <= MAX_PACKAGE, '脚本归档无效');
-      const { manifest, code, panel, archiveHash } = parseCbpBytes(readFileSync(path), current.archiveHash);
+      const { manifest, code, panel, assets, archiveHash } = parseCbpBytes(readFileSync(path), current.archiveHash);
       requireValid(samePackage(current, parsePublishManifest(manifest, code, panel, archiveHash)), '脚本清单不匹配');
-      return { code, panel, archiveHash };
+      return { code, panel, assets, archiveHash };
     } catch {
       throw new Error(current.connector ? '连接器快照缺失或签名无效，请重新安装该插件' : '脚本快照缺失或校验失败，请重新安装该插件');
     }

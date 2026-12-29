@@ -81,6 +81,7 @@ ConnBase 在桌面端建立数据库连接、读取日志并运行插件。Windo
 - **工作台和浮窗**　[面板宿主](../src/main/plugins/panels.ts)按当前包、来源和授权筛选请求。[主窗口](../src/renderer/components/tools/PanelRoutes.tsx)打开本包声明的标签或让用户自行选择文件服务。每个文件页独立授权。[浮窗](../src/main/plugins/floatingWindow.ts)由主进程控制位置，沙箱拿不到系统指针和屏幕布局。详见[工作台联动与浮窗](PLUGIN_API_1_3.md#工作台联动与浮窗)。
 
 - **自定义面板**　[面板宿主](../src/main/plugins/panels.ts)为工作台的 `WebContentsView` 和独立的 `BrowserWindow` 分别创建内存会话。[面板桥接](../src/main/plugins/panelPreload.ts)将 `panel.html` 放在隔离 iframe 内，只接受本插件的运行请求。[工作台组件](../src/renderer/components/tools/EmbeddedPanel.tsx)在切换标签、打开菜单或弹窗时隐藏面板，主进程拒绝隐藏面板的新请求。关闭、换包、停用或锁定时销毁实例、取消请求并丢弃迟到结果。
+- **面板语言和资源**　[显示层](../src/shared/plugins/localization.ts)按完整语言键从原始清单生成译文，连接角色、选项值、包身份和权限保持不变。主进程向存活面板推送环境变更。[资源服务](../src/main/plugins/panelAssets.ts)为每个面板分配随机地址和独立会话，只从核验过的内存文件响应 GET。关闭时注销。全屏请求由[主进程](../src/main/plugins/panelFullscreen.ts)检查窗口、焦点、可见性与授权。
 - **模型工具**　[授权记录](../src/main/plugins/extensionGrants.ts) 绑定具体插件身份。只有用户授权的计算工具及组合可以注册给模型。每轮生成工具列表，调用前再检查授权和依赖。模型只传入文本，执行结果可能发送给模型服务。撤销授权后已有会话不能继续调用该工具。
 - **本机程序**　用户通过系统文件选择器手动绑定并确认。插件包不能指定程序路径或携带本机可执行文件，调用前会核验程序摘要。绑定的程序拥有操作系统用户权限，不能套用 QuickJS 的隔离假设。
 - **网络请求**　协议插件由用户指定目标端点，可修改端口，TLS 由清单固定。宿主展示实际发送字节供核对，单个连接按次处理请求与应答。取消或超时会断开当前连接。

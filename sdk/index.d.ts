@@ -56,7 +56,18 @@ export type DriverField = {
 );
 export type Operation = 'INSERT' | 'UPDATE' | 'DELETE';
 
+export type PluginLocalizations=Record<string,{
+  name?:string;
+  description?:string;
+  views?:Record<string,string>;
+  bindings?:Record<string,string>;
+  actions?:Record<string,string>;
+  filesystems?:Record<string,string>;
+  fields?:Record<string,{label?:string;description?:string;placeholder?:string;options?:Record<string,string>}>;
+}>;
+
 interface Identity {
+  localizations?:PluginLocalizations;
   /** 最多 100 个小写字母、数字和分隔符 . 或 -。 */
   id: string;
   name: string;
@@ -114,6 +125,7 @@ interface Manifest<R extends ExtensionRuntime, P extends string[], UI extends bo
   kind: R extends ConnectorRuntime | ProtocolRuntime ? 'connector' : 'tool';
   targets: R extends { type: 'binlog' | 'binlog-filter' } ? ['mysql'] : [];
   permissions: P;
+  assets?: UI extends true ? [string,...string[]] : never;
   extension: { runtime: R; ui: UI; ai: AI };
 }
 
@@ -236,7 +248,12 @@ export type ProtocolRun = (input: ProtocolInput) => ProtocolRequest | ScriptResu
 export type PanelRequest = { type: 'connbase.run'; id: string; text: string };
 export type WorkspaceService='workspace:tabs'|'workspace:files'|'workspace:floating';
 export type PanelSurface={kind:'tab'|'window'|'floating';viewId:string|null;context?:string};
-export type PanelReady={type:'connbase.ready';services:PanelService[];surface?:PanelSurface};
+export type PanelEnvironment={locale:string;theme:'dark'|'light';fontSize:number;fullscreen:boolean;assetBase?:string;assets?:string[]};
+export type PanelEnvironmentChanged={type:'connbase.environment'} & PanelEnvironment;
+export type PanelReadAsset={type:'connbase.readAsset';id:string;path:string};
+export type PanelAssetReply={type:'connbase.assetResult';id:string} &
+  ({bytes:Uint8Array;mime:string;error?:never}|{error:string;bytes?:never;mime?:never});
+export type PanelReady={type:'connbase.ready';services:PanelService[];surface?:PanelSurface} & PanelEnvironment;
 export type WorkspaceCommand=
   | {op:'openPanel';viewId:null}
   | {op:'openPanel';viewId:string;context?:string}
@@ -258,7 +275,7 @@ export type ClipboardService='clipboard:read'|'clipboard:write';
 export type FileService='files:read'|'files:write';
 export type NetworkService=`network:https://${string}`;
 export type BrowserService=`browser:${'http'|'https'}://${string}`;
-export type PanelService='storage:local'|EventService|ClipboardService|FileService|NetworkService|BrowserService|WorkspaceService;
+export type PanelService='storage:local'|'panel:fullscreen'|EventService|ClipboardService|FileService|NetworkService|BrowserService|WorkspaceService;
 export type PanelOpenUrlRequest={type:'connbase.openUrl';id:string;url:string};
 export type PanelOpenUrlResult={opened:boolean;error?:never}|{error:string;opened?:never};
 export type PanelOpenUrlReply={type:'connbase.openUrlResult';id:string} & PanelOpenUrlResult;

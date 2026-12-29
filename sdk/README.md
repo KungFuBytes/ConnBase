@@ -46,7 +46,7 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 
 ## 选择模板
 
-每个命令会新建一个目录。下面的模板只将清单、声明的固定入口、面板和自动生成的 checksums.json 打入 CBP。普通插件入口与面板各限 64 KiB，完整 CBP 限 256 KiB。签名驱动入口限 15 MiB，驱动包限 16 MiB。WAT、Go 源码和本机可执行文件都不会打入 CBP。
+每个命令会新建一个目录。下面的模板只将清单、声明的固定入口、面板、清单列出的资源和自动生成的 checksums.json 打入 CBP。普通插件入口与面板各限 64 KiB，无资源的普通 CBP 限 256 KiB，带资源的面板包限 4 MiB。签名驱动入口限 15 MiB，驱动包限 16 MiB。WAT、Go 源码和本机可执行文件都不会打入 CBP。
 
 | 命令 | 用途 | 如何试跑 |
 | --- | --- | --- |
@@ -66,6 +66,7 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 | `node cli.cjs init repo --network` | 公开仓库概览 | 逐次确认 HTTPS 请求，处理取消和撤权 |
 | `node cli.cjs init links --browser` | 项目主页 | 展示完整网址，确认后用系统浏览器打开 |
 | `node cli.cjs init notes --workspace` | 工作便笺 | 打开子面板、脚本工作台、置顶浮窗和文件服务选择框 |
+| `node cli.cjs init chart --panel-resources` | 行长分析 | 中英文切换、包内资源、按需加载和面板全屏 |
 | `node cli.cjs init filebox --filesystem` | 文件柜 | 启动临时服务，验证两个提供方的分页、内容和版本检查。 |
 | `node cli.cjs init echo --protocol` | RESP 消息编解码 | 使用下文的离线样本 |
 | `node cli.cjs init pipeline --pipeline` | 英文大写转换后统计词频 | 在桌面端安装同来源、指定版本的 upper 和 words，再运行组合 |
@@ -127,6 +128,12 @@ Binlog 分析脚本可通过 MCP 或 CLI 分析已连接 MySQL 的一页事件�
 执行 `node cli.cjs init settings --panel-state`，再执行 `node cli.cjs pack settings settings.cbp`。导入后，在「JSON 缩进 → 调用权限」中授权「面板存储」。选择 4 个空格，点击「保存设置」并重启。再次打开时应恢复缩进宽度，输入和结果均为空白。点击「删除设置」恢复 2 个空格并移除已存值。
 
 示例的 `panel.html` 演示了就绪通知、读取、写入和删除。仅存放必要的显示偏好。不要保存连接凭据、令牌、查询内容或用户数据。撤销存储权限会关闭面板，已保存的偏好会保留。更换包或版本后必须重新授权，新版本不能读取原包设置。
+
+## 打包多语言面板
+
+运行 `node cli.cjs init chart --panel-resources`，再执行 `node cli.cjs check chart` 和 `node cli.cjs pack chart chart.cbp`。在扩展中心导入后，打开面板，输入几行文字并点击「比较行长」。切换插件语言或主题，确认图表和输入仍保留。进入「调用权限」授权「面板全屏」后，再点击面板内的全屏按钮。
+
+[示例清单](../examples/sdk/panel-resources/manifest.json)列出所有资源和翻译键。[面板代码](../examples/sdk/panel-resources/panel.html)展示如何读取词典、导入绘图脚本以及处理全屏授权。参考[面板环境与资源](../docs/PLUGIN_API_1_3.md#面板环境与资源)。
 
 ## 打开子面板与浮窗
 

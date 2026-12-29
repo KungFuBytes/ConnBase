@@ -255,6 +255,7 @@ export interface ImportResult {
 }
 
 export interface AppSettings {
+  pluginLocale?:string;
   theme: 'dark' | 'light';
   defaultPageSize: number;
   fontSize: number;

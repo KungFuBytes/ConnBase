@@ -93,7 +93,7 @@ export function registerIpcHandlers(params: {
   agentStore: AgentStore;
   orchestrator: AgentOrchestrator;
   mcpBridge: LocalBridgeServer;
-  onThemeChanged: (theme: AppSettings['theme']) => void;
+  onPanelSettingsChanged: (settings: AppSettings) => void;
 }): void {
   const { getMainWindow, store, registry, agentStore, orchestrator, mcpBridge } = params;
 
@@ -910,7 +910,7 @@ export function registerIpcHandlers(params: {
       throw new Error('请选择浅色或深色主题。');
     }
     const saved = store.saveSettings(settings);
-    if ('theme' in settings) params.onThemeChanged(saved.theme);
+    if ('theme' in settings || 'pluginLocale' in settings || 'fontSize' in settings) params.onPanelSettingsChanged(saved);
     return saved;
   });
 

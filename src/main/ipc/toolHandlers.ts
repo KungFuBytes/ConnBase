@@ -112,7 +112,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     return tool;
   },theme,(owner,tool)=>
     confirm(owner,'允许面板启动本机程序？',tool.name+'\n'+grants.executable(tool)+'\n该程序以当前用户权限运行。','运行'),
-    new PanelStorage(directory,vault,grants),grants,{directory,recheck:async tool=>(await recheck(tool)).panel});
+    new PanelStorage(directory,vault,grants),grants,{directory,recheck:async tool=>recheck(tool)});
   registry.onSessionEvent=(action,session)=>panels.events.connection(action,session);
   function invalidate() {
     bindings.invalidate();
@@ -166,6 +166,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
         panels.revokeEvent(id,channel);
         return;
       }
+      if(channel==='panel:fullscreen')return panels.updateFullscreen(id);
       if(isWorkspaceService(channel))return panels.revokeWorkspace(id,channel);
       if(isFileService(channel))return panels.revokeFiles(id,channel);
       if(isNetworkService(channel))return panels.revokeNetwork(id,channel);
@@ -215,6 +216,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
         tool.name+' · '+tool.id+' v'+tool.version+'\n'+detail+scope+notice,'确认授权')) return;
       verify();
       grants.grant(tool,channel,true);
+      if(channel==='panel:fullscreen')panels.updateFullscreen(id);
       if(!isPanelService(channel))snapshots.revoke();
     } finally {
       if (pendingAccess.get(id)===pending) pendingAccess.delete(id);
@@ -249,10 +251,10 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     const owner=window()!,frame=owner.webContents.mainFrame;
     const tool=available(id);
     requireValid(tool.extension?.ui && toolRevision(tool)===revision,'请重新打开当前版本的插件面板');
-    const {panel}=await recheck(tool);
+    const {panel,assets}=await recheck(tool);
     ensureActive(epoch);
     requireValid(panel && window()===owner && owner.webContents.mainFrame===frame,'插件或窗口已更换');
-    return panels.mount(owner,tool,panel,entry);
+    return panels.mount(owner,tool,panel,entry,assets);
   });
   handle('extensions:placePanel',(token:string,bounds:unknown)=>panels.place(window()!,token,bounds));
   handle('extensions:focusPanel',(token:string)=>panels.focus(window()!,token));
@@ -260,10 +262,10 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   handle('extensions:panel',async (id:string)=>{
     const epoch = generation;
     const tool=available(id);
-    const {panel}=recheck(tool);
+    const {panel,assets}=await recheck(tool);
     ensureActive(epoch);
     requireValid(panel,'此插件没有自定义界面');
-    await panels.open(window()!,tool,panel);
+    await panels.open(window()!,tool,panel,assets);
   });
   handle('protocol:list',(id:string)=>protocols.list(id));
   handle('protocol:count',()=>protocols.count());
