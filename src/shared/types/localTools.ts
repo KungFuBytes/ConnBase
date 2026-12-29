@@ -1,5 +1,5 @@
 import type { BinlogEvent } from './binlog';
-import type { ToolViews } from '../../../sdk/index';
+import type { DriverAction, ToolViews } from '../../../sdk/index';
 import type { DbType, DriverField } from './connection';
 
 export interface ConnectorSummary {
@@ -14,6 +14,7 @@ export interface DriverProfile {
   capabilities: string[];
   defaults?: { username?: string; database?: string };
   fields?: DriverField[];
+  actions?: DriverAction[];
 }
 
 export interface DriverDescriptor extends ConnectorSummary {

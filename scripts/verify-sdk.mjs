@@ -23,6 +23,15 @@ try {
     const kind: ConnectorManifest['extension']['runtime']['profile']['kind'] = adapter.kind;
     const providers: NonNullable<SqlAdapter['capabilities']> = {[BINLOG_READER]: reader};
     const factory: DriverModule['createAdapter'] = driver.createAdapter;
+    const actions: ConnectorManifest['extension']['runtime']['profile']['actions'] = [
+      {id:'refresh',label:'Refresh',writes:['tenant'],requiresValidForm:false,timeoutMs:5000},
+      // @ts-expect-error A form action must declare allowed output fields.
+      {id:'other',label:'Other'},
+    ];
+    const refresh:NonNullable<DriverModule['runFormAction']>=async ({id,config,host,port,tunneled,mode},signal)=>{
+      if(signal.aborted || id!=='refresh')return {success:false};
+      return {success:true,fieldValues:{tenant:'sample'}};
+    };
     const fields: ConnectorManifest['extension']['runtime']['profile']['fields'] = [
       {key:'tenant',label:'Tenant',type:'text',required:true},
       {key:'token',label:'Token',type:'password'},

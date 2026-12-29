@@ -29,7 +29,7 @@ export class PluginHost {
   /** Check the signed archive before trusting an index to classify a new credential. */
   formFields(config:ConnectionConfig) {
     const plugin=this.connector(config);
-    if(plugin.profile.fields)this.installed!.driverSource(this.requireCurrent(plugin));
+    if(plugin.profile.fields || plugin.profile.actions)this.installed!.driverSource(this.requireCurrent(plugin));
     return plugin.profile.fields;
   }
 

@@ -5,9 +5,10 @@ import type {DriverField} from '../src/shared/types/connection';
 import {driverDefaults,driverForm,requireDriverValues} from '../src/shared/utils/driverFields';
 
 const manifest=JSON.parse(readFileSync('plugins/connectors/mysql/manifest.json','utf8'));
-const parse=(fields:unknown)=>{
+const parse=(fields:unknown,actions?:unknown)=>{
   const spec=structuredClone(manifest);
   spec.extension.runtime.profile.fields=fields;
+  if(actions!==undefined)spec.extension.runtime.profile.actions=actions;
   return parsePublishManifest(spec,Buffer.from('x'),undefined,'1'.repeat(64)).connector!.profile;
 };
 const fields:DriverField[]=[
@@ -55,6 +56,20 @@ it('keeps file paths in the vault, never in ordinary fields, manifest defaults o
   expect(driverForm(hidden,{...selected,driverOptions:{proxy:false},savedSecrets:['driver.privateKeyPath']}).values)
     .toEqual({driverOptions:{proxy:false},savedSecrets:[]});
   expect(()=>requireDriverValues(hidden,selected)).toThrow();
+});
+
+it('validates declared form actions, placement, timeout and non-credential destinations',()=>{
+  const action={id:'refresh',label:'刷新区域',when:'create',timeoutMs:2000,requiresValidForm:false,
+    variant:'secondary',writes:['region','limit']};
+  expect(parse(fields,[action]).actions).toEqual([action]);
+  expect(parse(fields,[{id:'ping',label:'检测',writes:[],closeOnSuccess:true}]).actions).toHaveLength(1);
+  const file={key:'cert',type:'file',label:'证书'};
+  for(const invalid of [null,[],[action,action],[action,{...action,id:'other'}],
+    ...[{id:'!'}, {id:'refresh '},{label:' '},{when:'preview'},{variant:'silent'},{timeoutMs:0},{timeoutMs:120001},
+      {timeoutMs:1.1},{requiresValidForm:1},{closeOnSuccess:true},{undeclared:true},{writes:undefined},
+      {writes:['cert']},{writes:['token']},{writes:['region','region']},{writes:['host']}].map(patch=>[{...action,...patch}])]){
+    expect(()=>parse([...fields,file],invalid)).toThrow();
+  }
 });
 
 it('does not reveal a dependent secret by negating a hidden or unfilled choice',()=>{

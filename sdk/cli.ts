@@ -108,6 +108,7 @@ async function main() {
     views:tool.extension && 'views' in tool.extension.runtime?tool.extension.runtime.views:undefined,
     driver:tool.connector?.driver, capabilities:tool.connector?.profile.capabilities,
     fields:tool.connector?.profile.fields?.map(({key,type,label})=>({key,type,label})),
+    actions:tool.connector?.profile.actions,
     deviceModels:tool.extension?.runtime.type==='protocol' ? tool.extension.runtime.deviceModels : undefined,
     bytes:archive.byteLength,sha256},null,2));
 }

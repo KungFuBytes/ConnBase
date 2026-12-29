@@ -16,6 +16,10 @@ const codeSet = new Set([
 // and never echo credentials even if an adapter accidentally returns one as a banner.
 export function safeServerVersion(version: unknown, config: ConnectionConfig): string | undefined {
   if (typeof version !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9 ._()+/~,-]{0,159}$/.test(version)) return;
+  if(!containsCredential(version,config))return version;
+}
+
+export function containsCredential(value:string,config:ConnectionConfig) {
   const { ssh, ssl } = config;
   const secrets = [config.password, config.apiKey, config.uri, config.sshPrivateKey, config.sshPassphrase,
     config.sshPrivateKeyPath, ssh.password, ssh.privateKey, ssh.privateKeyPath, ssh.passphrase,
@@ -24,9 +28,9 @@ export function safeServerVersion(version: unknown, config: ConnectionConfig): s
   const login = config.uri?.trim().match(/^[^:/]+:\/\/([^/@]*)@/)?.[1];
   if (login) {
     try { secrets.push(...login.split(':').map(value => decodeURIComponent(value))); }
-    catch { return; }
+    catch { return true; }
   }
-  if (!secrets.some(secret => secret && version.includes(secret))) return version;
+  return secrets.some(secret=>secret && value.includes(secret));
 }
 
 // Return only known diagnostics. Driver messages often contain names, addresses, keys or SQL.

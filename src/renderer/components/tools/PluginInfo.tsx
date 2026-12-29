@@ -155,6 +155,12 @@ export function PluginSpec({ item }: { item: LocalTool }) {
     <span>签名驱动</span><b className="cb-row"><DbIcon type={connector.driver} size={16}/>{driverLabel(connector.driver)}</b>
     <span>连接方式</span><code>{transportLabel(connector)}</code>
     <span>扩展能力</span><b>{capabilityLabel(connector) || '未声明'}</b>
+    {connector.profile.actions?.map(a=><Fragment key={'action-'+a.id}>
+      <span>连接器操作</span>
+      <b className="break-all">{a.label} · {a.when==='create'?'新建':a.when==='edit'?'编辑':'新建和编辑'}
+        {a.writes.length?' · 可更新 '+a.writes.map(k=>connector.profile.fields?.find(f=>f.key===k)?.label).join('、'):''}
+        {a.variant==='danger'?' · 需确认':''}</b>
+    </Fragment>)}
     {connector.profile.fields?.map(f=><Fragment key={f.key}>
       <span>{f.type==='file'?'本机文件':f.type==='password'?'加密凭据':'连接器参数'}</span>
       <b className="break-all">{f.label} · {f.key}{f.required?'（必填）':f.requiredWhen?'（按条件必填）':''}

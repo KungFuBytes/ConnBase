@@ -17,6 +17,8 @@
 
 签名驱动可用 `extension.runtime.profile.fields` 声明连接器表单。字段的类型、条件、可选值和示例见 SDK 的 `MANIFEST.md`。宿主在测试、保存与建连时校验参数，分别通过 `driverOptions` 和 `driverSecrets` 向签名驱动提供普通值和凭据。工具、事件及连接导出不包含这些字段。 `file` 字段通过系统对话框选择本机文件，路径按凭据管理。签名驱动从 `driverSecrets` 取得路径，自行验证文件内容。
 
+`extension.runtime.profile.actions` 声明只由用户发起的连接器表单操作。驱动导出 `runFormAction(request, signal)`。宿主核对签名、当前连接、操作范围与输出，只将清单允许的普通字段交给用户预览。操作不会自动改写保存的连接。接口、超时和返回格式见 SDK 的 `MANIFEST.md` 中的「连接器表单操作」。
+
 ```json
 {
   "schemaVersion":"1.3",

@@ -1,4 +1,4 @@
-import type { DriverLogin, SSHConfig } from '../src/shared/types/connection';
+import type { DriverActionResponse, DriverLogin, SSHConfig } from '../src/shared/types/connection';
 import type { AnyDatabaseAdapter } from './adapter';
 
 export * from './adapter';
@@ -30,6 +30,10 @@ export interface SshHub {
 export type CreateSshHub = (ssh: SSHConfig, timeoutMs: number, signal: AbortSignal) => Promise<SshHub>;
 
 export interface DriverModule {
+  /** Called only for a declared form action. This must not reuse a live workbench session. */
+  runFormAction?(request:{
+    id:string;mode:'create'|'edit';config:DriverLogin;host:string;port:number;tunneled:boolean;
+  },signal:AbortSignal):Promise<DriverActionResponse>;
   createAdapter(config: DriverLogin, host: string, port: number, tunneled: boolean): AnyDatabaseAdapter;
   createSshTunnel?: CreateSshTunnel;
   createSshHub?: CreateSshHub;

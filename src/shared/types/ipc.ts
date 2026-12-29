@@ -2,6 +2,7 @@ import type { BinlogCheck, BinlogPage, BinlogRequest, BinlogReport, BinlogScanPr
 import type { LocalBinlogView } from './localBinlog';
 import type { LocalObjectPin, ObjectPinRequest } from './objectPins';
 import type { LocalTool, ToolPreview } from './localTools';
+import type { DriverActionRequest, DriverActionResponse } from './connection';
 import type {
   AgentAuditEntry,
   AgentConfig,
@@ -127,6 +128,8 @@ export interface NexusApi {
     deleteGroup: (id: string) => Promise<void>;
     test: (config: ConnectionConfig, requestId?: string) => Promise<ConnectionTestResult>;
     cancelTest: (requestId:string) => Promise<void>;
+    formAction: (config:ConnectionConfig,request:DriverActionRequest)=>Promise<DriverActionResponse>;
+    cancelFormAction: (requestId:string)=>Promise<void>;
     onTestProgress: (listener:(id:string,step:ConnectionStep)=>void) => () => void;
     onTunnelLost: (listener:(id:string,connectedAt?:string)=>void) => () => void;
     connect: (id: string) => Promise<ActiveConnectionState>;

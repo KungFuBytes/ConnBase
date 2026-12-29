@@ -35,6 +35,14 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   const token={type:'password',key:'token',label:'口令',visibleWhen:{field:'enabled',oneOf:[true]}};
   expect(validate(withFields([toggle,token])),JSON.stringify(validate.errors)).toBe(true);
   const file={type:'file',key:'cert',label:'证书',accept:['.pem','.cer']};
+  const refresh={id:'refresh',label:'刷新',writes:['enabled'],when:'edit',requiresValidForm:false,timeoutMs:1500};
+  const withAction=(action:unknown)=>runtime(connector,{profile:{...connector.extension.runtime.profile,
+    fields:[toggle],actions:[action]}});
+  expect(validate(withAction(refresh)),JSON.stringify(validate.errors)).toBe(true);
+  for(const patch of [{writes:undefined},{writes:['enabled','enabled']},{when:'test'},{timeoutMs:120001},
+    {closeOnSuccess:true},{unknown:true},{requiresValidForm:1}]){
+    expect(validate(withAction({...refresh,...patch}))).toBe(false);
+  }
   expect(validate(withFields([file])),JSON.stringify(validate.errors)).toBe(true);
   for(const invalid of [{...file,default:'/test.pem'},{...file,type:'text'},{...file,accept:['*']},
     {...file,accept:[]},{...file,accept:['.pem','.pem']}])expect(validate(withFields([invalid]))).toBe(false);
@@ -77,6 +85,8 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   const regionFields=documented.find(sample=>sample.id==='example.regional-sql').extension.runtime.profile.fields;
   expect(regionFields).toHaveLength(6);
   expect(regionFields).toContainEqual({key:'clientCert',type:'file',label:'客户端证书',accept:['.pem','.crt']});
+  expect(documented.find(sample=>sample.id==='example.regional-sql').extension.runtime.profile.actions)
+    .toMatchObject([{id:'refresh',writes:['batch'],requiresValidForm:false}]);
   const source = Buffer.from('export function run() {}');
   for (const sample of documented) {
     expect(validate(sample),JSON.stringify(validate.errors)).toBe(true);

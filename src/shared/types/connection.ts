@@ -1,5 +1,5 @@
 import type { DriverValue } from '../../../sdk/index';
-export type { DriverValue, DriverField, FieldCondition } from '../../../sdk/index';
+export type { DriverValue, DriverAction, DriverField, FieldCondition } from '../../../sdk/index';
 
 /** Stable driver identifier from the installed connector. */
 export type DbType = string;
@@ -106,6 +106,17 @@ export interface ConnectionConfig {
 
 /** Driver input has no authority to reference credentials kept by the desktop. */
 export type DriverLogin = Omit<ConnectionConfig,'savedSecrets'>;
+export interface DriverActionRequest {
+  id:string;
+  version:string;
+  mode:'create'|'edit';
+  requestId:string;
+}
+export interface DriverActionResponse {
+  success:boolean;
+  message?:string;
+  fieldValues?:Record<string,DriverValue>;
+}
 export type ConnectionStep = 'plugin' | 'ssh' | 'connect' | 'ping';
 export interface ConnectionDiagnostic {
   stage: ConnectionStep | 'dns' | 'tcp' | 'handshake' | 'tls' | 'auth' | 'database' | 'forward';

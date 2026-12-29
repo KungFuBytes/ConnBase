@@ -7,6 +7,7 @@ import { ConnectionImportDialog } from './ConnectionImportDialog';
 import { ConnectionLabels, labelError, selectedTags, type LabelDraft } from './ConnectionLabels';
 import { CredentialInput, credentialPlan, credentialValue, replaceCredential, secretNames } from './ConnectionCredentials';
 import { DriverFields } from './DriverFields';
+import { useDriverActions } from './DriverActions';
 import { credentialField, driverDefaults, driverForm, driverSecret, isDriverSecret } from '../../../shared/utils/driverFields';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
@@ -276,9 +277,18 @@ function ConnectionForm() {
   const missingUri = kind === 'mongodb' && useMongoUri && !form.uri?.trim() && !retained('uri');
   const missingCredential = needsTunnelKey || needsKey || missingUri;
 
+  const actions=useDriverActions({
+    connector:supported?active:undefined,form,mode:editing?.id?'edit':'create',
+    enabled:tab==='general' && !testing && !saving && !pasteAddress,
+    blocked:unsafe || unrecognized || invalidProtection || plan.invalid || !!sshIssue,
+    incomplete:!!issue || missingCredential,payload:preparePayload,close,
+    start:()=>{setNotice(null);setTestResult(null);},
+    apply:changes=>setForm(prev=>prev===form?{...prev,driverOptions:{...prev.driverOptions,...changes}}:prev),
+  });
+
   const handleTest = async () => {
     if(pending.current){cancelTest();return;}
-    if(unsafe || issue || missingCredential || invalidProtection)return;
+    if(actions.busy || unsafe || issue || missingCredential || invalidProtection)return;
     if (sshIssue) {setTab('ssh');return;}
     const id=uuidv4();
     pending.current=id;
@@ -306,7 +316,7 @@ function ConnectionForm() {
   };
 
   const handleSave = async (connectAfter: boolean) => {
-    if(!supported || unsafe || issue || invalidProtection || missingUri || (connectAfter && missingCredential))return;
+    if(actions.busy || !supported || unsafe || issue || invalidProtection || missingUri || (connectAfter && missingCredential))return;
     if (labelError(labels.group) || labelError(labels.pending)) { setTab('general'); return; }
     if(sshIssue){setTab('ssh');return;}
     if(connectAfter && form.ssh.enabled && !form.ssh.hostFingerprint){
@@ -621,6 +631,7 @@ function ConnectionForm() {
                 ?credential(driverSecret(f.key),undefined,()=>chooseDriverFile(f))
                 :credential(driverSecret(f.key),f.placeholder)}
                 onChange={driverOptions=>setForm({...form,driverOptions})}/>
+              {actions.controls}
               <label className="flex items-center gap-2 pt-1 cursor-pointer select-none">
                 <input
                   type="checkbox"
@@ -915,14 +926,14 @@ function ConnectionForm() {
         }}/>
       {notice && <Alert tone={notice.tone} className="cb-connection-notice">{notice.text}</Alert>}
       <DialogFooter>
-        <Button onClick={handleTest} disabled={saving || (!testing && (!supported || unsafe || !!issue || invalidProtection || missingCredential))} className="mr-auto">
+        <Button onClick={handleTest} disabled={actions.busy || saving || (!testing && (!supported || unsafe || !!issue || invalidProtection || missingCredential))} className="mr-auto">
           {testing ? '取消测试' : '测试连接'}
         </Button>
         <Button variant="ghost" disabled={saving} onClick={close}>取消</Button>
-        <Button disabled={testing || saving || !supported || unsafe || !!issue || invalidProtection || missingUri} onClick={() => handleSave(false)}>
+        <Button disabled={actions.busy || testing || saving || !supported || unsafe || !!issue || invalidProtection || missingUri} onClick={() => handleSave(false)}>
           仅保存
         </Button>
-        <Button variant="primary" disabled={testing || saving || !supported || unsafe || !!issue || invalidProtection || missingCredential} onClick={() => handleSave(true)}>
+        <Button variant="primary" disabled={actions.busy || testing || saving || !supported || unsafe || !!issue || invalidProtection || missingCredential} onClick={() => handleSave(true)}>
           保存并连接
         </Button>
       </DialogFooter>

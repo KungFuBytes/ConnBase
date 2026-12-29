@@ -1,4 +1,4 @@
-import type {ConnectionConfig, DriverField, DriverSecret, DriverValue, FieldCondition} from '../types/connection';
+import type {ConnectionConfig, DriverAction, DriverField, DriverSecret, DriverValue, FieldCondition} from '../types/connection';
 
 type Values=Pick<ConnectionConfig,'driverOptions'|'driverSecrets'|'savedSecrets'>;
 type Options=Record<string,DriverValue>;
@@ -117,6 +117,33 @@ export function validDriverFields(value:unknown):value is DriverField[] {
   return true;
 }
 
+export function validDriverActions(value:unknown,fields:DriverField[]=[]):value is DriverAction[] {
+  if(!Array.isArray(value) || !value.length || value.length>8)return false;
+  const keys=['id','label','writes','when','variant','timeoutMs','requiresValidForm','closeOnSuccess'];
+  const writable=new Set(fields.filter(f=>!credentialField(f)).map(f=>f.key));
+  const ids=new Set<string>(),labels=new Set<string>();
+  for(const item of value){
+    if(!record(item) || Object.keys(item).some(k=>!keys.includes(k)))return false;
+    const a=item as unknown as DriverAction;
+    if(typeof a.id!=='string' || !/^[a-z][a-z0-9-]{0,31}$/.test(a.id) || ids.has(a.id) ||
+      !label(a.label,48) || labels.has(a.label) ||
+      (a.when!==undefined && !['always','edit','create'].includes(a.when)) ||
+      (a.variant!==undefined && !['primary','secondary','ghost','danger'].includes(a.variant)) ||
+      (a.timeoutMs!==undefined && (!integer(a.timeoutMs) || a.timeoutMs<1 || a.timeoutMs>120000)) ||
+      (a.requiresValidForm!==undefined && typeof a.requiresValidForm!=='boolean') ||
+      (a.closeOnSuccess!==undefined && typeof a.closeOnSuccess!=='boolean') ||
+      !Array.isArray(a.writes) || a.writes.length>24 || (a.closeOnSuccess && a.writes.length>0) ||
+      a.writes.length!==new Set(a.writes).size || a.writes.some(k=>!writable.has(k)))return false;
+    ids.add(a.id);
+    labels.add(a.label);
+  }
+  return true;
+}
+
+export function actionVisible(action:DriverAction,mode:'create'|'edit') {
+  return action.when===undefined || action.when==='always' || action.when===mode;
+}
+
 // Missing and hidden answers are unknown. Negation must never turn them into consent.
 function matches(c:FieldCondition,options:Options):boolean|undefined {
   if('field' in c)return Object.hasOwn(options,c.field)?c.oneOf.includes(options[c.field]):undefined;
@@ -153,6 +180,7 @@ export function driverHint(f:DriverField) {
 
 export function driverForm(fields:DriverField[]=[],input:Values) {
   const visible:DriverField[]=[],required=new Set<string>(),errors:Record<string,string>={};
+  let invalid=false;
   const options:Options={},secrets:Record<string,string>={};
   const values:Values={};
   for(const f of fields) {
@@ -164,7 +192,10 @@ export function driverForm(fields:DriverField[]=[],input:Values) {
     if(v===undefined) {
       if(required.has(f.key) && !(secret && input.savedSecrets?.includes(driverSecret(f.key))))
         errors[f.key]=(f.type==='file'?'请选择':'请填写')+f.label;
-    } else if(!accepts(f,v))errors[f.key]='请核对'+f.label+'。'+driverHint(f);
+    } else if(!accepts(f,v)){
+      invalid=true;
+      errors[f.key]='请核对'+f.label+'。'+driverHint(f);
+    }
     else if(secret)secrets[f.key]=v as string;
     else options[f.key]=v;
   }
@@ -172,15 +203,15 @@ export function driverForm(fields:DriverField[]=[],input:Values) {
   if(Object.keys(secrets).length)values.driverSecrets=secrets;
   if(input.savedSecrets)values.savedSecrets=input.savedSecrets.filter(name=>!isDriverSecret(name) ||
     visible.some(f=>credentialField(f) && driverSecret(f.key)===name));
-  return {visible,required,errors,values,problem:Object.values(errors)[0]??''};
+  return {visible,required,errors,values,invalid,problem:Object.values(errors)[0]??''};
 }
 
 /** Reject wrong classifications and hidden values at the host boundary, even if a client skips the form. */
-export function requireDriverValues(fields:DriverField[]|undefined,input:Values) {
+export function requireDriverValues(fields:DriverField[]|undefined,input:Values,allowMissing=false) {
   if(!validDriverMap(input.driverOptions,false) || !validDriverMap(input.driverSecrets,true) ||
     (input.savedSecrets!==undefined && !Array.isArray(input.savedSecrets)))throw Error('连接器参数格式无效。');
-  const {problem,values}=driverForm(fields,input);
-  if(problem)throw Error(problem);
+  const {problem,invalid,values}=driverForm(fields,input);
+  if(invalid || (problem && !allowMissing))throw Error(problem);
   const size=(obj:object|undefined)=>Object.keys(obj??{}).length;
   if(size(input.driverOptions)!==size(values.driverOptions) || size(input.driverSecrets)!==size(values.driverSecrets) ||
     input.savedSecrets?.length!==values.savedSecrets?.length)throw Error('连接器参数与当前清单不匹配，请核对字段和凭据。');

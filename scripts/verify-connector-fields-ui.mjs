@@ -27,6 +27,7 @@ const marker=randomUUID(),replacement=randomUUID();
 // A real loopback listener checks the exact synthetic token on every test and reconnect.
 // Never include either value in the connector package or test output.
 let expected,accepted=0;
+const refreshRequests=[];
 const server=createServer(socket=>{
   let request='';
   socket.setTimeout(5000,()=>socket.destroy());
@@ -35,7 +36,10 @@ const server=createServer(socket=>{
     request+=chunk.toString();
     if(request.length>300)return socket.destroy();
     if(!request.endsWith('\n'))return;
-    if(request===JSON.stringify(['north','east',8,expected??null])+'\n') {
+    if(request===JSON.stringify(['read',expected?'edit':'create',expected??null])+'\n') {
+      refreshRequests.push(expected?'edit':'create');
+      socket.end(JSON.stringify({tenant:'north',limit:8}));
+    } else if(request===JSON.stringify(['north','east',8,expected??null])+'\n') {
       accepted++;
       socket.end('OK');
     } else socket.end('NO');
@@ -45,6 +49,29 @@ const errors=[];
 let desktop,page;
 const source=String.raw`
   const assert=require('node:assert/strict');
+  exports.runFormAction=async({id,mode,config,host,port,tunneled},signal)=>{
+    assert.equal(config.savedSecrets,undefined);
+    assert.equal(config.type,'formcloud');
+    assert.equal(tunneled,false);
+    assert.equal(host,'127.0.0.1');
+    if(id==='leak')return {success:true,message:config.driverSecrets.token,fieldValues:{limit:4}};
+    if(id==='late' || id==='short'){
+      await new Promise(resolve=>setTimeout(resolve,1400));
+      return {success:true,message:'过期参数',fieldValues:{limit:9}};
+    }
+    if(id==='verify')return {success:true,message:'操作完成'};
+    assert.equal(id,mode==='create'?'discover':'refresh');
+    const fieldValues=await new Promise((resolve,reject)=>{
+      const socket=require('node:net').createConnection({host,port,signal});
+      let reply='';
+      socket.setTimeout(5000,()=>socket.destroy(Error('test timeout')));
+      socket.once('error',reject);
+      socket.once('connect',()=>socket.write(JSON.stringify(['read',mode,config.driverSecrets?.token??null])+'\n'));
+      socket.on('data',chunk=>{reply+=chunk.toString();});
+      socket.once('end',()=>{try{resolve(JSON.parse(reply));}catch{reject(Error('no response'));}});
+    });
+    return {success:true,message:'已读取服务参数',fieldValues};
+  };
   exports.createAdapter=config=>{
     assert.ok(!config.savedSecrets);
     if(config.type==='formcloud'){
@@ -80,7 +107,14 @@ const source=String.raw`
   };
 `;
 const forms=[
-  {driver:'formcloud',name:'区域服务',fields:[
+  {driver:'formcloud',name:'区域服务',actions:[
+    {id:'discover',label:'预取参数',when:'create',writes:['tenant','limit'],requiresValidForm:false},
+    {id:'refresh',label:'刷新参数',when:'edit',writes:['tenant','limit']},
+    {id:'leak',label:'检查回显',writes:['limit']},
+    {id:'late',label:'延迟刷新',requiresValidForm:false,writes:['limit']},
+    {id:'short',label:'超时刷新',requiresValidForm:false,timeoutMs:80,writes:['limit']},
+    {id:'verify',label:'核验授权',variant:'danger',writes:[]},
+  ],fields:[
     {type:'select',key:'region',label:'接入区域',options:[{label:'华东',value:'east'},{label:'华西',value:'west'}],default:'east'},
     {type:'boolean',key:'auth',label:'令牌认证',default:true},
     {type:'number',key:'limit',label:'批量上限',min:1,max:10,default:8},
@@ -109,12 +143,12 @@ async function host() {
       builder.onLoad({filter:/[\\/]driverTrust\.ts$/},()=>({loader:'ts',contents:'export const DRIVER_PUBLIC_KEY = '+JSON.stringify(trust)}));
     }}]});
   const {buildToolPackage}=require(join(out,'pack.cjs'));
-  for(const {driver,name,fields} of forms) {
+  for(const {driver,name,fields,actions} of forms) {
     const file=driver==='formfile';
     const manifest={schemaVersion:'1.3',minAppVersion:'2.0.0-beta.4',kind:'connector',id:'drivers.'+driver,
       version:'1.0.0',name,author:'Local QA',description:'临时表单验证',targets:[],permissions:[],
       extension:{ai:false,ui:false,runtime:{type:'connector',driver,defaultPort:file?0:8100,
-        profile:{kind:'sql',transport:file?'file':'tcp',accentColor:'#347BAA',capabilities:[],fields}}}};
+        profile:{kind:'sql',transport:file?'file':'tcp',accentColor:'#347BAA',capabilities:[],fields,actions}}}};
     const bytes=buildToolPackage(Buffer.from(JSON.stringify(manifest)),Buffer.from(source),undefined,data=>sign(null,data,privateKey));
     await writeFile(join(dir,driver+'.cbp'),bytes);
     if(!file) {
@@ -122,6 +156,8 @@ async function host() {
       update.version='1.1.0';
       const next=update.extension.runtime.profile.fields;
       next.push({key:'extra',label:'备用口令',type:'password'});
+      update.extension.runtime.profile.actions[0].writes.push('route');
+      update.extension.runtime.profile.actions.push({id:'check',label:'核对区域',writes:[]});
       const snapshot=()=>buildToolPackage(Buffer.from(JSON.stringify(update)),Buffer.from(source),undefined,data=>sign(null,data,privateKey));
       await writeFile(join(dir,'added.cbp'),snapshot());
       next[0]={key:'region',label:'接入区域',type:'password'};
@@ -155,6 +191,7 @@ async function install(driver){
     await page.getByRole('button',{name:'导入连接器',exact:true}).click();
     await dialog().getByText('加密凭据',{exact:true}).first().waitFor();
     assert.match(await dialog().innerText(),/服务令牌 · token/);
+    assert.match(await dialog().innerText(),/预取参数 · 新建 · 可更新 租户代号、批量上限/);
     await dialog().getByRole('checkbox').check();
     await button('确认安装').click();
     await dialog().waitFor({state:'hidden'});
@@ -241,7 +278,9 @@ try{
   assert.deepEqual(await saved(),[]);
   for(const f of forms)await install(f.driver);
   await selectPackage('added');
-  assert.match(await page.evaluate(async()=>(await window.nexusApi.tools.preview()).warning),/备用口令（凭据）/);
+  const changes=await page.evaluate(async()=>(await window.nexusApi.tools.preview()).warning);
+  assert.match(changes,/备用口令（凭据）/);
+  assert.match(changes,/新增或变更连接器操作 预取参数、核对区域/);
   await selectPackage('reclassified');
   await assert.rejects(page.evaluate(()=>window.nexusApi.tools.preview()),/连接器字段类型/);
   console.log('PASS field disclosure, update notice and refusal of signed type changes');
@@ -253,10 +292,42 @@ try{
   assert.equal(await get('令牌认证').inputValue(),'true');
   assert.equal(await get('批量上限').inputValue(),'8');
   assert.ok(await button('仅保存').isDisabled());
-  await get('租户代号（必填）').fill('north');
+  assert.equal(await button('刷新参数').count(),0);
+  assert.ok(await button('检查回显').isDisabled());
+  await button('延迟刷新').click();
+  await button('取消操作').click();
+  await dialog().getByText(/已取消操作/).waitFor();
+  await button('超时刷新').click();
+  await dialog().getByText(/连接器操作超时/).waitFor();
+  await button('延迟刷新').click();
+  await get('选择连接器').selectOption('drivers.formfile');
+  await get('选择连接器').selectOption('drivers.formcloud');
+  await get('端口').fill(String(server.address().port));
+  await page.waitForTimeout(1600);
+  assert.equal(await dialog().getByText('过期参数').count(),0);
+  assert.equal(await button('应用到表单').count(),0);
+  assert.equal(await get('批量上限').inputValue(),'8');
+  console.log('PASS cancel, timeout and switching providers discard late results');
+  await get('批量上限').fill('5');
+  await button('预取参数').press('Enter');
+  await dialog().getByText('新值 north',{exact:true}).waitFor();
+  assert.equal(await get('批量上限').inputValue(),'5');
+  assert.equal(await get('租户代号（必填）').inputValue(),'');
+  await button('放弃更改').click();
+  assert.equal(await get('批量上限').inputValue(),'5');
+  await button('预取参数').click();
+  await button('应用到表单').click();
+  assert.equal(await get('批量上限').inputValue(),'8');
+  assert.equal(await get('租户代号（必填）').inputValue(),'north');
+  assert.deepEqual(await saved(),[]);
+  console.log('PASS create-only action, partial form, loopback response, review, discard and apply without saving');
   const token=()=>get('服务令牌（必填）');
   await token().fill(marker);
   assert.equal(await token().getAttribute('type'),'password');
+  await button('检查回显').click();
+  await dialog().getByText(/连接器操作未完成/).waitFor();
+  assert.ok(!(await dialog().innerText()).includes(marker));
+  assert.equal(await button('应用到表单').count(),0);
   await get('批量上限').fill('11');
   assert.ok(await button('测试连接').isDisabled());
   assert.match(await dialog().innerText(),/1 至 10/);
@@ -300,8 +371,31 @@ try{
   };
   await reconnect();
   await edit();
+  const beforeRefresh=await saved();
+  assert.deepEqual(beforeRefresh,JSON.parse(JSON.stringify([first])));
   assert.equal(await token().inputValue(),'');
   await button('清除已保存的服务令牌').waitFor();
+  assert.equal(await button('预取参数').count(),0);
+  await button('刷新参数').click();
+  await button('应用到表单').waitFor();
+  assert.ok(await button('仅保存').isDisabled());
+  assert.ok(!(await dialog().innerText()).includes(marker));
+  await button('放弃更改').click();
+  assert.deepEqual(refreshRequests,['create','create','edit']);
+  for(const response of [0,1]){
+    await desktop.evaluate(({dialog},response)=>{
+      const show=dialog.showMessageBox;
+      dialog.showMessageBox=async(...args)=>{
+        dialog.showMessageBox=show;
+        if(!args.at(-1).message.includes('核验授权'))throw Error('missing action label');
+        return {response};
+      };
+    },response);
+    await button('核验授权').click();
+    await dialog().getByText(response?/^操作完成$/:/连接器操作已取消/).waitFor();
+  }
+  assert.deepEqual(await saved(),beforeRefresh);
+  console.log('PASS edit-only refresh with vaulted credentials, credential echo rejected, native deny and allow');
   await test();
   await get('接入区域').selectOption('west');
   assert.ok(await button('仅保存').isDisabled());

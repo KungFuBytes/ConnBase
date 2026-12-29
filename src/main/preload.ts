@@ -132,6 +132,8 @@ const api: NexusApi = {
     deleteGroup: (id) => ipcRenderer.invoke('conn:deleteGroup', id),
     test: (config,requestId) => ipcRenderer.invoke('conn:test', config,requestId),
     cancelTest: id => ipcRenderer.invoke('conn:cancelTest',id),
+    formAction: (config,request) => ipcRenderer.invoke('conn:formAction',config,request),
+    cancelFormAction: id => ipcRenderer.invoke('conn:cancelFormAction',id),
     onTestProgress: listener => {
       const handler=(_e:IpcRendererEvent,...args:Parameters<typeof listener>)=>listener(...args);
       ipcRenderer.on('conn:progress',handler);

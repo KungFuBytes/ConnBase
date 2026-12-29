@@ -161,6 +161,10 @@
           {"key":"auth","type":"boolean","label":"令牌认证","default":false},
           {"key":"token","type":"password","label":"访问令牌","required":true,
            "visibleWhen":{"field":"auth","oneOf":[true]}}
+        ],
+        "actions": [
+          {"id":"refresh","label":"刷新区域参数","when":"always","writes":["batch"],
+           "timeoutMs":5000,"requiresValidForm":false}
         ]
       }
     }
@@ -186,6 +190,35 @@
 **文件路径按凭据管理。** 上例通过 `config.driverSecrets?.clientCert` 取得用户选择的绝对路径。选择时只显示文件名。保存后加密存放路径，再编辑时只显示保存状态。路径最多 4096 个字符，不接受相对路径、UNC 路径或带 `..` 的路径段。条件不能读取文件字段，清单也不能指定初始目录。用户取消选择时保留原值。
 
 宿主在测试和建连前检查文件是否存在、可读且类型为普通文件。签名驱动按需读取。扩展名只用于筛选，驱动仍须检查文件内容。文件本身不会被复制进连接配置、上传或随导出迁移。移动或更换文件后应重新选择并测试。使用文件需要信任对应的签名驱动。
+
+#### 连接器表单操作
+
+签名连接器可以在 `profile.actions` 中声明 1 至 8 个操作。桌面按清单显示按钮，用户点击后才调用驱动包的 `runFormAction`。操作复用连接器授权、生产环境确认、凭据解密与隧道设置。驱动不会取得其他连接的会话。测试和保存连接时仍按完整表单校验。
+
+| 字段 | 约定 |
+| --- | --- |
+| `id`、`label` | 必填且各自唯一。标识匹配 `^[a-z][a-z0-9-]{0,31}$`，按钮名称为最多 48 个字符的单行文本 |
+| `writes` | 必填。列出可建议修改的普通字段名，不能重复。只检查状态时使用空数组。禁止写入凭据、文件路径、宿主连接属性或隐藏字段 |
+| `when` | `create` 仅新建，`edit` 仅编辑，默认 `always` |
+| `requiresValidForm` | 默认 `true`。设为 `false` 可在尚缺必填连接器参数时执行，已填写的值仍需有效 |
+| `timeoutMs` | 1 至 120000 的整数，默认 15000。超时取消并丢弃结果 |
+| `variant` | `primary`、`secondary`（默认）、`ghost` 或 `danger`。危险操作额外要求系统确认 |
+| `closeOnSuccess` | 默认关闭此选项。仅无回填字段的操作可设为 `true`，按钮会标明完成后关闭表单且不保存 |
+
+以下示例根据所选区域建议批量上限。将函数放在已实现 `createAdapter` 的驱动模块中。需要访问服务时，应使用传入的 `host` 和 `port` 访问已解析的目标，向网络请求传递 `signal`，取消时释放套接字。不要把连接配置、文件路径或凭据放进返回值或错误信息。
+
+```js
+exports.runFormAction = async ({ id, config }, signal) => {
+  signal.throwIfAborted();
+  if (id !== 'refresh') return { success: false };
+  const batch = config.driverOptions?.region === 'west' ? 40 : 80;
+  return { success: true, message: '请核对批量上限', fieldValues: { batch } };
+};
+```
+
+首个参数含 `id`、`mode`（`create` 或 `edit`）、`config`（`DriverLogin`）、`host`、`port` 和 `tunneled`。只返回 `success` 布尔值、可选的单行 `message`（最多 160 个字符）与可选的 `fieldValues`（JSON 最多 16 KiB）。每个建议值都要符合声明的类型、范围及选项，字段在更新前后均须可见。任一值不合规会拒绝整组结果。执行失败时桌面只显示通用提示。
+
+用户可以核对原值和新值后再应用到表单。操作不自动保存。更改普通参数可能需要重新填写原有凭据。编辑其他字段、切换连接器、关闭窗口、停用驱动或锁定工作区后，未应用的结果失效。
 
 #### SQL 工作台能力（开发版）
 

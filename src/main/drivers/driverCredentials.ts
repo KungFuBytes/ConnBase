@@ -48,8 +48,8 @@ export function jumpConfig(ssh: SSHConfig): SSHConfig {
 }
 
 /** Project the fields for the authorized connector profile, never the entire stored record. */
-export function driverConfig(config: ConnectionConfig, profile: DriverProfile, viaTunnel: boolean): DriverLogin {
-  requireDriverValues(profile.fields,{driverOptions:config.driverOptions,driverSecrets:config.driverSecrets});
+export function driverConfig(config: ConnectionConfig, profile: DriverProfile, viaTunnel: boolean, allowMissing=false): DriverLogin {
+  requireDriverValues(profile.fields,{driverOptions:config.driverOptions,driverSecrets:config.driverSecrets},allowMissing);
   const out = sessionConfig(config);
   if(config.driverOptions)out.driverOptions={...config.driverOptions};
   if(config.driverSecrets)out.driverSecrets={...config.driverSecrets};

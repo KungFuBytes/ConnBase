@@ -1,6 +1,16 @@
 /** CBP 发布清单与 QuickJS 运行接口。仅包含类型，无宿主或 Node.js 依赖。 */
 export type Driver = string;
 export type DriverValue = string | number | boolean;
+export interface DriverAction {
+  id:string;
+  label:string;
+  writes:string[];
+  when?:'create'|'edit'|'always';
+  variant?:'primary'|'secondary'|'ghost'|'danger';
+  timeoutMs?:number;
+  requiresValidForm?:boolean;
+  closeOnSuccess?:boolean;
+}
 export type FieldCondition = {field:string; oneOf:DriverValue[]} |
   {allOf:FieldCondition[]} | {anyOf:FieldCondition[]} | {not:FieldCondition};
 export type DriverField = {
@@ -45,6 +55,7 @@ export interface ConnectorRuntime {
     capabilities: string[];
     defaults?: {username?:string; database?:string};
     fields?: DriverField[];
+    actions?: DriverAction[];
   };
 }
 export type PipelineStep = { id: string; version: string };

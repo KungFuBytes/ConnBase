@@ -68,6 +68,7 @@ import {bindParameters,hideParameterDetails,type SqlParameter} from '../../share
 import { approveSqlWrite, ProductionDeclined, type WriteTarget } from './production';
 import { isProduction } from '../../shared/utils/production';
 import { requireDriverValues } from '../../shared/utils/driverFields';
+import { registerDriverActionHandlers } from './driverActionHandlers';
 import { ActivityArchives, readSqlActivity, validateActivityRequest } from './sqlActivity';
 import { readSlowLog, validateSlowLogRequest } from '../tools/slowLog';
 import type { DmlPreviewRequest } from '../../shared/types/dmlPreview';
@@ -233,6 +234,7 @@ export function registerIpcHandlers(params: {
     const win=getMainWindow();
     if (win && !win.isDestroyed()) win.webContents.send('conn:tunnelLost',id,connectedAt);
   };
+  registerDriverActionHandlers(params.access,registry,store);
   handle('conn:cancelTest', (event,requestId:string)=>{
     if(typeof requestId==='string' && requestId) registry.cancelTest(event.sender.id+'/'+requestId);
   });

@@ -1,4 +1,6 @@
 import { requireDriverValues } from '../../shared/utils/driverFields';
+import { formActionFor, actionResponse } from './formActions';
+import type { DriverActionRequest, DriverActionResponse } from '../../shared/types/connection';
 import type {
   ActiveConnectionState,
   ConnectionConfig,
@@ -139,7 +141,7 @@ export class ConnectionRegistry {
     };
   }
 
-  private async open(task: Opening, config: ConnectionConfig) {
+  private async prepare(task:Opening,config:ConnectionConfig,allowMissing=false,check:()=>void=()=>{}) {
     if (task.cancelled) throw new Error(cancelled);
     const progress = (stage: ConnectionStep) => {
       task.step = stage;
@@ -147,12 +149,14 @@ export class ConnectionRegistry {
     };
     progress('plugin');
     const plugin = task.driver = await this.plugins.authorize(task.config);
-    requireDriverValues(plugin.profile.fields,config);
+    check();
+    requireDriverValues(plugin.profile.fields,config,allowMissing);
     if(plugin.profile.fields?.some(f=>f.type==='file')) {
       this.assertActive(task);
       await verifyDriverFiles(config,plugin.profile);
     }
     this.assertActive(task);
+    check();
     let effectiveHost = config.host || '127.0.0.1';
     let effectivePort = config.port || plugin.defaultPort;
 
@@ -163,6 +167,7 @@ export class ConnectionRegistry {
       task.jump = this.plugins.tunnelProvider();
       const {createSshTunnel,createSshHub} = await this.plugins.authorizeTunnel(task.jump);
       this.assertActive(task);
+      check();
       if (task.tunnelSource && !createSshHub) throw Error('请安装支持共享跳板机的 SSH 连接器。');
       progress('ssh');
       const jump = jumpConfig(config.ssh);
@@ -176,10 +181,17 @@ export class ConnectionRegistry {
       effectivePort = task.tunnel.localPort;
     }
 
+    check();
     const driver = this.plugins.load(plugin);
     progress('connect');
     const viaTunnel = Boolean(task.tunnel);
-    const settings = driverConfig(config, plugin.profile, viaTunnel);
+    const settings = driverConfig(config,plugin.profile,viaTunnel,allowMissing);
+    return {plugin,driver,settings,effectiveHost,effectivePort,viaTunnel,progress};
+  }
+
+  private async open(task: Opening, config: ConnectionConfig) {
+    const {plugin,driver,settings,effectiveHost,effectivePort,viaTunnel,progress}=await this.prepare(task,config);
+    this.assertActive(task);
     try {
       const candidate = driver.createAdapter(settings, effectiveHost, effectivePort, viaTunnel);
       if (task.temporary && [...this.sessions.values()].some(s => s.adapter === candidate)) {
@@ -212,6 +224,67 @@ export class ConnectionRegistry {
       serverVersion: safeServerVersion(version, config),
       latencyMs: Number.isFinite(latencyMs) && latencyMs >= 0 ? latencyMs : undefined,
     };
+  }
+
+  async runFormAction(config:ConnectionConfig,request:DriverActionRequest,signal:AbortSignal,
+    check:()=>void):Promise<DriverActionResponse> {
+    const task=this.begin(config);
+    if(!task)return {success:false,message:busy};
+    task.temporary=true;
+    const abort=()=>this.abort(task);
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    let expired=false;
+    let rejectAbort:()=>void=()=>{};
+    const release=async()=>{
+      const tunnel=task.tunnel;
+      task.tunnel=undefined;
+      if(tunnel)await closeResources({tunnel});
+    };
+    try {
+      signal.throwIfAborted();
+      check();
+      const provider=this.plugins.connector(task.config);
+      const action=formActionFor(provider,request);
+      const limit=action.timeoutMs??15000;
+      const deadline=performance.now()+limit;
+      const verify=()=>{
+        if(performance.now()>=deadline){expired=true;abort();}
+        this.assertActive(task);
+        check();
+        if(task.driver && !isDeepStrictEqual(task.driver,provider))throw Error('连接器已变化。');
+      };
+      const stopped=new Promise<never>((_,reject)=>{rejectAbort=()=>reject(Error(cancelled));});
+      task.controller.signal.addEventListener('abort',rejectAbort,{once:true});
+      signal.addEventListener('abort',abort,{once:true});
+      timer=setTimeout(()=>{expired=true;abort();},limit);
+      const work=async()=>{
+        try {
+          const setup=await this.prepare(task,config,action.requiresValidForm===false,verify);
+          verify();
+          const run=setup.driver.runFormAction;
+          if(typeof run!=='function')throw Error('缺少连接器表单操作入口。');
+          const reply=await run({id:action.id,mode:request.mode,config:setup.settings,host:setup.effectiveHost,
+            port:setup.effectivePort,tunneled:setup.viaTunnel},task.controller.signal);
+          verify();
+          return actionResponse(reply,action,provider.profile,config);
+        } finally {
+          // A tunnel can resolve after cancellation even if the connector ignored the abort signal.
+          await release();
+        }
+      };
+      const result=await Promise.race([work(),stopped]);
+      verify();
+      return result;
+    } catch {
+      return {success:false,message:expired?'连接器操作超时，未应用参数。':
+        task.cancelled || signal.aborted?'已取消连接器操作。':'连接器操作未完成，请核对参数或重新打开连接。'};
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort',abort);
+      task.controller.signal.removeEventListener('abort',rejectAbort);
+      if(task.cancelled)void release();
+      this.opening.delete(task);
+    }
   }
 
   async testConnection(config: ConnectionConfig, options?:TestOptions): Promise<ConnectionTestResult> {

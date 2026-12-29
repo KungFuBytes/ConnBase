@@ -1,9 +1,10 @@
 import { pluginCatalog } from '../../shared/plugins/catalog';
 import { bindingTargets } from '../../shared/types/localTools';
-import { validDriverFields } from '../../shared/utils/driverFields';
+import { validDriverActions, validDriverFields } from '../../shared/utils/driverFields';
 import releases from '../../../bundled-plugins.lock.json';
 import { BINLOG_READER } from '../../shared/types/binlog';
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { extensionPermissions, isScriptProfile, type ConnectorSummary, type DriverDescriptor, type LocalTool, type ToolPreview } from '../../shared/types/localTools';
@@ -66,8 +67,9 @@ function isDriver(value: unknown): value is DriverDescriptor {
   if (!isRecord(value) || Object.keys(value).length !== 3 ||
       !isConnectorSummary({driver:value.driver,defaultPort:value.defaultPort})) return false;
   const p = value.profile;
-  if (!isRecord(p) || Object.keys(p).some(k=>!['kind','transport','capabilities','accentColor','defaults','fields'].includes(k))) return false;
+  if (!isRecord(p) || Object.keys(p).some(k=>!['kind','transport','capabilities','accentColor','defaults','fields','actions'].includes(k))) return false;
   if (p.fields!==undefined && !validDriverFields(p.fields)) return false;
+  if (p.actions!==undefined && !validDriverActions(p.actions,p.fields)) return false;
   if (p.defaults !== undefined && (!isRecord(p.defaults) || Object.entries(p.defaults).some(([key, val]) =>
     !['username','database'].includes(key) || !text(val,64,'defaults.'+key)))) return false;
   return typeof p.kind === 'string' && ['sql','mongodb','redis','elasticsearch','ssh'].includes(p.kind)
@@ -366,6 +368,9 @@ export class LocalToolStore {
       const extra=tool.connector?.profile.fields?.filter(f=>!installed.connector?.profile.fields?.some(old=>old.key===f.key));
       if(extra?.length)notices.push('新增连接器字段 '+extra.map(f=>f.label+(f.type==='file'?'（本机文件，路径加密）':
         f.type==='password'?'（凭据）':'')).join('、')+'。');
+      const changedActions=tool.connector?.profile.actions?.filter(action=>
+        !isDeepStrictEqual(action,installed.connector?.profile.actions?.find(a=>a.id===action.id)));
+      if(changedActions?.length)notices.push('新增或变更连接器操作 '+changedActions.map(a=>a.label).join('、')+'。');
       const [candidate] = pluginCatalog([{ ...tool, enabled: true }, ...rows.filter(item => item.id !== tool.id)]);
       if (!candidate.available) notices.push('更新后暂时无法运行。' + candidate.reason);
       const affected = rows.filter(parent => parent.extension?.runtime.type === 'pipeline' &&
