@@ -1,6 +1,6 @@
 import { Button } from '../../design-system';
 import { useEffect, useRef, useState } from 'react';
-import { AppWindow, FolderOpen, RefreshCw, ShieldCheck, Unlink } from 'lucide-react';
+import { AppWindow, FolderOpen, PanelTop, RefreshCw, ShieldCheck, Unlink } from 'lucide-react';
 import type { LocalTool } from '../../../shared/types/localTools';
 import type { ExtensionAccess } from '../../../shared/types/pluginScript';
 import { formatError } from '../../../shared/utils/formatters';
@@ -88,8 +88,12 @@ export function useExtensionActions(tool: LocalTool, disabled: boolean) {
 
   const controls = (requested || ext?.ui) && <div className="px-actions">
     <div className="cb-row">
-      {ext?.ui && <Button disabled={busy || disabled}
-        onClick={() => void perform(() => getApi().plugins.openPanel(id))}><AppWindow/>打开面板</Button>}
+      {ext?.ui && <>
+        <Button disabled={busy || disabled}
+          onClick={()=>useAppStore.getState().openPanelTab(id)}><PanelTop/>在工作台打开面板</Button>
+        <Button disabled={busy || disabled}
+          onClick={() => void perform(() => getApi().plugins.openPanel(id))}><AppWindow/>在独立窗口打开</Button>
+      </>}
       {channels.length > 0 && access && <>
         <Button aria-haspopup="dialog" disabled={busy || (disabled && !granted.length)}
           onClick={() => { setOpen(true); void perform(); }}>

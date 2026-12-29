@@ -88,6 +88,36 @@ it('keeps distinct plugins with identical titles apart, and retires only obsolet
   expect(state().activeTabId).toBeNull();
 });
 
+it('keeps an embedded panel distinct from ordinary workbenches and retires revoked or replaced tabs',()=>{
+  const source=fixture('demo.panel'),plain=fixture('demo.plain');
+  const panel={...source,extension:{...source.extension!,ui:true}};
+  state().setLocalTools([panel,plain]);
+  state().openPanelTab(plain.id);
+  expect(state().tabs).toHaveLength(0);
+  state().openPanelTab(panel.id);
+  const first=state().activeTabId;
+  expect(first).toBeTruthy();
+  expect(state().tabs[0]).toMatchObject({kind:'plugin',viewId:null,toolId:panel.id});
+  expect(state().selectedConnectionId).toBeNull();
+  state().openToolWorkbench(panel.id,'sample');
+  expect(state().activeTabId).not.toBe(first);
+  state().openPanelTab(panel.id);
+  expect(state().activeTabId).toBe(first);
+  expect(state().tabs).toHaveLength(2);
+  state().setLocalTools([source]);
+  expect(state().tabs.map(t=>t.id)).not.toContain(first);
+  expect(state().tabs).toHaveLength(1);
+  state().setLocalTools([panel]);
+  state().openPanelTab(panel.id);
+  expect(state().activeTabId).not.toBe(first);
+  state().setLocalTools([{...panel,scriptHash:'e'.repeat(64)}]);
+  expect(state().tabs).toHaveLength(0);
+  state().openPanelTab(panel.id);
+  state().setLocalTools([{...panel,enabled:false}]);
+  expect(state().tabs).toHaveLength(0);
+  expect(state().activeTabId).toBeNull();
+});
+
 it('routes routine launches by exact signature, database, namespace, package and type',()=>{
   const role={...binding,access:'routine' as const,capabilities:['sql.catalog-search','sql.routines']};
   const tool=fixture('demo.routines',true);

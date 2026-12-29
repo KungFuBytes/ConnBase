@@ -76,7 +76,7 @@ async function checkJson() {
   await button('扩展中心').click();
   const [panel] = await Promise.all([
     desktop.waitForEvent('window', { timeout: 15000 }),
-    button('打开面板', page.locator('[data-plugin="tools.json"]')).click(),
+    button('在独立窗口打开', page.locator('[data-plugin="tools.json"]')).click(),
   ]);
   panel.setDefaultTimeout(15000);
   panel.on('pageerror', error => errors.push(error.message));

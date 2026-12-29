@@ -82,7 +82,7 @@ const permissionText: Record<string, string> = {
   'plans:read':'预计执行计划（逐次确认）',
   'network:connection': '连接指定主机',
   'process:local': '启动本机程序',
-  'ui:panel': '独立面板',
+  'ui:panel': '自定义面板',
   'ai:tool': '可授权 AI 调用',
 };
 

@@ -50,6 +50,7 @@ interface AppStoreState {
   bindingLaunch?:BindingLaunch;
   launchBinding:(target:BindingLaunch)=>void;
   openToolWorkbench:(id:string,viewId:string,initial?:BindingLaunch)=>void;
+  openPanelTab:(id:string)=>void;
   openProtocol:(id:string)=>void;
   dependency?: DependencyTask;
   focusPlugin?: string;
@@ -268,6 +269,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     get().navigate('tools');
     set({bindingLaunch});
   },
+  openPanelTab:id=>{
+    const {tabs,localTools,plugins}=get();
+    const tool=localTools.find(item=>item.id===id);
+    if(!tool?.extension?.ui || !tool.scriptHash || connectionBindings(tool.extension).length ||
+      !plugins.some(p=>p.id===id && p.kind==='tool' && p.available))return;
+    const revision=toolRevision(tool);
+    const existing=tabs.find(t=>t.kind==='plugin' && t.viewId===null && t.revision===revision);
+    const tab:ToolWorkspaceTab={kind:'plugin',id:existing?.id??uuidv4(),toolId:id,viewId:null,
+      title:tool.name+' · 面板',revision};
+    set({page:'workbench',bindingLaunch:undefined,agentPanelOpen:false,dependency:undefined,
+      activeTabId:tab.id,selectedConnectionId:null,...(!existing && {tabs:[...tabs,tab]})});
+  },
   openToolWorkbench:(id,viewId,initial)=>{
     const {tabs,localTools,plugins,connections}=get();
     const tool=localTools.find(t=>t.id===id);
@@ -328,7 +341,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const tabs=s.tabs.filter(t=>{
         if(t.kind!=='plugin')return true;
         const tool=localTools.find(row=>row.id===t.toolId);
-        return tool && toolRevision(tool)===t.revision && toolViews(tool.extension,'workbench').some(v=>v.id===t.viewId) &&
+        return tool && toolRevision(tool)===t.revision &&
+          (t.viewId===null?tool.extension?.ui:toolViews(tool.extension,'workbench').some(v=>v.id===t.viewId)) &&
           plugins.some(p=>p.id===t.toolId && p.available && p.kind==='tool');
       });
       if(tabs.length===s.tabs.length)return {localTools,plugins};

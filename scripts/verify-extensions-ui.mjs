@@ -2,6 +2,7 @@
 // Only Electron's native file and confirmation dialogs are replaced. Use the bundled SDK examples.
 import offlineProfile from '../dist-fixtures/offline-profile.cjs';
 import { checkPanelTheme, packPanel } from '../tests/fixtures/panelTheme.mjs';
+import {verifyEmbeddedPanel} from './verify-embedded-panel-ui.mjs';
 import { _electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -199,7 +200,7 @@ try {
   assert.throws(()=>list());
   await page.keyboard.press('Escape');
   await permissions.waitFor({state:'hidden'});
-  const [panel] = await Promise.all([desktop.waitForEvent('window', {timeout:15000}), click('打开面板', words)]);
+  const [panel] = await Promise.all([desktop.waitForEvent('window', {timeout:15000}), click('在独立窗口打开', words)]);
   panel.setDefaultTimeout(15000);
   const frame = panel.frameLocator('iframe');
   const light = await checkPanelTheme(page,frame,'light');
@@ -227,6 +228,7 @@ try {
   console.log('PASS — SDK template inherits shared tokens and keeps text and counts on both theme switches');
   await panel.close();
   console.log('PASS — opt-in, revoke AI and independent panel');
+  await verifyEmbeddedPanel({desktop,page,words,openLibrary,shot});
 
   await install('protocol', 'example.resp-ping', [/network:connection/, /6379/, /TCP/]);
   server.listen(0, '127.0.0.1');

@@ -1,0 +1,125 @@
+import {EventEmitter} from 'node:events';
+import type {BrowserWindow} from 'electron';
+import {expect,it,vi} from 'vitest';
+import {PluginPanels} from '../src/main/plugins/panels';
+import type {ScriptHost} from '../src/main/plugins/scriptHost';
+import type {LocalTool} from '../src/shared/types/localTools';
+import {extensionBase,runtimes} from './fixtures/toolPackage';
+
+vi.mock('../src/main/windowIcon',()=>({windowIcon:vi.fn()}));
+vi.mock('../src/main/diagnostics/capture',()=>({reportPluginFailure:vi.fn()}));
+vi.mock('electron',async()=>{
+  const {EventEmitter}=await import('node:events');
+  class FakeView {
+    visible=false;
+    setVisible(value:boolean){this.visible=value;}
+    getVisible(){return this.visible;}
+    setBounds=vi.fn();
+    webContents=Object.assign(new EventEmitter(),{
+      mainFrame:{},ipc:Object.assign(new EventEmitter(),{handle:vi.fn()}),
+      isFocused:()=>false,focus:vi.fn(),loadURL:vi.fn(),setWindowOpenHandler:vi.fn(),
+      isDestroyed:()=>this.closed,close:()=>{this.closed=true;this.webContents.emit('destroyed');},
+    });
+    closed=false;
+  }
+  return {BrowserWindow:class {},WebContentsView:FakeView,
+    session:{fromPartition:()=>({setPermissionCheckHandler:vi.fn(),setPermissionRequestHandler:vi.fn(),
+      on:vi.fn(),webRequest:{onBeforeRequest:vi.fn()}})}};
+});
+
+function deferred<T>(){
+  let resolve!:(value:T)=>void;
+  const promise=new Promise<T>(done=>{resolve=done;});
+  return {promise,resolve};
+}
+const bounds={x:100,y:100,width:600,height:400};
+async function fixture(native=false){
+  const tool:LocalTool={...extensionBase,author:'Example',enabled:true,filter:{},scriptHash:'a'.repeat(64),
+    extension:{runtime:native?runtimes.stdio:runtimes.quickjs,ui:true,ai:false}};
+  const done=deferred<{result:string}>(),answer=deferred<boolean>();
+  const scripts={run:vi.fn((_request:{requestId:string})=>done.promise),cancel:vi.fn()};
+  const lookup=vi.fn(()=>tool);
+  const confirm=vi.fn(()=>answer.promise);
+  const panels=new PluginPanels(scripts as unknown as ScriptHost,lookup,'light',confirm);
+  const parent=Object.assign(new EventEmitter(),{mainFrame:{},isDestroyed:()=>false,getZoomFactor:()=>1,send:vi.fn(),focus:vi.fn()});
+  const window=Object.assign(new EventEmitter(),{webContents:parent,isDestroyed:()=>false,
+    getContentBounds:()=>({width:1000,height:800}),
+    contentView:{addChildView:vi.fn(),removeChildView:vi.fn()}});
+  const owner=window as unknown as BrowserWindow;
+  const mount=()=>panels.mount(owner,tool,'<main>demo</main>');
+  const token=await mount();
+  const view=window.contentView.addChildView.mock.calls[0][0];
+  const sender=view.webContents;
+  const handlers=new Map<string,(event:object,text?:string)=>Promise<unknown>>(sender.ipc.handle.mock.calls);
+  const run=(frame=sender.mainFrame)=>handlers.get('panels:run')!({sender,senderFrame:frame},'input');
+  const show=()=>panels.place(owner,token,bounds);
+  const hide=()=>panels.place(owner,token,null);
+  return {panels,tool,lookup,scripts,confirm,answer,done,window,parent,owner,token,mount,view,sender,run,show,hide};
+}
+
+it('restricts guest calls to the selected view, sender frame and owning window',async()=>{
+  const f=await fixture();
+  const other={} as BrowserWindow;
+  expect(()=>f.panels.place(other,f.token,bounds)).toThrow();
+  expect(()=>f.panels.focus(f.owner,f.token)).toThrow();
+  await expect(f.run()).rejects.toThrow(/切换/);
+  f.show();
+  f.panels.release(other,f.token);
+  f.panels.focus(f.owner,f.token);
+  expect(f.sender.focus).toHaveBeenCalledOnce();
+  await expect(f.run({})).rejects.toThrow(/关闭/);
+  const token=await f.mount();
+  f.panels.place(f.owner,token,bounds);
+  await expect(f.run()).rejects.toThrow(/切换/);
+  expect(f.scripts.run).not.toHaveBeenCalled();
+  f.panels.closeAll();
+  expect(f.window.contentView.removeChildView).toHaveBeenCalledTimes(2);
+});
+
+it('cancels an active request exactly once and drops a late successful result',async()=>{
+  const f=await fixture();
+  f.show();
+  const pending=f.run();
+  const {requestId}=f.scripts.run.mock.calls[0][0];
+  await expect(f.run()).rejects.toThrow(/任务忙/);
+  f.panels.release(f.owner,f.token);
+  f.panels.release(f.owner,f.token);
+  expect(f.scripts.cancel).toHaveBeenCalledExactlyOnceWith(requestId);
+  expect(f.sender.isDestroyed()).toBe(true);
+  f.done.resolve({result:'late'});
+  await expect(pending).rejects.toThrow(/关闭/);
+});
+
+it.each(['hide','close'])('rechecks native permission after a pending user prompt and %s',async action=>{
+  const f=await fixture(true);
+  f.show();
+  const pending=f.run();
+  expect(f.confirm).toHaveBeenCalledExactlyOnceWith(f.owner,f.tool);
+  if(action==='hide')f.hide();else f.panels.closeAll();
+  f.answer.resolve(true);
+  await expect(pending).rejects.toThrow(/关闭/);
+  expect(f.scripts.run).not.toHaveBeenCalled();
+  f.panels.closeAll();
+});
+
+it.each(['replace','disable','lock','navigate','crash','close'])('detaches child and listeners on %s',async action=>{
+  const f=await fixture();
+  f.show();
+  f.parent.emit('did-start-navigation',{isMainFrame:true,isSameDocument:true});
+  f.parent.emit('did-start-navigation',{isMainFrame:false,isSameDocument:false});
+  f.panels.invalidate();
+  expect(f.sender.isDestroyed()).toBe(false);
+  switch(action){
+    case 'replace': f.lookup.mockReturnValue({...f.tool,scriptHash:'b'.repeat(64)}); f.panels.invalidate(); break;
+    case 'disable': f.lookup.mockImplementation(()=>{throw Error('disabled');}); f.panels.invalidate(); break;
+    case 'lock': f.panels.closeAll(); break;
+    case 'navigate': f.parent.emit('did-start-navigation',{isMainFrame:true,isSameDocument:false}); break;
+    case 'crash': f.parent.emit('render-process-gone'); break;
+    case 'close': f.window.emit('closed'); break;
+  }
+  expect(f.sender.isDestroyed()).toBe(true);
+  expect(f.window.contentView.removeChildView).toHaveBeenCalledExactlyOnceWith(f.view);
+  expect(f.window.listenerCount('closed')).toBe(0);
+  expect(f.parent.eventNames()).toEqual([]);
+  expect(f.show).toThrow();
+});

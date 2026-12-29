@@ -164,7 +164,7 @@ node cli.cjs pack event-count event-count.cbp
 
 ## 安装和发布
 
-桌面端首次启动时没有已安装的插件。在「扩展中心 → 导入本地插件」选择生成的 CBP，核对信息后确认安装。独立工具在「工具箱」中运行。带界面的插件也可在「扩展中心」中点击「打开面板」。
+在「扩展中心 → 导入本地插件」选择生成的 CBP，核对信息后确认安装。独立工具在「工具箱」中运行。带界面的插件可在扩展中心选择「在工作台打开面板」或「在独立窗口打开」。
 
 在桌面端读取真实日志时，先安装提供 `mysql.binlog.read` 的 MySQL 连接器。从 [GitHub](https://github.com/KungFuBytes/ConnBase-Plugins) 或 [Gitee](https://gitee.com/chaolemen/connbase-plugins) 下载官方插件，或在含子模块的客户端仓库根目录运行 `pnpm setup:plugins` 后导入 `examples/optional/mysql.cbp`。连接有日志读取权限的 MySQL 后，打开已安装的筛选器或分析工具，选择文件和起始位置。连接器读取一页，桌面端仅向分析脚本提供允许的事件字段。筛选器和分析工具都无需额外的日志插件。
 

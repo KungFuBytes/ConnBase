@@ -30,12 +30,20 @@ export function supportsChannel(tool:LocalTool, channel:PluginChannel): boolean 
 }
 
 export interface ExtensionAccess { ai:boolean; mcp:boolean; cli:boolean; name?:string; program?:string }
+export type PanelBounds={x:number;y:number;width:number;height:number};
+export type PanelAction='palette'|'return'|'closed';
+
 export interface ExtensionApi extends BindingApi {
   getAccess(id:string): Promise<ExtensionAccess>;
   setAccess(id:string,channel:PluginChannel,enabled:boolean): Promise<void>;
   bindProgram(id:string): Promise<void>;
   unbindProgram(id:string): Promise<void>;
   openPanel(id:string): Promise<void>;
+  mountPanel(id:string,revision:string):Promise<string>;
+  placePanel(token:string,bounds:PanelBounds|null):Promise<void>;
+  focusPanel(token:string):Promise<void>;
+  releasePanel(token:string):Promise<void>;
+  onPanelAction(listener:(token:string,action:PanelAction)=>void):()=>void;
   protocolList(pluginId:string): Promise<ProtocolProfile[]>;
   protocolCount(): Promise<number>;
   onProtocolChange(listener:(pluginId:string,count:number)=>void): ()=>void;

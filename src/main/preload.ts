@@ -68,6 +68,16 @@ const api: NexusApi = {
     bindProgram:id=>ipcRenderer.invoke('extensions:bind',id),
     unbindProgram:id=>ipcRenderer.invoke('extensions:unbind',id),
     openPanel:id=>ipcRenderer.invoke('extensions:panel',id),
+    mountPanel:(id,revision)=>ipcRenderer.invoke('extensions:mountPanel',id,revision),
+    placePanel:(token,bounds)=>ipcRenderer.invoke('extensions:placePanel',token,bounds),
+    focusPanel:token=>ipcRenderer.invoke('extensions:focusPanel',token),
+    releasePanel:token=>ipcRenderer.invoke('extensions:releasePanel',token),
+    onPanelAction:listener=>{
+      const handler=(_event:IpcRendererEvent,token:string,action:import('../shared/types/pluginScript').PanelAction)=>
+        listener(token,action);
+      ipcRenderer.on('extensions:panelAction',handler);
+      return ()=>{ipcRenderer.removeListener('extensions:panelAction',handler);};
+    },
     protocolList:id=>ipcRenderer.invoke('protocol:list',id),
     protocolCount:()=>ipcRenderer.invoke('protocol:count'),
     onProtocolChange:listener=>{

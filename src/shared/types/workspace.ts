@@ -41,15 +41,14 @@ export interface WorkspaceTab {
 }
 
 /** A standalone workbench has no implicit database or selected connection. */
-export interface ToolWorkspaceTab extends Omit<WorkspaceTab,'kind'|'connectionId'|'dbType'> {
+export type ToolWorkspaceTab = Omit<WorkspaceTab,'kind'|'connectionId'|'dbType'> & {
   kind:'plugin';
-  viewId:string;
   toolId:string;
   revision:string;
-  initial?:BindingLaunch;
-  connectionId?:string;
-  dbType?:DbType;
-}
+} & (
+  | {viewId:string; initial?:BindingLaunch; connectionId?:string; dbType?:DbType}
+  | {viewId:null; initial?:never; connectionId?:never; dbType?:never}
+);
 
 export interface BinlogLocation {
   file: string;

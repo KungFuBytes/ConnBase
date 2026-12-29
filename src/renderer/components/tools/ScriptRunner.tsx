@@ -14,6 +14,7 @@ import { getApi } from '../../services/api';
 import { ExtensionInfo } from './PluginInfo';
 import { useExtensionActions } from './ExtensionActions';
 import { TaskOutput } from './TaskOutput';
+import {EmbeddedPanel} from './EmbeddedPanel';
 import './scriptRunner.css';
 
 export const textBytes = (value: string) => new TextEncoder().encode(value).length;
@@ -81,6 +82,7 @@ export function ScriptOutput({ value }: { value: ScriptResult }) {
 export function ToolWorkbench({tab}:{tab:ToolWorkspaceTab}) {
   const tool=useAppStore(s=>s.localTools.find(t=>t.id===tab.toolId));
   if(!tool || toolRevision(tool)!==tab.revision)return null;
+  if(tab.viewId===null)return <EmbeddedPanel tab={tab}/>;
   return <div className="h-full min-w-0 overflow-auto p-3" role="region" aria-label={tab.title}>
     <ExtensionRunner tool={tool} initial={tab.initial} workspace={tab.viewId}/>
   </div>;

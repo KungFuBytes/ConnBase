@@ -9,6 +9,7 @@ import { SnapshotSources } from '../plugins/snapshotSources';
 import type { SnapshotRequest, TaskViewRequest, ToolQueryRequest } from '../../shared/types/pluginSnapshot';
 import { ExtensionGrants, identity, fingerprint } from '../plugins/extensionGrants';
 import { PluginPanels } from '../plugins/panels';
+import {toolRevision} from '../../shared/utils/binlogAnalysis';
 import { ProtocolHost } from '../plugins/protocolHost';
 import { requireValid } from '../tools/localToolPackage';
 import { resolveMembers } from '../plugins/extensionProgram';
@@ -103,7 +104,11 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     snapshots.sources.clear(id);
     snapshots.invalidate();
   };
-  const panels=new PluginPanels(scripts,available,theme,(owner,tool)=>
+  const panels=new PluginPanels(scripts,id=>{
+    const tool=available(id);
+    resolveMembers(tool,tools.list());
+    return tool;
+  },theme,(owner,tool)=>
     confirm(owner,'允许面板启动本机程序？',tool.name+'\n'+grants.executable(tool)+'\n该程序以当前用户权限运行。','运行'));
   function invalidate() {
     bindings.invalidate();
@@ -216,6 +221,19 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     requireValid(installed(id).extension?.runtime.type==='stdio','此插件没有可解除的绑定');
     grants.clear(id); scripts.cancelPlugin(id);
   });
+  handle('extensions:mountPanel',async(id:string,revision:string)=>{
+    const epoch=generation;
+    const owner=window()!,frame=owner.webContents.mainFrame;
+    const tool=available(id);
+    requireValid(tool.extension?.ui && toolRevision(tool)===revision,'请重新打开当前版本的插件面板');
+    const {panel}=await recheck(tool);
+    ensureActive(epoch);
+    requireValid(panel && window()===owner && owner.webContents.mainFrame===frame,'插件或窗口已更换');
+    return panels.mount(owner,tool,panel);
+  });
+  handle('extensions:placePanel',(token:string,bounds:unknown)=>panels.place(window()!,token,bounds));
+  handle('extensions:focusPanel',(token:string)=>panels.focus(window()!,token));
+  handle('extensions:releasePanel',(token:string)=>panels.release(window()!,token));
   handle('extensions:panel',async (id:string)=>{
     const epoch = generation;
     const tool=available(id);

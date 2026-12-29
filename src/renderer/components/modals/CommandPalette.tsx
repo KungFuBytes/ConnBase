@@ -130,6 +130,11 @@ function JumpDialog() {
     }
     for(const plugin of connectorList) {
       if(plugin.kind!=='tool' || !plugin.available)continue;
+      if(plugin.extension?.ui)list.push({
+        id:'panel-'+plugin.id,group:'插件工作台',label:plugin.name+' · 面板',sublabel:plugin.id,
+        keywords:plugin.name+' '+plugin.id+' panel',icon:<Blocks/>,
+        run:()=>useAppStore.getState().openPanelTab(plugin.id),
+      });
       for(const view of toolViews(plugin.extension,'workbench'))list.push({
         id:'workbench-'+plugin.id+'/'+view.id,group:'插件工作台',label:view.label,sublabel:plugin.name+' · '+plugin.id,
         keywords:plugin.name+' '+plugin.id+' '+view.id,icon:<Blocks/>,

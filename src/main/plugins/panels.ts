@@ -1,114 +1,209 @@
-import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
-import { BrowserWindow, type IpcMainInvokeEvent, session } from 'electron';
-import { windowIcon } from '../windowIcon';
-import { identity } from './extensionGrants';
-import { reportPluginFailure } from '../diagnostics/capture';
-import type { ScriptHost } from './scriptHost';
-import type { LocalTool } from '../../shared/types/localTools';
-import type { AppSettings } from '../../shared/types/workspace';
-import { requireValid } from '../tools/localToolPackage';
+import {randomUUID} from 'node:crypto';
+import {join} from 'node:path';
+import {BrowserWindow,WebContentsView,session,type IpcMainInvokeEvent,type WebContents,type WebPreferences} from 'electron';
+import {windowIcon} from '../windowIcon';
+import {identity} from './extensionGrants';
+import {reportPluginFailure} from '../diagnostics/capture';
+import type {ScriptHost} from './scriptHost';
+import type {LocalTool} from '../../shared/types/localTools';
+import type {AppSettings} from '../../shared/types/workspace';
+import type {PanelAction} from '../../shared/types/pluginScript';
+import {requireValid} from '../tools/localToolPackage';
+import {panelBounds} from './panelGeometry';
 
 const shell='data:text/html;charset=utf-8,'+encodeURIComponent('<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0"></body></html>');
+const expired='面板已关闭或插件已变更，请重新打开';
+
+function preferences():WebPreferences {
+  const isolated=session.fromPartition('panel-'+randomUUID(),{cache:false});
+  isolated.setPermissionCheckHandler(()=>false);
+  isolated.setPermissionRequestHandler((_wc,_permission,done)=>done(false));
+  isolated.on('will-download',event=>event.preventDefault());
+  isolated.webRequest.onBeforeRequest((request,done)=>{
+    done({cancel:request.url!==shell && request.url!=='about:srcdoc' && request.url!=='about:blank'});
+  });
+  return {preload:join(__dirname,'panel-preload.cjs'),session:isolated,
+    sandbox:true,contextIsolation:true,nodeIntegration:false,nodeIntegrationInSubFrames:false,
+    webSecurity:true,webviewTag:false,devTools:false,disableDialogs:true};
+}
+
+interface Panel {
+  owner:BrowserWindow;
+  tool:LocalTool;
+  contents:WebContents;
+  view?:WebContentsView;
+  close():void;
+}
 
 export class PluginPanels {
-  private openWindows=new Map<string,{win:BrowserWindow;tool:LocalTool}>();
+  private panels=new Map<string,Panel>();
   constructor(private scripts:ScriptHost,private lookup:(id:string)=>LocalTool,
-    private theme: AppSettings['theme'],
+    private theme:AppSettings['theme'],
     private confirmNative:(owner:BrowserWindow,tool:LocalTool)=>Promise<boolean>) {}
 
-  setTheme(theme: AppSettings['theme']) {
-    if (theme === this.theme) return;
-    this.theme = theme;
-    for (const {win} of this.openWindows.values()) {
-      if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('panels:theme', theme);
+  setTheme(theme:AppSettings['theme']) {
+    if(theme===this.theme)return;
+    this.theme=theme;
+    for(const {contents} of this.panels.values()){
+      if(!contents.isDestroyed())contents.send('panels:theme',theme);
     }
   }
 
   async open(owner:BrowserWindow,tool:LocalTool,html:string) {
+    this.invalidate();
+    const key='window/'+tool.id;
+    const previous=this.panels.get(key);
+    if(previous)return BrowserWindow.fromWebContents(previous.contents)?.focus();
+    await this.create(owner,tool,html,key,false);
+  }
+
+  async mount(owner:BrowserWindow,tool:LocalTool,html:string) {
+    this.invalidate();
+    const token=randomUUID();
+    await this.create(owner,tool,html,token,true);
+    return token;
+  }
+
+  private embedded(owner:BrowserWindow,token:string){
+    const entry=this.panels.get(token);
+    requireValid(entry?.view && entry.owner===owner && !entry.contents.isDestroyed(),expired);
+    return entry.view;
+  }
+
+  place(owner:BrowserWindow,token:string,bounds:unknown){
+    const view=this.embedded(owner,token);
+    const rect=panelBounds(bounds,owner.getContentBounds(),owner.webContents.getZoomFactor());
+    if(!rect){
+      if(view.webContents.isFocused())owner.webContents.focus();
+      view.setVisible(false);
+      return;
+    }
+    // Only one workbench tab is visible in a desktop window.
+    for(const panel of this.panels.values()){
+      if(panel.owner===owner && panel.view && panel.view!==view)panel.view.setVisible(false);
+    }
+    view.setBounds(rect);
+    view.setVisible(true);
+  }
+
+  focus(owner:BrowserWindow,token:string){
+    const view=this.embedded(owner,token);
+    requireValid(view.getVisible(),expired);
+    view.webContents.focus();
+  }
+
+  release(owner:BrowserWindow,token:string){
+    const entry=this.panels.get(token);
+    if(entry?.view && entry.owner===owner)entry.close();
+  }
+
+  private async create(owner:BrowserWindow,tool:LocalTool,html:string,key:string,embedded:boolean){
     const {id,version,scriptHash}=tool;
     requireValid(tool.extension?.ui && scriptHash && html,'插件不包含自定义面板');
-    this.invalidate();
-    const previous=this.openWindows.get(id);
-    if (previous) return previous.win.focus();
-    const isolated=session.fromPartition('panel-'+randomUUID(),{cache:false});
-    isolated.setPermissionCheckHandler(()=>false);
-    isolated.setPermissionRequestHandler((_wc,_permission,done)=>done(false));
-    isolated.on('will-download',event=>event.preventDefault());
-    isolated.webRequest.onBeforeRequest((request,done)=>{
-      done({cancel:request.url!==shell && request.url!=='about:srcdoc' && request.url!=='about:blank'});
+    requireValid(identity(this.lookup(id))===identity(tool),expired);
+    const parent=owner.webContents;
+    const frame=parent.mainFrame;
+    const webPreferences=preferences();
+    const target=embedded?new WebContentsView({webPreferences}):new BrowserWindow({
+      icon:windowIcon(),parent:owner,title:'ConnBase · '+tool.name,width:780,height:600,show:false,webPreferences,
     });
-    const win=new BrowserWindow({
-      icon:windowIcon(),
-      parent:owner,title:'ConnBase · '+tool.name,width:780,height:600,show:false,
-      webPreferences:{preload:join(__dirname,'panel-preload.cjs'),session:isolated,
-        sandbox:true,contextIsolation:true,nodeIntegration:false,nodeIntegrationInSubFrames:false,
-        webSecurity:true,webviewTag:false,devTools:false,disableDialogs:true},
-    });
-    win.setMenu(null);
-    const contents=win.webContents;
+    const view=target instanceof WebContentsView?target:undefined;
+    const win=target instanceof BrowserWindow?target:undefined;
+    if(view){
+      view.setVisible(false);
+      owner.contentView.addChildView(view);
+    }
+    win?.setMenu(null);
+    const contents=target.webContents;
+    let requestId:string|undefined;
+    let closed=false,reported=false;
+    const current=()=>!owner.isDestroyed() && !parent.isDestroyed() && parent.mainFrame===frame;
+    const send=(action:PanelAction)=>{
+      if(view && current())parent.send('extensions:panelAction',key,action);
+    };
+    const close=()=>{
+      if(closed)return;
+      closed=true;
+      this.panels.delete(key);
+      owner.off('closed',close);
+      parent.off('did-start-navigation',navigate);
+      parent.off('render-process-gone',close);
+      if(requestId)this.scripts.cancel(requestId);
+      if(view && !owner.isDestroyed())owner.contentView.removeChildView(view);
+      if(win && !win.isDestroyed())win.destroy();
+      if(view && !contents.isDestroyed())contents.close({waitForBeforeUnload:false});
+      send('closed');
+    };
+    const navigate=(event:Electron.WebContentsDidStartNavigationEventParams)=>{
+      if(event.isMainFrame && !event.isSameDocument)close();
+    };
+    this.panels.set(key,{tool,owner,contents,view,close});
+    owner.once('closed',close);
+    parent.on('did-start-navigation',navigate);
+    parent.once('render-process-gone',close);
+    contents.once('destroyed',close);
     contents.setWindowOpenHandler(()=>({action:'deny'}));
     contents.on('will-frame-navigate',event=>{
-      if(event.isMainFrame || event.url!=='about:srcdoc') event.preventDefault();
+      if(event.isMainFrame || event.url!=='about:srcdoc')event.preventDefault();
     });
     contents.on('page-title-updated',event=>event.preventDefault());
-    // One report per broken panel, even if a renderer crash also rejects loadURL.
-    let reported=false;
+    if(view)contents.on('before-input-event',(event,input)=>{
+      if(input.type!=='keyDown' || input.isComposing || !view.getVisible() || !current())return;
+      const palette=(input.control || input.meta) && input.key.toLowerCase()==='k';
+      if(!palette && input.key!=='Escape')return;
+      event.preventDefault();
+      parent.focus();
+      send(palette?'palette':'return');
+    });
     const fault=(code:'panel_failed'|'panel_crashed')=>{
-      if (reported || win.isDestroyed() || owner.isDestroyed()) return;
+      if(reported || closed || owner.isDestroyed())return;
       reported=true;
       reportPluginFailure(code,tool);
     };
-    contents.once('preload-error',()=>fault('panel_failed'));
+    contents.once('preload-error',()=>{fault('panel_failed');close();});
     contents.on('render-process-gone',(_event,details)=>{
-      if (details.reason!=='clean-exit' && details.reason!=='killed') fault('panel_crashed');
+      if(details.reason!=='clean-exit' && details.reason!=='killed')fault('panel_crashed');
+      close();
     });
     contents.ipc.on('panels:failed',event=>{
-      if (!win.isDestroyed() && event.sender===contents && event.senderFrame===contents.mainFrame) fault('panel_failed');
+      if(!closed && event.sender===contents && event.senderFrame===contents.mainFrame)fault('panel_failed');
     });
-    let requestId:string|undefined;
     const check=(event:IpcMainInvokeEvent)=>{
-      requireValid(!win.isDestroyed() && event.sender===contents && event.senderFrame===contents.mainFrame &&
-        identity(this.lookup(id))===identity(tool),'插件已变更，请重新打开面板');
+      requireValid(!closed && current() && event.sender===contents && event.senderFrame===contents.mainFrame &&
+        identity(this.lookup(id))===identity(tool),expired);
     };
-    contents.ipc.handle('panels:load',event=>{check(event);return {html, theme:this.theme};});
-    contents.ipc.handle('panels:run',async (event,text:unknown)=>{
+    contents.ipc.handle('panels:load',event=>{check(event);return {html,theme:this.theme};});
+    contents.ipc.handle('panels:run',async(event,text:unknown)=>{
       check(event);
+      requireValid(!view || view.getVisible(),'请先切换到插件面板');
       requireValid(!requestId && typeof text==='string','任务忙或输入无效');
       requestId=randomUUID();
-      try {
-        if (tool.extension!.runtime.type==='stdio') {
-          requireValid(await this.confirmNative(win,tool),'已取消本机调用');
+      try{
+        if(tool.extension!.runtime.type==='stdio'){
+          requireValid(await this.confirmNative(win??owner,tool),'已取消本机调用');
           check(event);
+          requireValid(!view || view.getVisible(),expired);
         }
         const {result}=await this.scripts.run({id,version,scriptHash,text,requestId});
         check(event);
         return result;
-      } finally { requestId=undefined; }
+      }finally{requestId=undefined;}
     });
-    this.openWindows.set(id,{win,tool});
-    const close=()=>{if (!win.isDestroyed()) win.destroy();};
-    owner.once('closed',close);
-    win.once('closed',()=>{
-      owner.off('closed',close);
-      if (requestId) this.scripts.cancel(requestId);
-      this.openWindows.delete(id);
-    });
-    try {
-      await win.loadURL(shell);
-      if (!win.isDestroyed()) win.show();
-    } catch(error) { fault('panel_failed'); close(); throw error; }
+    try{
+      await contents.loadURL(shell);
+      requireValid(!closed && current(),expired);
+      win?.show();
+    }catch(error){fault('panel_failed');close();throw error;}
   }
 
-  closeAll() {
-    for (const {win} of this.openWindows.values()) if (!win.isDestroyed()) win.destroy();
-    this.openWindows.clear();
+  closeAll(){
+    for(const panel of this.panels.values())panel.close();
   }
 
-  invalidate() {
-    for (const [id,{win,tool}] of this.openWindows) {
-      try { if (identity(this.lookup(id))===identity(tool)) continue; } catch { /* revoked */ }
-      win.destroy();
+  invalidate(){
+    for(const {tool,close} of this.panels.values()){
+      try{if(identity(this.lookup(tool.id))===identity(tool))continue;}catch{ /* revoked */ }
+      close();
     }
   }
 }

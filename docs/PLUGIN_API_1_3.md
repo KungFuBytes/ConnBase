@@ -119,7 +119,11 @@ ScriptResult 序列化后上限 256 KiB。text 结果只有 type 和字符串 te
 
 在 body 上设置 `class="cbui-panel cbui-stack"`，布局、标题、输入框和主操作分别使用 `cbui-row`、`cbui-title`、`cbui-input` 和 `class="cbui-button" data-variant="primary"`。自定义布局可使用 `--cb-space-1` 至 `--cb-space-8` 的 4 px 间距刻度。颜色选用 `--cb-text`、`--cb-secondary`、`--cb-panel`、`--cb-border` 和 `--cb-danger` 等语义变量。样例由 `node cli.cjs init panel --panel` 生成。主题样式不计入 panel.html 的 64 KiB 上限，面板仍只允许一个 HTML 文件。
 
-ui 为 true 时必须包含 panel.html。由独立窗口中的隔离 iframe 承载，可使用内联 CSS 和 JavaScript，不加载外部资源。用 `parent.postMessage({type:"connbase.run",id:"run-1",text:"输入"},"*")` 发起本插件运行。id 长度 1 至 80，使用英文字母、数字、短横线和下划线。响应为 {type:"connbase.result",id,result} 或 {type:"connbase.result",id,error}。面板应核对 event.source === parent 和 id，用 textContent 显示结果。窗口关闭时取消任务。面板没有桌面 IPC、凭据或其他插件的接口。stdio 面板每次调用仍需用户确认。
+声明 `extension.ui: true` 和 `ui:panel` 时必须包含 `panel.html`。用户可在工作台标签或独立窗口打开同一个包。每个实例使用独立的内存会话和沙箱 iframe，可使用内联 CSS 和 JavaScript，不加载外部资源。面板没有桌面 IPC、凭据、当前连接或其他插件的接口。
+
+面板用 `parent.postMessage({type:"connbase.run",id:"run-1",text:"输入"},"*")` 请求运行本插件。id 长度 1 至 80，使用英文字母、数字、短横线和下划线。响应为 `{type:"connbase.result",id,result}` 或 `{type:"connbase.result",id,error}`。面板应核对 `event.source === parent` 和 id，用 `textContent` 显示结果。同一实例一次只运行一个任务，stdio 面板每次调用仍需用户确认。
+
+桌面切换标签或打开弹窗时，工作台面板保留已有输入和结果，隐藏期间拒绝新调用。按 Esc 把键盘焦点还给桌面，按 Ctrl+K 打开快速跳转。关闭标签或独立窗口、停用或替换插件、锁定工作区时，宿主销毁相应实例、取消任务并丢弃迟到的响应。
 
 ### 工作台与结果视图
 

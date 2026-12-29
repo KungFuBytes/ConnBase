@@ -64,7 +64,7 @@ ConnBase 在桌面端建立数据库连接、读取日志并运行插件。Windo
 | `protocol` | [协议宿主](../src/main/plugins/protocolHost.ts) 管理用户保存的端点、TCP 或 TLS 会话和收发确认。插件仅负责报文编码、解码。 |
 | `stdio` | [本机程序执行器](../src/main/plugins/stdioRunner.ts) 调用用户明确绑定的可执行文件，通过标准输入输出完成单次请求。程序具有当前操作系统用户的权限。 |
 
-通用计算入口位于 [ScriptRunner](../src/renderer/components/tools/ScriptRunner.tsx)，结果类型见 [pluginScript.ts](../src/shared/types/pluginScript.ts)。主进程校验文本、JSON 或表格结果，通用界面按数据渲染。只有明确声明面板的插件才能打开自己的隔离窗口。
+通用计算入口位于 [ScriptRunner](../src/renderer/components/tools/ScriptRunner.tsx)，结果类型见 [pluginScript.ts](../src/shared/types/pluginScript.ts)。主进程校验文本、JSON 或表格结果，通用界面按数据渲染。只有明确声明自定义面板的插件才能在工作台标签或独立窗口中加载自己的 HTML。
 
 ### MySQL Binlog 的数据路径
 
@@ -78,7 +78,7 @@ ConnBase 在桌面端建立数据库连接、读取日志并运行插件。Windo
 
 ### 需要用户决定的能力
 
-- **自定义面板**　[窗口宿主](../src/main/plugins/panels.ts) 和[面板桥接](../src/main/plugins/panelPreload.ts) 将 `panel.html` 放在隔离 iframe 内，只允许面板请求运行自身工具。关闭窗口会取消当前任务。
+- **自定义面板**　[面板宿主](../src/main/plugins/panels.ts)为工作台的 `WebContentsView` 和独立的 `BrowserWindow` 分别创建内存会话。[面板桥接](../src/main/plugins/panelPreload.ts)将 `panel.html` 放在隔离 iframe 内，只接受本插件的运行请求。[工作台组件](../src/renderer/components/tools/EmbeddedPanel.tsx)在切换标签、打开菜单或弹窗时隐藏面板，主进程拒绝隐藏面板的新请求。关闭、换包、停用或锁定时销毁实例、取消请求并丢弃迟到结果。
 - **模型工具**　[授权记录](../src/main/plugins/extensionGrants.ts) 绑定具体插件身份。只有用户授权的计算工具及组合可以注册给模型。每轮生成工具列表，调用前再检查授权和依赖。模型只传入文本，执行结果可能发送给模型服务。撤销授权后已有会话不能继续调用该工具。
 - **本机程序**　用户通过系统文件选择器手动绑定并确认。插件包不能指定程序路径或携带本机可执行文件，调用前会核验程序摘要。绑定的程序拥有操作系统用户权限，不能套用 QuickJS 的隔离假设。
 - **网络请求**　协议插件由用户指定目标端点，可修改端口，TLS 由清单固定。宿主展示实际发送字节供核对，单个连接按次处理请求与应答。取消或超时会断开当前连接。
@@ -102,7 +102,7 @@ pnpm build
 | --- | --- |
 | `node scripts/verify-plugins.mjs` | 源码开发模式首次启动的空列表、手动导入连接器和工具、新建连接、启停和重启后的状态。 |
 | `node scripts/verify-script-ui.mjs` | 从 CBP 导入词频工具，输入样本文本并核对表格。 |
-| `node scripts/verify-extensions-ui.mjs` | WebAssembly、组合、AI 授权和撤销、独立面板、本机回环协议测试及绑定程序。找不到示例程序时需安装 Go。 |
+| `node scripts/verify-extensions-ui.mjs` | WebAssembly、组合、AI 授权和撤销、独立窗口和工作台面板、主题与焦点切换、隐藏和关闭、本机回环协议测试及绑定程序。找不到示例程序时需安装 Go。 |
 | `pnpm demo:binlog` | 启动本机模拟 MySQL 服务和临时桌面配置，供手动检查文件、分页和筛选。 |
 
 自动化检查会替代部分系统文件选择器和确认弹窗，实际分发前应人工核对原生确认内容。请勿使用共享业务库运行自动化测试。
