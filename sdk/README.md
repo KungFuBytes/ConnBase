@@ -265,9 +265,15 @@ node filebox/demo.cjs
 node -e "const d=require('./filebox/driver.cjs').createAdapter({},'127.0.0.1',8426,false); d.filesystems.work.list({providerId:'work',connectionId:'demo',uri:'box://work/',limit:10},new AbortController().signal).then(console.log)"
 ```
 
-第一页返回 `docs` 和 `notes.txt`，继续使用 `nextCursor` 读取 `mark.png`。`work` 提供读写服务，`reference` 只许浏览。参照[清单](MANIFEST.md#文件服务声明)、[请求协议](../docs/PLUGIN_API_1_3.md#虚拟文件服务)和[示例驱动](../examples/sdk/filesystem/driver.cjs)接入实际远端。
+第一页返回 `docs` 和 `notes.txt`，继续使用 `nextCursor` 读取 `mark.png`。`work` 可读写、上传和下载，`reference` 允许浏览、预览和下载。参照[清单](MANIFEST.md#文件服务声明)、[请求协议](../docs/PLUGIN_API_1_3.md#虚拟文件服务)和[示例驱动](../examples/sdk/filesystem/driver.cjs)接入实际远端。
 
-桌面安装要求由受信任的签发方签名。`demo.cjs` 是独立的开发服务，不进入 `.cbp`，示例也不附带签名私钥。在桌面源码仓库执行 `pnpm run build` 和 `node scripts/verify-virtual-files-ui.mjs` 可运行一次完整桌面测试。该脚本使用临时签名、独立信任配置和随机端口，不改变正式安装。
+### 验证分块上传和下载
+
+在 `work` 中上传一个超过 4 MiB 的测试文件，下载到另一个目录并核对字节。再试一次中途取消，确认原文件保留。切到 `reference`，应当可以下载 `guide.txt`，看不到上传入口。
+
+示例服务最多同时暂存 4 份上传，每份最多 64 MiB，闲置 2 分钟后回收。内存示例仅适合本地验证。对接真实存储时，按[分块协议](../docs/PLUGIN_API_1_3.md#大文件分块传输)逐块处理，提交时原子核对目标版本。
+
+对连接器目录执行 `check` 或 `pack` 需要通过 `CONNBASE_SIGNING_KEY` 指向受信任签发方的密钥。开发者无需密钥即可执行上面的本机示例。`demo.cjs` 是独立的开发服务，不进入 `.cbp`，示例也不附带签名私钥。在桌面源码仓库执行 `pnpm run build` 和 `node scripts/verify-virtual-files-ui.mjs` 可运行一次完整桌面测试。该脚本使用临时签名、独立信任配置和随机端口，不改变正式安装。
 
 ## 打开项目主页
 

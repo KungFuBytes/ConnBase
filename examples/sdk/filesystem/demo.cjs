@@ -4,6 +4,11 @@ const {randomUUID}=require('node:crypto');
 
 function createDemo(){
   const items=new Map();
+  const stages=new Map();
+  function drop(key){
+    clearTimeout(stages.get(key)?.timer);
+    stages.delete(key);
+  }
   function add(uri,name,data,type='text/plain'){
     const entry={uri,name,kind:data===undefined?'directory':'file',modifiedAt:new Date().toISOString()};
     if(data!==undefined)Object.assign(entry,{size:data.length,contentType:type});
@@ -29,6 +34,13 @@ function createDemo(){
       const start=Number(x.cursor??0),end=start+Math.min(2,x.limit);
       return {entries:all.slice(start,end),...(end<all.length?{nextCursor:String(end)}:{})};
     }
+    if(method==='download'&&item?.data){
+      const {offset,maxBytes}=x;
+      if(!Number.isSafeInteger(offset)||offset<0||offset>item.data.length||
+        !Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>256*1024||
+        ((offset>0||x.etag!==undefined)&&x.etag!==item.etag))return fail;
+      return {offset,size:item.data.length,etag:item.etag,dataBase64:item.data.subarray(offset,offset+maxBytes).toString('base64')};
+    }
     if(method==='read' && item?.data){
       return {dataBase64:item.data.subarray(0,x.maxBytes).toString('base64'),truncated:item.data.length>x.maxBytes,
         etag:item.etag,contentType:item.entry.contentType};
@@ -41,6 +53,41 @@ function createDemo(){
     const name=decodeURIComponent(path.slice(parent.length));
     if(!name || /[\\/\x00-\x1f]/.test(name) || name==='.' || name==='..' ||
        items.has(directory?path:path+'/'))return fail;
+    if(method==='upload'&&!directory){
+      const key=x.transferId;
+      if(typeof key!=='string'||!/^[0-9a-f-]{36}$/.test(key)||!x.connectionId)return fail;
+      const stage=stages.get(key);
+      if(stage&&(stage.uri!==uri||stage.connection!==x.connectionId))return fail;
+      if(x.phase==='abort'){
+        drop(key);
+        return {aborted:true};
+      }
+      if(x.phase==='begin'){
+        const condition=x.create===true&&x.overwrite===false&&!item||
+          x.create===false&&x.overwrite===true&&item&&item.etag===x.etag;
+        if(!condition||stage||stages.size>=4||!Number.isSafeInteger(x.size)||x.size<0||x.size>64*1024*1024)return fail;
+        const timer=setTimeout(()=>drop(key),120000).unref();
+        stages.set(key,{uri,connection:x.connectionId,size:x.size,start:item,timer,parts:[],offset:0});
+        return {nextOffset:0};
+      }
+      if(!stage)return fail;
+      if(x.phase==='chunk'){
+        if(x.offset!==stage.offset||typeof x.dataBase64!=='string')return fail;
+        const bytes=Buffer.from(x.dataBase64,'base64');
+        if(!bytes.length||bytes.length>256*1024||bytes.toString('base64')!==x.dataBase64||
+          stage.offset+bytes.length>stage.size)return fail;
+        stage.parts.push(bytes);
+        stage.offset+=bytes.length;
+        stage.timer.refresh();
+        return {nextOffset:stage.offset};
+      }
+      if(x.phase==='commit'){
+        drop(key);
+        if(stage.offset!==stage.size||stage.start!==item)return fail;
+        return add(uri,name,Buffer.concat(stage.parts,stage.size),'application/octet-stream');
+      }
+      return fail;
+    }
     if(method==='write'&&!directory){
       if((item?!x.overwrite:!x.create)||(x.etag!==undefined&&item?.etag!==x.etag))return fail;
       const data=Buffer.from(x.dataBase64,'base64');

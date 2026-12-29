@@ -186,7 +186,7 @@ function PluginDetails({item}:{item:LocalTool}){
     {connector.profile.filesystems?.map(f=><Fragment key={'files-'+f.id}>
       <span>文件服务</span>
       <span className="break-all"><b>{f.label}</b> · {f.capabilities.map(k=>({
-        read:'浏览',write:'写入',rename:'重命名',mkdir:'建目录',delete:'删除'
+        read:'浏览',write:'写入',rename:'重命名',mkdir:'建目录',delete:'删除',download:'下载',upload:'上传'
       })[k]).join('、')}<br/><code>{f.rootUri}</code></span>
     </Fragment>)}
     {connector.profile.actions?.map(a=><Fragment key={'action-'+a.id}>

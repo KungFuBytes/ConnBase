@@ -29,6 +29,12 @@ export function registerVirtualFiles(access:WorkspaceAccess,registry:ConnectionR
     for(const view of views.values())if(view.requestId===requestId && sender===view.sender)view.stop();
   });
 
+  access.handle('virtual:cancel',({sender},token:string,requestId:string)=>{
+    const view=views.get(token);
+    requireFile(view?.active && view.sender===sender,expired);
+    view.browser.cancel(requestId);
+  });
+
   access.handle('virtual:command',async(event,token:string,command:FileViewCommand)=>{
     const view=views.get(token);
     requireFile(view?.active && view.sender===event.sender,expired);
@@ -49,9 +55,11 @@ export function registerVirtualFiles(access:WorkspaceAccess,registry:ConnectionR
     requireFile(driver && definition && provider && live.state.connectedAt===connectedAt,expired);
     const revision=store.connectionRevision(connectionId);
     const token=randomUUID(),controller=new AbortController();
-    const readOnly=!!config.readOnly || definition.capabilities.length===1;
+    const readOnly=!!config.readOnly || definition.capabilities.every(cap=>cap==='read'||cap==='download');
+    const workspace=access.session;
     const stop=()=>{
       if(!views.delete(token))return;
+      workspace.removeEventListener('abort',stop);
       sender.removeListener('destroyed',stop);
       sender.removeListener('did-start-navigation',stop);
       controller.abort();
@@ -67,7 +75,7 @@ export function registerVirtualFiles(access:WorkspaceAccess,registry:ConnectionR
       }catch{stop();throw Error(expired);}
     };
     const production=isProduction(config);
-    const prompt=async(change?:string)=>{
+    const prompt=async(change?:string,signal?:AbortSignal)=>{
       check();
       const action=change?'确认操作':'允许浏览';
       const context=(production?'生产环境 · ':'')+config.name+' · '+definition.label+'\n'+driver.name+' · '+driver.id+' v'+driver.version;
@@ -76,14 +84,31 @@ export function registerVirtualFiles(access:WorkspaceAccess,registry:ConnectionR
         detail:context+'\n\n'+(change??(definition.rootUri+'\n仅在本次连接和当前标签页内有效。'+
           (readOnly?'此处为只读。':'每次修改都需要另外确认。'))),
         type:change||production?'warning':'question',buttons:['取消',action],defaultId:0,cancelId:0,noLink:true,
-        signal:controller.signal,
+        signal:signal??controller.signal,
       });
       check();
       return response===1;
     };
-    const browser=new VirtualBrowser(connectionId,definition,provider,readOnly,check,prompt);
+    const browser=new VirtualBrowser(connectionId,definition,provider,readOnly,check,prompt,{
+      async open(){
+        check();
+        const selection=await dialog.showOpenDialog(owner,{title:'选择上传文件',properties:['openFile','dontAddToRecent']});
+        return !selection.canceled&&selection.filePaths.length===1?selection.filePaths[0]:undefined;
+      },
+      async save(defaultPath){
+        check();
+        const selection=await dialog.showSaveDialog(owner,{title:'下载文件',defaultPath,
+          properties:['showOverwriteConfirmation','dontAddToRecent']});
+        return selection.canceled?undefined:selection.filePath;
+      },
+      progress(data){
+        check();
+        sender.send('virtual:progress',token,data);
+      },
+    });
     const view:OpenView={sender,connectionId,requestId,stop,browser,active:false};
     views.set(token,view);
+    workspace.addEventListener('abort',stop,{once:true});
     sender.once('destroyed',stop);
     sender.once('did-start-navigation',stop);
     try{

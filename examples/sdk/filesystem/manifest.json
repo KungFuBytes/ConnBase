@@ -31,7 +31,9 @@
               "write",
               "rename",
               "mkdir",
-              "delete"
+              "delete",
+              "download",
+              "upload"
             ]
           },
           {
@@ -39,7 +41,8 @@
             "label": "参考资料",
             "rootUri": "box://reference/",
             "capabilities": [
-              "read"
+              "read",
+              "download"
             ]
           }
         ]

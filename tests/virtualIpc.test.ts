@@ -20,7 +20,8 @@ function setup(){
     subscribeSessionClosed:(fn:typeof close)=>{close=fn;}};
   const handlers=new Map<string,(event:unknown,...args:unknown[])=>Promise<any>>();
   const sender=new EventEmitter(),event={sender};
-  const access={window:()=>({}),handle:handlers.set.bind(handlers),requireOwner:vi.fn(),epoch,
+  const workspace=new AbortController();
+  const access={session:workspace.signal,window:()=>({}),handle:handlers.set.bind(handlers),requireOwner:vi.fn(),epoch,
     requireOpen:(e:number)=>{if(epoch!==e)throw Error();}};
   registerVirtualFiles(access as never,registry as never,
     {connectionRevision:()=>revision,getConnectionById:()=>config} as never);
@@ -31,7 +32,7 @@ function setup(){
   return {config,scope,open,ls,revoke,sender,mkdir,list,stale:{
     navigation:()=>sender.emit('did-start-navigation'),destroy:()=>sender.emit('destroyed'),
     disconnect:()=>close('a'),change:()=>{revision='v2';},reconnect:()=>{live={...session};},
-    lock:()=>{epoch++;},revoke
+    lock:()=>{epoch++;workspace.abort();},revoke
   },add:(token:string)=>op(event,token,{op:'mkdir',name:'new'})};
 }
 

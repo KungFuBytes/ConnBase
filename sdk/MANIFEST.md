@@ -216,8 +216,8 @@ QuickJS 在 `run({text, view})` 中用 `view.id` 和 `view.slot` 区分入口。
         "accentColor": "#157F75",
         "capabilities": [],
         "filesystems": [
-          {"id":"work","label":"项目文件","rootUri":"box://work/","capabilities":["read","write","rename","mkdir","delete"]},
-          {"id":"reference","label":"参考资料","rootUri":"box://reference/","capabilities":["read"]}
+          {"id":"work","label":"项目文件","rootUri":"box://work/","capabilities":["read","write","rename","mkdir","delete","download","upload"]},
+          {"id":"reference","label":"参考资料","rootUri":"box://reference/","capabilities":["read","download"]}
         ]
       }
     }
@@ -230,9 +230,9 @@ QuickJS 在 `run({text, view})` 中用 `view.id` 和 `view.slot` 区分入口。
 | `id` | 同一连接器内唯一，最多 64 字符。以小写字母开头，后续为小写字母或数字，段间用单个点或短横线。 |
 | `label` | 名称 1 至 60 个 UTF-16 代码单元，无首尾空白、控制或方向控制字符。 |
 | `rootUri` | 固定的虚拟根目录，最长 512 字符。使用小写协议、主机标识和结尾斜杠，可含固定 ASCII 子目录，如 `box://team/docs/`。拒绝 `file`、`javascript`、`about`、`data`、`blob`、用户信息、端口、转义、查询、片段和上下级路径段。不要嵌入真实凭据或用户配置。 |
-| `capabilities` | 必含 `read`，可选 `write`、`mkdir`、`rename`、`delete`。不重复，每个提供方分别核对，不能用顶层能力代替。 |
+| `capabilities` | 必含 `read`，可选 `write`、`mkdir`、`rename`、`delete`、`download`、`upload`。`upload` 还需声明 `write`。`download` 可独立用于只读连接。不重复，每个提供方分别核对，不能用顶层能力代替。 |
 
-用 `node cli.cjs init filebox --filesystem` 创建[完整示例](../examples/sdk/filesystem/manifest.json)。宿主只在测试连接和建连时检查实际方法。请求和响应见[虚拟文件服务](../docs/PLUGIN_API_1_3.md#虚拟文件服务)。
+用 `node cli.cjs init filebox --filesystem` 创建[完整示例](../examples/sdk/filesystem/manifest.json)。宿主在测试连接和建连时检查实际方法。分块传输由宿主选择本机文件，驱动只收发字节和虚拟地址。请求和响应见[虚拟文件服务](../docs/PLUGIN_API_1_3.md#虚拟文件服务)。
 
 #### 连接器表单与凭据
 

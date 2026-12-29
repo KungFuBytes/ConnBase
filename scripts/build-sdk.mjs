@@ -92,7 +92,7 @@ for (const [folder,file] of [['sdk','MANIFEST.md'],['sdk','README.md'],['docs','
   const source=await readFile(join(root,folder,file),'utf8');
   const text=source.replaceAll('](../examples/sdk/','](templates/').replaceAll('](../sdk/','](')
     .replaceAll('](../docs/','](').replaceAll('](adapter.ts)','](adapter.d.ts)').replaceAll('[adapter.ts]','[adapter.d.ts]')
-    .replace(/\[([^\]]+)\]\((?:插件数据快照|跨库传输|独立只读工作台|本地安全|共享跳板机)\.md(?:#[^)]*)?\)/g,'$1');
+    .replace(/\[([^\]]+)\]\((?:ConnBase-使用指南|插件数据快照|跨库传输|独立只读工作台|本地安全|共享跳板机)\.md(?:#[^)]*)?\)/g,'$1');
   await writeFile(join(out,file),text);
 }
 await writeFile(join(out,'package.json'), JSON.stringify({

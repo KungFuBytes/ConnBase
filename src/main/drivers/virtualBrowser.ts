@@ -1,9 +1,10 @@
+import {VirtualTransfer,type TransferHost} from './virtualTransfer';
 import type {FilesystemCapability,FilesystemDeclaration,VirtualEntry,VirtualMutation} from '../../../sdk';
 import type {FilesystemProvider} from '../../../sdk/driver';
-import {childUri,virtualFileLimit,validEntryName,type FileViewCommand,type FileViewResponse} from '../../shared/utils/virtualFiles';
+import {childUri,visibleText,virtualFileLimit,validEntryName,type FileViewCommand,type FileViewResponse} from '../../shared/utils/virtualFiles';
 import {checkBytes,checkContent,checkMutation,checkPage,pageSize,requireFile,shape} from './virtualResults';
 
-const methods={read:'read',write:'write',mkdir:'createDirectory',rename:'rename',delete:'delete'} as const;
+const methods={read:'read',download:'download',upload:'upload',write:'write',mkdir:'createDirectory',rename:'rename',delete:'delete'} as const;
 export function verifyProviders(declarations?:FilesystemDeclaration[],providers?:Record<string,FilesystemProvider>){
   if(!declarations && providers===undefined)return;
   const mismatch='文件服务的实际功能与签名清单不一致。';
@@ -34,14 +35,16 @@ export class VirtualBrowser {
   private loaded=false;
   private editable?:{name:string;etag?:string};
   private busy=false;
+  private transfer?:VirtualTransfer;
   private readonly lifetime=new AbortController();
 
   constructor(private connectionId:string,private definition:FilesystemDeclaration,
     private provider:FilesystemProvider,private readOnly:boolean,private check:()=>void,
-    private confirm:(detail:string)=>Promise<boolean>){
+    private confirm:(detail:string,signal?:AbortSignal)=>Promise<boolean>,private transferHost?:TransferHost){
     this.directory=definition.rootUri;
   }
 
+  cancel(requestId:string){this.transfer?.cancel(requestId);}
   close(){
     this.lifetime.abort();
     this.reset();
@@ -55,13 +58,14 @@ export class VirtualBrowser {
   }
   private current(){
     requireFile(!this.lifetime.signal.aborted,ended);
+    this.transfer?.signal.throwIfAborted();
     this.check();
   }
   private get identity(){return {connectionId:this.connectionId,providerId:this.definition.id};}
 
   private async invoke<T>(operation:(signal:AbortSignal)=>Promise<T>):Promise<T>{
     this.current();
-    const lifetime=this.lifetime.signal;
+    const lifetime=this.transfer?.signal??this.lifetime.signal;
     const controller=new AbortController();
     let expire!:()=>void;
     const interrupt=new Promise<never>((_,reject)=>{
@@ -90,6 +94,17 @@ export class VirtualBrowser {
     this.busy=true;
     try{
       switch(command.op){
+        case 'download':case 'upload':{
+          requireFile(this.transferHost && this.loaded && this.definition.capabilities.includes(command.op) &&
+            (command.op!=='upload'||!this.readOnly&&this.definition.capabilities.includes('write')) &&
+            shape(command,command.op==='download'?'op name requestId':'op requestId') &&
+            visibleText(command.requestId,80)&&/^[a-zA-Z0-9_-]+$/.test(command.requestId),invalid);
+          const task=this.transfer=new VirtualTransfer(command,{
+            host:this.transferHost,provider:this.provider,identity:this.identity,directory:this.directory,entries:this.entries,
+            check:()=>this.current(),invoke:operation=>this.invoke(operation),confirm:this.confirm,reset:()=>this.reset(),
+          },this.lifetime.signal);
+          try{return await task.run();}finally{this.transfer=undefined;}
+        }
         case 'list':case 'root':case 'up':case 'enter':case 'next':
           return await this.list(command);
         case 'read':{

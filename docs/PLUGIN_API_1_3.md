@@ -108,6 +108,8 @@ CBP 是 ZIP 文件。根目录包含 `manifest.json`、声明的固定入口、�
 | --- | --- | --- |
 | `list` | `uri`、`limit`、可选 `cursor` | `{entries,nextCursor?}`，上限 100 项。末页省略游标。游标最多 1024 字符，同一次翻页中不能重复。空页不发游标。 |
 | `read` | `uri`、`maxBytes` | `{dataBase64,truncated,contentType?,etag?}`。返回的字节数不超过 `maxBytes`，未读完整时 `truncated` 为真。图片用实际 MIME 类型和原始字节。 |
+| `download` | `uri`、`offset`、`maxBytes`、首块之后的 `etag` | `FileRange`，按版本分块读取。 |
+| `upload` | `FileUpload`，含 `uri`、`transferId`、`phase` 和各阶段参数 | `FileUploadReply`，需要同时声明 `write` 和 `upload`。 |
 | `write` | `uri`、`dataBase64`、`create`、`overwrite`、可选 `etag` | 新建时只设置 `create: true`，目标存在时失败。覆盖时只设置 `overwrite: true`，目标不存在或版本不一致时失败。 |
 | `createDirectory` | `uri` | 需要 `mkdir`，仅创建当前目录的直接子目录。 |
 | `rename` | `sourceUri`、`targetUri`、`overwrite` | 同目录改名。替换已列出的同名文件还需删除权限和明确的覆盖选择。 |
@@ -115,9 +117,26 @@ CBP 是 ZIP 文件。根目录包含 `manifest.json`、声明的固定入口、�
 
 条目包含 `name`、`uri`、`kind`，可选非负安全整数 `size`、带时区的 ISO 8601 时间 `modifiedAt` 和不带参数的 `contentType`。`kind` 为 `file`、`directory`、`symlink` 或 `other`，后两种只显示。每个名称为单段，最长 255 个 UTF-16 代码单元，不能用 `.`、`..`、正反斜杠、首尾空白、控制或方向控制字符。URI 为当前目录地址加 `encodeURIComponent(name)`，目录再追加斜杠，最长 4096 字符。同一目录的名称不得跨页重复。每次浏览最多保留 10,000 项，最多 500 次追加翻页。
 
-读写内容采用带标准填充的 Base64，解码后最多 4 MiB。截断内容和无法识别的二进制内容不能通过文本编辑框保存。宿主只把最近一次完整读取的 `etag` 交给相应文件的覆盖请求，版本标记最多 1024 字符。未提供版本时先提示并发风险。驱动必须在远端原子核对版本，避免只在写入前另查一次。
+预览的 `read` 和文本编辑的 `write` 采用带标准填充的 Base64，解码后最多 4 MiB。截断内容和无法识别的二进制内容不能通过文本编辑框保存。宿主只把最近一次完整读取的 `etag` 交给相应文件的覆盖请求，版本标记最多 1024 字符。未提供版本时先提示并发风险。驱动必须在远端原子核对版本，避免只在写入前另查一次。
 
-四种修改方法都返回 `{success,message?,entry?}`。如果附带条目，须符合目标地址和目录规则。失败时不直接展示驱动错误和消息。只读连接禁止修改，其他连接逐次显示操作和目标并默认取消。拒绝或冲突时保留当前编辑内容。写入结果不确定时先刷新检查，宿主不会自动重试。示例见[文件柜驱动](../examples/sdk/filesystem/driver.cjs)。
+`write`、`createDirectory`、`rename` 和 `delete` 都返回 `{success,message?,entry?}`。如果附带条目，须符合目标地址和目录规则。失败时不直接展示驱动错误和消息。只读连接禁止修改，其他连接逐次显示操作和目标并默认取消。拒绝或冲突时保留当前编辑内容。写入结果不确定时先刷新检查，宿主不会自动重试。示例见[文件柜驱动](../examples/sdk/filesystem/driver.cjs)。
+
+#### 大文件分块传输
+
+在签名清单中按服务声明 `download` 或 `upload`。保存位置和本机源文件由宿主在系统对话框中选择。连接器只收到远端 URI、身份、传输参数和数据，不接收本机路径。宿主串行调用，每次请求各有 30 秒时限。传输字节用 `Uint8Array`，偏移和总长度用非负安全整数，单位为字节。
+
+下载从 `offset: 0` 开始，`maxBytes` 为 256 KiB。首次返回 `{offset,size,etag,bytes}`，后续请求携带首块的 `etag`。每块都须返回相同的完整文件长度和非空版本号，偏移必须与请求一致，字节数必须等于 `min(maxBytes, size - offset)`。空文件返回一个空块。版本不匹配时拒绝读取。宿主写入临时文件，完成后再次检查授权和目标再替换。
+
+上传按同一连接、服务、目标和 `transferId` 隔离暂存内容。各阶段使用同一个标识。
+
+| `phase` | 处理方式 | 成功响应 |
+| --- | --- | --- |
+| `begin` | 提供 `size`。新建用 `create: true, overwrite: false`。覆盖用 `create: false, overwrite: true` 并携带版本，取自确认前的 `read({…,maxBytes:1})`。 | `{nextOffset:0}` |
+| `chunk` | 检查 `offset` 等于上次确认的位置，再追加 `bytes`。除末块外每块 256 KiB。空文件跳过此阶段。 | `{nextOffset}` 指向已收内容末尾 |
+| `commit` | 检查长度，在一次原子操作内复核新建目标仍不存在或覆盖目标版本仍一致，再发布文件。 | `VirtualMutation` |
+| `abort` | 幂等清理该次未发布的暂存数据，禁止删除已发布的文件。 | `{aborted:true}` |
+
+提交前可取消。宿主在失败或中断时尝试清理，最多等待 3 秒。服务端必须自行回收过期暂存数据，以处理断网或进程退出。提交后若响应丢失，刷新并核对目标，避免重复提交。详见[类型声明](../sdk/adapter.ts)与[示例服务](../examples/sdk/filesystem/demo.cjs)。
 
 ### 脚本与输出
 

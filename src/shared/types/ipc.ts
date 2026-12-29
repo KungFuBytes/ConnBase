@@ -291,6 +291,8 @@ export interface NexusApi {
   virtualFiles: {
     open(scope:import('../utils/virtualFiles').FileViewScope):Promise<import('../utils/virtualFiles').FileViewAccess|null>;
     command(token:string,command:import('../utils/virtualFiles').FileViewCommand):Promise<import('../utils/virtualFiles').FileViewResponse>;
+    cancel(token:string,requestId:string):Promise<void>;
+    onProgress(listener:(token:string,event:import('../utils/virtualFiles').FileTransferProgress)=>void):()=>void;
     close(requestId:string):Promise<void>;
   };
   sftp: {

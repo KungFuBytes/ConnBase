@@ -323,6 +323,12 @@ const api: NexusApi = {
   virtualFiles: {
     open: scope=>ipcRenderer.invoke('virtual:open',scope),
     command: (token,command)=>ipcRenderer.invoke('virtual:command',token,command),
+    cancel:(token,id)=>ipcRenderer.invoke('virtual:cancel',token,id),
+    onProgress:listener=>{
+      const handler=(_event:Electron.IpcRendererEvent,...args:Parameters<typeof listener>)=>listener(...args);
+      ipcRenderer.on('virtual:progress',handler);
+      return ()=>ipcRenderer.removeListener('virtual:progress',handler);
+    },
     close: requestId=>ipcRenderer.invoke('virtual:close',requestId),
   },
   sftp: {

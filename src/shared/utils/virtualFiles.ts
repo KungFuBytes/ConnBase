@@ -1,6 +1,6 @@
 import type {FilesystemDeclaration,FilesystemCapability,VirtualContent,VirtualEntry} from '../../../sdk';
 
-export const fileCapabilities:FilesystemCapability[]=['read','write','mkdir','rename','delete'];
+export const fileCapabilities:FilesystemCapability[]=['read','write','mkdir','rename','delete','upload','download'];
 export const virtualFileLimit=4*1024*1024;
 const rootPattern=/^(?!(?:file|data|javascript|blob|about):)[a-z][a-z0-9+.-]{0,31}:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\/(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*\/)*$/;
 const providerId=/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/;
@@ -16,7 +16,8 @@ export function validFilesystemDeclarations(value:unknown):value is FilesystemDe
     const {id,label,rootUri,capabilities:caps}=item;
     if(!visibleText(id,64) || !providerId.test(id) || ids.has(id) ||
       !visibleText(label,60) || !visibleText(rootUri,512) || !rootPattern.test(rootUri) ||
-      !Array.isArray(caps) || caps.length>5 || !caps.includes('read') || new Set(caps).size!==caps.length ||
+      !Array.isArray(caps) || caps.length>fileCapabilities.length || !caps.includes('read') || new Set(caps).size!==caps.length ||
+      (caps.includes('upload') && !caps.includes('write')) ||
       !caps.every(cap=>fileCapabilities.includes(cap)))return false;
     ids.add(id);
   }
@@ -33,7 +34,19 @@ export function childUri(parent:string,name:string,directory:boolean){
   return uri;
 }
 
+export type FileTransferCommand=
+  | {op:'download';name:string;requestId:string}
+  | {op:'upload';requestId:string};
+export interface FileTransferProgress {
+  requestId:string;
+  name:string;
+  direction:'download'|'upload';
+  size:number;
+  done:number;
+  committing:boolean;
+}
 export type FileViewCommand=
+  | FileTransferCommand
   | {op:'list'|'next'|'up'|'root'}
   | {op:'enter';name:string}
   | {op:'read';name:string}
@@ -42,6 +55,7 @@ export type FileViewCommand=
   | {op:'rename';name:string;target:string;overwrite:boolean}
   | {op:'delete';name:string;recursive:boolean};
 export type FileViewResponse=
+  | {type:'downloaded';name:string;size:number}
   | {type:'directory';uri:string;entries:VirtualEntry[];more:boolean}
   | {type:'preview';name:string;content:Omit<VirtualContent,'etag'>}
   | {type:'cancelled'|'changed'};

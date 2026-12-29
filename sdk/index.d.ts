@@ -1,6 +1,6 @@
 /** CBP 发布清单与 QuickJS 运行接口。仅包含类型，无宿主或 Node.js 依赖。 */
 export type Driver = string;
-export type FilesystemCapability='read'|'write'|'mkdir'|'rename'|'delete';
+export type FilesystemCapability='read'|'write'|'mkdir'|'rename'|'delete'|'download'|'upload';
 export interface FilesystemDeclaration {
   id:string;
   label:string;

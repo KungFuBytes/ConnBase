@@ -1,7 +1,7 @@
 // Run after pnpm build. Only a disposable test host trusts the in-memory signing identity.
 import assert from 'node:assert/strict';
-import {generateKeyPairSync,sign} from 'node:crypto';
-import {cp,mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
+import {generateKeyPairSync,randomBytes,sign} from 'node:crypto';
+import {cp,readdir,mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {once} from 'node:events';
 import {tmpdir} from 'node:os';
@@ -21,7 +21,7 @@ const env={...process.env};
 for(const name of Object.keys(env))if(/^(?:CONNBASE_|NEXUS_|DEEPSEEK_|ELECTRON_RUN_AS_NODE|VITE_|NODE_OPTIONS)/i.test(name))delete env[name];
 const {privateKey,publicKey}=generateKeyPairSync('ed25519');
 const trust=publicKey.export({type:'spki',format:'pem'});
-const temp=join(root,'release/qa/virtual-files');
+const temp=process.env.CONNBASE_TEST_EVIDENCE||join(root,'release/qa/virtual-files');
 const demo=join(root,'examples/sdk/filesystem');
 const server=createDemo();
 const errors=[];
@@ -84,6 +84,109 @@ async function action(name){
   await modal().waitFor({state:'hidden'});
   await page.getByText('操作已完成。',{exact:true}).waitFor();
   await file().waitFor();
+}
+function intercept(n){
+  const [serve]=server.listeners('request');
+  return new Promise(resolve=>{
+    server.off('request',serve);
+    function pause(req,res){
+      if(--n>0)return serve(req,res);
+      server.off('request',pause);server.on('request',serve);
+      const closed=new Promise(done=>res.once('close',done));
+      resolve({resume:()=>serve(req,res),discard:()=>{req.resume();return closed;}});
+    }
+    server.on('request',pause);
+  });
+}
+async function waitFor(task){
+  let timer;
+  try{return await Promise.race([task,new Promise((_,reject)=>{
+    timer=setTimeout(()=>reject(Error('文件请求未及时到达或结束')),12000);
+  })]);}finally{clearTimeout(timer);}
+}
+async function choosePath(path,saving=false){
+  await desktop.evaluate(({dialog},{path,saving})=>{
+    const key=saving?'showSaveDialog':'showOpenDialog',original=dialog[key];
+    dialog[key]=async(...args)=>{
+      dialog[key]=original;
+      const options=args.at(-1);
+      if(saving&&!options.properties.includes('showOverwriteConfirmation'))throw Error('missing overwrite confirmation');
+      return saving?{canceled:false,filePath:path}:{canceled:false,filePaths:[path]};
+    };
+  },{path,saving});
+}
+
+async function transferFiles(){
+  const name='传输样例.bin',source=join(dir,name),dest=join(dir,'received.bin'),uri='box://work/'+encodeURIComponent(name);
+  const bytes=randomBytes(12*1024*1024+301);
+  const put=async yes=>{await consent(yes);await choosePath(source);await click('上传文件');};
+  const get=async()=>{await choosePath(dest,true);await click('下载 '+name);};
+  const cancel=async pending=>{
+    const hold=await waitFor(pending);
+    const closed=hold.discard();
+    await tab().getByRole('progressbar',{name:'传输进度'}).waitFor();
+    assert.ok(await tab().evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    assert.ok(await tab().getByRole('table').evaluate(el=>{
+      const area=el.parentElement;
+      return area.scrollWidth<=area.clientWidth+1&&Array.from(el.querySelectorAll('td button')).every(
+        button=>button.getBoundingClientRect().right<=area.getBoundingClientRect().right+1);
+    }),'文件操作超出可见范围');
+    await tab().screenshot({path:join(temp,'transfer-progress.png'),animations:'disabled',scale:'css'});
+    await click('取消传输');
+    await waitFor(closed);
+    await tab().getByText('本次传输已取消。').waitFor();
+  };
+  await writeFile(source,bytes);
+  await put(false);
+  await tab().getByText('本次传输已取消。').waitFor();
+  assert.equal((await storage('read',{uri,maxBytes:1})).success,false);
+  const duringUpload=intercept(3);
+  await put(true);
+  await cancel(duringUpload);
+  assert.equal((await storage('read',{uri,maxBytes:1})).success,false);
+  await put(true);
+  await tab().getByText('上传完成。').waitFor();
+  for(let n=0;n<2;n++)await click('加载更多');
+  await btn(name,tab()).waitFor();
+  await writeFile(dest,'original');
+  const duringDownload=intercept(14);
+  await get();
+  await cancel(duringDownload);
+  assert.equal(await readFile(dest,'utf8'),'original');
+  assert.ok(!(await readdir(dir)).some(file=>file.startsWith('.connbase-')));
+  const beforeRevoke=intercept(4);
+  await get();
+  const held=await waitFor(beforeRevoke);
+  const closed=held.discard();
+  await tab().getByRole('progressbar',{name:'传输进度'}).waitFor();
+  await click('撤销访问');
+  await waitFor(closed);
+  await btn('授权浏览',tab()).waitFor();
+  assert.equal(await btn(name,tab()).count(),0);
+  await consent();
+  await click('授权浏览');
+  await file().waitFor();
+  for(let n=0;n<2;n++)await click('加载更多');
+  await btn(name,tab()).waitFor();
+  assert.equal(await readFile(dest,'utf8'),'original');
+  assert.ok(!(await readdir(dir)).some(file=>file.startsWith('.connbase-')));
+  console.log('PASS revoked download closes the real HTTP request, removes its temporary file and requires fresh access');
+  await get();
+  await tab().getByText(/已下载 传输样例/).waitFor();
+  assert.ok(bytes.equals(await readFile(dest)),'different bytes after download');
+  console.log('PASS 12 MiB + 301 bytes through HTTP in both directions, denial, upload and download cancellation, original preserved');
+  // Stage a replacement. While its commit is pending, a separate client wins the race.
+  const beforeCommit=intercept(3+Math.ceil(bytes.length/(256*1024)));
+  await put(true);
+  const pending=await waitFor(beforeCommit);
+  const other=Buffer.from('external').toString('base64');
+  assert.equal((await storage('write',{uri,overwrite:true,create:false,dataBase64:other})).success,true);
+  await pending.resume();
+  await tab().getByText(/未能确认上传结果|文件可能已变化/).waitFor();
+  assert.equal((await storage('read',{uri,maxBytes:64})).dataBase64,other);
+  await click('刷新');
+  await file().waitFor();
+  console.log('PASS external overwrite during upload prevents commit, newer remote contents intact');
 }
 async function storage(method,input){
   const reply=await fetch('http://127.0.0.1:'+server.address().port+'/files',{method:'POST',
@@ -221,11 +324,17 @@ try{
   await modal().waitFor({state:'hidden'});
   assert.ok(await tab().evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await tab().screenshot({path:join(temp,'file-list-small.png')});
+  await transferFiles();
   await btn('参考资料').click();
   await consent();
   await click('授权浏览');
   await btn('guide.txt',tab()).waitFor();
   assert.equal(await btn('新建文件',tab()).count(),0);
+  assert.equal(await btn('上传文件',tab()).count(),0);
+  await choosePath(join(dir,'readonly.txt'),true);
+  await click('下载 guide.txt');
+  await tab().getByText(/已下载 guide.txt/).waitFor();
+  assert.equal(await readFile(join(dir,'readonly.txt'),'utf8'),'只读参考资料');
   await click('guide.txt');
   assert.equal(await field('文本预览').inputValue(),'只读参考资料');
   assert.equal(await btn('保存修改',modal()).count(),0);
@@ -285,6 +394,8 @@ try{
   await click('授权浏览');
   await file().waitFor();
   assert.equal(await btn('新建文件',tab()).count(),0);
+  assert.equal(await btn('上传文件',tab()).count(),0);
+  assert.equal(await btn('下载 notes.txt',tab()).count(),1);
   await click('notes.txt');
   assert.equal(await field('文本预览').inputValue(),'其他连接');
   await page.keyboard.press('Escape');

@@ -712,7 +712,8 @@
                 "label":{"type":"string","minLength":1,"maxLength":60},
                 "rootUri":{"type":"string","maxLength":512,"pattern":"^(?!(?:file|data|javascript|blob|about):)[a-z][a-z0-9+.-]{0,31}://[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*/(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*/)*$"},
                 "capabilities":{"type":"array","uniqueItems":true,"contains":{"const":"read"},
-                  "items":{"enum":["read","write","mkdir","rename","delete"]}}
+                  "if":{"contains":{"const":"upload"}},"then":{"contains":{"const":"write"}},
+                  "items":{"enum":["read","write","mkdir","rename","delete","download","upload"]}}
               }
             }},
             "transport": { "enum": ["tcp","file","ssh"] },

@@ -37,9 +37,26 @@ import type {
 import type {VirtualContent, VirtualEntry, VirtualMutation} from './index';
 export type FilesystemIdentity={providerId:string;connectionId:string};
 type FileTarget=FilesystemIdentity & {uri:string};
+export type FileUpload=FileTarget & {transferId:string} & (
+  | {phase:'begin';size:number;create:true;overwrite:false}
+  | {phase:'begin';size:number;create:false;overwrite:true;etag:string}
+  | {phase:'chunk';offset:number;bytes:Uint8Array}
+  | {phase:'commit'|'abort'}
+);
+export type FileUploadReply={nextOffset:number}|{aborted:true}|VirtualMutation;
+export interface FileRange {
+  offset:number;
+  size:number;
+  etag:string;
+  bytes:Uint8Array;
+}
 export interface FilesystemProvider {
   list(input:FileTarget & {limit:number;cursor?:string},signal:AbortSignal):Promise<{entries:VirtualEntry[];nextCursor?:string}>;
   read(input:FileTarget & {maxBytes:number},signal:AbortSignal):Promise<VirtualContent>;
+  /** Each exact range is bound to the same object version. No local paths leave the host. */
+  download?(input:FileTarget & {offset:number;maxBytes:number;etag?:string},signal:AbortSignal):Promise<FileRange>;
+  /** Stage ordered chunks. Commit atomically if the original creation/version constraint still holds. */
+  upload?(input:FileUpload,signal:AbortSignal):Promise<FileUploadReply>;
   write?(input:FileTarget & {dataBase64:string;create:boolean;overwrite:boolean;etag?:string},signal:AbortSignal):Promise<VirtualMutation>;
   createDirectory?(input:FileTarget,signal:AbortSignal):Promise<VirtualMutation>;
   delete?(input:FileTarget & {recursive:boolean},signal:AbortSignal):Promise<VirtualMutation>;

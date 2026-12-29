@@ -16,6 +16,8 @@ const data={id:'demo.data',label:'资料',rootUri:'demo://vault/work-1/',capabil
 const more={...data,id:'demo.notes',capabilities:['read','write','mkdir','rename','delete']};
 it('allows dedicated storage and extra providers on a connector without database capabilities',()=>{
   expect(parse([data,more]).filesystems).toEqual([data,more]);
+  expect(parse([{...data,capabilities:['read','download']}, {...more,capabilities:[...more.capabilities,'upload','download']}])
+    .filesystems?.[1].capabilities).toContain('upload');
   const terms=pluginTerms({connector:{driver:'vault',defaultPort:8426,profile:parse([data,more])}});
   expect(terms).toEqual(expect.arrayContaining(['文件服务',data.label,more.id]));
   expect(parse([data],'sql').filesystems).toEqual([data]);
@@ -24,7 +26,7 @@ it('allows dedicated storage and extra providers on a connector without database
 it('requires bounded providers, exact capability names, unique identities and current schema',()=>{
   for(const value of [null,undefined,[],{},[data,data],[data,{...more,id:data.id}],Array.from({length:9},(_,i)=>({...data,id:'test'+i})),
     ...[{id:'a/b'},{id:'a\n'},{label:'\tX'},{label:''},{label:'X\u202e'},{root_uri:data.rootUri},{schemes:['file']},
-      ...[[],['rename'],['read','read'],['read','list'],['read','remove'],1].map(capabilities=>({capabilities}))]
+      ...[[],['rename'],['read','read'],['read','list'],['read','remove'],['read','upload'],['read','stream'],1].map(capabilities=>({capabilities}))]
       .map(bad=>[{...data,...bad}])])expect(()=>parse(value)).toThrow();
 });
 it('requires a fixed virtual root and rejects ambiguous or credential-bearing roots',()=>{

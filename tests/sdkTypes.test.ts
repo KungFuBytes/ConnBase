@@ -69,6 +69,7 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   const profile=service.extension.runtime.profile;
   const provider=profile.filesystems[0];
   for(const filesystems of [undefined,[],[provider,provider],[{...provider,capabilities:['write']}],
+    [{...provider,capabilities:['read','upload']}],
     [{...provider,rootUri:'file:///tmp/'}],[{...provider,capabilities:['read','chmod']}]]) {
     const spec=structuredClone(service);
     spec.extension.runtime.profile.filesystems=filesystems;

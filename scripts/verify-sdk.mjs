@@ -34,10 +34,20 @@ try {
       },
       async read({maxBytes},signal){return {dataBase64:'',truncated:false};},
       async write({uri,etag,create,overwrite,dataBase64}){return {success:true};},
+      async download({offset,maxBytes,etag},signal):Promise<import('./sdk/driver').FileRange>{
+        return {offset,size:0,etag:'version',bytes:new Uint8Array(0)};
+      },
+      async upload(input:import('./sdk/driver').FileUpload):Promise<import('./sdk/driver').FileUploadReply>{
+        if(input.phase==='begin')return {nextOffset:0};
+        if(input.phase==='chunk')return {nextOffset:input.offset+input.bytes.byteLength};
+        return input.phase==='abort'?{aborted:true}:{success:true};
+      },
     };
     const service: import('./sdk').FilesystemDeclaration = {
-      id:'team.files',rootUri:'demo://team/',label:'Team',capabilities:['read','write']
+      id:'team.files',rootUri:'demo://team/',label:'Team',capabilities:['read','write','download','upload']
     };
+    // @ts-expect-error Overwriting by upload requires a version.
+    storage.upload!({providerId:service.id,connectionId:'a',uri:'demo://team/notes',transferId:'t',phase:'begin',size:1,create:false,overwrite:true},new AbortController().signal);
     // @ts-expect-error Mutations must specify an overwrite policy.
     storage.write!({providerId:service.id,connectionId:'a',uri:'demo://team/notes',create:true,dataBase64:''},new AbortController().signal);
     declare const reader: BinlogReader;
@@ -124,11 +134,30 @@ try {
         assert.equal((await file.write(put)).success,true);
         assert.equal((await file.write(put)).success,false);
         assert.equal(adapter.filesystems.reference.write,undefined);
+        assert.equal(adapter.filesystems.reference.upload,undefined);
+        const uri='box://work/test.bin',block=256*1024;
+        const upload={...id,uri,transferId:require('node:crypto').randomUUID()};
+        const bytes=Buffer.alloc(block,0xab);
+        const send=fields=>file.upload({...upload,...fields});
+        assert.deepEqual(await send({phase:'begin',size:block+1,create:true,overwrite:false}),{nextOffset:0});
+        assert.equal((await send({phase:'chunk',offset:1,bytes})).success,false);
+        assert.deepEqual(await send({phase:'chunk',offset:0,bytes}),{nextOffset:block});
+        assert.equal((await file.read({...id,uri,maxBytes:1})).success,false);
+        assert.deepEqual(await send({phase:'chunk',offset:block,bytes:Uint8Array.of(42)}),{nextOffset:block+1});
+        assert.equal((await send({phase:'commit'})).success,true);
+        const first=await file.download({...id,uri,offset:0,maxBytes:block});
+        assert.equal(first.size,block+1);
+        assert.ok(bytes.equals(first.bytes));
+        const next={...id,uri,offset:block,maxBytes:block,etag:first.etag};
+        await assert.rejects(file.download({...next,etag:'wrong'}));
+        assert.deepEqual(Array.from((await file.download(next)).bytes),[42]);
+        assert.deepEqual(await send({phase:'abort'}),{aborted:true});
+        assert.deepEqual(Array.from((await file.download(next)).bytes),[42]);
         await adapter.disconnect();
       }finally{server.close();}
     });
   `],{cwd:filebox,timeout:15000,windowsHide:true});
-  console.log('PASS generated filesystem connector and loopback example, pagination, truncation and conflict');
+  console.log('PASS generated filesystem connector and loopback example, pagination, conflict, staged upload and versioned download');
   {
     const signed=join(tmp,'signed');
     cli('init','signed');

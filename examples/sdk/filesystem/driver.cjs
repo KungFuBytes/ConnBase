@@ -26,11 +26,23 @@ exports.createAdapter=(config,host,port,tunneled)=>{
     });
   }
   const invoke=method=>(input,signal)=>call(method,input,signal);
-  const reader={list:invoke('list'),read:invoke('read')};
+  async function download(input,signal){
+    const {offset,size,etag,dataBase64}=await call('download',input,signal);
+    if(typeof dataBase64!=='string')throw Error('读取失败');
+    const bytes=Buffer.from(dataBase64,'base64');
+    if(bytes.toString('base64')!==dataBase64)throw Error('无效分块');
+    return {offset,size,etag,bytes};
+  }
+  const upload=(input,signal)=>{
+    if(input.phase!=='chunk')return call('upload',input,signal);
+    const {bytes,...params}=input;
+    return call('upload',{...params,dataBase64:Buffer.from(bytes).toString('base64')},signal);
+  };
+  const reader={list:invoke('list'),read:invoke('read'),download};
   return {
     kind:'filesystem',
     filesystems:{
-      work:{...reader,write:invoke('write'),rename:invoke('rename'),createDirectory:invoke('createDirectory'),delete:invoke('delete')},
+      work:{...reader,upload,write:invoke('write'),rename:invoke('rename'),createDirectory:invoke('createDirectory'),delete:invoke('delete')},
       reference:reader,
     },
     async connect(signal){if(await call('ping',{},signal)!=='filebox')throw Error('服务类型不匹配');},
