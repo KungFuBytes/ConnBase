@@ -112,6 +112,15 @@ export function DeploymentPairs({ pairs, sourceTables, targetTables, update }: P
 
 const stepKind = { table: '新建表', 'foreign-keys': '补加外键', column: '新增列', index: '新建索引' };
 
+function ClockNotes({table}: {table:DeploymentTable}) {
+  const columns = table.clockColumns;
+  if (!columns) return null;
+  return <div className="mt-1 select-text text-xs text-[var(--cb-secondary)]">
+    {!!columns.onInsert.length && <p>新增时默认使用目标库的当前日期或时间 · {columns.onInsert.join('、')}</p>}
+    {!!columns.onUpdate.length && <p>行内容变化时自动记录更新时间 · {columns.onUpdate.join('、')}</p>}
+  </div>;
+}
+
 interface SelectionProps {
   names: ReadonlyMap<string,string>; selected: Set<string>; toggle?: (id: string) => void;
   references: ReadonlyMap<string,string>;
@@ -145,6 +154,7 @@ export function CycleChoices({tables, names, references, selected, toggle}: Sele
             {create && table.existingParents?.map(parent => <p className="text-xs" key={parent}>
               引用已有父表 {references.get(parent)} → {parent}
             </p>)}
+            {create && <ClockNotes table={table}/>}
           </td>
           <td className="select-text whitespace-pre-wrap font-mono-code [word-break:normal] [overflow-wrap:anywhere]">{step.sql}</td>
         </tr>;
@@ -171,6 +181,7 @@ export function DeploymentChoices({ table, names, references, selected, toggle }
                 aria-label={table.targetTable + ' · ' + label} onChange={() => toggle(s.id)} />
               {label}
             </label> : label}
+            {s.kind === 'table' && <ClockNotes table={table}/>}
             {!!s.dependsOn.length && <p className="text-xs text-[var(--cb-secondary)]">
               {missing.length ? '请先勾选 ' : '依赖 '}{(missing.length ? missing : s.dependsOn).map(id => names.get(id)).join('、')}
             </p>}

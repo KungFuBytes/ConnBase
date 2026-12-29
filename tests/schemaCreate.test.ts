@@ -24,7 +24,7 @@ function startup() {
     }
     const text=definition.columns[0].defaultValue;
     const sql='CREATE TABLE main."'+req.table+'" ("sku" TEXT NOT NULL'+
-      (text?" DEFAULT '"+text.value.replaceAll("'","''")+"'":'')+', "amount" INTEGER, PRIMARY KEY ("sku")'+
+      (text?.kind==='clock'?' DEFAULT '+text.value:text?" DEFAULT '"+text.value.replaceAll("'","''")+"'":'')+', "amount" INTEGER, PRIMARY KEY ("sku")'+
       (definition.uniqueConstraints.length?', CONSTRAINT "uq_amount" UNIQUE ("amount")':'')+')';
     const identity=options.namespace+suffix.repeat(63);
     if(occupied.has(req.table))throw Error('private name');
@@ -414,6 +414,58 @@ it('keeps SQLite unique key precedence and refuses a reordered plan after approv
   h.definition.indexes.reverse();
   expect((await h.run(apply)).kind).toBe('error');
   expect(h.writes).toEqual([]);
+});
+
+it('distinguishes a native clock from the identically spelled literal throughout approval and readback',async()=>{
+  for(const mode of ['ok','probe','approval','receipt']){
+    const h=startup();
+    const clock={kind:'clock' as const,value:'CURRENT_TIMESTAMP' as const,precision:null};
+    const literal={kind:'text' as const,value:clock.value};
+    h.definition.columns[0].defaultValue=clock;
+    const driver=h.adapter.capabilities['sql.schema-create']!;
+    h.adapter.capabilities['sql.schema-create']=async(req,signal)=>{
+      const result=structuredClone(await driver(req,signal));
+      if(mode==='probe' && result.kind==='missing')result.sql=result.sql.replace(clock.value,"'CURRENT_TIMESTAMP'");
+      if(mode==='receipt' && result.kind==='created')result.definition.columns[0].defaultValue=literal;
+      return result;
+    };
+    if(mode==='probe'){
+      expect((await h.run(h.preview)).kind).toBe('error');
+      expect(h.writes).toEqual([]);
+      continue;
+    }
+    const {plan,apply}=await h.prepare();
+    const [step]=plan.tables[0].steps;
+    expect(step.sql).toContain('DEFAULT CURRENT_TIMESTAMP,');
+    if(mode==='approval')h.approve.mockImplementation(async()=>{
+      h.definition.columns[0].defaultValue=literal;
+      return true;
+    });
+    const response=await h.run({...apply,selected:[step.id],confirmTables:['to_a']});
+    expect(h.approve).toHaveBeenCalledWith('secret-session',expect.objectContaining({
+      action:expect.stringContaining('含 1 个当前时间或日期默认值')}));
+    if(mode==='approval'){
+      expect(response.kind).toBe('error');
+      expect(h.writes).toEqual([]);
+    }else{
+      if(response.kind!=='report')throw Error('missing report');
+      expect(response.report.steps[0].status).toBe(mode==='ok'?'applied':'unknown');
+      await h.run({action:'export',reportToken:response.report.reportToken});
+      expect(h.saved()).not.toMatch(/CURRENT_TIMESTAMP|DEFAULT|sku/);
+    }
+  }
+});
+
+it('refuses untyped clock expressions and update flags on SQLite before approval',async()=>{
+  for(const invalid of [{precision:0},{precision:undefined},{value:'now'},{value:'CURRENT_TIME()'},
+    {value:'CURRENT_TIMESTAMP; SELECT 1'},{expression:'CURRENT_TIMESTAMP'},{updateClock:true}]){
+    const h=startup(),column=h.definition.columns[0];
+    column.defaultValue={kind:'clock',value:'CURRENT_TIMESTAMP',precision:null};
+    Object.assign('updateClock' in invalid?column:column.defaultValue,invalid);
+    expect((await h.run(h.preview)).kind).toBe('error');
+    expect(h.approve).not.toHaveBeenCalled();
+    expect(h.writes).toEqual([]);
+  }
 });
 
 it('binds defaults and uniqueness to the reviewed table while keeping literal values out of approval and export',async()=>{

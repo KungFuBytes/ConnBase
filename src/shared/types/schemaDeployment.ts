@@ -20,6 +20,7 @@ export interface DeploymentTable {
   cycle?:string[];
   targetTable:string;
   existingParents?:string[];
+  clockColumns?:{onInsert:string[];onUpdate:string[]};
   steps:DeploymentStep[];
   blocked:string[];
 }

@@ -55,10 +55,13 @@ const bundle=await build({
             const dependsOn=member?[parent]:name==='details'?['staff']:[];
             if(graph&&name==='staff')dependsOn.push('stores');
             const embedded=engine==='sqlite'&&member?' REFERENCES '+parent+'(id)':'';
-            const steps=[{kind:'table',name,id:name,sql:'CREATE TABLE '+name+' (id INTEGER PRIMARY KEY, ref INTEGER'+embedded+')',dependsOn}];
+            const timed=engine==='mysql'&&name==='staff';
+            const clocks=timed?', modified DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP':'';
+            const steps=[{kind:'table',name,id:name,sql:'CREATE TABLE '+name+' (id INTEGER PRIMARY KEY, ref INTEGER'+embedded+clocks+')',dependsOn}];
             if(member&&engine!=='sqlite')steps.push({kind:'foreign-keys',id:'fk-'+name,name,dependsOn:['teams','staff'],
               sql:'ALTER TABLE '+name+' ADD CONSTRAINT fk_'+name+' FOREIGN KEY (ref) REFERENCES '+parent+' (id)'});
             return {mode,sourceTable:source.table,targetTable:name,blocked:[],steps,
+              ...(timed?{clockColumns:{onInsert:['modified'],onUpdate:['modified']}}:{}),
               ...(member?{cycle:['teams','staff']}:{}),...(name==='teams'&&graph?{existingParents:['regions']}:{}),
             };
           });
@@ -147,6 +150,10 @@ try {
     await pick('staff').check();
     assert.ok(await pick('teams').isChecked());
     await press('核对部署');
+    if(engine==='mysql'){
+      await dialog.getByText('新增时默认使用目标库的当前日期或时间 · modified',{exact:true}).waitFor();
+      await dialog.getByText('行内容变化时自动记录更新时间 · modified',{exact:true}).waitFor();
+    }
     await field(confirm).check();
     await press('确认部署 '+(engine==='sqlite'?2:4)+' 步');
   };

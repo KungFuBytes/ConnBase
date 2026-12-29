@@ -26,6 +26,17 @@ function list(value: unknown) {
   return keys.length === value.length && keys.every((key, i) => key === String(i));
 }
 
+function validClocks(table: DeploymentTable, engine: string) {
+  const columns = table.clockColumns;
+  if (table.mode !== 'create' || !columns || !fields(columns, ['onInsert', 'onUpdate'])) return false;
+  const { onInsert, onUpdate } = columns;
+  const names = (values: string[]) => list(values) && values.length <= 512 && new Set(values).size === values.length &&
+    values.every(name => typeof name === 'string' && /^[\p{L}\p{N}_$]{1,255}$/u.test(name));
+  if (!names(onInsert) || !names(onUpdate) || (engine !== 'mysql' && onUpdate.length)) return false;
+  const count = new Set([...onInsert, ...onUpdate]).size;
+  return count > 0 && count <= 512;
+}
+
 function validPlan(plan: DeploymentPlan, pairs: SchemaPair[], engine: string) {
   if (!fields(plan, ['token', 'expiresAt', 'engine', 'production', 'tables']) ||
       !text(plan.token) || plan.engine !== engine || !Number.isSafeInteger(plan.expiresAt) ||
@@ -35,7 +46,8 @@ function validPlan(plan: DeploymentPlan, pairs: SchemaPair[], engine: string) {
   const used = new Set<string>();
   const pending = new Map(pairs.map(p => [p.target.table, p]));
   const valid = plan.tables.every(t => {
-    if (!fields(t, ['mode', 'sourceTable', 'targetTable', 'steps', 'blocked', 'existingParents', 'cycle'])) return false;
+    if (!fields(t, ['mode', 'sourceTable', 'targetTable', 'steps', 'blocked', 'existingParents', 'cycle', 'clockColumns'])) return false;
+    if (Object.hasOwn(t, 'clockColumns') && !validClocks(t, engine)) return false;
     const pair = pending.get(t.targetTable);
     if (!pair || t.mode !== pair.mode || t.sourceTable !== pair.source.table ||
         !list(t.steps) || !list(t.blocked) || !t.blocked.every(s => typeof s === 'string')) return false;

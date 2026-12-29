@@ -105,14 +105,16 @@ export type SqlSchemaSession = (
   work:(session:SchemaSession)=>Promise<void>,signal:AbortSignal
 ) => Promise<void>;
 
-export type CreateDefault = {kind:'number'|'text'|'boolean';value:string};
+export type CreateClock = {kind:'clock';value:'CURRENT_TIMESTAMP'|'CURRENT_DATE'|'CURRENT_TIME'|
+  'LOCALTIMESTAMP'|'LOCALTIME'|'now'|'transaction_timestamp';precision:number|null};
+export type CreateDefault = {kind:'number'|'text'|'boolean';value:string} | CreateClock;
 export type CreateAction = 'NO ACTION'|'RESTRICT'|'CASCADE'|'SET NULL'|'SET DEFAULT';
 export type CreateForeignKey = {
   name:string|null; columns:string[]; table:string; references:string[];
   onDelete:CreateAction; onUpdate:CreateAction;
 };
 export type CreateDefinition = {
-  columns: {name:string;type:string;nullable:boolean;defaultValue:CreateDefault|null}[];
+  columns: {name:string;type:string;nullable:boolean;defaultValue:CreateDefault|null;updateClock?:true}[];
   primaryKey:string[];
   indexes:{name:string;columns:string[];unique:boolean}[];
   uniqueConstraints:{name:string|null;columns:string[]}[];

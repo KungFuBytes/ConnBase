@@ -167,6 +167,15 @@ const bundle = await build({
               if (mode === 'wrong-name') current.tables[0].steps[0].name = 'another';
               if (mode === 'wrong-kind') current.tables[0].steps[0].kind = 'column';
               if (mode === 'extra-create') current.tables[0].steps.push({ ...current.tables[0].steps[0], id: 'other' });
+              const clocks = {
+                'clock-duplicate': { onInsert: ['added', 'added'], onUpdate: [] },
+                'clock-raw': { onInsert: ['now()'], onUpdate: [] },
+                'clock-extra': { onInsert: ['added'], onUpdate: [], sql: 'DEFAULT' },
+                'clock-incomplete': { onInsert: ['added'] },
+                'clock-wrong-engine': { onInsert: [], onUpdate: ['changed'] },
+                'clock-empty': { onInsert: [], onUpdate: [] },
+              };
+              if (Object.hasOwn(clocks, mode)) current.tables[0].clockColumns = clocks[mode];
               if (mode === 'wrong-alter') current.tables[0].steps[0].kind = 'table';
               if (mode === 'slow') await new Promise(resolve => { window.finish = resolve; });
               plan = current;
@@ -477,7 +486,8 @@ try {
   const countBefore = await page.evaluate(() => window.calls);
   await open('occupied');
   await deploy.getByText(/目标表已存在/).waitFor();
-  for (const invalid of ['legacy', 'wrong-mode', 'wrong-name', 'wrong-kind', 'extra-create']) {
+  for (const invalid of ['legacy', 'wrong-mode', 'wrong-name', 'wrong-kind', 'extra-create',
+      'clock-duplicate','clock-raw','clock-extra','clock-incomplete','clock-wrong-engine','clock-empty']) {
     await mode(invalid);
     await press('重新预览');
     await deploy.getByText(/预览中的表或前置步骤与请求不符/).waitFor();

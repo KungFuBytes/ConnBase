@@ -35,13 +35,14 @@ const field=(box,name)=>box.getByLabel(name,{exact:true});
 const dialog=name=>page.getByRole('dialog',{name,exact:true});
 
 const teams=emptyStaff?[[1,null,'运营中心']]:[[1,null,'运营中心'],[3,2,'门店配送组']];
-const staff=emptyStaff?[]:[[2,1,'配送主管']];
+const staff=emptyStaff?[]:[[2,1,'配送主管','2001-02-03 04:05:06']];
 
 function seed() {
   const db=new DatabaseSync(source);
   try {
     db.exec('PRAGMA foreign_keys=ON;'+
       'CREATE TABLE staff(id INTEGER PRIMARY KEY,team_id INTEGER NOT NULL,label TEXT NOT NULL,'+
+      'created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,'+
       'CONSTRAINT fk_team FOREIGN KEY(team_id) REFERENCES teams(id) ON DELETE RESTRICT ON UPDATE CASCADE);'+
       'CREATE INDEX ix_staff_team ON staff(team_id);'+
       'CREATE TABLE teams(id INTEGER PRIMARY KEY,lead_id INTEGER,label TEXT NOT NULL,'+
@@ -49,7 +50,7 @@ function seed() {
     const add=db.prepare('INSERT INTO teams VALUES (?,?,?)');
     add.run(...teams[0]);
     if(!emptyStaff){
-      db.prepare('INSERT INTO staff VALUES (?,?,?)').run(...staff[0]);
+      db.prepare('INSERT INTO staff VALUES (?,?,?,?)').run(...staff[0]);
       add.run(...teams[1]);
     }
   } finally {db.close();}
@@ -70,10 +71,24 @@ function checkFile(path,phase) {
     const groups=path===source?'teams':'teams_copy';
     assert.deepEqual(objects,[['index','ix_staff_team'],['table',people],['table',groups]]);
     assert.deepEqual(rows('PRAGMA index_info(ix_staff_team)'),[[0,1,'team_id']]);
+    assert.deepEqual(rows('PRAGMA table_info('+people+')').at(-1),[3,'created_at','TEXT',1,'CURRENT_TIMESTAMP',0]);
     assert.deepEqual(rows('PRAGMA foreign_key_list('+people+')'),[[0,0,groups,'team_id','id','CASCADE','RESTRICT','NONE']]);
     assert.deepEqual(rows('PRAGMA foreign_key_list('+groups+')'),[[0,0,people,'lead_id','id','RESTRICT','SET NULL','NONE']]);
     assert.deepEqual(rows('SELECT * FROM '+people+' ORDER BY id'),phase==='complete'?staff:[]);
     assert.deepEqual(rows('SELECT * FROM '+groups+' ORDER BY id'),phase==='complete'?teams:[]);
+  } finally {db.close();}
+}
+
+function checkOmittedTime() {
+  const db=new DatabaseSync(target);
+  try {
+    db.exec('PRAGMA foreign_keys=ON; BEGIN');
+    try {
+      const row=db.prepare("INSERT INTO staff_copy(id,team_id,label) VALUES (4,1,'试填') "+
+        "RETURNING created_at, CURRENT_TIMESTAMP AS inserted").get();
+      assert.match(row.created_at,/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
+      assert.equal(row.created_at,row.inserted);
+    } finally {db.exec('ROLLBACK');}
   } finally {db.close();}
 }
 
@@ -194,9 +209,11 @@ async function review(targetId) {
   await capture(deploy,'selection');
   await review.click();
   const cycle=deploy.getByRole('table',{name:'循环外键组 staff_copy、teams_copy',exact:true});
+  assert.equal(await cycle.getByText('新增时默认使用目标库的当前日期或时间 · created_at',{exact:true}).count(),1);
   const sql=await cycle.locator('tbody tr td:last-child').allTextContents();
   assert.deepEqual(sql,[
-    'CREATE TABLE main."staff_copy" ("id" INTEGER, "team_id" INTEGER NOT NULL, "label" TEXT NOT NULL, PRIMARY KEY ("id"), '+
+    'CREATE TABLE main."staff_copy" ("id" INTEGER, "team_id" INTEGER NOT NULL, "label" TEXT NOT NULL, '+
+      '"created_at" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY ("id"), '+
       'CONSTRAINT "fk_team" FOREIGN KEY ("team_id") REFERENCES "teams_copy" ("id") ON DELETE RESTRICT ON UPDATE CASCADE);\n'+
       'CREATE INDEX main."ix_staff_team" ON "staff_copy" ("team_id")',
     'CREATE TABLE main."teams_copy" ("id" INTEGER, "lead_id" INTEGER, "label" TEXT NOT NULL, PRIMARY KEY ("id"), '+
@@ -294,6 +311,9 @@ try {
   await apply(batch);
   await close();
   assert.deepEqual(await readFile(source),incoming);
+  checkFile(target,'complete');
+  checkOmittedTime();
+  console.log('PASS original timestamps preserved, omitted time generated on insert and test insert rolled back');
   checkFile(target,'complete');
   assert.deepEqual(errors,[]);
   console.log('PASS',emptyStaff?'explicit zero and one write':'three interleaved segments',

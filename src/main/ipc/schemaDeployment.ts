@@ -25,10 +25,16 @@ type Plan=WritePlan|ReferencePlan;
 type Batch={engine:Engine;production:boolean;tables:Plan[];mapping:ReadonlyMap<string,string>;current:Guard;connected:Guard};
 type Receipt={json:string;transfer?:Awaited<ReturnType<typeof captureCreated>>};
 type Selection={table:WritePlan;steps:DeploymentStep[]};
+function clockPreview({definition:{columns}}:CreatePlan) {
+  const onInsert=columns.filter(c=>c.defaultValue?.kind==='clock').map(c=>c.name);
+  const onUpdate=columns.filter(c=>c.updateClock).map(c=>c.name);
+  return onInsert.length||onUpdate.length ? {clockColumns:{onInsert,onUpdate}} : {};
+}
 function createReview(table:CreatePlan) {
   const {indexes,uniqueConstraints,columns,foreignKeys}=table.definition;
   const unique=indexes.filter(i=>i.unique).length;
   const defaults=columns.filter(c=>c.defaultValue!==null).length;
+  const {clockColumns:clocks}=clockPreview(table);
   const parts=['新建空表'];
   if(table.cycle)parts.push('循环外键组 '+table.cycle.join('、')+(table.member?.alterSql?'，建表后补加外键':''));
   if(indexes.length>unique)parts.push((indexes.length-unique)+' 个普通索引');
@@ -36,6 +42,8 @@ function createReview(table:CreatePlan) {
   if(uniqueConstraints.length)parts.push(uniqueConstraints.length+' 个唯一约束');
   if(foreignKeys.length)parts.push(foreignKeys.length+' 个外键');
   if(defaults)parts.push(defaults+' 个默认值');
+  if(clocks?.onInsert.length)parts.push('含 '+clocks.onInsert.length+' 个当前时间或日期默认值');
+  if(clocks?.onUpdate.length)parts.push(clocks.onUpdate.length+' 列自动记录更新时间');
   if(table.existingParents.length)parts.push('引用已有父表 '+table.existingParents.join('、'));
   return '部署表结构（'+parts.join('，')+'）';
 }
@@ -350,6 +358,7 @@ export class SchemaDeployments {
     expiresAt=token.expiresAt;
     return {kind:'preview',plan:{...token,engine,production,tables:tables.map(t=>({
       mode:t.mode,sourceTable:t.pair.source.table,targetTable:t.pair.target.table,blocked:t.blocked,...references(t),
+      ...(t.mode==='create' && clockPreview(t)),
       ...(t.mode==='create' && t.cycle && {cycle:[...t.cycle]}),
       steps:t.steps.map(({id,kind,name,sql,dependsOn})=>({id,kind,name,sql,dependsOn:[...dependsOn]})),
     }))}};

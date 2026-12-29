@@ -113,6 +113,85 @@ export async function checkSchemaCreate(registry: ConnectionRegistry, connection
     'CREATE INDEX ' + (sqlite ? 'main.' : '') + index + ' ON ' + (sqlite ? table.slice('main.'.length) : table) + ' (' + fields + ')';
   if (pg) await query('CREATE SCHEMA ' + schema);
   try {
+    // Omit every clock column on both ends. Compare stored defaults and behavior
+    // using engine-side values, without relying on the workstation's time zone.
+    const timed:SchemaPair={mode:'create',source:{...scope,table:prefix+'_times'},
+      target:{...pairs[0].target,table:prefix+'_times_copy'}};
+    const original=name(timed.source.table),replica=targetName(timed.target.table);
+    const columns=pg?
+      'made timestamp(3) with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP(3), '+
+      'transaction_at timestamp with time zone DEFAULT now(), day_value date DEFAULT CURRENT_DATE, '+
+      'local_at timestamp(4) without time zone DEFAULT LOCALTIMESTAMP(4), '+
+      'clock_at time(2) without time zone DEFAULT LOCALTIME(2), '+
+      'offset_at time(0) with time zone DEFAULT CURRENT_TIME(0), '+
+      'start_at timestamp without time zone DEFAULT transaction_timestamp()':
+      sqlite?"made TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, day_value DATE DEFAULT CURRENT_DATE, "+
+        "clock_at TIME DEFAULT current_time, literal TEXT DEFAULT 'CURRENT_TIMESTAMP', "+
+        "wrapped DATETIME DEFAULT (CURRENT_TIMESTAMP)":
+      'made datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), '+
+      'touched timestamp(6) NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6), '+
+      'logged timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP, '+
+      'changed datetime NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP';
+    const timePreview=()=>run({action:'preview',requestId:randomUUID(),pairs:[timed]});
+    try {
+      await query('CREATE TABLE '+original+' (id INTEGER PRIMARY KEY, flag INTEGER, '+columns+')');
+      const timePlan=await timePreview();
+      if(timePlan.kind!=='preview')throw Error(JSON.stringify(timePlan));
+      expect(timePlan.plan.tables[0].clockColumns).toEqual({
+        onInsert:pg?['made','transaction_at','day_value','local_at','clock_at','offset_at','start_at']:
+          sqlite?['made','day_value','clock_at','wrapped']:['made','touched','logged'],
+        onUpdate:pg||sqlite?[]:['touched','changed'],
+      });
+      const sql=timePlan.plan.tables[0].steps[0].sql;
+      expect(sql).toContain(sqlite?'DEFAULT CURRENT_TIMESTAMP':'DEFAULT CURRENT_TIMESTAMP(3)');
+      if(pg) {
+        expect(sql).toContain('DEFAULT pg_catalog.now()');
+        expect(sql).toContain('DEFAULT pg_catalog.transaction_timestamp()');
+        expect(sql).toContain('DEFAULT CURRENT_TIME(0)');
+      } else if(sqlite)expect(sql).toContain("DEFAULT 'CURRENT_TIMESTAMP'");
+      else expect(sql).toContain('DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)');
+      const outcome=await apply(timePlan.plan);
+      expect(outcome).toMatchObject({kind:'report',report:{steps:[{status:'applied'}]}});
+      expect(JSON.stringify(outcome)).not.toMatch(/DEFAULT|CURRENT_TIMESTAMP|now\(\)/i);
+      expect(await targetQuery('SELECT * FROM '+replica)).toEqual([]);
+      const describe=(table:string)=>pg?
+        "SELECT a.attname,format_type(a.atttypid,a.atttypmod) AS typ,pg_get_expr(d.adbin,d.adrelid) AS expr "+
+        "FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum "+
+        "WHERE a.attrelid='"+table+"'::regclass ORDER BY a.attnum":
+        sqlite?"SELECT name,type,upper(dflt_value) AS expr FROM pragma_table_info('"+table.slice(5)+"') ORDER BY cid":
+        "SELECT COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA FROM information_schema.COLUMNS "+
+        "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION";
+      const defaults=await query(describe(original));
+      expect(defaults.length).toBeGreaterThan(3);
+      expect(await targetQuery(describe(replica))).toEqual(defaults);
+      for(const [table,execute] of [[original,query],[replica,targetQuery]] as const){
+        await execute('INSERT INTO '+table+' (id,flag) VALUES (1,1)');
+        const check=pg?
+          'made=transaction_at::timestamp(3) with time zone AND day_value=transaction_at::date '+
+          'AND local_at=transaction_at::timestamp(4) AND start_at=transaction_at::timestamp '+
+          'AND clock_at=transaction_at::time(2) AND offset_at=transaction_at::time(0) with time zone':
+          sqlite?"made=day_value||' '||clock_at AND made=wrapped AND literal='CURRENT_TIMESTAMP' "+
+            "AND abs(strftime('%s','now')-strftime('%s',made))<120":
+          'changed IS NULL AND ABS(TIMESTAMPDIFF(MICROSECOND,made,touched))<=1000 '+
+          'AND ABS(TIMESTAMPDIFF(SECOND,logged,NOW()))<120';
+        expect(await execute('SELECT id FROM '+table+' WHERE '+check)).toEqual([{id:1}]);
+        if(!pg&&!sqlite){
+          await execute("UPDATE "+table+" SET touched='2001-01-01 00:00:00',changed=NULL WHERE id=1");
+          await execute('UPDATE '+table+' SET flag=2 WHERE id=1');
+          expect(await execute('SELECT id FROM '+table+' WHERE flag=2 AND ABS(TIMESTAMPDIFF(SECOND,touched,NOW()))<120 '+
+            'AND ABS(TIMESTAMPDIFF(SECOND,changed,NOW()))<120')).toEqual([{id:1}]);
+        }
+      }
+      await query('DROP TABLE '+original);
+      await targetQuery('DROP TABLE '+replica);
+      await query('CREATE TABLE '+original+' (id INTEGER PRIMARY KEY, made '+
+        (pg?'timestamp with time zone DEFAULT clock_timestamp()':
+          sqlite?"TEXT DEFAULT (datetime('now','localtime'))":'datetime DEFAULT (CURRENT_TIMESTAMP + INTERVAL 1 DAY)')+')');
+      expect((await timePreview()).kind).toBe('error');
+    } finally {
+      await targetQuery('DROP TABLE IF EXISTS '+replica);
+      await query('DROP TABLE IF EXISTS '+original);
+    }
     await query('CREATE TABLE ' + src1 + ' (id INTEGER PRIMARY KEY, label TEXT)');
     await query("INSERT INTO " + src1 + " VALUES (71,'source-only')");
     await query('CREATE TABLE ' + src2 +

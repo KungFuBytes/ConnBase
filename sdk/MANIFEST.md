@@ -147,6 +147,10 @@
 
 1. `source` 读取可完整重现的基表，返回对象身份、结构修订摘要和定义。定义按原序列出 1 至 512 个列的名称、类型、可空性和必填的 `defaultValue`，`primaryKey` 按键顺序列出列名。仅 MySQL 携带 `mysql.charset` 与 `mysql.collation`。遇额外约束或无法复现的属性必须拒绝。
 2. 无默认值时 `defaultValue` 为 `null`。常量仅接受 `{kind, value}`，如 `{"kind":"number","value":"-12.30"}`。保留十进制文本，不经过 JS 浮点转换。`text` 传解码后的原字符串，布尔值仅限 PostgreSQL 的 `"true"` 或 `"false"`。值最多 4096 个 UTF-16 码元，拒绝控制字符、双向文本控制符和无法按列类型精确表示的值。禁止拼接目录返回的默认表达式或求值。文本生成 SQL 时单引号双写。
+   - 原生日期时间默认值传 `{"kind":"clock","value":"CURRENT_TIMESTAMP","precision":null}`。仅允许固定枚举，未指定精度时字段值为 `null`。字符串常量即使与关键字同名也用 `text`。不传函数调用原文，不在预览时求值。宿主和连接器分别校验列类型与枚举并生成 SQL。
+   - MySQL 的 DATETIME 和 TIMESTAMP 仅允许 `CURRENT_TIMESTAMP`，精度须与列一致，使用 `null` 或 1 到 6 的整数。仅当列有同精度的 `ON UPDATE CURRENT_TIMESTAMP` 时在列上附加 `updateClock: true`，不传 `false`。可单独设置更新规则。
+   - PostgreSQL 的 DATE 使用 `CURRENT_DATE`。带或不带时区的 TIME 使用 `CURRENT_TIME`、`LOCALTIME`，TIMESTAMP 使用 `CURRENT_TIMESTAMP`、`LOCALTIMESTAMP`。这四项可指定 0 到 6 的整数精度。时间戳还接受 `now` 或 `transaction_timestamp`，不带精度，生成时限定在 `pg_catalog`。
+   - SQLite 的 TEXT、DATE、TIME、DATETIME、TIMESTAMP 只接受 `CURRENT_DATE`、`CURRENT_TIME`、`CURRENT_TIMESTAMP` 三种日期时间默认值，不带精度。
 3. `indexes` 每项为 `{"name":"ux_region_sku","columns":["region","sku"],"unique":true}` 这样的对象，普通索引传 `false`。按名称的 UTF-16 码元升序排列，以下两种引擎需保留唯一键冲突的检查顺序。MySQL 先按 `SHOW CREATE TABLE` 顺序列出所有唯一键，再按名列出普通索引。SQLite 保留按名排序后的普通索引位置，剩余位置按来源 `PRAGMA index_list` 的 `seq` 降序依次填入独立唯一索引。若无法复现主键和唯一约束的相对顺序，拒绝生成。每个索引按键序保留列名，不能重复。MySQL 限 1 至 16 列，PostgreSQL 和 SQLite 限 1 至 32 列。
 4. `uniqueConstraints` 每项仅含 `name`、`columns`，不重复列出其内部索引。PostgreSQL 传约束名称并按名升序。SQLite 按声明顺序，无名称传 `null`。MySQL 的唯一键归入 `indexes`，此处恒为空数组。两类合计每表最多 32 项。`primaryKey`、`indexes`、`uniqueConstraints` 均必填，没有时传空数组。不支持的索引及约束须拒绝。
 5. `foreignKeys` 必填，每表最多 32 项，没有时传空数组。例如 `{"name":"fk_parent","columns":["tenant","code"],"table":"catalog","references":["tenant","id"],"onDelete":"CASCADE","onUpdate":"RESTRICT"}`。引用属于当前库与 Schema，子列、父列按位置一一对应。只允许完整主键或唯一键。动作是 NO ACTION、RESTRICT、CASCADE、SET NULL 或 SET DEFAULT，MySQL 禁止 SET DEFAULT。MySQL 与 PostgreSQL 按外键名升序，SQLite 按声明顺序，匿名外键仅 SQLite 允许，名称传 `null`。源定义使用实际父表名，宿主根据表对改写引用和自引用。拒绝缺失的父表映射和无法复现的约束。跨表循环只能通过成组建表处理。

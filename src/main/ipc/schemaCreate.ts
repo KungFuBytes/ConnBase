@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import type {CreateDefinition,CreateParent,CreateResult,SqlSchemaCreate} from '../../../sdk/adapter';
+import type {CreateClock,CreateDefinition,CreateParent,CreateResult,SqlSchemaCreate} from '../../../sdk/adapter';
 import type {DeploymentStep,SchemaPair} from '../../shared/types/schemaDeployment';
 import type {TransferTable} from '../../shared/types/transfer';
 import {qualifyTable,quoteIdent} from '../../shared/utils/sqlUtils';
@@ -32,11 +32,55 @@ function array(list:unknown[],limit:number) {
     Array.from(list).every((_,i)=>Object.hasOwn(list,i)));
 }
 
-// Never splice a driver's default expression into DDL. Only typed constants can
-// cross the boundary. Keep exact decimal strings, including 64-bit integers.
+// Only empty-table creation can reproduce these types. Never widen ALTER with
+// a volatile default on existing rows.
+function temporalType(engine:Engine,type:string) {
+  if(engine==='mysql')return /^(?:datetime|timestamp)(?:\([1-6]\))?$/i.test(type);
+  if(engine==='postgresql')return /^time(?:stamp)?(?:\([0-6]\))? (?:with|without) time zone$/i.test(type);
+  return /^(?:date|time|datetime|timestamp)$/i.test(type);
+}
+
+function mysqlClock(type:string) {
+  const match=/^(?:datetime|timestamp)(?:\(([1-6])\))?$/i.exec(type);
+  requireValid(match);
+  return {precision:match[1]?Number(match[1]):null,sql:'CURRENT_TIMESTAMP'+(match[1]?'('+match[1]+')':'')};
+}
+
+// No catalog expression crosses this boundary. Accept only enumerated clock
+// functions and exact numeric precision. Emit the dialect's own SQL tokens.
+function clockSql(engine:Engine,type:string,clock:CreateClock) {
+  shape(clock,['kind','value','precision']);
+  const {value,precision}=clock;
+  requireValid(precision===null || (Number.isInteger(precision) && precision>=0 && precision<=6 && !Object.is(precision,-0)));
+  if(engine==='mysql') {
+    const expected=mysqlClock(type);
+    requireValid(value==='CURRENT_TIMESTAMP' && precision===expected.precision);
+    return expected.sql;
+  }
+  if(engine==='sqlite'){
+    requireValid(precision===null && (type==='text'||temporalType(engine,type)) &&
+      (value==='CURRENT_TIMESTAMP'||value==='CURRENT_TIME'||value==='CURRENT_DATE'));
+    return value;
+  }
+  if(type==='date'){
+    requireValid(value==='CURRENT_DATE' && precision===null);
+    return 'CURRENT_DATE';
+  }
+  requireValid(temporalType(engine,type));
+  if(type.startsWith('timestamp')) {
+    if(value==='now'||value==='transaction_timestamp'){
+      requireValid(precision===null);
+      return value==='now'?'pg_catalog.now()':'pg_catalog.transaction_timestamp()';
+    }
+    requireValid(value==='CURRENT_TIMESTAMP' || value==='LOCALTIMESTAMP');
+  } else requireValid(value==='CURRENT_TIME' || value==='LOCALTIME');
+  return value+(precision===null?'':'('+precision+')');
+}
+
 function defaultClause(engine:Engine,column:CreateDefinition['columns'][number]) {
   const {defaultValue:literal}=column;
   if (literal===null) return '';
+  if (literal?.kind==='clock') return ' DEFAULT '+clockSql(engine,column.type.toLowerCase(),literal);
   shape(literal,['kind','value']);
   const {kind,value}=literal;
   const type=column.type.toLowerCase();
@@ -104,11 +148,15 @@ function createStatements(engine:Engine,target:Target,definition:CreateDefinitio
   const quote=(name:string)=>quoteIdent(name,engine);
   const names=new Set<string>();
   const terms=columns.map(c=>{
-    shape(c,['name','type','nullable','defaultValue']);
+    const updates=Object.hasOwn(c,'updateClock');
+    shape(c,['name','type','nullable','defaultValue',...(updates?['updateClock']:[])]);
+    if(updates)requireValid(mysql && c.updateClock===true);
     requireValid(schemaName(engine,c.name) && typeof c.type==='string' && typeof c.nullable==='boolean' &&
-      (schemaType(engine,c.type) || (pg && /^(?:numeric|character varying)$/i.test(c.type))));
+      (schemaType(engine,c.type) || temporalType(engine,c.type) || (pg && /^(?:numeric|character varying)$/i.test(c.type))));
     names.add(pg?c.name:c.name.toLowerCase());
-    return quote(c.name)+' '+c.type+(c.nullable?'':' NOT NULL')+defaultClause(engine,c);
+    const nullability=c.nullable ? (mysql && /^timestamp/i.test(c.type)?' NULL':'') : ' NOT NULL';
+    return quote(c.name)+' '+c.type+nullability+defaultClause(engine,c)+
+      (updates?' ON UPDATE '+mysqlClock(c.type).sql:'');
   });
   requireValid(columns.length>0 && names.size===columns.length && new Set(primaryKey).size===primaryKey.length &&
     primaryKey.every(k=>columns.some(c=>c.name===k && (engine==='sqlite'||!c.nullable))));
@@ -285,7 +333,7 @@ export async function planCreate(engine:Engine,pair:SchemaPair,mapping:ReadonlyM
   } catch (error) {
     check();
     if(error instanceof CreateRefused)throw error;
-    throw new CreateRefused('无法完整复制来源表「'+pair.source.table+'」。请检查权限、列类型、非常量默认值、复杂约束、特殊索引及触发器。');
+    throw new CreateRefused('无法完整复制来源表「'+pair.source.table+'」。请检查权限、列类型、默认表达式及精度、复杂约束、特殊索引及触发器。');
   }
   check();
   let target:CreatePlan['target'];
