@@ -4,7 +4,7 @@ import type {
 } from '../../../shared/types/rowComparison';
 import { Alert, Button, DialogBody, DialogFooter, Select } from '../../design-system';
 import { canPairColumns as compatible } from '../../../shared/types/rowComparison';
-import { conversionFor, sameConversion } from '../../../shared/utils/comparisonConversion';
+import { conversionFor, isKeyConversion, sameConversion } from '../../../shared/utils/comparisonConversion';
 
 type CustomMapping = Exclude<ComparisonMapping, { kind: 'names' }>;
 type Mode = CustomMapping['key'] | 'partial';
@@ -41,7 +41,7 @@ export function matchesMapping(report: ComparisonSummary, expected: ComparisonMa
     const pair = actual.pairs[i];
     return pair?.left === left && pair.right === right && names.has(left) &&
       Object.hasOwn(pair, 'conversion') === !!conversion && sameConversion(pair.conversion, conversion) &&
-      (!conversion || !report.keys.includes(left));
+      (!conversion || !report.keys.includes(left) || isKeyConversion(conversion));
   });
 }
 
@@ -92,7 +92,7 @@ export function ComparisonMappingEditor({ source, mapping, mode, left, right, ca
   chosen.delete(skip);
   const targets = new Map(to.map(c => [c.name, c]));
   const convert = (a: ComparisonColumn, b: ComparisonColumn) =>
-    allow && !a.primaryKey && !b.primaryKey ? conversionFor(source.engine, a, b) : undefined;
+    allow ? conversionFor(source.engine, a, b) : undefined;
   const pairs: ComparisonPair[] = [];
   for (const col of from) {
     const target = targets.get(selection.get(col.name) ?? '');
@@ -164,7 +164,7 @@ export function ComparisonMappingEditor({ source, mapping, mode, left, right, ca
           : partial ? '请映射完整业务唯一键和至少一个非键字段，其他左方列请选择“跳过”。两侧主键均不参与。应用后需加载并选择业务键。'
           : '两侧主键均不参与，请映射全部非主键列。应用后需加载并选择业务键。'}
           每列只能使用一次。切换方式会重置选择，只预选同名同类型的列。</p>
-        {allow && <p>请手动选择可转换的非键列。按右方类型比较和写入，类型变化的列不能作为匹配键。
+        {allow && <p>请手动选择可转换的列。按右方类型比较和写入，匹配键仅允许双向无损的整数或文本转换。
           {source.engine !== 'sqlite' && '定点数不舍入。'}</p>}
         {changes.some(p=>p.conversion?.kind==='temporal') &&
           <p>仅调整小数秒位数，不转换时区。缩短精度时只能移除末尾的零。</p>}

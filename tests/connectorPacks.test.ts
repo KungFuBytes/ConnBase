@@ -162,13 +162,14 @@ it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在�
 
 const signedConversions = !!process.env.CONNBASE_TEST_DEV_CBP_DIR;
 const networkConversions = [
+  { title: '异型匹配键', section: 'keys' },
   { title: '异构字段转换', section: 'conversion' },
   { title: '时间精度转换', section: 'temporal' },
 ] as const;
 it.skipIf(!signedConversions || !process.env.CONNBASE_TEST_MYSQL_HOME).each(networkConversions)(
   'MySQL 签名包核对 $title 与选中行同步',async({section})=>{
   const fixture='./fixtures/isolatedMysql.mjs';
-  const db=await (await import(fixture)).startIsolatedMysql({activity:true});
+  const db=await (await import(fixture)).startIsolatedMysql(section==='keys'?{replacement:true}:{activity:true});
   try {
     const {port,user,password}=db.options;
     await exercise('mysql',undefined,(registry,config)=>
@@ -189,6 +190,11 @@ it.skipIf(!signedConversions || !pgHome).each(networkConversions)(
 it.skipIf(!signedConversions)('SQLite 签名包核对异构字段转换与选中行同步',async()=>{
   await exercise('sqlite',undefined,(registry,config)=>
     checkMappedComparison(registry,config.id,'main',undefined,'conversion'));
+},60000);
+
+it.skipIf(!signedConversions)('SQLite 签名包核对异型匹配键与选中行同步',async()=>{
+  await exercise('sqlite',undefined,(registry,config)=>
+    checkMappedComparison(registry,config.id,'main',undefined,'keys'));
 },60000);
 
 it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在独立临时库中核对异名列映射与选择性写入',async()=>{

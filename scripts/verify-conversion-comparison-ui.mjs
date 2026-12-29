@@ -138,7 +138,11 @@ try {
   const db=new DatabaseSync(file);
   try {
     db.exec('CREATE TABLE price_source(id INTEGER PRIMARY KEY,price INTEGER,note TEXT);'+
-      'CREATE TABLE price_target(id INTEGER PRIMARY KEY,amount TEXT,note TEXT);');
+      'CREATE TABLE price_target(id INTEGER PRIMARY KEY,amount TEXT,note TEXT);'+
+      'CREATE TABLE stock_source(id INTEGER PRIMARY KEY,note TEXT);'+
+      'CREATE TABLE stock_target(code TEXT NOT NULL PRIMARY KEY,note TEXT);'+
+      "INSERT INTO stock_source VALUES (7,'调价批次'),(8,'新增批次'),(10,'不变');"+
+      "INSERT INTO stock_target VALUES ('7','原批次'),('9','保留'),('10','不变');");
     const source=db.prepare('INSERT INTO price_source VALUES (?,?,?)');
     const target=db.prepare('INSERT INTO price_target VALUES (?,?,?)');
     for(const row of left) source.run(...row);
@@ -305,8 +309,61 @@ try {
   readback(expected);
   await click('返回表格');
   await dialog.waitFor({state:'hidden'});
+  // Change only the key representation. One matching row changes, one is inserted
+  // and one remains right-only. Inspect actual stored SQLite types independently.
+  await page.getByLabel('搜索数据源',{exact:true}).fill('stock_source');
+  await page.getByRole('button',{name:/^打开 .*stock_source$/}).click();
+  await page.getByRole('cell',{name:'调价批次',exact:true}).waitFor();
+  await button(page,'对比表数据').click();
+  await choose.getByLabel('右方表',{exact:true}).selectOption('stock_target');
+  await button(choose,'大表全量对比').click();
+  await click('字段映射');
+  assert.equal(await field('右方列 id').count(),0);
+  await field('允许类型转换').check();
+  await field('右方列 id').selectOption('code');
+  assert.ok(await button(dialog,'应用映射').isDisabled());
+  await field('已核对类型变化').check();
+  await click('应用映射');
+  await click('开始全表对比');
+  await dialog.getByText('匹配 3 条',{exact:true}).waitFor();
+  assert.deepEqual((await dialog.locator('[aria-label="全表对比统计"] > span').allTextContents()).sort(),
+    ['仅左方 1','仅右方 1','值不同 1','相同 1'].sort());
+  const stockRow=dialog.getByRole('row').filter({has:page.getByRole('cell',{name:key(7),exact:true})});
+  assert.deepEqual(await stockRow.locator('pre').allTextContents(),[
+    'id → code（INTEGER → TEXT） = 7\nnote → note = "调价批次"',
+    'id → code（INTEGER → TEXT） = "7"\nnote → note = "原批次"',
+  ]);
+  await pick(7).check();
+  await pick(8).check();
+  await screenshot('key-differences');
+  await click('预览同步');
+  await dialog.getByRole('heading',{name:'核对同步 · 新增 1 · 更新 1'}).waitFor();
+  await dialog.getByText('右方主键原值 {"code":"7"}',{exact:true}).waitFor();
+  assert.deepEqual(await review.locator('tbody td').allTextContents(),['note → note','"原批次"','"调价批次"']);
+  await records.selectOption('1');
+  await dialog.getByText('完整主键 '+key(8),{exact:true}).waitFor();
+  const inserted=await review.locator('tbody tr').first().locator('td').allTextContents();
+  assert.equal(inserted[0],'id → code（INTEGER → TEXT）');
+  assert.deepEqual(inserted.slice(-2),['8','"8"']);
+  await screenshot('key-insert');
+  assert.ok(await confirm.isDisabled());
+  await field('已核对右方目标、主键和写入值').check();
+  await confirm.click();
+  await dialog.getByText(/已同步 2 行 · 新增 1 · 更新 1/).waitFor();
+  await click('返回表格');
+  await dialog.waitFor({state:'hidden'});
   await page.evaluate(id=>window.nexusApi.connections.disconnect(id),id);
   connected=undefined;
+  const stock=new DatabaseSync(file,{readOnly:true});
+  try {
+    assert.deepEqual(stock.prepare('SELECT code,typeof(code),note FROM stock_target ORDER BY code').all().map(Object.values),[
+      ['10','text','不变'],['7','text','调价批次'],['8','text','新增批次'],['9','text','保留'],
+    ]);
+    assert.deepEqual(stock.prepare('SELECT id,typeof(id),note FROM stock_source ORDER BY id').all().map(Object.values),[
+      [7,'integer','调价批次'],[8,'integer','新增批次'],[10,'integer','不变'],
+    ]);
+  } finally {stock.close();}
+  console.log('PASS explicit integer/text key conversion, original keys, insert preview and exact typed readback');
   readback(expected);
   assert.deepEqual(errors,[]);
   console.log('PASS committed text 23 and SQL NULL, preserved 0018, other unselected cells and all source rows');

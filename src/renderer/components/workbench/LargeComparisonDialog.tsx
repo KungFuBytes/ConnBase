@@ -6,6 +6,7 @@ import {
   type ComparisonMapping, type ComparisonMappingChoices, type SelectedSyncPreview, type SelectedDeletePreview,
 } from '../../../shared/types/rowComparison';
 import type { IoProgress } from '../../../shared/types/transfer';
+import { isKeyConversion } from '../../../shared/utils/comparisonConversion';
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Input, Select } from '../../design-system';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
@@ -66,6 +67,8 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
   const label = (name: string) => fieldLabel(name, mapping);
   const available = (name: string) => mapping.kind === 'names' || mapping.pairs.some(pair => pair.left === name);
   const converted = new Set(mapping.kind === 'names' ? [] : mapping.pairs.filter(p => p.conversion).map(p => p.left));
+  const blockedKeys = new Set(mapping.kind === 'names' ? [] :
+    mapping.pairs.filter(p => p.conversion && !isKeyConversion(p.conversion)).map(p => p.left));
   const [choices, setChoices] = useState<ComparisonKeyChoices>();
   const [matchId, setMatchId] = useState('primary');
   const business = matchId.startsWith('unique:') ? choices?.options[Number(matchId.slice('unique:'.length))] : undefined;
@@ -332,7 +335,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
       }
       if (req.action === 'keys') {
         if (result.kind !== 'keys' || !validKeys(result) || !result.options.every(key =>
-          key.fields.every(f => available(f) && !converted.has(f)) &&
+          key.fields.every(f => available(f) && !blockedKeys.has(f)) &&
           (mapping.kind !== 'partial' || key.fields.length < mapping.pairs.length)))
           return setError('业务键列表无效，请重新加载。');
         setChoices(result);
@@ -492,6 +495,10 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
               })}>{choices ? '刷新业务键' : '加载业务键'}</Button>}
             </div>
             {report && <p className="text-[var(--cb-secondary)]">更改映射、切换匹配键、重新加载索引或变更忽略列会清除当前差异和勾选。</p>}
+            {match?.kind === 'primary' && mapping.kind === 'pairs' && converted.size > 0 &&
+              left.connectionId !== right.connectionId && <p className="text-[var(--cb-secondary)]">
+                主键涉及类型转换时，将请求确认后再向对方数据库发送未配对的键值。
+              </p>}
             {business && <div className="space-y-1 break-all">
               <p>业务键 {business.fields.map(label).join('、')} · 左方唯一索引 {business.leftIndex} · 右方唯一索引 {business.rightIndex}</p>
               <Alert tone="warning">核实未配对的记录时，会将业务键值发送至对方数据库进行参数查询。

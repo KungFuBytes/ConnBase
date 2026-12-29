@@ -4,6 +4,7 @@ import type { ColumnMeta } from '../../shared/types/database';
 import type { ComparisonKey } from '../../shared/types/rowComparison';
 import type { TransferTable } from '../../shared/types/transfer';
 import { ComparisonError, comparisonTable, definition } from '../../shared/utils/comparisonRows';
+import { conversionFor, isKeyConversion } from '../../shared/utils/comparisonConversion';
 import { quoteIdent } from '../../shared/utils/sqlUtils';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { tableUniqueKeys } from './importKeys';
@@ -106,8 +107,12 @@ export async function comparisonKeys(registry: ConnectionRegistry, left: Transfe
   const other = new Map(columns[1].map(c => [c.name, c]));
   const allowed = new Set(columns[0].filter(c => {
     const r = other.get(mapping ? mapping.get(c.name) ?? '' : c.name);
-    return r && !r.primaryKey && !c.primaryKey && identifier(c.name, engine) && identifier(r.name, engine) &&
-      normalized(c) === normalized(r) && supportedType(normalized(c), engine);
+    if (!r || r.primaryKey || c.primaryKey || !identifier(c.name,engine) || !identifier(r.name,engine) ||
+        !supportedType(normalized(c),engine) || !supportedType(normalized(r),engine)) return false;
+    if (normalized(c)===normalized(r)) return true;
+    // Only resolveMapping can supply this map, after checking the explicit rule against the live catalog.
+    const rule=mapping && conversionFor(engine,c,r);
+    return !!rule && isKeyConversion(rule);
   }).map(c => c.name));
   const byFields = new Map<string, string[]>();
   // Explicit mappings establish the component correspondence, even when the
@@ -133,7 +138,7 @@ export async function comparisonKeys(registry: ConnectionRegistry, left: Transfe
   return { options, stamp };
 }
 
-const failed = '无法按业务键核实对侧记录，请检查表结构、权限和连接状态。';
+const failed = '无法按匹配键核实对侧记录，请检查表结构、权限和连接状态。';
 
 // An absent typed key may still match under the opposite table's equality rules.
 // Require an explicit zero, never infer absence from an empty or truncated result.
@@ -196,7 +201,7 @@ export async function assertAbsent(registry: ConnectionRegistry, target: Transfe
       throw new ComparisonError(failed);
     }
     active();
-    if (hit === 1) throw new ComparisonError('排序规则、类型转换或数据变化导致业务键冲突，已停止对比。');
+    if (hit === 1) throw new ComparisonError('排序规则、类型转换或数据变化导致匹配键冲突，已停止对比。');
     if (hit !== 0) throw new ComparisonError(failed);
   }
 }

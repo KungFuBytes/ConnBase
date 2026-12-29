@@ -598,9 +598,12 @@ try {
   await editMapping();
   assert.ok(!await enable.isChecked());
   assert.equal(await target('qty').count(), 0);
+  assert.equal(await target('id').count(), 0);
   await enable.focus();
   await page.keyboard.press('Space');
-  assert.equal(await target('id').count(), 0);
+  assert.equal(await target('id').inputValue(), '');
+  assert.match(await target('id').locator('option[value=id]').innerText(), /BIGINT.*转换/);
+  assert.equal(await target('id').locator('option[value=qty]').count(), 0);
   assert.equal(await target('qty').inputValue(), '');
   assert.equal(await target('qty').locator('option[value=id]').count(), 0);
   assert.match(await target('qty').locator('option[value=qty]').innerText(), /BIGINT.*转换/);
@@ -635,14 +638,17 @@ try {
     pairs: [{ left: 'sku', right: 'sku' }, { left: 'qty', right: 'qty', conversion }],
     omitted: { left: [], right: ['audit'] } };
   assert.match(await dialog.innerText(), /qty → qty（INT → BIGINT）/);
-  responses.push({ ...choices, options: [{ ...option, fields: ['qty'] }] });
+  responses.push({ ...choices, options: [{ ...option, fields: ['audit'] }] });
   await click('加载业务键');
   await dialog.getByRole('alert').filter({ hasText: '业务键列表无效' }).waitFor();
   assert.deepEqual(requests.at(-1).mapping, convertedMapping);
   assert.ok(await button('开始全表对比').isDisabled());
   const validKey = { ...option, fields: ['sku'] };
-  responses.push({ ...choices, options: [validKey] });
+  responses.push({ ...choices, options: [validKey, { ...option, fields: ['qty'] }] });
   await click('加载业务键');
+  await match.selectOption('unique:1');
+  assert.ok(await button('开始全表对比').isEnabled());
+  assert.match(await dialog.innerText(), /业务键 qty → qty（INT → BIGINT）/);
   await match.selectOption('unique:0');
   const convertedReport = { ...report, token: 'converted', mapping: convertedMapping, keys: ['sku'],
     fields: ['qty'], match: { ...unique, ...validKey }, counts: { left: 0, right: 0, changed: 1, same: 1 } };

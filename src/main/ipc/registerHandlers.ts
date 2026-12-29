@@ -923,8 +923,8 @@ export function registerIpcHandlers(params: {
     const describe=(t:typeof left)=>[registry.getSession(t.connectionId).config.name,t.database,t.schema,t.table]
       .filter(Boolean).join(' / ').replace(/[\x00-\x1f\x7f]/g,' ');
     const answer=await dialog.showMessageBox(owner,{
-      type:'warning',title:purpose==='delete'?'核验所选删除范围':'跨连接业务键核验',
-      message:purpose==='delete'?'允许将右方选中记录的主键发送到左方数据库？':'允许把未配对的业务键发送到另一端数据库？',
+      type:'warning',title:purpose==='delete'?'核验所选删除范围':'跨连接匹配键核验',
+      message:purpose==='delete'?'允许将右方选中记录的主键发送到左方数据库？':'允许把未配对的匹配键发送到另一端数据库？',
       detail:[describe(left),describe(right),'匹配列 '+keys.join('、').replace(/[\x00-\x1f\x7f]/g,' '),
         purpose==='delete'?'仅用于本次预览和提交时确认左方仍缺少这些主键。数据库日志可能记录这些键值。':
           '仅用于本次对比，双向检查排序规则与隐式转换冲突。数据库日志可能记录这些键值。'].join('\n'),

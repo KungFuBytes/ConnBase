@@ -5,8 +5,8 @@ import type { ComparedRow, ComparisonMapping, ComparisonMatch, ComparisonSummary
 import { differenceTypes } from '../../shared/types/rowComparison';
 import type { TransferTable } from '../../shared/types/transfer';
 import { canonical, ComparisonError, comparisonTable, definition, inspect, projection, rowId } from '../../shared/utils/comparisonRows';
-import { mappedConversions } from '../../shared/utils/comparisonConversion';
-import { conversionTargets, precisePostgresColumns } from './conversionTargets';
+import { comparisonKeyCodec, mappedConversions } from '../../shared/utils/comparisonConversion';
+import { conversionTargets, precisePostgresColumns, validateDestinations } from './conversionTargets';
 import { checkSqliteSource } from './sqliteComparison';
 import type { ConnectionRegistry } from '../drivers/registry';
 import { ComparisonSpool } from './comparisonSpool';
@@ -172,13 +172,12 @@ async function comparisonPlan(registry: ConnectionRegistry, left: TransferTable,
     return {keys, fields:[...rightNames.keys()].filter(f=>!keys.includes(f)), excluded:[], identities};
   }
   const { keys, fields, excluded, identities } = layout();
-  if (mapping.kind!=='names' && mapping.pairs.some(p=>p.conversion && keys.includes(p.left)))
-    throw new ComparisonError('主键和业务键必须同型，不能使用类型转换。');
+  const codec=comparisonKeyCodec(mapping,keys);
   if (mapping.kind==='partial' && !fields.length) throw new ComparisonError('请在业务键以外至少配对一个普通列。');
   const names = new Set([...keys, ...fields, ...identities?.left ?? [], ...identities?.right ?? []]);
   if ([...names].some(name => unsafeName.test(name))) throw new ComparisonError('列名含不支持的字符。');
   active();
-  return { a, b, ca, cb, active, check, verifyMatch, keys, fields, excluded, identities, rightNames,
+  return { a, b, ca, cb, active, check, verifyMatch, keys, fields, excluded, identities, rightNames, codec,
     unverified:snapshot?.verified===false };
 }
 
@@ -190,7 +189,7 @@ export async function listComparisonFields(registry: ConnectionRegistry, left: T
 export async function compareLargeTables(registry: ConnectionRegistry, left: TransferTable, right: TransferTable,
   mapping:ComparisonMapping, match: ComparisonMatch, ignored: string[], job: IoJob, guard: () => void,
   approveExchange?: ApproveKeyExchange): Promise<ComparisonData> {
-  const { a, b, ca, cb, active, check, verifyMatch, keys, fields: ordinary, excluded, identities, rightNames, unverified } =
+  const { a, b, ca, cb, active, check, verifyMatch, keys, fields: ordinary, excluded, identities, rightNames, codec, unverified } =
     await comparisonPlan(registry, left, right, mapping, match, job, guard);
   const targetName=(name:string)=>rightField(rightNames,name);
   const rightKeys=keys.map(targetName);
@@ -207,6 +206,9 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
   const rightFields=fields.map(targetName);
   const conversions=mappedConversions(mapping);
   const checkConverted=await conversionTargets(b,cb,mapping,job.signal);
+  active();
+  const checkReverse=await validateDestinations(a,ca,[...codec.rules].map(([key,rule])=>
+    ({left:key,right:key,conversion:rule.inverse})),job.signal);
   active();
   const signature = JSON.stringify([definition(ca), definition(cb)]);
   const initial = await captureScope(registry,a.table,b.table,[ca,cb],excluded,job.signal);
@@ -251,7 +253,7 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
           assertBusinessKey(row, localKeys, columns, a.type);
           rowId(row, primary);
         }
-        const key = rowId(row, localKeys);
+        const key = codec.id(row,index===0?'left':'right',localKeys,index===0?checkConverted:checkReverse);
         // Validate even one-sided records. Retain only the originals so later
         // conflict checks and reports have the exact source and target values.
         for (const {name,source,read} of validate) {
@@ -289,7 +291,7 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
       const labels=keys.map((key,i)=>key===rightKeys[i]?key:key+' → '+rightKeys[i]);
       granted = await approveExchange?.(a.table,b.table,labels) === true;
       active();
-      if (!granted) throw new ComparisonError('未允许跨连接核验业务键，已停止对比。');
+      if (!granted) throw new ComparisonError('未允许跨连接核验匹配键，已停止对比。');
       await verifyMatch(job.signal);
     }
     await assertAbsent(registry, side === 'left' ? b.table : a.table, side==='left'?rightKeys:keys, rows, job.signal, active);
@@ -297,9 +299,8 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
   }
   async function save(status: DifferenceType, row: Row, different: string[] = [], other?: Row) {
     const key = Object.fromEntries(keys.map((name,i) => [name, row[status==='right'?rightKeys[i]:name]]));
-    if (identities && status !== 'changed') {
-      const opposite=rightNames && status==='left'
-        ? Object.fromEntries(rightKeys.map((name,i)=>[name,key[keys[i]]])) : key;
+    if ((identities || codec.rules.size) && status !== 'changed') {
+      const opposite=codec.opposite(key,status,status==='left'?rightKeys:keys);
       missing[status].push(opposite);
       if (missing[status].length === 100) await verifyMissing(status);
     }
@@ -317,7 +318,7 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
       for await (const rows of lhs.blocks(part)) {
         active();
         for (const row of rows) {
-          const id = rowId(row, keys);
+          const id = codec.id(row,'left');
           if (pending.has(id)) throw new ComparisonError(identities ? '左方业务键重复，已停止对比。' : duplicate);
           pending.set(id, row);
         }
@@ -326,7 +327,7 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
       for await (const rows of rhs.blocks(part)) {
         active();
         for (const row of rows) {
-          const id = rowId(row, rightKeys);
+          const id = codec.id(row,'right',rightKeys);
           if (seen.has(id)) throw new ComparisonError(identities ? '右方业务键重复，已停止对比。' : duplicate);
           seen.add(id);
           const l = pending.get(id);

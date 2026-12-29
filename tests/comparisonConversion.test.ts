@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import type {ComparisonColumn,ComparisonConversion,ComparisonEngine,ComparisonMappingChoices} from '../src/shared/types/rowComparison';
-import {conversionFor,conversionValue,sameConversion,compileConversion} from '../src/shared/utils/comparisonConversion';
+import {conversionFor,conversionValue,sameConversion,compileConversion,comparisonKeyCodec} from '../src/shared/utils/comparisonConversion';
 import {ComparisonError} from '../src/shared/utils/comparisonRows';
 import {resolveMapping} from '../src/main/io/comparisonMapping';
 
@@ -49,10 +49,26 @@ describe('异构字段无损转换',()=>{
     expect(conversionFor('mysql',col('timestamp(3)'),col('timestamp(6)'))).toBeUndefined();
     expect(conversionFor('postgresql',col('time(6) with time zone'),col('time(3) with time zone'))).toBeUndefined();
   });
-  it('不把键、近似数、日期、时间、定长文本、枚举、数组或未知声明直接转成文本',()=>{
+  it('匹配键双向核对声明范围，保留复合键的其他分量和 64 位整数精度',()=>{
+    const codec=(from:string,to:string)=>comparisonKeyCodec({kind:'pairs',key:'primary',stamp:'s',
+      pairs:[{left:'shop',right:'store'},{left:'sku',right:'code',conversion:rule('mysql',from,to)}]},['shop','sku']);
+    const {id,opposite}=codec('bigint unsigned','varchar(30)');
+    const large='18446744073709551615';
+    const left=id({shop:2,sku:large},'left');
+    expect(id({store:2,code:large},'right',['store','code'])).toBe(left);
+    expect(id({store:1,code:large},'right',['store','code'])).not.toBe(left);
+    expect(opposite({shop:1,sku:'7'},'right')).toEqual({shop:1,sku:7});
+    for (const sku of [null,'','  ','007','-0','18446744073709551616','-1',7])
+      expect(()=>id({shop:1,sku},'right')).toThrow(ComparisonError);
+    expect(()=>codec('tinyint','int').id({shop:1,sku:128},'right')).toThrow(ComparisonError);
+    expect(()=>codec('varchar(2)','int').id({shop:1,sku:100},'right')).toThrow(ComparisonError);
+    expect(()=>codec('decimal(4,1)','decimal(6,2)')).toThrow(ComparisonError);
+  });
+  it('不混用主键与普通列，不把近似数、日期、时间、定长文本、枚举、数组或未知声明直接转成文本',()=>{
     for (const engine of ['mysql','sqlite','postgresql'] as const) {
       expect(conversionFor(engine,col('int'),col('INT'))).toBeUndefined();
-      expect(conversionFor(engine,col('int','id',true),col('bigint','id',true))).toBeUndefined();
+      expect(conversionFor(engine,col('int','id',true),col('bigint','id',true))?.kind).toBe('integer');
+      expect(conversionFor(engine,col('int','id',true),col('bigint','id',false))).toBeUndefined();
       for (const t of ['real','float','double precision','date','timestamp(6)','bigint[]','char(2)','USER-DEFINED',
         'varchar(0)','numeric','decimal(7,9)','integer identity','int(2)','int unsigned extra','boolean','ARRAY',"enum('a')"]) {
         expect(conversionFor(engine,col(t),col('text'))).toBeUndefined();

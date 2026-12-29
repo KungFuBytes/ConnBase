@@ -436,8 +436,9 @@ try {
   const allow = field('允许类型转换');
   assert.ok(!await allow.isChecked());
   assert.equal(await field('右方列 title').locator('option[value=amount]').count(),0);
-  await allow.check();
   assert.equal(await field('右方列 tenant').locator('option[value=id]').count(),0);
+  await allow.check();
+  assert.match(await field('右方列 tenant').locator('option[value=id]').innerText(),/转换/);
   assert.equal(await field('右方列 title').locator('option[value=tenant]').count(),0);
   await field('右方列 title').selectOption('amount');
   await field('右方列 note').selectOption('memo');

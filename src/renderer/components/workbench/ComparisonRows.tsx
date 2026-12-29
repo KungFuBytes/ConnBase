@@ -16,7 +16,9 @@ function values(row: ComparedRow, side: 'left' | 'right', keyLabel: string, mapp
   const record = row[side];
   if (!record) return row.status === 'uncertain' ? '尚未读到' : '无此' + keyLabel;
   if (!row.different.length && (!mapping || mapping.kind === 'names')) return JSON.stringify(record);
-  const names = row.different.length ? row.different : Object.keys(record);
+  const convertedKeys = mapping && mapping.kind !== 'names'
+    ? mapping.pairs.filter(p => p.conversion && Object.hasOwn(row.key, p.left)).map(p => p.left) : [];
+  const names = row.different.length ? [...convertedKeys, ...row.different] : Object.keys(record);
   return names.map(field => fieldLabel(field, mapping) + ' = ' + JSON.stringify(record[field])).join('\n');
 }
 

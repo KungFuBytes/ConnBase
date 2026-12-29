@@ -70,6 +70,24 @@ it('lists both physical column names and the key mapping without the host stamp'
   expect(xml(data)).not.toContain('private-proof');
 });
 
+it('exports both original identifiers for converted matches and rejects a mismatched key',async()=>{
+  const create=()=>comparisonWorkbook({...summary,keys:['id'],match:{kind:'primary'},
+    fields:['note'],mapping:{kind:'pairs',key:'primary',stamp:'proof',pairs:[
+      {left:'id',right:'code',conversion:{engine:'sqlite',from:'INTEGER',to:'TEXT',kind:'integerToText'}},
+      {left:'note',right:'memo'},
+    ]},counts:{left:0,right:0,changed:1,same:0},leftRows:1,rightRows:1},left,right,filter,1);
+  const record=(id:string):ComparedRow=>({key:{id:42},status:'changed',different:['note'],
+    left:{id:42,note:'new'},right:{id,note:'old'}});
+  const report=create();
+  report.add(record('42'));
+  const rows=await readSheet(Buffer.from(report.finish()));
+  expect(rows[0].at(-1)).toBe('右方匹配键原值');
+  expect(rows[1][1]).toBe('{"id":42}');
+  expect(rows[1].at(-1)).toBe('{"code":"42"}');
+  expect(()=>create().add(record('0042'))).toThrow(ComparisonError);
+  expect(()=>create().add(record('43'))).toThrow(ComparisonError);
+});
+
 const pricePairs = [
   { left: 'id', right: 'id' },
   { left: 'note', right: 'memo' },

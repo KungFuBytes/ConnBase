@@ -6,7 +6,7 @@ import {
 import { Alert, Button, DialogBody, DialogFooter, Field, Input, Select } from '../../design-system';
 import { ComparisonRows, fieldLabel, fieldLabelParts } from './ComparisonRows';
 import { OmittedColumns } from './ComparisonMappingEditor';
-import { mappedConversions } from '../../../shared/utils/comparisonConversion';
+import { comparisonKeyCodec, mappedConversions } from '../../../shared/utils/comparisonConversion';
 
 export type Selection = Map<string, ComparedRow>;
 export const sameList = (items: string[], expected: string[]) => Array.isArray(items) && items.length === expected.length &&
@@ -20,6 +20,7 @@ export function validPage(page: ComparisonPage, report: ComparisonSummary, selec
   if (deleting ? (report.match.kind !== 'primary' || !!report.sync.disabled || !!report.excluded.length ||
     !Array.isArray(page.deleteIds) || page.deleteIds.length !== page.rows.length) : page.deleteIds !== undefined) return false;
   const columns = [...report.keys, ...report.fields];
+  const codec = comparisonKeyCodec(report.mapping, report.keys);
   const conversions = mappedConversions(report.mapping);
   for (const name of report.ignored) conversions.delete(name);
   return page.rows.every((row, i) => {
@@ -42,6 +43,12 @@ export function validPage(page: ComparisonPage, report: ComparisonSummary, selec
     // The page carries the raw values. Compare them using the same target type
     // as the host before offering a converted field for an update.
     try {
+      if (codec.rules.size) {
+        const side = row.status === 'right' ? 'right' : 'left';
+        if (!row[side] || report.keys.some(k => !Object.hasOwn(row.key, k) || row.key[k] !== row[side]![k])) return false;
+        const identity = codec.id(row.key, side);
+        if (row.status === 'changed' && (!row.right || codec.id(row.right, 'right') !== identity)) return false;
+      }
       for (const [name, convert] of conversions) {
         const a = row.status === 'right' ? undefined : convert.left(row.left?.[name]);
         const b = row.status === 'left' ? undefined : convert.right(row.right?.[name]);
@@ -56,7 +63,7 @@ export function validPage(page: ComparisonPage, report: ComparisonSummary, selec
     const { left, right } = row;
     return !!left && report.keys.every(k => Object.hasOwn(row.key, k) && row.key[k] === left[k]) &&
       columns.every(k => Object.hasOwn(left, k) && left[k] !== undefined) &&
-      (row.status === 'left' ? !right : !!right && report.keys.every(k => row.key[k] === right[k]) &&
+      (row.status === 'left' ? !right : !!right && (codec.rules.size > 0 || report.keys.every(k => row.key[k] === right[k])) &&
         columns.every(k => Object.hasOwn(right, k) && right[k] !== undefined) &&
         !!row.different.length);
   });
@@ -271,6 +278,11 @@ export function SyncReview({ plan, match, mapping, ignored, left, right, table, 
           <Button size="sm" disabled={index + 1 === plan.rows.length} onClick={() => setIndex(index + 1)}>下一条</Button>
         </div>
         <p className="select-text font-mono-code">完整{keyLabel} {JSON.stringify(row.key)}</p>
+        {item.action === 'update' && mapping.kind !== 'names' &&
+          mapping.pairs.some(p => p.conversion && Object.hasOwn(row.key, p.left)) &&
+          <p className="select-text font-mono-code">右方{keyLabel}原值 {JSON.stringify(Object.fromEntries(
+            mapping.pairs.filter(p => Object.hasOwn(row.key, p.left)).map(p => [p.right, row.right![p.left]])
+          ))}</p>}
         <table className="cbui-table table-fixed" aria-label="同步写入值">
           <thead><tr>
             <th className="w-1/4">{mapping.kind !== 'names' ? '左方列 → 右方写入列' : '写入字段'}</th>

@@ -4,6 +4,7 @@ import {comparisonRightName,differenceTypes,syncSelectionLimit,type ComparedRow,
   type LargeComparisonResult} from '../../shared/types/rowComparison';
 import type {TransferTable} from '../../shared/types/transfer';
 import {ComparisonError,rowId} from '../../shared/utils/comparisonRows';
+import {comparisonKeyCodec} from '../../shared/utils/comparisonConversion';
 import type {ConnectionRegistry} from '../drivers/registry';
 import {ProductionDeclined} from '../ipc/production';
 import {assertAbsent} from './comparisonKeys';
@@ -112,9 +113,11 @@ export class SelectedDelete {
         requireValid(await this.exchange?.(left,right,[...summary.keys],'delete')===true,'未授权跨连接核对主键，没有删除。');
         verify();
       }
+      const codec=comparisonKeyCodec(summary.mapping,summary.keys);
+      const sourceKeys=chosen.map(row=>codec.opposite(row.key,'right'));
       const absent=async()=>{
         try {
-          await assertAbsent(this.registry,left,summary.keys,chosen.map(r=>r.key),job.signal,verify);
+          await assertAbsent(this.registry,left,summary.keys,sourceKeys,job.signal,verify);
         } catch {
           verify();
           throw new ComparisonError('左方已存在所选主键或无法确认缺失，已停止删除。');

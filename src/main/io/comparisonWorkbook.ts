@@ -1,7 +1,7 @@
 import { comparisonLabels, differenceTypes, type ComparedRow, type ComparisonSummary, type DifferenceFilter } from '../../shared/types/rowComparison';
 import type { TransferTable } from '../../shared/types/transfer';
 import { canonical, ComparisonError, rowId } from '../../shared/utils/comparisonRows';
-import { mappedConversions } from '../../shared/utils/comparisonConversion';
+import { comparisonKeyCodec, mappedConversions } from '../../shared/utils/comparisonConversion';
 import { textWorkbook, WorkbookError } from './textWorkbook';
 
 function tableName(table: TransferTable) {
@@ -77,7 +77,7 @@ function build(summary: ComparisonSummary, left: TransferTable, right: TransferT
   const {mapping}=summary;
   ensure(mapping.kind==='names' || mapping.kind==='pairs' || mapping.kind==='partial');
   const conversions=mappedConversions(mapping);
-  ensure(keys.every(key=>!conversions.has(key)));
+  const codec=comparisonKeyCodec(mapping,keys);
   const targets=new Map<string,string>();
   if (mapping.kind!=='names') {
     ensure(mapping.key===summary.match.kind && mapping.pairs.length===names.length);
@@ -96,9 +96,10 @@ function build(summary: ComparisonSummary, left: TransferTable, right: TransferT
     }
   }
   const book = textWorkbook();
-  const write = book.worksheet('差异报告', [13, 42, 24, 34, 16, 34, 16, 30, 30, ...(targets.size?[24]:[])]);
+  const write = book.worksheet('差异报告', [13, 42, 24, 34, 16, 34, 16, 30, 30, ...(targets.size?[24]:[]),
+    ...(codec.rules.size?[42]:[])]);
   write(['状态', '匹配键', '字段名', '左值', '左类型', '右值', '右类型', '左库表', '右库表',
-    ...(targets.size?['右方字段名']:[])]);
+    ...(targets.size?['右方字段名']:[]), ...(codec.rules.size?['右方匹配键原值']:[])]);
   const a = tableName(left), b = tableName(right);
   const scope = book.worksheet('对比范围', [22, 76]);
   scope(['项目', '范围']);
@@ -144,11 +145,13 @@ function build(summary: ComparisonSummary, left: TransferTable, right: TransferT
     ensure((mode === 'differences' || mode === status) && remaining[status] > 0 && seen.size < matched);
     ensure((status === 'right' ? row.left === undefined : !!row.left) &&
       (status === 'left' ? row.right === undefined : !!row.right));
-    const identity = rowId(row.key, keys);
+    ensure(rowId(row.key,keys)===rowId(row.left??row.right!,keys));
+    const identity = codec.id(row.key,status==='right'?'right':'left');
     ensure(Object.keys(row.key).length === keys.length && !seen.has(identity));
-    for (const side of [row.left, row.right]) {
+    for (const name of ['left','right'] as const) {
+      const side=row[name];
       if (!side) continue;
-      ensure(rowId(side, keys) === identity && fields.every(f => Object.hasOwn(side, f)));
+      ensure(codec.id(side,name) === identity && fields.every(f => Object.hasOwn(side, f)));
     }
     const delta: string[] = [];
     for (const f of fields) {
@@ -161,11 +164,14 @@ function build(summary: ComparisonSummary, left: TransferTable, right: TransferT
       (status !== 'changed' || delta.length));
     // Use only the public comparison projection, never enumerate private row identities.
     const key = '{' + keys.map(k => JSON.stringify(k) + ':' + losslessJson(row.key[k])).join(',') + '}';
+    const rightKey=codec.rules.size && row.right
+      ? '{'+keys.map(k=>JSON.stringify(targets.get(k)!)+':'+losslessJson(row.right![k])).join(',')+'}' : '';
     const detail = status === 'changed' ? delta : fields;
     for (const field of detail.length ? detail : [undefined]) {
       write([comparisonLabels[status], key, field ?? '（仅匹配键）',
         ...cell(row.left, field), ...cell(row.right, field), a, b,
-        ...(targets.size?[field===undefined?'（仅匹配键）':targets.get(field)!]:[])]);
+        ...(targets.size?[field===undefined?'（仅匹配键）':targets.get(field)!]:[]),
+        ...(codec.rules.size?[rightKey]:[])]);
     }
     seen.add(identity);
     remaining[status]--;

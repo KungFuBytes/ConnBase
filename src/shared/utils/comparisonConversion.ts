@@ -1,6 +1,6 @@
 import {canPairColumns, type ComparisonColumn, type ComparisonConversion, type ComparisonEngine,
   type ComparisonMapping} from '../types/rowComparison';
-import {ComparisonError} from './comparisonRows';
+import {ComparisonError,rowId} from './comparisonRows';
 import {temporalConverter} from './comparisonTemporal';
 
 type Integer = {family:'integer'; bits:number; unsigned:boolean};
@@ -44,9 +44,14 @@ function declaration(engine:ComparisonEngine,type:string):Declaration|undefined 
   }
 }
 
+export function isKeyConversion(spec:ComparisonConversion) {
+  return ['integer','text','integerToText','textToInteger'].includes(spec.kind);
+}
+
 export function conversionFor(engine:ComparisonEngine,left:ComparisonColumn,right:ComparisonColumn):ComparisonConversion|undefined {
-  if (!['mysql','postgresql','sqlite'].includes(engine) || left.primaryKey || right.primaryKey || canPairColumns(left,right)) return;
-  return conversionSpec(engine,engine,left.type,right.type);
+  if (!['mysql','postgresql','sqlite'].includes(engine) || left.primaryKey!==right.primaryKey || canPairColumns(left,right)) return;
+  const spec=conversionSpec(engine,engine,left.type,right.type);
+  return left.primaryKey && spec && !isKeyConversion(spec) ? undefined : spec;
 }
 
 function conversionSpec(origin:ComparisonEngine,engine:ComparisonEngine,from:string,to:string):ComparisonConversion|undefined {
@@ -147,4 +152,64 @@ export function mappedConversions(mapping:ComparisonMapping) {
   if (mapping.kind!=='names') for (const {left,conversion} of mapping.pairs)
     if (conversion) conversions.set(left,compileConversion(conversion));
   return conversions;
+}
+
+// Both sides must be representable in both declarations, including keys that
+// exist on only one side. Keep the original typed keys in the spool and reports.
+function keyRule(spec:ComparisonConversion) {
+  if (!isKeyConversion(spec)) return reject('匹配键仅支持可逆的整数和文本转换');
+  const forward=compileConversion(spec);
+  const inverse=transferRule(spec.engine,spec.engine,spec.to,spec.from)!;
+  const check=(raw:unknown,back:unknown)=>{
+    if (raw==null || (typeof raw==='string' && !raw.trim()) || String(raw)!==String(back))
+      return reject('匹配键为空或不能还原原值');
+  };
+  return {
+    inverse:inverse.spec,
+    left(raw:unknown) {
+      const value=forward.left(raw);
+      check(raw,inverse.convert(value));
+      return value;
+    },
+    reverse(raw:unknown) {
+      const value=inverse.convert(raw);
+      check(raw,forward.left(value));
+      return value;
+    },
+    right:forward.right,
+  };
+}
+
+export function comparisonKeyCodec(mapping:ComparisonMapping,keys:string[]) {
+  const rules=new Map<string,ReturnType<typeof keyRule>>();
+  if (mapping.kind!=='names') for (const {left,conversion} of mapping.pairs)
+    if (conversion && keys.includes(left)) rules.set(left,keyRule(conversion));
+  type Row=Record<string,unknown>;
+  return {
+    rules,
+    id(row:Row,side:'left'|'right',names=keys,validate?:(name:string,value:unknown)=>void) {
+      if (!rules.size) return rowId(row,names);
+      const values=keys.map((key,i)=>{
+        const raw=row[names[i]],rule=rules.get(key);
+        if (!Object.hasOwn(row,names[i])) return reject(invalid);
+        if (!rule) return [key,raw];
+        try {
+          const opposite=side==='left'?rule.left(raw):rule.reverse(raw);
+          validate?.(key,opposite);
+          return [key,side==='left'?opposite:rule.right(raw)];
+        } catch (error) {
+          if (!(error instanceof ComparisonError)) throw error;
+          throw new ComparisonError((side==='left'?'左方':'右方')+'匹配列「'+names[i]+'」'+error.message);
+        }
+      });
+      return rowId(Object.fromEntries(values),keys);
+    },
+    // Input uses the public left-hand labels, even for a right-only row.
+    opposite(key:Row,side:'left'|'right',targetNames=keys) {
+      return Object.fromEntries(keys.map((name,i)=>{
+        const rule=rules.get(name);
+        return [targetNames[i],rule?(side==='left'?rule.left(key[name]):rule.reverse(key[name])):key[name]];
+      }));
+    },
+  };
 }

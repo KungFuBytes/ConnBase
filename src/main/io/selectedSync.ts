@@ -1,7 +1,7 @@
 import {createHmac,randomBytes,randomUUID} from 'node:crypto';
 import type {SqlBatch,SqlMergeObservation} from '../../../sdk/adapter';
 import {ComparisonError,rowId} from '../../shared/utils/comparisonRows';
-import {mappedConversions} from '../../shared/utils/comparisonConversion';
+import {comparisonKeyCodec,mappedConversions} from '../../shared/utils/comparisonConversion';
 import {comparisonRightName,syncSelectionLimit,differenceTypes,type ComparedRow,type LargeComparisonRequest,
   type LargeComparisonResult,type SelectedSyncPreview} from '../../shared/types/rowComparison';
 import type {TransferTable} from '../../shared/types/transfer';
@@ -53,8 +53,8 @@ function syncFields({summary:{mapping,keys,fields,ignored},identities}:Compariso
     [leftFields,rightFields].every(names=>new Set(names).size===names.length &&
       names.every(k=>typeof k==='string' && k.length)));
   const conversions=mappedConversions(mapping);
-  requireValid(keys.every(key=>!conversions.has(key)));
-  return {visible,leftFields,rightFields,targetKeys,rightName,conversions};
+  const codec=comparisonKeyCodec(mapping,keys);
+  return {visible,leftFields,rightFields,targetKeys,rightName,conversions,codec};
 }
 type SyncFields=ReturnType<typeof syncFields>;
 
@@ -101,7 +101,9 @@ export class SelectedSync {
             requireValid(Object.keys(row).length===expected.length &&
               expected.every(k=>Object.hasOwn(row,k) && scalar(row[k])),unusable);
           }
-          requireValid(keys.every(k=>item.key[k]===left[k] && (!right || left[k]===right[rightName(k)])),drift);
+          requireValid(keys.every(k=>item.key[k]===left[k]),drift);
+          const identity=layout.codec.id(left,'left');
+          requireValid(!right || identity===layout.codec.id(right,'right',keys.map(rightName)),drift);
           const key=sqlKey(left,keys);
           requireValid(!normalized.has(key),unusable);
           normalized.add(key);

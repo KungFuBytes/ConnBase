@@ -572,7 +572,7 @@ try {
       dialog.showSaveDialog=async(_owner,options)=>({canceled:false,
         filePath:options.defaultPath.endsWith('.xlsx') ? path+'.xlsx' : path});
       dialog.showMessageBox=async(win,opts)=>{
-        if(opts.title!=='跨连接业务键核验') return original(win,opts);
+        if(opts.title!=='跨连接匹配键核验') return original(win,opts);
         if(opts.cancelId!==0 || opts.defaultId!==0) throw Error('Unsafe default key transfer');
         globalThis.exchangePrompts.push(opts.detail);
         return {response:globalThis.allowExchange?1:0};

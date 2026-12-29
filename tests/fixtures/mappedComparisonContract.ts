@@ -10,7 +10,7 @@ import { conversionFor } from '../../src/shared/utils/comparisonConversion';
 import { ComparisonError } from '../../src/shared/utils/comparisonRows';
 
 export async function checkMappedComparison(registry: ConnectionRegistry, connectionId: string, database: string,
-    restricted?: string, section: 'all' | 'complete' | 'partial' | 'conversion' | 'temporal' = 'all') {
+    restricted?: string, section: 'all' | 'complete' | 'partial' | 'conversion' | 'temporal' | 'keys' = 'all') {
   const { config, tunnel } = registry.getSession(connectionId);
   if (config.env !== 'local' || config.readOnly || !config.connectorId || tunnel ||
       (config.type !== 'sqlite' && (!['mysql','postgresql'].includes(config.type) ||
@@ -60,6 +60,107 @@ export async function checkMappedComparison(registry: ConnectionRegistry, connec
   };
 
   const text = config.type === 'sqlite' ? 'TEXT' : 'VARCHAR(40)';
+  async function convertedKeys() {
+    const readMapping=async(key:'primary'|'unique')=>{
+      const info=await run({action:'mapping',requestId:randomUUID(),left,right});
+      if(info.kind!=='mapping')throw Error('Missing key declarations');
+      const fields=(side:typeof info.left)=>side.filter(c=>key==='primary'||!c.primaryKey);
+      const other=fields(info.right);
+      const pairs=fields(info.left).map((source,i)=>{
+        const dest=other[i];
+        const conversion=conversionFor(info.engine,source,dest);
+        return {left:source.name,right:dest.name,...(conversion && {conversion})};
+      });
+      return {kind:'pairs' as const,key,pairs,stamp:info.stamp};
+    };
+    await query('CREATE TABLE '+a+' (region INT NOT NULL,sku INT NOT NULL,cost INT,PRIMARY KEY(region,sku))');
+    await query('CREATE TABLE '+b+' (tenant INT NOT NULL,code '+text+' NOT NULL,price INT,PRIMARY KEY(tenant,code))');
+    await query('INSERT INTO '+a+' VALUES(1,7,23),(1,8,42),(2,7,6)');
+    await query("INSERT INTO "+b+" VALUES(1,'7',19),(1,'9',20),(2,'7',6)");
+    const compare=async()=>{
+      const mapping=await readMapping('primary');
+      expect(mapping.pairs[1].conversion?.kind).toBe('integerToText');
+      const result=await run({action:'compare',requestId:randomUUID(),left,right,mapping,match:{kind:'primary'},ignored:[]});
+      if(result.kind!=='report')throw Error('Expected key conversion report');
+      return result;
+    };
+    const report=await compare();
+    expect(report.counts).toEqual({left:1,right:1,changed:1,same:1});
+    const data=await page(report.token);
+    const update=data.rows.findIndex(r=>r.status==='changed');
+    const insert=data.rows.findIndex(r=>r.status==='left');
+    expect(data.rows[update]).toMatchObject({key:{region:1,sku:7},left:{sku:7},right:{sku:'7'},different:['cost']});
+    const plan=await preview(report.token,[data.rowIds[insert]!,data.rowIds[update]!],['cost']);
+    if(plan.kind!=='syncPreview')throw Error('Missing converted key preview');
+    expect(plan.rows[0]).toMatchObject({action:'insert',converted:{sku:'8'}});
+    expect(plan.rows[1]).toEqual({action:'update',id:data.rowIds[update],fields:['cost']});
+    expect(await apply(report.token,plan.approval)()).toMatchObject({kind:'synced',insert:1,update:1});
+    expect(await query('SELECT * FROM '+b+' ORDER BY tenant,code')).toEqual([
+      {tenant:1,code:'7',price:23},{tenant:1,code:'8',price:42},{tenant:1,code:'9',price:20},{tenant:2,code:'7',price:6},
+    ]);
+    const planDelete=async()=>{
+      const next=await compare();
+      expect(next.counts).toEqual({same:3,right:1,left:0,changed:0});
+      const extra=await page(next.token);
+      expect(next.deletion?.disabled).toBeUndefined();
+      expect(extra.deleteIds?.[0]).toBeTruthy();
+      const removal=await run({action:'deletePreview',requestId:randomUUID(),token:next.token,selected:[extra.deleteIds![0]!]});
+      if(removal.kind!=='deletePreview')throw Error('Missing delete review');
+      return ()=>run({action:'deleteApply',requestId:randomUUID(),token:next.token,approval:removal.approval,
+        confirmRows:1,confirmTable:b});
+    };
+    const stale=await planDelete();
+    await query('INSERT INTO '+a+' VALUES (1,9,70)');
+    await expect(stale()).rejects.toThrow(/左方已存在/);
+    expect(await query("SELECT price FROM "+b+" WHERE code='9'")).toEqual([{price:20}]);
+    await query('DELETE FROM '+a+' WHERE region=1 AND sku=9');
+    expect(await (await planDelete())()).toEqual({kind:'deleted',deleted:1});
+    expect((await compare()).counts).toEqual({same:3,right:0,left:0,changed:0});
+    await query("INSERT INTO "+b+" VALUES (1,'007',77)");
+    await expect(compare()).rejects.toThrow(/前导零/);
+    await drop();
+
+    // Independent internal IDs and a compound unique index. Updates must
+    // locate by the existing right primary key, never the converted SKU.
+    await query('CREATE TABLE '+a+' (id INT PRIMARY KEY,region INT NOT NULL,sku '+text+' NOT NULL,cost INT)');
+    await query('CREATE TABLE '+b+' (target_id INT PRIMARY KEY,tenant INT NOT NULL,code INT NOT NULL,price INT)');
+    await query('CREATE UNIQUE INDEX '+a+'_u ON '+a+' (region,sku)');
+    await query('CREATE UNIQUE INDEX '+b+'_u ON '+b+' (code,tenant)');
+    await query("INSERT INTO "+a+" VALUES (11,1,'7',23),(12,1,'8',15),(13,2,'7',6)");
+    await query("INSERT INTO "+b+" VALUES (501,1,7,20),(502,1,9,7),(503,2,7,6)");
+    const compareUnique=async()=>{
+      const business=await readMapping('unique');
+      const listed=await run({action:'keys',requestId:randomUUID(),left,right,mapping:business});
+      if(listed.kind!=='keys')throw Error('Missing unique keys');
+      expect(listed.options).toEqual([{fields:['region','sku'],leftIndex:a+'_u',rightIndex:b+'_u'}]);
+      return run({action:'compare',requestId:randomUUID(),left,right,mapping:business,
+        match:{kind:'unique',...listed.options[0],stamp:listed.stamp},ignored:[]});
+    };
+    const unique=await compareUnique();
+    if(unique.kind!=='report')throw Error('Missing unique comparison');
+    expect(unique.counts).toEqual({left:1,right:1,same:1,changed:1});
+    const result=await page(unique.token);
+    expect(JSON.stringify(result.rows)).not.toContain('target_id');
+    const changed=result.rows.findIndex(r=>r.status==='changed');
+    expect(result.rows[changed]).toMatchObject({key:{region:1,sku:'7'},left:{sku:'7'},right:{sku:7}});
+    const updateOnly=await preview(unique.token,[result.rowIds[changed]!],['cost']);
+    if(updateOnly.kind!=='syncPreview')throw Error('Missing update');
+    await apply(unique.token,updateOnly.approval)();
+    expect(await query('SELECT target_id,price FROM '+b+' ORDER BY target_id')).toEqual([
+      {target_id:501,price:23},{target_id:502,price:7},{target_id:503,price:6},
+    ]);
+    await query("UPDATE "+a+" SET sku='0007' WHERE id=11");
+    await expect(compareUnique()).rejects.toThrow(/前导零/);
+    if (config.type==='sqlite') {
+      await drop();
+      await query('CREATE TABLE '+a+' (region TEXT NOT NULL,sku INTEGER NOT NULL,cost INT,PRIMARY KEY(region,sku))');
+      await query('CREATE TABLE '+b+' (tenant TEXT COLLATE NOCASE NOT NULL,code TEXT NOT NULL,price INT,PRIMARY KEY(tenant,code))');
+      await query("INSERT INTO "+a+" VALUES ('Shop',7,14)");
+      await query("INSERT INTO "+b+" VALUES ('shop','7',12)");
+      await expect(compare()).rejects.toThrow(/排序规则/);
+      expect(await target()).toEqual([{tenant:'shop',code:'7',price:12}]);
+    }
+  }
   async function convertedMappings() {
     const sqlite = config.type === 'sqlite';
     const integer = config.type === 'postgresql' ? 'SMALLINT' : 'INT';
@@ -416,6 +517,7 @@ export async function checkMappedComparison(registry: ConnectionRegistry, connec
 
   try {
     if (section === 'temporal') return await temporalMappings();
+    if (section === 'keys') return await convertedKeys();
     if (section === 'conversion') return await convertedMappings();
     if (section !== 'partial') await completeMappings();
     if (section === 'complete') return;
