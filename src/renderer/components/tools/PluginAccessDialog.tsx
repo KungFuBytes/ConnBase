@@ -7,7 +7,7 @@ import {isEventService,isPanelService,serviceInfo} from '../../../shared/types/l
 import { Alert, Button, Dialog, DialogBody, DialogFooter } from '../../design-system';
 import { useAppStore } from '../../store/useAppStore';
 
-export const grantLabel=(channel:PluginGrant)=>isPanelService(channel)?serviceInfo[channel].label:channel.toUpperCase();
+export const grantLabel=(channel:PluginGrant)=>isPanelService(channel)?serviceInfo(channel).label:channel.toUpperCase();
 
 interface Props {
   tool: LocalTool;
@@ -57,7 +57,7 @@ export function PluginAccessDialog({tool, channels, access, busy, disabled, erro
               <b>{channel === 'ai' ? 'ConnBase AI' : label}</b>
               <span role="status" data-granted={enabled}>{enabled ? '已授权' : '未授权'}</span>
               {channel === 'ai' && <p>当前模型可以向插件发送文本并读取结果。</p>}
-              {isPanelService(channel) && <p>{serviceInfo[channel].detail}</p>}
+              {isPanelService(channel) && <p>{serviceInfo(channel).detail}</p>}
               {channel === 'mcp' && (enabled ? <code>{access.name}</code> : <p>允许外部 MCP 客户端发现并调用此工具。</p>)}
               {channel === 'cli' && (enabled ? <code>{command}</code> : <p>允许通过 connbase 命令行调用此工具。</p>)}
             </div>

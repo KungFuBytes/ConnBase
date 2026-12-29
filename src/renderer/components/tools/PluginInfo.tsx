@@ -119,7 +119,7 @@ export function ExtensionInfo({ extension }: { extension: PluginExtension }) {
   return <div className="px-info">
     <div className="cb-row ex-line">
       <span className="ex-tag" data-kind="active">{extensionLabel(extension)}</span>
-      {permissions.map(p => <span key={p} title={p} className="ex-tag">{isPanelService(p)?serviceInfo[p].label:permissionText[p] ?? p}</span>)}
+      {permissions.map(p => <span key={p} title={p} className="ex-tag">{isPanelService(p)?serviceInfo(p).label:permissionText[p] ?? p}</span>)}
       {!permissions.length && <span>未申请额外权限</span>}
     </div>
     {connectionBindings(extension).length>0 && <BindingRequirements extension={extension}/>}

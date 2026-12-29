@@ -211,7 +211,15 @@ export type PanelReady = {type:'connbase.ready';services:PanelService[]};
 export type EventService='events:connections'|'events:queries'|'events:ai'|'events:transfers'|'events:plugins';
 export type ClipboardService='clipboard:read'|'clipboard:write';
 export type FileService='files:read'|'files:write';
-export type PanelService='storage:local'|EventService|ClipboardService|FileService;
+export type NetworkService=`network:https://${string}`;
+export type PanelService='storage:local'|EventService|ClipboardService|FileService|NetworkService;
+export type PanelNetworkCommand={url:string} & ({method:'GET'|'HEAD'}|{method:'POST';body:string});
+export type PanelNetworkRequest={type:'connbase.network';id:string} & PanelNetworkCommand;
+export type PanelNetworkCancel={type:'connbase.networkCancel';id:string};
+export type PanelNetworkResponse={status:number;contentType:string;bytes:Uint8Array};
+export type PanelNetworkResult={value:PanelNetworkResponse|null;error?:never}|{error:string;value?:never};
+export type PanelNetworkReply={type:'connbase.networkResult';id:string} & PanelNetworkResult;
+export type PanelNetworkRevoked={type:'connbase.networkRevoked';service:NetworkService};
 export type PanelFileCommand=
   | {op:'pick';multiple:boolean}
   | {op:'read';handle:string;offset:number;length?:number}

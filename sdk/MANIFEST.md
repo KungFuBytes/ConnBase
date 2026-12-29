@@ -45,6 +45,9 @@
 | 工作区事件 | `events:connections`、`events:queries`、`events:transfers`、`events:ai`、`events:plugins` | 分别授权和订阅。接收模型任务状态不会赋予 AI 调用工具的权限。 |
 | 剪贴板 | `clipboard:read`、`clipboard:write` | 读写分别授权，每次操作需要用户确认。 |
 | 本地文件 | `files:read`、`files:write` | 读取用户选择的文件或确认拖入的文件夹，分块保存到用户指定的位置。只对当前面板的临时文件标识有效。 |
+| [受限联网](../docs/PLUGIN_API_1_3.md#面板受限联网) | `network:https://api.github.com` 等 | 每个来源单独授权，每次请求前需确认。最多 64 个不同的 HTTPS 来源。 |
+
+用 `node cli.cjs init repo --network` 生成示例。使用小写 ASCII 公网域名，省略尾斜杠与默认端口。非默认端口视作不同来源。禁止通配符、凭据、路径、查询、片段、IP 和本地保留后缀。JSON Schema 用于检查结构和格式，打包前用 CLI 核对来源数量、内容及顺序。
 
 不使用面板服务时省略 `services` 和对应权限。空数组、重复值、未知服务、缺少面板、权限增减或顺序不符均会被拒绝。用 `node cli.cjs init settings --panel-state`、`node cli.cjs init monitor --observe`、`node cli.cjs init note --clipboard` 或 `node cli.cjs init transfer --files` 生成示例，使用 `node cli.cjs check transfer` 核验声明与权限顺序。
 

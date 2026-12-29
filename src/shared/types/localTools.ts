@@ -29,9 +29,9 @@ export interface ToolBinding {
   access:'summary'|'schema'|'rows'|'plan'|'routine';
 }
 
-import type {PanelService,EventService} from '../../../sdk';
+import type {PanelService,EventService,NetworkService} from '../../../sdk';
 export type {PanelService,EventService} from '../../../sdk';
-export const serviceInfo:Record<PanelService,{label:string;detail:string}>={
+const fixedServices:Record<Exclude<PanelService,NetworkService>,{label:string;detail:string}>={
   'storage:local':{label:'面板存储',detail:'允许这个版本的面板在本机保存和读取最多 16 KiB 的设置。仅此插件包可用，撤销会关闭面板并保留已存内容。'},
   'events:connections':{label:'连接事件',detail:'连接打开、失败、断开和隧道中断，只含临时会话编号。'},
   'events:queries':{label:'查询事件',detail:'SQL 工作台的执行状态、语句序号和耗时，不含 SQL、参数、结果或报错原文。'},
@@ -43,8 +43,18 @@ export const serviceInfo:Record<PanelService,{label:string;detail:string}>={
   'files:read':{label:'读取文件',detail:'面板可分块读取你选中的文件，或确认拖入的文件和文件夹。会提供文件名、大小和文件夹内的相对路径。'},
   'files:write':{label:'保存文件',detail:'每次在系统对话框中选择保存位置。完成后替换所选文件，取消保留原文件。'},
 };
+// Canonical ASCII DNS names only. No credentials, path, suffix matching or redundant default port.
+const networkOrigin=/^network:https:\/\/(?=.{1,253}(?::|$))(?:(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?!(?:local|localhost|internal|localdomain|home|lan|arpa|onion|invalid|test)(?::|$))[a-z]{2,63}(?::(?!443$)(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$/;
+export function isNetworkService(value:unknown):value is NetworkService{
+  return typeof value==='string' && value.length<=275 && networkOrigin.test(value);
+}
+export function serviceInfo(service:PanelService){
+  if(isNetworkService(service))return {label:'访问 '+service.slice(8),
+    detail:'每次请求前确认完整网址和发送内容。该站点可收到你批准发送的数据。撤销将中止当前请求。'};
+  return fixedServices[service];
+}
 export function isPanelService(value:unknown):value is PanelService{
-  return typeof value==='string' && Object.hasOwn(serviceInfo,value);
+  return typeof value==='string' && (Object.hasOwn(fixedServices,value) || isNetworkService(value));
 }
 export function isEventService(value:unknown):value is EventService{
   return isPanelService(value) && value.startsWith('events:');
@@ -56,8 +66,8 @@ export function isFileService(value:unknown):value is import('../../../sdk').Fil
   return value==='files:read' || value==='files:write';
 }
 export function validPanelServices(items:unknown):items is PanelService[]{
-  return Array.isArray(items) && items.length>0 && items.length<=Object.keys(serviceInfo).length &&
-    new Set(items).size===items.length && Array.from(items).every(isPanelService);
+  return Array.isArray(items) && items.length>0 && items.length<=Object.keys(fixedServices).length+64 &&
+    new Set(items).size===items.length && Array.from(items).every(isPanelService) && items.filter(isNetworkService).length<=64;
 }
 export function panelServices(ext?:PluginExtension):PanelService[]{
   const runtime=ext?.runtime;

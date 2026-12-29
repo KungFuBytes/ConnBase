@@ -36,7 +36,7 @@ function deferred<T>(){
 const bounds={x:100,y:100,width:600,height:400};
 async function fixture(native=false,observe=false){
   const tool:LocalTool={...extensionBase,author:'Example',enabled:true,filter:{},scriptHash:'a'.repeat(64),
-    extension:{runtime:native?runtimes.stdio:observe?{...runtimes.quickjs,services:['events:queries','events:plugins','clipboard:read','files:read']}:runtimes.quickjs,ui:true,ai:false}};
+    extension:{runtime:native?runtimes.stdio:observe?{...runtimes.quickjs,services:['events:queries','events:plugins','clipboard:read','files:read','network:https://api.example.org']}:runtimes.quickjs,ui:true,ai:false}};
   const done=deferred<{result:string}>(),answer=deferred<boolean>();
   const scripts={run:vi.fn((_request:{requestId:string})=>done.promise),cancel:vi.fn()};
   const lookup=vi.fn(()=>tool);
@@ -58,6 +58,33 @@ async function fixture(native=false,observe=false){
   const hide=()=>panels.place(owner,token,null);
   return {panels,tool,lookup,scripts,confirm,answer,done,window,parent,owner,token,mount,view,sender,run,show,hide,handlers,pin};
 }
+
+it('restricts network IPC to the active trusted wrapper and revokes one declared origin',async()=>{
+  expect((await fixture()).handlers.has('panels:network')).toBe(false);
+  const f=await fixture(false,true);
+  Object.assign(f.window,{isFocused:()=>true,isVisible:()=>true});
+  const call=f.handlers.get('panels:network')!;
+  const event={sender:f.sender,senderFrame:f.sender.mainFrame};
+  const get={method:'GET',url:'https://api.example.org/'};
+  expect(()=>call(event,'a',get)).toThrow();
+  f.show();
+  expect(()=>call(event,'a',get)).toThrow();
+  f.sender.isFocused=()=>true;
+  expect(()=>call({...event,senderFrame:{}},'a',get)).toThrow();
+  expect(()=>call(event,'a',{...get,headers:{}})).toThrow();
+  expect(()=>call(event,'a',{...get,url:'https://other.example.org/'})).toThrow();
+  f.pin.mockReturnValueOnce(()=>false);
+  expect(await call(event,'a',get)).toHaveProperty('error');
+  f.panels.revokeNetwork('other','network:https://api.example.org');
+  f.panels.revokeNetwork(f.tool.id,'network:https://other.example.org');
+  expect(f.sender.send).not.toHaveBeenCalledWith('panels:networkRevoked',expect.anything());
+  f.panels.revokeNetwork(f.tool.id,'network:https://api.example.org');
+  expect(f.sender.send).toHaveBeenCalledWith('panels:networkRevoked','network:https://api.example.org');
+  f.hide();
+  expect(()=>call(event,'a',get)).toThrow();
+  f.panels.closeAll();
+  expect(()=>call(event,'a',get)).toThrow();
+});
 
 it('blocks hidden and untrusted file requests and only notifies the affected panel of revocation',async()=>{
   const plain=await fixture();

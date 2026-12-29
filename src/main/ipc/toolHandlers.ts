@@ -15,7 +15,7 @@ import { ProtocolHost } from '../plugins/protocolHost';
 import { requireValid } from '../tools/localToolPackage';
 import { resolveMembers } from '../plugins/extensionProgram';
 import { supportsGrant, type PluginGrant, type ProtocolProfile, type ScriptRequest } from '../../shared/types/pluginScript';
-import {isClipboardService,isEventService,isFileService,isPanelService,serviceInfo} from '../../shared/types/localTools';
+import {isClipboardService,isEventService,isFileService,isNetworkService,isPanelService,serviceInfo} from '../../shared/types/localTools';
 import { pluginCatalog } from '../../shared/plugins/catalog';
 import { app, dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import type { ConnectionRegistry } from '../drivers/registry';
@@ -167,6 +167,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
         return;
       }
       if(isFileService(channel))return panels.revokeFiles(id,channel);
+      if(isNetworkService(channel))return panels.revokeNetwork(id,channel);
       if(isClipboardService(channel))return;
       if(channel==='storage:local'){
         panels.closeTool(id);
@@ -195,14 +196,14 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     };
     try {
       verify();
-      const label=isPanelService(channel)?serviceInfo[channel].label:{ai:'ConnBase AI',mcp:'MCP 客户端',cli:'ConnBase CLI'}[channel];
-      const detail=isPanelService(channel)?serviceInfo[channel].detail:channel==='ai'
+      const label=isPanelService(channel)?serviceInfo(channel).label:{ai:'ConnBase AI',mcp:'MCP 客户端',cli:'ConnBase CLI'}[channel];
+      const detail=isPanelService(channel)?serviceInfo(channel).detail:channel==='ai'
         ? '模型可传入文本，执行结果会返回给当前模型。请先确认模型和插件可信。'
         : '持有本机桥接令牌的调用方可通过此入口传入文本并获取执行结果，无需逐次确认。';
       const scope=tool.script==='mysql-binlog'
         ? '\n插件还可读取桥接允许的 MySQL 连接中指定页的 Binlog 事件元数据，包括库表名、操作和位置。'
         : members.length ? '\n将按顺序调用 '+members.map(p=>p.id+' v'+p.version).join('、')+'。' : '';
-      const title=isEventService(channel)?'允许此插件订阅'+label+'？':
+      const title=isNetworkService(channel)?'允许插件申请'+label+'？':isEventService(channel)?'允许此插件订阅'+label+'？':
         isClipboardService(channel) || isFileService(channel)?'允许此插件申请'+label+'？':
         channel==='storage:local'?'允许插件在本机保存面板设置？':'允许 '+label+' 调用此插件？';
       const notice=isEventService(channel)?'\n授权范围为本工作区所有连接。面板打开期间可在后台接收，关闭即停止。':'';

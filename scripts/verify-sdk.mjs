@@ -211,6 +211,7 @@ try {
     observe:['observe',['index.mjs','panel.html']],
     clipboard:['clipboard',['index.mjs','panel.html']],
     files:['files',['index.mjs','panel.html']],
+    network:['network',['index.mjs','panel.html']],
     protocol: ['protocol',['index.mjs']],
     pipeline: ['pipeline',[]],
     stdio: ['stdio',['main.go']],
@@ -228,6 +229,24 @@ try {
       writeFileSync(file,JSON.stringify(spec));
     }
     const dir = JSON.parse(cli('check',folder));
+    if(runtime==='network'){
+      assert.deepEqual(dir.services,['network:https://api.github.com']);
+      assert.deepEqual(dir.permissions,['ui:panel',...dir.services]);
+      const path=join(tmp,folder,'manifest.json');
+      const original=readFileSync(path,'utf8');
+      const spec=JSON.parse(original);
+      for(const bad of ['network:https://*.example.org','network:https://site.example.org/','network:http://site.example.org']){
+        spec.extension.runtime.services=[bad];
+        spec.permissions=['ui:panel',bad];
+        writeFileSync(path,JSON.stringify(spec));
+        assert.throws(()=>cli('check',folder),/面板服务/);
+      }
+      spec.extension.runtime.services=['network:https://other.example.org'];
+      spec.permissions=dir.permissions;
+      writeFileSync(path,JSON.stringify(spec));
+      assert.throws(()=>cli('check',folder),/权限清单/);
+      writeFileSync(path,original);
+    }
     if(runtime==='files'){
       assert.deepEqual(dir.services,['files:read','files:write']);
       assert.deepEqual(dir.permissions,['ui:panel',...dir.services]);

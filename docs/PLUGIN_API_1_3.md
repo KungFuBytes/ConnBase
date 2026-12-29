@@ -141,6 +141,28 @@ parent.postMessage({type:"connbase.storage", id:"reset", op:"delete", key:"inden
 
 宿主从当前包推导存储范围。工作台和独立窗口在获授权后共享同一包的已保存设置，输入和运行结果仍各自保留。未授权、隐藏、停用、锁定、换包时无法继续访问。撤销会关闭面板，保留已保存的设置。数据由本机系统安全存储加密。仅用于界面偏好，禁止保存凭据或业务数据。该服务不会开放任意文件访问、网络、跨包读取或外部调用。
 
+### 面板受限联网
+
+用 `node cli.cjs init repo --network` 生成[公开仓库概览](../examples/sdk/network/panel.html)。在无连接绑定的 QuickJS 或 Wasm 面板中，为每个站点分别声明来源。
+
+```json
+{
+  "permissions": ["ui:panel", "network:https://api.github.com"],
+  "extension": {
+    "runtime": {"type": "quickjs", "entry": "index.mjs", "services": ["network:https://api.github.com"]},
+    "ui": true,
+    "ai": false
+  }
+}
+```
+
+- 最多 64 个不重复的 HTTPS 来源。用小写 ASCII 公网域名，至少两段，顶级域名只含字母，省略默认端口 443。非默认端口须显式声明。拒绝通配符、IP、国际化域名编码、本地保留后缀、用户名、密码、路径、尾斜杠、查询参数和片段。CLI、桌面及商城核对权限值和顺序。
+- 在面板获得焦点时通过点击或键盘触发。用户先在「调用权限」授权该来源，再逐次核对方法、完整网址和待发送的文本。选取消不会开始域名解析。禁止在网址或正文中放入账号、密钥、用户数据或本地路径。原生请求不使用用户浏览器的 Cookie、登录凭据或插件指定的请求头。面板自身的直接联网仍被禁止。
+- 发送 `parent.postMessage({type:"connbase.network",id:"repo-1",method:"GET",url:"https://api.github.com/repos/KungFuBytes/ConnBase"},"*")`。网址是最多 1024 个可打印 ASCII 字符的规范 HTTPS URL，允许路径和查询，拒绝凭据、片段、反斜杠、空格和需要规范化的路径。GET 与 HEAD 不传正文。POST 必须带 `body` 字符串，使用 UTF-8 纯文本，最多 2048 字节。一个实例同时只处理一次请求。
+- 只连接经核验的公网解析结果。任一结果落入受限地址段则拒绝，连接时固定已核验的 IP，使用原域名验证 TLS 证书。拒绝重定向、压缩响应和未返回 `Access-Control-Allow-Origin: *` 的站点。确认后最多等待 15 秒，响应正文最多 1 MiB。
+- 收到 `connbase.networkResult` 时核对 `event.source === parent` 和请求 id。成功时 `value` 含 `status`、`contentType` 和 `bytes`（Uint8Array）。自行检查状态码、解码并验证结构，用 `textContent` 显示。原生确认取消时 `value` 为 null，失败时仅有 `error` 说明原因。
+- 用 `parent.postMessage({type:"connbase.networkCancel",id:"repo-1"},"*")` 取消对应操作。隐藏、关闭、锁定和撤权都会中断进行中的请求。撤权另发 `{type:"connbase.networkRevoked",service:"network:https://api.github.com"}`。丢弃旧结果，更新授权提示。中断不能收回已经发出的数据。
+
 ### 面板文件传输
 
 用 `node cli.cjs init transfer --files` 生成[文件分块复制](../examples/sdk/files/panel.html)。无连接绑定的 QuickJS 或 Wasm 面板可在 `runtime.services` 中声明 `files:read`、`files:write` 中的一项或两项，在 `permissions` 的 `ui:panel` 后依次列出。用户在「调用权限」分别授权。读取时由用户选择文件或确认拖入项目，保存时由用户选择目标。插件只能提交建议文件名，不能指定本机路径。

@@ -2,6 +2,7 @@ import { ipcRenderer } from 'electron';
 import { scriptLimits } from '../../shared/types/pluginScript';
 import {isClipboardCommand} from '../../shared/utils/panelClipboard';
 import {dropBridge,installPanelFiles} from './panelFileBridge';
+import {installPanelNetwork} from './panelNetworkBridge';
 import type {PanelEventBatch,PanelUnsubscribed,PanelService} from '../../../sdk';
 import type { AppSettings } from '../../shared/types/workspace';
 import styles from '../../../design-system/connbase.css';
@@ -52,6 +53,7 @@ if (process.isMainFrame) window.addEventListener('DOMContentLoaded', async () =>
     const {html,theme,services}:{html:string;theme:Theme;services:PanelService[]}=await ipcRenderer.invoke('panels:load');
     const storage=services.includes('storage:local');
     installPanelFiles(frame,services);
+    installPanelNetwork(frame,services);
     const outstanding=new Map<string,{subscription:string;batch:string}>();
     ipcRenderer.on('panels:events',(_event,data:PanelEventBatch|PanelUnsubscribed)=>{
       if(data.type==='connbase.events')outstanding.set(data.service,{subscription:data.subscription,batch:data.batch});
