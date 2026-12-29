@@ -162,6 +162,12 @@ export function PluginSpec({ item }: { item: LocalTool }) {
     <span>签名驱动</span><b className="cb-row"><DbIcon type={connector.driver} size={16}/>{driverLabel(connector.driver)}</b>
     <span>连接方式</span><code>{transportLabel(connector)}</code>
     <span>扩展能力</span><b>{capabilityLabel(connector) || '未声明'}</b>
+    {connector.profile.filesystems?.map(f=><Fragment key={'files-'+f.id}>
+      <span>文件服务</span>
+      <span className="break-all"><b>{f.label}</b> · {f.capabilities.map(k=>({
+        read:'浏览',write:'写入',rename:'重命名',mkdir:'建目录',delete:'删除'
+      })[k]).join('、')}<br/><code>{f.rootUri}</code></span>
+    </Fragment>)}
     {connector.profile.actions?.map(a=><Fragment key={'action-'+a.id}>
       <span>连接器操作</span>
       <b className="break-all">{a.label} · {a.when==='create'?'新建':a.when==='edit'?'编辑':'新建和编辑'}

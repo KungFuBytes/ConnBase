@@ -23,9 +23,10 @@ const templates = new Map([
   ['--files','files'],
   ['--network','network'],
   ['--browser','browser'],
+  ['--filesystem','filesystem'],
 ]);
 const usage = `ConnBase SDK 1.3
-  node cli.cjs init <目录> [--binlog|--wasm|--panel|--panel-state|--observe|--clipboard|--files|--network|--browser|--protocol|--pipeline|--stdio|--query-data|--bound-tool|--workbench|--estimated-plan|--routine-info]
+  node cli.cjs init <目录> [--binlog|--wasm|--panel|--panel-state|--observe|--clipboard|--files|--network|--browser|--filesystem|--protocol|--pipeline|--stdio|--query-data|--bound-tool|--workbench|--estimated-plan|--routine-info]
   node cli.cjs check <目录或 .cbp>
   node cli.cjs pack <目录> <输出.cbp>
   node cli.cjs run <目录或 .cbp> [输入.json]`;
@@ -68,7 +69,7 @@ async function main() {
     const template=join(__dirname,'templates',name);
     const files=await readdir(template);
     await mkdir(path);
-    for (const file of ['manifest.json','index.mjs','index.wasm','panel.html','uppercase.wat','main.go']) {
+    for (const file of ['manifest.json','index.mjs','index.wasm','panel.html','uppercase.wat','main.go','driver.cjs','demo.cjs']) {
       if (files.includes(file)) await copyFile(join(template,file),join(path,file),constants.COPYFILE_EXCL);
     }
     console.log('已创建 '+path+'，发布前请修改清单中的 id、名称和描述。');
@@ -126,6 +127,7 @@ async function main() {
     driver:tool.connector?.driver, capabilities:tool.connector?.profile.capabilities,
     fields:tool.connector?.profile.fields?.map(({key,type,label})=>({key,type,label})),
     actions:tool.connector?.profile.actions,
+    filesystems:tool.connector?.profile.filesystems,
     deviceModels:tool.extension?.runtime.type==='protocol' ? tool.extension.runtime.deviceModels : undefined,
     bytes:archive.byteLength,sha256},null,2));
 }

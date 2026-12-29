@@ -1,3 +1,4 @@
+import {fileTab,defaultFiles} from '../workbench/fileTab';
 import { UpdateCenter } from './UpdateCenter';
 import React, { useState } from 'react';
 import {
@@ -41,6 +42,7 @@ export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityO
   const sidebarTab = useAppStore(s => s.sidebarTab);
   const sidebarVisible = useAppStore(s => s.sidebarVisible);
   const setSidebarTab = useAppStore(s => s.setSidebarTab);
+  const plugins=useAppStore(s=>s.plugins);
   const connections = useAppStore((s) => s.connections);
   const statuses = useAppStore((s) => s.statuses);
   const selectedConnectionId = useAppStore((s) => s.selectedConnectionId);
@@ -57,6 +59,7 @@ export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityO
 
   const canCreate = useAppStore(s => s.plugins.some(p => p.available && (p.kind === 'connector' || p.kind === 'protocol')));
   const activeConn = connections.find((c) => c.id === selectedConnectionId);
+  const files=activeConn && defaultFiles(activeConn,plugins);
   const activeStatus = activeConn ? statuses[activeConn.id] : undefined;
 
   const handleNewQuery = () => {
@@ -64,6 +67,7 @@ export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityO
       openConnectionModal(null);
       return;
     }
+    if(files)return void openTab(fileTab(activeConn,files));
     if (isSqlDb(activeConn.type)) {
       const dbName = sqlTrees[activeConn.id]?.databases[0]?.name || activeConn.database;
       openTab(
@@ -141,7 +145,7 @@ export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityO
         {!agentPanelOpen && page === 'workbench' && <>
           <button aria-pressed={sidebarVisible} onClick={toggleSidebar} title="折叠或展开侧边栏"><PanelLeft /></button>
           {canCreate && <button onClick={() => openConnectionModal(null)} title="新建连接 (Ctrl+N)"><Plus /></button>}
-          {activeStatus?.status === 'connected' && <button onClick={handleNewQuery} title="新建查询 (Ctrl+T)"><Terminal /></button>}
+          {activeStatus?.status === 'connected' && <button onClick={handleNewQuery} title={files?'浏览文件 (Ctrl+T)':'新建查询 (Ctrl+T)'}><Terminal /></button>}
         </>}
         <button className="cb-find" title="快速跳转 (Ctrl+K)" onClick={() => setCommandPaletteOpen(true)}><Search /><span>快速跳转</span><kbd>Ctrl K</kbd></button>
         {isElectronAvailable() && <button type="button" title="安全与隐私" aria-label="安全与隐私" onClick={onSecurityOpen}>

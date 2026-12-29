@@ -34,7 +34,24 @@ import type {
   RedisScanResponse,
 } from '../src/shared/types/nosql';
 
+import type {VirtualContent, VirtualEntry, VirtualMutation} from './index';
+export type FilesystemIdentity={providerId:string;connectionId:string};
+type FileTarget=FilesystemIdentity & {uri:string};
+export interface FilesystemProvider {
+  list(input:FileTarget & {limit:number;cursor?:string},signal:AbortSignal):Promise<{entries:VirtualEntry[];nextCursor?:string}>;
+  read(input:FileTarget & {maxBytes:number},signal:AbortSignal):Promise<VirtualContent>;
+  write?(input:FileTarget & {dataBase64:string;create:boolean;overwrite:boolean;etag?:string},signal:AbortSignal):Promise<VirtualMutation>;
+  createDirectory?(input:FileTarget,signal:AbortSignal):Promise<VirtualMutation>;
+  delete?(input:FileTarget & {recursive:boolean},signal:AbortSignal):Promise<VirtualMutation>;
+  rename?(input:FilesystemIdentity & {sourceUri:string;targetUri:string;overwrite:boolean},signal:AbortSignal):Promise<VirtualMutation>;
+}
+export interface StorageAdapter extends BaseAdapter {
+  kind:'filesystem';
+  readonly filesystems:Record<string,FilesystemProvider>;
+}
+
 export interface BaseAdapter {
+  readonly filesystems?:Record<string,FilesystemProvider>;
   readonly capabilities?: Readonly<Record<string, unknown>>;
   connect(signal?: AbortSignal,host?:DriverInputHost): Promise<void>;
   disconnect(): Promise<void>;
@@ -292,7 +309,7 @@ export interface SshAdapter extends BaseAdapter {
   ): Promise<void>;
 }
 
-export type AnyDatabaseAdapter = SqlAdapter | MongoAdapter | RedisAdapter | EsAdapter | SshAdapter;
+export type AnyDatabaseAdapter = SqlAdapter | MongoAdapter | RedisAdapter | EsAdapter | SshAdapter | StorageAdapter;
 
 export function buildTlsOptions(ssl?: SSLConfig): Record<string, unknown> | undefined {
   if (!ssl || !ssl.enabled) return undefined;

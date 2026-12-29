@@ -9,7 +9,7 @@ import { extensionExamples } from './fixtures/toolPackage';
 
 const read = (file: string) => readFileSync(resolve(file), 'utf8');
 const examples = ['../plugins/connectors/mysql/manifest.json', 'orders-delete.json', 'sdk/text-stats/manifest.json', 'sdk/event-stats/manifest.json',
-  'orders-insert.json', 'orders-update.json', ...['uppercase','word-panel','panel-state','clipboard','files','network','browser','observe','protocol','pipeline','stdio','query-data','workbench','routine-info','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
+  'orders-insert.json', 'orders-update.json', ...['uppercase','filesystem','word-panel','panel-state','clipboard','files','network','browser','observe','protocol','pipeline','stdio','query-data','workbench','routine-info','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
 ].map(path => JSON.parse(read('examples/' + path)));
 
 it.each(['clipboard','files','network','browser','observe','panel-state','routine-info', 'estimated-plan', 'workbench', 'bound-tool', 'query-data'])('示例包 %s 与公开的源码一致', name => {
@@ -28,6 +28,16 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   const Ajv = createRequire(builder.resolve('app-builder-lib'))('ajv');
   const validate = new Ajv({ strict: true }).compile(JSON.parse(read('sdk/manifest.schema.json')));
   const [connector, filter, text, mysql] = examples;
+  const service=examples.find(item=>item.id==='example.filebox')!;
+  const profile=service.extension.runtime.profile;
+  const provider=profile.filesystems[0];
+  for(const filesystems of [undefined,[],[provider,provider],[{...provider,capabilities:['write']}],
+    [{...provider,rootUri:'file:///tmp/'}],[{...provider,capabilities:['read','chmod']}]]) {
+    const spec=structuredClone(service);
+    spec.extension.runtime.profile.filesystems=filesystems;
+    expect(validate(spec)).toBe(false);
+    expect(()=>parsePublishManifest(spec,Buffer.from('x'),undefined,'1'.repeat(64))).toThrow();
+  }
   for(const entry of [{type:'quickjs',entry:'index.mjs'},{type:'wasm',entry:'index.wasm'}]){
     const stored={...text,permissions:['ui:panel','storage:local'],
       extension:{ui:true,ai:false,runtime:{...entry,services:['storage:local']}}};
@@ -136,7 +146,8 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
     expect(validate(runtime(wasm,{views:invalid}))).toBe(false);
   }
   const documented = [...read('sdk/MANIFEST.md').matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map(m => JSON.parse(m[1]));
-  expect(documented).toHaveLength(4);
+  expect(documented).toHaveLength(5);
+  expect(documented.find(sample=>sample.id==='example.filebox')).toEqual(service);
   const regionFields=documented.find(sample=>sample.id==='example.regional-sql').extension.runtime.profile.fields;
   expect(regionFields).toHaveLength(6);
   expect(regionFields).toContainEqual({key:'clientCert',type:'file',label:'客户端证书',accept:['.pem','.crt']});

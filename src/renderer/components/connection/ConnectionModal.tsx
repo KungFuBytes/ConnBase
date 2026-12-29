@@ -599,7 +599,7 @@ function ConnectionForm() {
                           <Field className="col-span-12" label="API Key" hint="优先于账号密码。使用 HTTPS 需开启 SSL / TLS。">
                             {credential('apiKey', 'Base64 编码')}
                           </Field>
-                        ) : (
+                        ) : kind === 'filesystem' ? null : (
                           <>
                             <Field className={kind === 'mongodb' ? 'col-span-6' : 'col-span-12'} label={form.type === 'dameng' ? '默认模式' : '默认数据库'}>
                               <Input

@@ -13,6 +13,7 @@ export type TabKind =
   | 'es-index'
   | 'ssh-terminal'
   | 'sftp-browser'
+  | 'virtual-files'
   | 'ssh-sftp'
   | 'terminal';
 
@@ -34,6 +35,7 @@ export interface WorkspaceTab {
   esIndex?: string;
   redisDb?: number;
   sftpInitialPath?: string;
+  providerId?: string;
   initialSql?: string;
   scriptFile?: SqlScriptFile;
   dirty?: boolean;

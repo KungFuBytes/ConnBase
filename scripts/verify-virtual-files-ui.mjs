@@ -1,0 +1,292 @@
+// Run after pnpm build. Only a disposable test host trusts the in-memory signing identity.
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,sign} from 'node:crypto';
+import {cp,mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import {once} from 'node:events';
+import {tmpdir} from 'node:os';
+import {basename,dirname,join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {build} from 'esbuild';
+import {_electron} from 'playwright';
+import {createDemo} from '../examples/sdk/filesystem/demo.cjs';
+
+const root=resolve(fileURLToPath(new URL('../',import.meta.url)));
+const base=await realpath(tmpdir());
+const dir=await mkdtemp(join(base,'connbase-files-'));
+const profile=join(dir,'profile');
+const appDir=join(dir,'app'),out=join(appDir,'dist-electron');
+const require=createRequire(import.meta.url);
+const env={...process.env};
+for(const name of Object.keys(env))if(/^(?:CONNBASE_|NEXUS_|DEEPSEEK_|ELECTRON_RUN_AS_NODE|VITE_|NODE_OPTIONS)/i.test(name))delete env[name];
+const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+const trust=publicKey.export({type:'spki',format:'pem'});
+const temp=join(root,'release/qa/virtual-files');
+const demo=join(root,'examples/sdk/filesystem');
+const server=createDemo();
+const errors=[];
+let desktop,page;
+async function host() {
+  await mkdir(out,{recursive:true});
+  await mkdir(profile);
+  await writeFile(join(appDir,'package.json'),JSON.stringify({name:'connbase-files-check',main:'dist-electron/main.cjs',version:'2.0.0-beta.4'}));
+  await cp(join(root,'dist'),join(appDir,'dist'),{recursive:true});
+  for(const file of ['preload.cjs','panel-preload.cjs','sandbox.cjs'])await cp(join(root,'dist-electron',file),join(out,file));
+  await build({absWorkingDir:root,entryPoints:{main:'src/main/index.ts',pack:'src/main/tools/buildPackage.ts'},
+    bundle:true,platform:'node',target:'node22',format:'cjs',outdir:out,outExtension:{'.js':'.cjs'},
+    define:{__CONNBASE_UPDATE_ORIGIN__:'""',__CONNBASE_DIAGNOSTICS_ORIGIN__:'""'},external:['electron'],
+    plugins:[{name:'temporary-test-identity',setup(builder){
+      builder.onLoad({filter:/[\\/]driverTrust\.ts$/},()=>({loader:'ts',contents:'export const DRIVER_PUBLIC_KEY = '+JSON.stringify(trust)}));
+    }}]});
+  const {buildToolPackage}=require(join(out,'pack.cjs'));
+  const manifest=await readFile(join(demo,'manifest.json'));
+  const driver=await readFile(join(demo,'driver.cjs'));
+  const bytes=buildToolPackage(manifest,driver,undefined,sums=>sign(null,sums,privateKey));
+  await writeFile(join(dir,'filebox.cbp'),bytes);
+}
+async function start(){
+  desktop=await _electron.launch({executablePath:require('electron'),env,cwd:appDir,timeout:45000,
+    args:['--user-data-dir='+profile,'--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND',appDir]});
+  assert.equal(await realpath(await desktop.evaluate(({app})=>app.getPath('userData'))),profile);
+  page=await desktop.firstWindow({timeout:30000});
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.context().setOffline(true);
+  page.setDefaultTimeout(15000);
+  await page.getByText('连接工作台',{exact:true}).waitFor();
+}
+async function selectPackage(driver){
+  await desktop.evaluate(({dialog},file)=>{
+    const open=dialog.showOpenDialog;
+    dialog.showOpenDialog=async()=>{dialog.showOpenDialog=open;return {canceled:false,filePaths:[file]};};
+  },join(dir,driver+'.cbp'));
+}
+
+const btn=(name,scope=page)=>scope.getByRole('button',{name,exact:true});
+const modal=()=>page.getByRole('dialog');
+const tab=()=>page.getByRole('region',{name:'文件浏览器',exact:true});
+const click=async name=>btn(name,tab()).click();
+const file=()=>btn('notes.txt',tab());
+async function consent(yes=true){
+  await desktop.evaluate(({dialog},response)=>{
+    const real=dialog.showMessageBox;
+    dialog.showMessageBox=async(...args)=>{
+      dialog.showMessageBox=real;
+      const opts=args.at(-1);
+      if(!opts.title.includes('文件服务')||opts.defaultId!==0||opts.cancelId!==0||!opts.detail.includes('example.filebox'))
+        throw Error('Unexpected approval');
+      return {response};
+    };
+  },yes?1:0);
+}
+async function action(name){
+  await consent();
+  await btn(name,modal()).click();
+  await modal().waitFor({state:'hidden'});
+  await page.getByText('操作已完成。',{exact:true}).waitFor();
+  await file().waitFor();
+}
+async function storage(method,input){
+  const reply=await fetch('http://127.0.0.1:'+server.address().port+'/files',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({method,input:{providerId:'work',connectionId:'external',...input}})});
+  return reply.json();
+}
+try{
+  await mkdir(temp,{recursive:true});
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  await host();
+  await start();
+  await selectPackage('filebox');
+  await page.evaluate(async()=>{
+    const api=window.nexusApi.tools;
+    const {tool,token}=await api.preview();
+    if(tool.connector.profile.filesystems.length!==2)throw Error('Profile mismatch');
+    await api.install(token);
+    if(!(await api.verifyPackage(tool.id,tool.version)).signed)throw Error('Signature mismatch');
+  });
+  await page.reload();
+  await page.locator('.cb-engines [data-connector="example.filebox"]').click();
+  const field=name=>modal().getByLabel(name,{exact:true});
+  await field('连接名称').fill('临时资料库');
+  await field('主机地址').fill('127.0.0.1');
+  await field('端口').fill(String(server.address().port));
+  assert.equal(await field('默认数据库').count(),0);
+  await btn('测试连接',modal()).click();
+  await modal().getByText(/测试通过|连接成功|测试成功/).first().waitFor();
+  await btn('保存并连接',modal()).click();
+  await tab().waitFor();
+  await consent(false);
+  await click('授权浏览');
+  await tab().getByText('已取消浏览。').waitFor();
+  assert.equal(await file().count(),0);
+  await consent();
+  await click('授权浏览');
+  await file().waitFor();
+  console.log('PASS isolated signed driver, loopback connection, initial denial and explicit read approval');
+  await btn('docs',tab()).press('Enter');
+  await btn('guide.txt',tab()).waitFor();
+  await click('上一级');
+  await file().waitFor();
+  await click('加载更多');
+  await click('mark.png');
+  const image=modal().getByRole('img');
+  await image.waitFor();
+  await image.evaluate(img=>img.decode());
+  assert.equal(await image.evaluate(img=>img.naturalWidth),1);
+  await page.keyboard.press('Escape');
+  await modal().waitFor({state:'hidden'});
+  await tab().screenshot({path:join(temp,'file-list.png')});
+  await click('notes.txt');
+  const contents=()=>field('文件内容');
+  assert.match(await contents().inputValue(),/第一版/);
+  await contents().fill('新的内容\n已保存');
+  await consent(false);
+  await btn('保存修改',modal()).click();
+  await modal().getByText('本次操作已取消。').waitFor();
+  const uri='box://work/notes.txt';
+  const read=async()=>Buffer.from((await storage('read',{uri,maxBytes:200})).dataBase64,'base64').toString();
+  assert.match(await read(),/第一版/);
+  await action('保存修改');
+  assert.equal(await read(),'新的内容\r\n已保存');
+  console.log('PASS directory, keyboard, pagination, PNG bytes and UTF-8 CRLF edit, native cancel and independent HTTP read');
+  await click('notes.txt');
+  await contents().fill('不能覆盖');
+  const updated=await storage('write',{uri,overwrite:true,create:false,dataBase64:Buffer.from('其他连接').toString('base64')});
+  assert.equal(updated.success,true);
+  await consent();
+  await btn('保存修改',modal()).click();
+  await modal().getByText(/文件可能已变化/).waitFor();
+  assert.equal(await read(),'其他连接');
+  assert.equal(await contents().inputValue(),'不能覆盖');
+  await page.keyboard.press('Escape');
+  await btn('放弃修改',modal()).click();
+  await click('刷新');
+  await file().waitFor();
+  console.log('PASS conflicting update rejected, local editor retained and external version preserved');
+
+  await click('新建文件');
+  await field('名称').fill('计划 #1.txt');
+  await contents().fill('待办');
+  await action('创建文件');
+  await click('加载更多');
+  await click('重命名 计划 #1.txt');
+  await field('新名称').fill('项目清单.txt');
+  await action('重命名');
+  await click('加载更多');
+  await click('删除 项目清单.txt');
+  await action('删除');
+  await click('新建目录');
+  await field('名称').fill('临时资料');
+  await action('创建目录');
+  await click('加载更多');
+  await btn('临时资料',tab()).waitFor();
+  await click('删除 docs');
+  await field('递归删除目录和所有内容').check();
+  await action('删除');
+  assert.equal(await btn('docs',tab()).count(),0);
+  console.log('PASS create, Unicode rename, file delete, directory creation and explicit recursive removal');
+  await desktop.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1024,660));
+  await page.locator('[title="切换深色主题"],[title="切换浅色主题"]').first().click();
+  await click('加载更多');
+  await btn('临时资料',tab()).waitFor();
+  const longName='验收'.repeat(96)+'.txt';
+  const longEntry=await storage('write',{uri:'box://work/'+encodeURIComponent(longName),create:true,overwrite:false,dataBase64:'YQ=='});
+  assert.equal(longEntry.success,true);
+  await click('刷新');
+  await click('加载更多');
+  await btn(longName,tab()).waitFor();
+  await btn(longName,tab()).press('Enter');
+  assert.equal(await contents().inputValue(),'a');
+  assert.ok(await modal().evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await page.keyboard.press('Escape');
+  await modal().waitFor({state:'hidden'});
+  assert.ok(await tab().evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await tab().screenshot({path:join(temp,'file-list-small.png')});
+  await btn('参考资料').click();
+  await consent();
+  await click('授权浏览');
+  await btn('guide.txt',tab()).waitFor();
+  assert.equal(await btn('新建文件',tab()).count(),0);
+  await click('guide.txt');
+  assert.equal(await field('文本预览').inputValue(),'只读参考资料');
+  assert.equal(await btn('保存修改',modal()).count(),0);
+  await page.keyboard.press('Escape');
+  await click('撤销访问');
+  await btn('授权浏览',tab()).waitFor();
+  assert.equal(await btn('guide.txt',tab()).count(),0);
+  await btn('项目文件').click();
+  await file().waitFor();
+  await click('撤销访问');
+  assert.equal(await file().count(),0);
+
+  await consent();
+  await click('授权浏览');
+  await file().waitFor();
+  const [serve]=server.listeners('request');
+  // Hold one real read until its HTTP client closes. A cancelled read cannot open a stale editor.
+  server.off('request',serve);
+  const received=new Promise(resolve=>{
+    server.once('request',(req,res)=>{
+      server.on('request',serve);
+      req.resume();
+      resolve({closed:new Promise(done=>res.once('close',done))});
+    });
+  });
+  const timeout=async task=>{
+    let timer;
+    try{return await Promise.race([task,new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(Error('client did not cancel the loopback request')),5000);
+    })]);}finally{clearTimeout(timer);}
+  };
+  await click('notes.txt');
+  const {closed}=await timeout(received);
+  await click('撤销访问');
+  await timeout(closed);
+  await btn('授权浏览',tab()).waitFor();
+  assert.equal(await modal().count(),0);
+  await btn('关闭标签页 项目文件 · 临时资料库').click();
+  await btn('项目文件').click();
+  await btn('授权浏览',tab()).waitFor();
+  assert.equal(await file().count(),0);
+  await consent();
+  await click('授权浏览');
+  await file().waitFor();
+  console.log('PASS abort in-flight HTTP read on revoke, no stale editor or reused grant after reopen');
+  await page.keyboard.press('Control+n');
+  await modal().getByText('新建 文件柜 连接',{exact:true}).waitFor();
+  await field('连接名称').fill('只读复核');
+  await field('主机地址').fill('127.0.0.1');
+  await field('端口').fill(String(server.address().port));
+  await modal().getByRole('checkbox',{name:/只读模式/}).check();
+  await btn('保存并连接',modal()).click();
+  await tab().getByText('项目文件 · 只读复核',{exact:true}).waitFor();
+  await btn('授权浏览',tab()).waitFor();
+  assert.equal(await file().count(),0);
+  await consent();
+  await click('授权浏览');
+  await file().waitFor();
+  assert.equal(await btn('新建文件',tab()).count(),0);
+  await click('notes.txt');
+  assert.equal(await field('文本预览').inputValue(),'其他连接');
+  await page.keyboard.press('Escape');
+  await click('撤销访问');
+  await btn('切换标签页 项目文件 · 临时资料库').click();
+  await file().waitFor();
+  assert.ok(await btn('新建文件',tab()).isVisible());
+  console.log('PASS read-only connection cannot edit even on writable provider, no grant crossing connections');
+  assert.deepEqual(errors,[]);
+  console.log('PASS long name, small window, both themes, two independent providers, read-only preview and separate revocation');
+}catch(error){
+  if(page&&!page.isClosed()){
+    console.log('Isolated test view', (await page.locator('body').innerText()).slice(-490));
+    await page.screenshot({path:join(temp,'last-error.png')});
+  }
+  throw error;
+}finally{
+  server.close();
+  await desktop?.close();
+  assert.equal(await realpath(dir),dir);
+  assert.equal(dirname(dir),base);
+  assert.ok(/^connbase-files-[a-zA-Z0-9]+$/.test(basename(dir)));
+  await rm(dir,{recursive:true,maxRetries:5,retryDelay:400});
+}

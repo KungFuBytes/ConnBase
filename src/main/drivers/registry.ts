@@ -1,3 +1,4 @@
+import {verifyProviders} from './virtualBrowser';
 import { requireDriverValues } from '../../shared/utils/driverFields';
 import { formActionFor, actionResponse } from './formActions';
 import { connectDriver, type DesktopInput } from './driverInput';
@@ -201,6 +202,7 @@ export class ConnectionRegistry {
       }
       task.adapter = candidate;
       if (task.adapter.kind !== plugin.profile.kind) throw new Error('连接器类型与签名清单不符');
+      verifyProviders(plugin.profile.filesystems,task.adapter.filesystems);
       for (const name of ['sql.safe-mutations','sql.cancel-query','sql.manual-transaction','sql.stream-rows','sql.committed-stream','sql.verified-append','sql.verified-merge','sql.verified-delete','sql.verified-replace','sql.verified-batch','sql.schema-cycle','sql.bound-query','sql.schema-session','sql.schema-create','sql.catalog-search','sql.routines']) {
         const declared = plugin.profile.capabilities.includes(name);
         const capability = task.adapter.capabilities?.[name];

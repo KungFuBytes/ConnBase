@@ -1,0 +1,49 @@
+{
+  "schemaVersion": "1.3",
+  "minAppVersion": "2.0.0-beta.4",
+  "kind": "connector",
+  "id": "example.filebox",
+  "version": "1.0.0",
+  "name": "文件柜",
+  "description": "本机临时文件服务，含可写工作区与只读参考目录",
+  "author": "ConnBase",
+  "targets": [],
+  "permissions": [],
+  "extension": {
+    "ui": false,
+    "ai": false,
+    "runtime": {
+      "type": "connector",
+      "driver": "filebox",
+      "defaultPort": 8426,
+      "profile": {
+        "kind": "filesystem",
+        "transport": "tcp",
+        "accentColor": "#157F75",
+        "capabilities": [],
+        "filesystems": [
+          {
+            "id": "work",
+            "label": "项目文件",
+            "rootUri": "box://work/",
+            "capabilities": [
+              "read",
+              "write",
+              "rename",
+              "mkdir",
+              "delete"
+            ]
+          },
+          {
+            "id": "reference",
+            "label": "参考资料",
+            "rootUri": "box://reference/",
+            "capabilities": [
+              "read"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

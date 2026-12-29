@@ -31,6 +31,7 @@ export function pluginTerms(item?: PackageInfo): string[] {
     const terms = [driver, driverLabel(driver), '连接器', ...(profile?.capabilities ?? [])];
     if (driver === 'postgresql') terms.push('pg');
     if (profile) terms.push(profile.transport);
+    for (const files of profile?.filesystems??[])terms.push('文件服务','filesystem',files.id,files.label);
     return terms;
   }
   if (item.extension) {

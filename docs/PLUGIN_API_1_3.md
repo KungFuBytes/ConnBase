@@ -75,17 +75,39 @@ CBP 是 ZIP 文件。根目录包含 `manifest.json`、声明的固定入口、�
 
 | 字段 | 约束 |
 | --- | --- |
-| kind | `sql`、`mongodb`、`redis`、`elasticsearch` 或 `ssh`，与适配器返回的 kind 一致 |
+| kind | `sql`、`mongodb`、`redis`、`elasticsearch`、`ssh` 或 `filesystem`，与适配器返回的 kind 一致 |
 | transport | 文件型 SQL 使用 `file` 和端口 0。SSH 使用 `ssh`，其余网络连接使用 `tcp`，端口为 1 至 65535 |
 | accentColor | `#` 后跟 6 位十六进制颜色 |
 | capabilities | 最多 16 个不重复的能力名，每个以小写字母开头，后续可用小写字母、数字、点和短横线，最长 64 字符 |
 | defaults | 可选，允许 `username`、`database`，各为 1 至 64 字符的默认文本 |
+| filesystems | 最多 8 个[虚拟文件服务](#虚拟文件服务)。`filesystem` 类型必填，其他类型可选。 |
 
 连接器将协议实现、第三方库和所需资源构建成单文件 CommonJS 入口，只允许外部引用 Node.js 内建模块。驱动导出 `createAdapter(config,host,port,tunneled)`。返回对象实现 SDK `driver.d.ts` 中的适配器契约。SSH 隧道服务额外声明 `ssh.tunnel` 并导出 `createSshTunnel`。
 
 需要复用 SSH 认证时，额外声明 `ssh.shared-tunnel` 和 `createSshHub`。主进程核对共享来源、指纹、环境和签名能力。连接器通过 `forward` 独立建立到每个目标的转发，关闭单条转发不得影响其他连接。[共享跳板机](共享跳板机.md)说明了用户授权和断线行为。隔离工具接收查询数据时，主进程提供[一次性数据快照](插件数据快照.md)，不开放连接句柄。
 
 签名是对 `checksums.json` 原始字节生成的 64 字节 Ed25519 签名。桌面使用固定公钥校验并复核归档摘要。驱动在桌面主进程中执行，能使用当前连接凭据和本机文件、网络权限。签名只验证来源和完整性，驱动没有沙箱隔离。具体开发、签名和验证步骤见[独立插件开发](独立插件开发.md)。
+
+### 虚拟文件服务
+
+签名连接器可在 [profile.filesystems](../sdk/MANIFEST.md#文件服务声明) 列出文件服务。`createAdapter` 返回的 `filesystems` 按服务标识映射到 [FilesystemProvider](../sdk/adapter.ts)。每个提供方须实现 `list` 和 `read`，其他方法须和各自的能力一致。宿主在测试连接和建连时核对服务标识与方法，连接器负责登录、保存远端状态和检查权限。普通工具和网页面板无法访问这些方法。
+
+每个方法接收请求对象和 `AbortSignal`，返回 Promise。请求均含 `providerId` 和 `connectionId`。只有在指定连接、文件服务和工作台标签页获准后才发出请求。方法超过 30 秒未完成时，宿主中止等待。断开、重连、锁定、撤销或关页使当前授权失效。服务应及时响应取消。已经生效的远端操作无法通过关闭窗口撤回。
+
+| 方法 | 除身份外的输入 | 返回及限制 |
+| --- | --- | --- |
+| `list` | `uri`、`limit`、可选 `cursor` | `{entries,nextCursor?}`，上限 100 项。末页省略游标。游标最多 1024 字符，同一次翻页中不能重复。空页不发游标。 |
+| `read` | `uri`、`maxBytes` | `{dataBase64,truncated,contentType?,etag?}`。返回的字节数不超过 `maxBytes`，未读完整时 `truncated` 为真。图片用实际 MIME 类型和原始字节。 |
+| `write` | `uri`、`dataBase64`、`create`、`overwrite`、可选 `etag` | 新建时只设置 `create: true`，目标存在时失败。覆盖时只设置 `overwrite: true`，目标不存在或版本不一致时失败。 |
+| `createDirectory` | `uri` | 需要 `mkdir`，仅创建当前目录的直接子目录。 |
+| `rename` | `sourceUri`、`targetUri`、`overwrite` | 同目录改名。替换已列出的同名文件还需删除权限和明确的覆盖选择。 |
+| `delete` | `uri`、`recursive` | 仅目录可选递归，未选择时必须拒绝删除非空目录。 |
+
+条目包含 `name`、`uri`、`kind`，可选非负安全整数 `size`、带时区的 ISO 8601 时间 `modifiedAt` 和不带参数的 `contentType`。`kind` 为 `file`、`directory`、`symlink` 或 `other`，后两种只显示。每个名称为单段，最长 255 个 UTF-16 代码单元，不能用 `.`、`..`、正反斜杠、首尾空白、控制或方向控制字符。URI 为当前目录地址加 `encodeURIComponent(name)`，目录再追加斜杠，最长 4096 字符。同一目录的名称不得跨页重复。每次浏览最多保留 10,000 项，最多 500 次追加翻页。
+
+读写内容采用带标准填充的 Base64，解码后最多 4 MiB。截断内容和无法识别的二进制内容不能通过文本编辑框保存。宿主只把最近一次完整读取的 `etag` 交给相应文件的覆盖请求，版本标记最多 1024 字符。未提供版本时先提示并发风险。驱动必须在远端原子核对版本，避免只在写入前另查一次。
+
+四种修改方法都返回 `{success,message?,entry?}`。如果附带条目，须符合目标地址和目录规则。失败时不直接展示驱动错误和消息。只读连接禁止修改，其他连接逐次显示操作和目标并默认取消。拒绝或冲突时保留当前编辑内容。写入结果不确定时先刷新检查，宿主不会自动重试。示例见[文件柜驱动](../examples/sdk/filesystem/driver.cjs)。
 
 ### 脚本与输出
 

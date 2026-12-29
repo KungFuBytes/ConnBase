@@ -27,6 +27,19 @@ try {
     import {BINLOG_READER, type BinlogReader} from './sdk/binlog';
     declare const driver: DriverModule;
     declare const adapter: SqlAdapter;
+    const storage: import('./sdk/driver').FilesystemProvider = {
+      async list({connectionId,providerId,uri,limit,cursor},signal){
+        signal.throwIfAborted();
+        return {entries:[{kind:'file',name:'notes',uri:uri+'notes'}]};
+      },
+      async read({maxBytes},signal){return {dataBase64:'',truncated:false};},
+      async write({uri,etag,create,overwrite,dataBase64}){return {success:true};},
+    };
+    const service: import('./sdk').FilesystemDeclaration = {
+      id:'team.files',rootUri:'demo://team/',label:'Team',capabilities:['read','write']
+    };
+    // @ts-expect-error Mutations must specify an overwrite policy.
+    storage.write!({providerId:service.id,connectionId:'a',uri:'demo://team/notes',create:true,dataBase64:''},new AbortController().signal);
     declare const reader: BinlogReader;
     const routines:NonNullable<NonNullable<SqlAdapter['capabilities']>['sql.routines']>=async (req,signal)=>{
       signal.throwIfAborted();
@@ -90,6 +103,32 @@ try {
   assert.ok(existsSync(join(sdk,'独立插件开发.md')));
   assert.equal(readdirSync(sdk,{recursive:true}).some(name=>/node_modules|\.pem$|\.key$|\.cbp$/i.test(name)),false);
   console.log('PASS external driver and Binlog capability declarations + runtime helpers');
+  cli('init','filebox','--filesystem');
+  const filebox=join(tmp,'filebox');
+  assert.deepEqual(readdirSync(filebox).sort(),['demo.cjs','driver.cjs','manifest.json']);
+  execFileSync(process.execPath,['-e',`
+    const assert=require('node:assert/strict');
+    const server=require('./demo.cjs').createDemo();
+    server.listen(0,'127.0.0.1',async()=>{
+      try{
+        const adapter=require('./driver.cjs').createAdapter({},'127.0.0.1',server.address().port,false);
+        await adapter.connect(new AbortController().signal);
+        const file=adapter.filesystems.work;
+        const id={providerId:'work',connectionId:'local'};
+        const page=await file.list({...id,uri:'box://work/',limit:10});
+        assert.ok(page.nextCursor);
+        const target={...id,uri:page.entries[1].uri};
+        const content=await file.read({...target,maxBytes:4});
+        assert.equal(content.truncated,true);
+        const put={...target,create:false,overwrite:true,etag:content.etag,dataBase64:'YQ=='};
+        assert.equal((await file.write(put)).success,true);
+        assert.equal((await file.write(put)).success,false);
+        assert.equal(adapter.filesystems.reference.write,undefined);
+        await adapter.disconnect();
+      }finally{server.close();}
+    });
+  `],{cwd:filebox,timeout:15000,windowsHide:true});
+  console.log('PASS generated filesystem connector and loopback example, pagination, truncation and conflict');
   cli('init','author');
   cli('check','author');
   writeFileSync(join(tmp,'author','index.mjs'),"export function run({text}) { return {type:'text', text:[...text].reverse().join('')} }");

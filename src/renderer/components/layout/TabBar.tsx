@@ -1,3 +1,4 @@
+import {fileTab,defaultFiles} from '../workbench/fileTab';
 import React from 'react';
 import {
   Braces,
@@ -41,6 +42,7 @@ function TabKindIcon({ kind }: { kind: TabKind|'plugin' }) {
       return <SearchCode className="w-3.5 h-3.5 text-cyan-400 shrink-0" />;
     case 'ssh-terminal':
       return <Terminal className="w-3.5 h-3.5 text-purple-400 shrink-0" />;
+    case 'virtual-files':
     case 'sftp-browser':
       return <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />;
     case 'ssh-sftp':
@@ -57,6 +59,7 @@ export const TabBar: React.FC = () => {
   const closeTab = useAppStore((s) => s.closeTab);
   const openTab = useAppStore((s) => s.openTab);
   const selectedConnectionId = useAppStore((s) => s.selectedConnectionId);
+  const plugins=useAppStore(s=>s.plugins);
   const connections = useAppStore((s) => s.connections);
   const statuses = useAppStore((s) => s.statuses);
   const sqlTrees = useAppStore((s) => s.sqlTrees);
@@ -70,10 +73,12 @@ export const TabBar: React.FC = () => {
   if (tabs.length === 0) return null;
 
   const activeConn = connections.find((c) => c.id === selectedConnectionId);
+  const files=activeConn && defaultFiles(activeConn,plugins);
   const canAddQuery = Boolean(activeConn && statuses[activeConn.id]?.status === 'connected');
 
   const handleQuickNewTab = () => {
     if (!activeConn) return;
+    if(files)return void openTab(fileTab(activeConn,files));
     if (isSqlDb(activeConn.type)) {
       const dbName = sqlTrees[activeConn.id]?.databases[0]?.name || activeConn.database;
       openTab(
@@ -181,7 +186,7 @@ export const TabBar: React.FC = () => {
       {canAddQuery && (
         <button
           onClick={handleQuickNewTab}
-          title="新建查询 / 终端标签页"
+          title={files?'浏览文件':'新建查询 / 终端标签页'}
           className="ml-1 p-1.5 rounded text-[var(--cb-muted)] hover:text-[var(--cb-text)] hover:bg-[var(--cb-hover)] transition-colors shrink-0"
         >
           <Plus className="w-3.5 h-3.5" />

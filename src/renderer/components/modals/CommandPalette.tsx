@@ -1,3 +1,4 @@
+import {fileTab} from '../workbench/fileTab';
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { connectorFor, enabledConnectors } from '../../../shared/plugins/catalog';
 import {toolViews} from '../../../shared/types/localTools';
@@ -166,6 +167,10 @@ function JumpDialog() {
       });
 
       if (!isConn) continue;
+      if(plugin?.available)for(const provider of plugin.profile.filesystems??[]){
+        list.push({id:'files-'+conn.id+'-'+provider.id,group:'文件服务',label:provider.label,sublabel:conn.name,
+          icon:<FolderOpen/>,keywords:'浏览文件 '+provider.rootUri+' '+conn.name,run:()=>{openTab(fileTab(conn,provider));}});
+      }
 
       if (isSqlDb(conn.type) && sqlTrees[conn.id]) {
         for (const db of sqlTrees[conn.id].databases) {

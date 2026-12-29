@@ -70,6 +70,7 @@ import { approveSqlWrite, ProductionDeclined, type WriteTarget } from './product
 import { isProduction } from '../../shared/utils/production';
 import { requireDriverValues } from '../../shared/utils/driverFields';
 import { registerDriverActionHandlers } from './driverActionHandlers';
+import { registerVirtualFiles } from './virtualFiles';
 import { registerConnectionQuestions } from './connectionQuestions';
 import { ActivityArchives, readSqlActivity, validateActivityRequest } from './sqlActivity';
 import { readSlowLog, validateSlowLogRequest } from '../tools/slowLog';
@@ -238,6 +239,7 @@ export function registerIpcHandlers(params: {
     if (win && !win.isDestroyed()) win.webContents.send('conn:tunnelLost',id,connectedAt);
   };
   registerDriverActionHandlers(params.access,registry,store);
+  registerVirtualFiles(params.access,registry,store);
   const desktopInput=registerConnectionQuestions(params.access);
   handle('conn:cancelTest', (event,requestId:string)=>{
     if(typeof requestId==='string' && requestId) registry.cancelTest(event.sender.id+'/'+requestId);

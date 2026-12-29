@@ -148,6 +148,44 @@ QuickJS 在 `run({text, view})` 中用 `view.id` 和 `view.slot` 区分入口。
 
 `driver` 使用小写字母开头的驱动标识。PostgreSQL 使用 `postgresql`，`pg` 只是搜索词。MySQL 驱动不支持日志读取时，省略能力列表中的 `mysql.binlog.read`。声明它必须同时满足 `driver: "mysql"` 和 `profile.kind: "sql"`，适配器还须实现 `probe`、`list`、`read`、`scan`。驱动包必须包含实现并通过签名验证。
 
+#### 文件服务声明
+
+需要浏览远端文件时，在签名连接器的 `extension.runtime.profile.filesystems` 中声明 1 至 8 个提供方。专用文件连接器使用 `kind: "filesystem"` 和 `transport: "tcp"`，必须声明该字段。已有适配器可加上该字段，保留原工作台。这里的文件服务由连接器实现，和面板通过文件选择器访问本机文件的 `files:read`、`files:write` 分别授权。
+
+```json
+{
+  "schemaVersion":"1.3", "minAppVersion":"2.0.0-beta.4", "kind":"connector",
+  "id":"example.filebox", "version":"1.0.0", "name":"文件柜",
+  "description":"本机临时文件服务，含可写工作区与只读参考目录", "author":"ConnBase",
+  "targets":[], "permissions":[],
+  "extension":{
+    "ui":false, "ai":false,
+    "runtime":{
+      "type":"connector", "driver":"filebox", "defaultPort":8426,
+      "profile":{
+        "kind": "filesystem",
+        "transport": "tcp",
+        "accentColor": "#157F75",
+        "capabilities": [],
+        "filesystems": [
+          {"id":"work","label":"项目文件","rootUri":"box://work/","capabilities":["read","write","rename","mkdir","delete"]},
+          {"id":"reference","label":"参考资料","rootUri":"box://reference/","capabilities":["read"]}
+        ]
+      }
+    }
+  }
+}
+```
+
+| 字段 | 规则 |
+| --- | --- |
+| `id` | 同一连接器内唯一，最多 64 字符。以小写字母开头，后续为小写字母或数字，段间用单个点或短横线。 |
+| `label` | 名称 1 至 60 个 UTF-16 代码单元，无首尾空白、控制或方向控制字符。 |
+| `rootUri` | 固定的虚拟根目录，最长 512 字符。使用小写协议、主机标识和结尾斜杠，可含固定 ASCII 子目录，如 `box://team/docs/`。拒绝 `file`、`javascript`、`about`、`data`、`blob`、用户信息、端口、转义、查询、片段和上下级路径段。不要嵌入真实凭据或用户配置。 |
+| `capabilities` | 必含 `read`，可选 `write`、`mkdir`、`rename`、`delete`。不重复，每个提供方分别核对，不能用顶层能力代替。 |
+
+用 `node cli.cjs init filebox --filesystem` 创建[完整示例](../examples/sdk/filesystem/manifest.json)。宿主只在测试连接和建连时检查实际方法。请求和响应见[虚拟文件服务](../docs/PLUGIN_API_1_3.md#虚拟文件服务)。
+
 #### 连接器表单与凭据
 
 签名连接器可以在 `extension.runtime.profile.fields` 声明专属参数。宿主仍管理连接名称、主机、端口、用户名、数据库、隧道和 TLS 等通用项。字段名只在当前驱动的参数中有效，不覆盖通用项。工具使用 `runtime.bindings` 申请已连接的会话，无权获取这些参数。

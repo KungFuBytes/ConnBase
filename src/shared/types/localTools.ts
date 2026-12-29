@@ -8,7 +8,8 @@ export interface ConnectorSummary {
 }
 
 export interface DriverProfile {
-  kind: 'sql' | 'mongodb' | 'redis' | 'elasticsearch' | 'ssh';
+  kind: 'sql' | 'mongodb' | 'redis' | 'elasticsearch' | 'ssh' | 'filesystem';
+  filesystems?:import('../../../sdk').FilesystemDeclaration[];
   transport: 'tcp' | 'file' | 'ssh';
   accentColor: string;
   capabilities: string[];

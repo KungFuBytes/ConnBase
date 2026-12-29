@@ -1,3 +1,4 @@
+import {fileTab,defaultFiles} from '../workbench/fileTab';
 import { isBinlogTool, boundToolsFor, connectorFor, enabledConnectors, providesBinlog } from '../../../shared/plugins/catalog';
 import React, { useState } from 'react';
 import {
@@ -141,6 +142,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
   const renderConnectionNode = (conn: ConnectionConfig) => {
     const status = statuses[conn.id]?.status;
     const plugin = connectorFor(plugins,conn);
+    const files=defaultFiles(conn,plugins);
     const available = !!plugin?.available;
     const hasTools = (hasBinlog && providesBinlog(plugin)) || boundToolsFor(plugins,conn).length>0;
     const isConnected = available && status === 'connected';
@@ -206,10 +208,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
             {isConnected ? (
               <>
                 <button
-                  title={isSqlDb(conn.type) ? '新建 SQL 查询' : '打开终端 / 浏览器'}
+                  title={files?'浏览文件':isSqlDb(conn.type) ? '新建 SQL 查询' : '打开终端 / 浏览器'}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (isSqlDb(conn.type)) {
+                    if(files)openTab(fileTab(conn,files));
+                    else if (isSqlDb(conn.type)) {
                       openTab(
                         {
                           kind: 'sql-query',
@@ -267,13 +270,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
                   }}
                   className="p-1 rounded hover:bg-brand-500/20 text-[var(--cb-secondary)] hover:text-sky-400"
                 >
-                  {isSqlDb(conn.type) ? (
+                  {files?<Folder size={13}/>:isSqlDb(conn.type) ? (
                     <Code2 className="w-3 h-3" />
                   ) : (
                     <Terminal className="w-3 h-3" />
                   )}
                 </button>
-                <button
+                {!files && <button
                   title="刷新对象树"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -282,7 +285,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
                   className="p-1 rounded hover:bg-brand-500/20 text-[var(--cb-secondary)] hover:text-emerald-400"
                 >
                   <RefreshCw className="w-3 h-3" />
-                </button>
+                </button>}
                 <button
                   title="断开连接"
                   onClick={(e) => {
@@ -357,7 +360,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
             });
           }}><Plus/>{inactiveBinlog ? '检查 Binlog 工具' : '导入 Binlog 工具'}</button>
         </div>}
-        {isExpanded && <ObjectTree connection={conn} filter={objectFilter} />}
+        {isExpanded && plugin?.profile.filesystems?.map(provider=>
+          <div className="ct-tree" key={provider.id}>
+            <button className="ct-link" title={provider.label+' · '+provider.rootUri}
+              onClick={()=>openTab(fileTab(conn,provider))}><Folder size={15}/><span className="truncate">{provider.label}</span></button>
+          </div>)}
+        {isExpanded && !files && <ObjectTree connection={conn} filter={objectFilter} />}
       </div>
     );
   };

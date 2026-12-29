@@ -517,7 +517,17 @@
           "required": ["kind","transport","accentColor","capabilities"],
           "additionalProperties": false,
           "properties": {
-            "kind": { "enum": ["sql","mongodb","redis","elasticsearch","ssh"] },
+            "kind": { "enum": ["sql","mongodb","redis","elasticsearch","ssh","filesystem"] },
+            "filesystems":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{
+              "type":"object","additionalProperties":false,"required":["id","label","rootUri","capabilities"],
+              "properties":{
+                "id":{"type":"string","maxLength":64,"pattern":"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$"},
+                "label":{"type":"string","minLength":1,"maxLength":60},
+                "rootUri":{"type":"string","maxLength":512,"pattern":"^(?!(?:file|data|javascript|blob|about):)[a-z][a-z0-9+.-]{0,31}://[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*/(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*/)*$"},
+                "capabilities":{"type":"array","uniqueItems":true,"contains":{"const":"read"},
+                  "items":{"enum":["read","write","mkdir","rename","delete"]}}
+              }
+            }},
             "transport": { "enum": ["tcp","file","ssh"] },
             "accentColor": { "type": "string", "pattern": "^#[a-fA-F0-9]{6}$" },
             "fields": { "type":"array", "minItems":1, "maxItems":24,"items":{"$ref":"#/definitions/driverField"} },
@@ -529,6 +539,8 @@
             "capabilities": { "type":"array", "uniqueItems":true, "maxItems":16,
               "items": { "type": "string", "pattern": "^[a-z][a-z0-9.-]{0,63}$" } }
           },
+          "if":{"properties":{"kind":{"const":"filesystem"}}},
+          "then":{"properties":{"filesystems":{}},"required":["filesystems"]},
           "oneOf": [
             {"properties":{"kind":{"const":"sql"},"transport":{"const":"file"}}},
             {"properties":{"kind":{"const":"ssh"},"transport":{"const":"ssh"}}},

@@ -1,3 +1,4 @@
+import {fileTab} from '../components/workbench/fileTab';
 import { isBinlogTool, connectorFor, matchingConnectors, matchingConnections, toolRequirements, enabledConnectors, pluginCatalog, type Plugin, type ToolPlugin } from '../../shared/plugins/catalog';
 import {connectionBindings,toolViews,type LocalTool} from '../../shared/types/localTools';
 import {routineKey,routineLabel,type BindingLaunch} from '../../shared/types/toolBindings';
@@ -692,6 +693,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           title: `已连接 ${conn.name}`,
           detail: `${state.serverVersion || conn.type} · ${state.latencyMs ?? 0} ms`,
         });
+        const profile=connectorFor(get().plugins,conn)?.profile;
+        if(profile?.kind==='filesystem' && profile.filesystems?.length){
+          get().openTab(fileTab(conn,profile.filesystems[0]));
+          return true;
+        }
         await get().refreshSchema(id,true,'automatic');
         return true;
       } else {
@@ -848,6 +854,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         (t) =>
           t.kind !== 'plugin' && t.kind === tabInput.kind &&
           t.toolId === tabInput.toolId &&
+          t.providerId === tabInput.providerId &&
           t.connectionId === tabInput.connectionId &&
           t.database === tabInput.database &&
           t.schema === tabInput.schema &&

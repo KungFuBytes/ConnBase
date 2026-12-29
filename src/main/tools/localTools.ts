@@ -1,3 +1,4 @@
+import {validFilesystemDeclarations} from '../../shared/utils/virtualFiles';
 import { pluginCatalog } from '../../shared/plugins/catalog';
 import { bindingTargets } from '../../shared/types/localTools';
 import { validDriverActions, validDriverFields } from '../../shared/utils/driverFields';
@@ -67,12 +68,13 @@ function isDriver(value: unknown): value is DriverDescriptor {
   if (!isRecord(value) || Object.keys(value).length !== 3 ||
       !isConnectorSummary({driver:value.driver,defaultPort:value.defaultPort})) return false;
   const p = value.profile;
-  if (!isRecord(p) || Object.keys(p).some(k=>!['kind','transport','capabilities','accentColor','defaults','fields','actions'].includes(k))) return false;
+  if (!isRecord(p) || Object.keys(p).some(k=>!['kind','transport','capabilities','accentColor','defaults','fields','actions','filesystems'].includes(k))) return false;
+  if ((p.kind==='filesystem' || p.filesystems!==undefined) && !validFilesystemDeclarations(p.filesystems)) return false;
   if (p.fields!==undefined && !validDriverFields(p.fields)) return false;
   if (p.actions!==undefined && !validDriverActions(p.actions,p.fields)) return false;
   if (p.defaults !== undefined && (!isRecord(p.defaults) || Object.entries(p.defaults).some(([key, val]) =>
     !['username','database'].includes(key) || !text(val,64,'defaults.'+key)))) return false;
-  return typeof p.kind === 'string' && ['sql','mongodb','redis','elasticsearch','ssh'].includes(p.kind)
+  return typeof p.kind === 'string' && ['sql','mongodb','redis','elasticsearch','ssh','filesystem'].includes(p.kind)
     && (p.transport === 'file' ? value.defaultPort === 0 && p.kind === 'sql'
       : (p.transport === 'tcp' || p.transport === 'ssh') && value.defaultPort !== 0)
     && (p.kind === 'ssh') === (p.transport === 'ssh')
@@ -371,6 +373,8 @@ export class LocalToolStore {
       const changedActions=tool.connector?.profile.actions?.filter(action=>
         !isDeepStrictEqual(action,installed.connector?.profile.actions?.find(a=>a.id===action.id)));
       if(changedActions?.length)notices.push('新增或变更连接器操作 '+changedActions.map(a=>a.label).join('、')+'。');
+      if(!isDeepStrictEqual(tool.connector?.profile.filesystems,installed.connector?.profile.filesystems))
+        notices.push('文件服务或权限发生变化，请重新核对目录和读写范围。');
       const [candidate] = pluginCatalog([{ ...tool, enabled: true }, ...rows.filter(item => item.id !== tool.id)]);
       if (!candidate.available) notices.push('更新后暂时无法运行。' + candidate.reason);
       const affected = rows.filter(parent => parent.extension?.runtime.type === 'pipeline' &&

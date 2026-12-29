@@ -277,6 +277,11 @@ const api: NexusApi = {
       return () => ipcRenderer.removeListener('ssh:shell:closed', wrapped);
     },
   },
+  virtualFiles: {
+    open: scope=>ipcRenderer.invoke('virtual:open',scope),
+    command: (token,command)=>ipcRenderer.invoke('virtual:command',token,command),
+    close: requestId=>ipcRenderer.invoke('virtual:close',requestId),
+  },
   sftp: {
     listDir: (connectionId, remotePath) =>
       ipcRenderer.invoke('sftp:listDir', connectionId, remotePath),

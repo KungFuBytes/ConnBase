@@ -1,5 +1,31 @@
 /** CBP 发布清单与 QuickJS 运行接口。仅包含类型，无宿主或 Node.js 依赖。 */
 export type Driver = string;
+export type FilesystemCapability='read'|'write'|'mkdir'|'rename'|'delete';
+export interface FilesystemDeclaration {
+  id:string;
+  label:string;
+  rootUri:string;
+  capabilities:FilesystemCapability[];
+}
+export interface VirtualEntry {
+  name:string;
+  uri:string;
+  kind:'file'|'directory'|'symlink'|'other';
+  size?:number;
+  modifiedAt?:string;
+  contentType?:string;
+}
+export interface VirtualContent {
+  dataBase64:string;
+  truncated:boolean;
+  contentType?:string;
+  etag?:string;
+}
+export interface VirtualMutation {
+  success:boolean;
+  entry?:VirtualEntry;
+  message?:string;
+}
 export type DriverValue = string | number | boolean;
 export interface DriverAction {
   id:string;
@@ -49,7 +75,8 @@ export interface ConnectorRuntime {
   driver: Driver;
   defaultPort: number;
   profile: {
-    kind: 'sql' | 'mongodb' | 'redis' | 'elasticsearch' | 'ssh';
+    kind: 'sql' | 'mongodb' | 'redis' | 'elasticsearch' | 'ssh' | 'filesystem';
+    filesystems?:FilesystemDeclaration[];
     transport: 'tcp' | 'file' | 'ssh';
     accentColor: string;
     capabilities: string[];

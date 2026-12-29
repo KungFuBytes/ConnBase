@@ -274,6 +274,11 @@ export interface NexusApi {
   };
 
   // SFTP File Operations
+  virtualFiles: {
+    open(scope:import('../utils/virtualFiles').FileViewScope):Promise<import('../utils/virtualFiles').FileViewAccess|null>;
+    command(token:string,command:import('../utils/virtualFiles').FileViewCommand):Promise<import('../utils/virtualFiles').FileViewResponse>;
+    close(requestId:string):Promise<void>;
+  };
   sftp: {
     listDir: (connectionId: string, remotePath?: string) => Promise<SftpListResponse>;
     readFile: (

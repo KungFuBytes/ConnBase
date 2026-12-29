@@ -1,3 +1,5 @@
+import {fileTab,defaultFiles} from './components/workbench/fileTab';
+import {VirtualFilesTab} from './components/workbench/VirtualFilesTab';
 import React, { useEffect, useState } from 'react';
 import { isSqlDb } from '../shared/utils/sqlUtils';
 import { ToolCenter } from './components/tools/ToolCenter';
@@ -91,7 +93,9 @@ function Workspace() {
         const conn = connections.find((c) => c.id === selectedConnectionId);
         if (conn && statuses[conn.id]?.status === 'connected') {
           e.preventDefault();
-          if (isSqlDb(conn.type)) {
+          const files=defaultFiles(conn,useAppStore.getState().plugins);
+          if(files)openTab(fileTab(conn,files));
+          else if (isSqlDb(conn.type)) {
             openTab(
               {
                 kind: 'sql-query',
@@ -210,6 +214,7 @@ function Workspace() {
                     {tab.kind === 'es-index' && <ElasticsearchIndexTab tab={tab} />}
                     {tab.kind === 'ssh-terminal' && <SshTerminalTab tab={tab} />}
                     {tab.kind === 'sftp-browser' && <SftpBrowserTab tab={tab} />}
+                    {tab.kind === 'virtual-files' && <VirtualFilesTab tab={tab}/>}
                     {tab.kind === 'ssh-sftp' && <SshSftpSplitTab tab={tab} />}
                     {tab.kind === 'terminal' && <TerminalTab tab={tab} />}
                   </div>

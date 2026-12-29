@@ -1,0 +1,96 @@
+import {randomUUID} from 'node:crypto';
+import {dialog,type IpcMainInvokeEvent} from 'electron';
+import type {FileViewCommand,FileViewScope,FileViewAccess} from '../../shared/utils/virtualFiles';
+import {visibleText} from '../../shared/utils/virtualFiles';
+import {isProduction} from '../../shared/utils/production';
+import {VirtualBrowser} from '../drivers/virtualBrowser';
+import {requireFile,shape} from '../drivers/virtualResults';
+import type {ConnectionRegistry} from '../drivers/registry';
+import type {WorkspaceAccess} from '../security/access';
+import type {AppStore} from '../storage/appStore';
+
+const expired='文件访问已结束，请重新授权。';
+interface OpenView {
+  requestId:string;
+  sender:Electron.WebContents;
+  connectionId:string;
+  browser:VirtualBrowser;
+  active:boolean;
+  stop():void;
+}
+
+export function registerVirtualFiles(access:WorkspaceAccess,registry:ConnectionRegistry,store:AppStore){
+  const views=new Map<string,OpenView>();
+  registry.subscribeSessionClosed(id=>{
+    for(const view of views.values())if(view.connectionId===id)view.stop();
+  });
+
+  access.handle('virtual:close',({sender},requestId:string)=>{
+    for(const view of views.values())if(view.requestId===requestId && sender===view.sender)view.stop();
+  });
+
+  access.handle('virtual:command',async(event,token:string,command:FileViewCommand)=>{
+    const view=views.get(token);
+    requireFile(view?.active && view.sender===event.sender,expired);
+    return view.browser.command(command);
+  });
+
+  access.handle('virtual:open',async(event:IpcMainInvokeEvent,scope:FileViewScope):Promise<FileViewAccess|null>=>{
+    requireFile(shape(scope,'connectionId connectedAt providerId requestId') &&
+      visibleText(scope.connectionId,128) && visibleText(scope.connectedAt,64) && visibleText(scope.providerId,64) &&
+      visibleText(scope.requestId,80) && /^[a-zA-Z0-9_-]+$/.test(scope.requestId),'文件访问参数无效。');
+    const {connectionId,connectedAt,providerId,requestId}=scope;
+    const {sender}=event,epoch=access.epoch,owner=access.window();
+    requireFile(owner && views.size<32 && ![...views.values()].some(v=>v.requestId===requestId),'请先关闭其他文件请求。');
+    const live=registry.getSession(connectionId);
+    const {driver,config,adapter}=live;
+    const definition=driver?.profile.filesystems?.find(f=>f.id===providerId);
+    const provider=adapter.filesystems?.[providerId];
+    requireFile(driver && definition && provider && live.state.connectedAt===connectedAt,expired);
+    const revision=store.connectionRevision(connectionId);
+    const token=randomUUID(),controller=new AbortController();
+    const readOnly=!!config.readOnly || definition.capabilities.length===1;
+    const stop=()=>{
+      if(!views.delete(token))return;
+      sender.removeListener('destroyed',stop);
+      sender.removeListener('did-start-navigation',stop);
+      controller.abort();
+      browser.close();
+    };
+    const check=()=>{
+      try{
+        access.requireOwner(event);
+        access.requireOpen(epoch);
+        requireFile(!controller.signal.aborted && registry.getSession(connectionId)===live &&
+          store.getConnectionById(connectionId)?.updatedAt===config.updatedAt &&
+          store.connectionRevision(connectionId)===revision && adapter.filesystems?.[providerId]===provider);
+      }catch{stop();throw Error(expired);}
+    };
+    const production=isProduction(config);
+    const prompt=async(change?:string)=>{
+      check();
+      const action=change?'确认操作':'允许浏览';
+      const context=(production?'生产环境 · ':'')+config.name+' · '+definition.label+'\n'+driver.name+' · '+driver.id+' v'+driver.version;
+      const {response}=await dialog.showMessageBox(owner,{
+        title:'ConnBase · 文件服务',message:change?'确认修改远端文件？':'允许此标签页浏览文件？',
+        detail:context+'\n\n'+(change??(definition.rootUri+'\n仅在本次连接和当前标签页内有效。'+
+          (readOnly?'此处为只读。':'每次修改都需要另外确认。'))),
+        type:change||production?'warning':'question',buttons:['取消',action],defaultId:0,cancelId:0,noLink:true,
+        signal:controller.signal,
+      });
+      check();
+      return response===1;
+    };
+    const browser=new VirtualBrowser(connectionId,definition,provider,readOnly,check,prompt);
+    const view:OpenView={sender,connectionId,requestId,stop,browser,active:false};
+    views.set(token,view);
+    sender.once('destroyed',stop);
+    sender.once('did-start-navigation',stop);
+    try{
+      if(!await prompt())return null;
+      check();
+      view.active=true;
+      return {token,definition,readOnly};
+    }finally{if(!view.active)stop();}
+  });
+}
