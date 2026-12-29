@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { WebContents } from 'electron';
 import type { SqlBatch, SqlPush } from '../../../sdk/adapter';
-import type { TransferCounts, TransferDecision, TransferMapping, TransferMode, TransferRequest, TransferResult, TransferTable } from '../../shared/types/transfer';
-import type { ColumnMeta } from '../../shared/types/database';
+import type { TransferCounts, TransferDecision, TransferConversion, TransferMode, TransferRequest, TransferResult, TransferTable } from '../../shared/types/transfer';
+import { transferProjection } from './transferProjection';
 import type { ConnectionRegistry } from '../drivers/registry';
 import type { IoJob } from './jobs';
 import { tableReader } from './tableReader';
@@ -50,45 +50,6 @@ export function checkTable(table: TransferTable) {
       .some(name=>typeof name!=='string'||!name||name.length>512||name.includes('\0'))) throw Error('请指定有效的连接、库和表。');
 }
 
-export function checkMapping(mapping: TransferMapping[], source: ColumnMeta[], target: ColumnMeta[],mode:TransferMode) {
-  const keys = target.filter(c=>c.primaryKey).map(c=>c.name);
-  const sources = new Map(source.map(c=>[c.name,c]));
-  const targets = new Map(target.map(c=>[c.name,c]));
-  if (!keys.length || !source.some(c=>c.primaryKey)) throw Error('两张表都需要完整主键。');
-  if (sources.size !== source.length || targets.size !== target.length || !Array.isArray(mapping) ||
-      mapping.length!==source.length || new Set(mapping.map(m=>m.source)).size!==source.length) {
-    throw Error('每个来源字段必须明确映射或跳过一次。');
-  }
-  const pairs: {from:string; to:ColumnMeta}[]=[];
-  for (const m of mapping) {
-    const from=sources.get(m?.source);
-    if (!from || Object.keys(m).some(k=>k!=='source'&&k!=='target')) throw Error('字段映射无效。');
-    if (m.target===null && !from.primaryKey) continue;
-    const to=m.target!==null && targets.get(m.target);
-    if (!to || from.primaryKey!==to.primaryKey || pairs.some(p=>p.to.name===m.target)) {
-      throw Error('请将主键一一映射到目标主键，目标字段不能重复。');
-    }
-    pairs.push({from:from.name,to});
-  }
-  const fields=pairs.map(p=>p.to.name);
-  if ((mode==='update'||mode==='upsert') && fields.length===keys.length)
-    throw new TransferConflict('请至少映射一个待更新的非主键字段。');
-  for (const col of target) {
-    if (!fields.includes(col.name) && (col.primaryKey || (mode!=='update' && !col.autoIncrement && !col.nullable && col.defaultValue===null))) {
-      throw Error('缺少目标表主键或必填字段「'+col.name+'」。');
-    }
-  }
-  const map = (rows:SqlBatch, start:number) => rows.map((row,i)=>Object.fromEntries(pairs.map(({from,to})=>{
-    const v = row[from];
-    const valid = v===null ? !to.primaryKey && to.nullable :
-      typeof v==='boolean' || (typeof v==='string' && !v.includes('\0')) ||
-      (typeof v==='number' && Number.isFinite(v) && (!Number.isInteger(v) || Number.isSafeInteger(v)));
-    if (!valid) throw Error('第 '+(start+i+1)+' 行字段「'+from+'」不能无损传输。');
-    return [to.name,v];
-  })));
-  return {keys,fields,map};
-}
-
 export class TableTransfers {
   private plans = new Map<string,Plan>();
   constructor(private registry: ConnectionRegistry,
@@ -121,7 +82,7 @@ export class TableTransfers {
         },{kind:'single'});
       } catch (error) { safeTransferFailure(error,job.signal); }
     }
-    const {proof,sample,decisions,verifiedReferences}=await processTransfer(registry,owner,req,job,{plan,ordered,single:true});
+    const {proof,sample,decisions,verifiedReferences,conversions}=await processTransfer(registry,owner,req,job,{plan,ordered,single:true});
     if (plan) return {success:true,rowCount:written(proof.counts),reportToken:this.record?.(owner,proof)};
     if (this.plans.size>=8) this.plans.values().next().value?.release();
     const token=randomUUID();
@@ -139,7 +100,7 @@ export class TableTransfers {
     owner.once('render-process-gone',release);
     this.plans.set(token,{...proof,owner,release});
     return {success:true,preview:{token,total:proof.total,sample,decisions,counts:{...proof.counts},mode:req.mode,
-      selfReference:proof.relations.selfReference,verifiedReferences}};
+      selfReference:proof.relations.selfReference,verifiedReferences,...(conversions && {conversions})}};
   }
 }
 
@@ -180,7 +141,7 @@ export async function processTransfer(registry:ConnectionRegistry, owner:WebCont
   {plan,preflightKeys,observeRow,single,ordered,atomicTargets}:{
     atomicTargets?:TransferTable[];
     plan?:TransferProof;preflightKeys?:boolean;observeRow?:ObserveTransfer;single?:boolean;ordered?:TransferRowPlan;
-  }): Promise<{proof:TransferProof;sample:SqlBatch;decisions:TransferDecision[];verifiedReferences:number}> {
+  }): Promise<{proof:TransferProof;sample:SqlBatch;decisions:TransferDecision[];verifiedReferences:number;conversions?:TransferConversion[]}> {
     const {signal,progress}=job;
     const {source,target,filter,mapping,mode}=req;
     transferMode(mode);
@@ -229,9 +190,12 @@ export async function processTransfer(registry:ConnectionRegistry, owner:WebCont
       actual.schema===(t.schema ?? (type==='postgresql'?'public':undefined));
     if (!matches(source,a,origin.config.type) || !matches(target,b,dest.config.type)) throw Error(changed);
     const relations=targetRelations(dest.config.type,b);
-    const signature=JSON.stringify([a.columns,relations.signature,origin.config.env,dest.config.env]);
+    const {keys,fields,map,conversions,types}=await transferProjection(mapping,mode,
+      {adapter:src,table:source,type:origin.config.type,structure:a},
+      {adapter:dst,table:target,type:dest.config.type,structure:b},signal);
+    check();
+    const signature=JSON.stringify([a.columns,relations.signature,origin.config.env,dest.config.env,types]);
     if (plan && signature!==plan.signature) throw Error(changed);
-    const {keys,fields,map}=checkMapping(mapping,a.columns,b.columns,mode);
     if (plan && relations.selfReference!==!!ordered) throw new TransferConflict(changed);
     let refs:Awaited<ReturnType<typeof inspectParents>>|undefined;
     if (single && !plan && relations.parents.length) {
@@ -259,7 +223,9 @@ export async function processTransfer(registry:ConnectionRegistry, owner:WebCont
       const collect=()=>read(async batch=>{
         check();
         const rows=map(batch,count);
-        for (const row of rows) {
+        for (const [index,row] of rows.entries()) {
+          // Bind the originals even if conversion normalizes their wire format.
+          if (conversions.length) hash.update(JSON.stringify(conversions.map(c=>batch[index][c.source]))+'\n');
           const serialized=JSON.stringify(row)+'\n';
           hash.update(serialized);
           if (relations.selfReference) {
@@ -336,6 +302,9 @@ export async function processTransfer(registry:ConnectionRegistry, owner:WebCont
       try { verifiedReferences=(await refs.finish()).counts[0]; }
       catch (error) { safeTransferFailure(error,signal); }
     }
+    if (conversions.length && Buffer.byteLength(JSON.stringify([sample,decisions,conversions]))>4*1024*1024)
+      throw new TransferConflict('预览样本超过 4 MiB，请缩小范围。');
     return {proof:{req,source:src,target:dst,signature,relations,fields,keys,digest:hash.digest('hex'),total:count,
-      counts:review.counts,targetDigests:review.digests},sample,decisions,verifiedReferences};
+      counts:review.counts,targetDigests:review.digests},sample,decisions,verifiedReferences,
+      ...(conversions.length && {conversions})};
 }

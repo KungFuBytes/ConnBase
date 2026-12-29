@@ -86,7 +86,7 @@ try {
     CREATE TABLE catalog_source(id INTEGER PRIMARY KEY, label TEXT);
     INSERT INTO catalog_source VALUES(101,'旅行茶具'),(102,'手冲咖啡壶');`);
   seed(pathsDb.target,`
-    CREATE TABLE catalog_source(id INTEGER PRIMARY KEY, label TEXT);
+    CREATE TABLE catalog_source(id TEXT PRIMARY KEY, label TEXT);
     INSERT INTO catalog_source VALUES(100,'随行杯');`);
   seed(pathsDb.other,`
     CREATE TABLE catalog_reused(id INTEGER PRIMARY KEY, label TEXT, region TEXT);
@@ -204,6 +204,10 @@ try {
   const confirmTable=field(single,'确认目标表名');
   const reviewArchive=async()=>{
     await preview();
+    const converted=single.getByRole('table',{name:'字段与行值预览'}).getByRole('row').filter({hasText:'id → id'});
+    assert.match(await converted.innerText(),/INTEGER → TEXT/i);
+    assert.match(await converted.innerText(),/源值 102/);
+    await converted.getByText('"102"',{exact:true}).waitFor();
     assert.match(await single.innerText(),/生产环境 · .*商品归档示例.*archive\.sqlite.*catalog_source/);
     assert.equal(await confirmTable.inputValue(),'');
     assert.ok(await apply.isDisabled());
@@ -316,7 +320,7 @@ try {
   }
   const products=[[101,'旅行茶具'],[102,'手冲咖啡壶']];
   inspect(pathsDb.source,'catalog_source',products);
-  inspect(pathsDb.target,'catalog_source',[[100,'随行杯'],...products]);
+  inspect(pathsDb.target,'catalog_source',[['100','随行杯'],...products.map(([id,name])=>[String(id),name])]);
   inspect(pathsDb.other,'catalog_reused',[[9,'原有商品','华东'],...products.map(row=>[...row,null])]);
   assert.deepEqual(errors,[]);
   console.log('PASS independent SQLite readback, exact tables and rows, preserved source and existing target rows');

@@ -31,7 +31,7 @@ function fixture(approve?:()=>Promise<void>,merge?:SqlVerifiedMerge) {
   const relations=new Map<string,readonly ForeignKeyMeta[]|undefined>();
   const getTableStructure=async(database:string,table:string)=>({database,table,
     foreignKeys:database==='copy' && relations.has(table)?relations.get(table):[],columns:[
-    {name:'id',primaryKey:true},{name:'value',primaryKey:false,nullable:true,defaultValue:null},
+    {name:'id',type:'int',primaryKey:true,nullable:false},{name:'value',type:'int',primaryKey:false,nullable:true,defaultValue:null},
   ]});
   type Row={id:number|string,value:string|number|null};
   const data=new Map<string,Row[]>(),existing=new Map<string,Row[]>();
@@ -70,6 +70,57 @@ function fixture(approve?:()=>Promise<void>,merge?:SqlVerifiedMerge) {
   const single=(req:TransferRequest)=>jobs.run(tab,req.requestId,job=>transfer.run(tab,req,job));
   return {run,preview,apply,append,flags,config,batches,tab,registry,jobs,single,relations,data,existing};
 }
+
+describe('传输按实时列定义核对转换',()=>{
+  function withTypes(from:string,to:string) {
+    const f=fixture();
+    for (const [id,type] of [['src',from],['dst',to]]) {
+      const adapter=f.registry.getSqlAdapter(id);
+      const original=adapter.getTableStructure;
+      adapter.getTableStructure=async(...args)=>{
+        const result=await original(...args);
+        result.columns[1].type=type;
+        return result;
+      };
+    }
+    return f;
+  }
+  it('把转换前的字段和实际拟写值一起预览，传输再次按原值转换',async()=>{
+    const f=withTypes('varchar(20)','int');
+    f.data.set('alpha',[{id:7,value:'42'},{id:8,value:null}]);
+    const preview=(await f.single({...items[0],action:'preview',requestId:randomUUID()})).preview!;
+    expect(preview.sample).toEqual([{id:7,value:42},{id:8,value:null}]);
+    expect(preview.conversions).toEqual([{source:'value',target:'value',from:'varchar(20)',to:'int',samples:['42',null]}]);
+    await f.single({action:'apply',token:preview.token,requestId:randomUUID(),confirmTable:'alpha'});
+    expect(f.existing.get('copy.alpha')).toEqual(preview.sample);
+  });
+  it('用真实数据复核跨批次越界、无损转换与来源漂移，不回显原值',async()=>{
+    const f=withTypes('varchar(20)','int');
+    const rows=Array.from({length:135},(_,i)=>({id:i,value:String(i+1)}));
+    f.data.set('alpha',rows);
+    const preview=(await f.single({...items[0],action:'preview',requestId:randomUUID()})).preview!;
+    expect(preview.conversions![0].samples).toEqual(['1','2','3','4','5']);
+    rows[134].value='007private';
+    const apply=f.single({action:'apply',token:preview.token,requestId:randomUUID(),confirmTable:'alpha'});
+    await expect(apply).rejects.toThrow(/135 行.*value.*前导零/);
+    await expect(apply).rejects.not.toThrow(/007private/);
+    expect(f.existing.size).toBe(0);
+  });
+  it('批量预检拦截末表舍入，修正后所有表均显示实际小数位',async()=>{
+    const f=withTypes('decimal(9,4)','decimal(7,2)');
+    for (const name of confirmTables) f.data.set(name,[{id:1,value:name==='gamma'?'12.3501':'12.3500'}]);
+    const plan=()=>f.run({action:'preview',requestId:randomUUID(),items});
+    expect(await plan()).toMatchObject({kind:'error',message:expect.stringMatching(/第 3 张表.*第 1 行.*舍入/)});
+    expect(f.append).not.toHaveBeenCalled();
+    f.data.set('gamma',[{id:1,value:'-12.3500'}]);
+    const result=await plan();
+    if(result.kind!=='preview')throw Error('preview missing');
+    expect(result.preview.tables.map(t=>t.sample[0].value)).toEqual(['12.35','12.35','-12.35']);
+    expect(result.preview.tables[2].conversions?.[0].samples).toEqual(['-12.3500']);
+    expect(await f.apply(result.preview.token)).toMatchObject({kind:'report'});
+    expect(f.existing.get('copy.gamma')).toEqual([{id:1,value:'-12.35'}]);
+  });
+});
 
 function resumable() {
   const f=fixture();

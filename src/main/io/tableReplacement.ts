@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { WebContents } from 'electron';
 import type { SqlAdapter,SqlBatch } from '../../../sdk/adapter';
@@ -6,15 +6,17 @@ import { replacePageSize,type ReplaceRequest,type ReplaceResult,type TransferTab
 import type { ConnectionRegistry } from '../drivers/registry';
 import { ProductionDeclined } from '../ipc/production';
 import type { IoJob } from './jobs';
-import { checkMapping,checkTable } from './transfer';
+import { checkTable } from './transfer';
+import { transferProjection } from './transferProjection';
 import { tableReader } from './tableReader';
-import { constraintHint } from './transferReview';
+import { TransferConflict, constraintHint } from './transferReview';
 import { checkSqliteSource } from './sqliteComparison';
 import { inspectRelation } from './transferIdentity';
 
 type Draft=Extract<ReplaceRequest,{action:'preview'}>;
 type Binding={req:Draft;src:SqlAdapter;dst:SqlAdapter;epoch:number};
-type Snapshot={identity:string;before:SqlBatch;after:SqlBatch;fields:string[];keys:string[];schema:string};
+type Snapshot={identity:string;before:SqlBatch;after:SqlBatch;fields:string[];keys:string[];schema:string;
+  conversions:Extract<ReplaceResult,{kind:'preview'}>['conversions']};
 type Plan=Binding & Snapshot & {expires:number;owner:WebContents;release:()=>void};
 class Rejected extends Error {}
 const stale='预览、连接或权限已变化，请重新预览整表覆盖。';
@@ -90,7 +92,7 @@ export class TableReplacements {
     owner.once('render-process-gone',release);
     this.plans.set(token,{...binding,...snapshot,owner,expires:Date.now()+300_000,release});
     return {kind:'preview',token,before:snapshot.before.length,after:snapshot.after.length,
-      fields:[...snapshot.fields],keys:[...snapshot.keys]};
+      fields:[...snapshot.fields],keys:[...snapshot.keys],...(snapshot.conversions && {conversions:snapshot.conversions})};
   }
 
   async run(owner:WebContents,input:ReplaceRequest,job:IoJob,check:()=>void,epoch:number):Promise<ReplaceResult> {
@@ -154,8 +156,13 @@ export class TableReplacements {
       }
       if (b.foreignKeys?.length) throw new Rejected('存在外键的目标表不支持整表覆盖。');
       let projection;
-      try { projection=checkMapping(mapping,a.columns,b.columns,'append'); }
-      catch {throw new Rejected('请核对完整主键和字段映射。');}
+      try { projection=await transferProjection(mapping,'append',
+        {adapter:src,table:source,type:left.type,structure:a},
+        {adapter:dst,table:target,type:right.type,structure:b},job.signal); }
+      catch (error) {throw new Rejected(error instanceof TransferConflict?error.message:'请核对完整主键和字段映射。');}
+      guard();
+      const conversions=projection.conversions.map(({source,target,from,to})=>({source,target,from,to}));
+      const original=createHash('sha256');
       const {keys}=projection,fields=b.columns.map(c=>c.name);
       if (fields.length!==projection.fields.length) throw new Rejected('整表覆盖要求映射目标表的每一列。');
       const incoming=collector(fields,keys),existing=collector(fields,keys);
@@ -163,8 +170,7 @@ export class TableReplacements {
       let schema='';
       const collect=async(identity?:string,revision?:string)=>{
         guard();
-        schema=JSON.stringify([identity,revision,a.columns,b.columns,left.env,right.env]);
-        if (plan && plan.schema!==schema) throw new Rejected(changed);
+        schema=JSON.stringify([identity,revision,a.columns,b.columns,left.env,right.env,projection.types]);
         if (identity && left.type===right.type && source.database===target.database &&
             a.schema===b.schema && source.table===target.table) {
           await inspectRelation(dst,target,b.schema,job.signal,async other=>{
@@ -174,6 +180,8 @@ export class TableReplacements {
         }
         await read(async batch=>{
           guard();
+          if (conversions.length) for (const row of batch)
+            original.update(JSON.stringify(conversions.map(c=>row[c.source]))+'\n');
           incoming.add(projection.map(batch,incoming.rows.length));
           job.progress('preview',incoming.rows.length,plan?.after.length);
         },job.signal);
@@ -184,7 +192,8 @@ export class TableReplacements {
       guard();
       const after=incoming.rows,before=existing.rows;
       if (!after.length) throw new Rejected('来源表为空，不能清空目标表。');
-      if (plan && !isDeepStrictEqual(after,plan.after)) throw new Rejected(changed);
+      schema+=original.digest('hex');
+      if (plan && (plan.schema!==schema || !isDeepStrictEqual(after,plan.after))) throw new Rejected(changed);
 
       let identity='',reviewed=false;
       await replace({database:target.database,schema:target.schema,table:target.table,keys:[...keys],fields:[...fields],
@@ -208,7 +217,8 @@ export class TableReplacements {
       if (plan) return committing?{kind:'done',deleted:before.length,inserted:after.length}:uncertain;
       guard();
       if (!reviewed) throw new Rejected(stale);
-      return this.remember(owner,{req,src,dst,epoch},{identity,fields,keys,schema,before,after});
+      return this.remember(owner,{req,src,dst,epoch},{identity,fields,keys,schema,before,after,
+        conversions:conversions.length?conversions:undefined});
     } catch (error) {
       const text=error && typeof error==='object' && 'message' in error && typeof error.message==='string'?error.message:'';
       if (committing || text.startsWith('提交结果未知')) return uncertain;
@@ -216,7 +226,7 @@ export class TableReplacements {
       if (error instanceof ProductionDeclined) return {kind:'error',message:'已取消生产环境写入，请重新预览。'};
       const code=error && typeof error==='object' && 'code' in error?error.code:undefined;
       const hint=writing?constraintHint(code,text):undefined;
-      return {kind:'error',message:error instanceof Rejected?error.message:hint??diagnostics.get(text)??
+      return {kind:'error',message:error instanceof Rejected || error instanceof TransferConflict?error.message:hint??diagnostics.get(text)??
         '无法完成整表覆盖。请检查连接、读取及写入权限、触发器、双向外键、生成列和字段类型。'};
     }
   }

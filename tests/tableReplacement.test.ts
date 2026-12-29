@@ -13,7 +13,7 @@ const source={connectionId:'origin',database:'shop',table:'items'};
 const target={connectionId:'archive',database:'history',table:'items_copy'};
 const mapping=[{source:'id',target:'id'},{source:'name',target:'label'}];
 const window=()=>Object.assign(new EventEmitter(),{isDestroyed:()=>false,send:()=>{}}) as unknown as WebContents;
-function setup() {
+function setup(convert=false) {
   const owner=window(),jobs=new IoJobs();
   const state={epoch:0,identity:'t1',sourceRevision:'r1',lost:false,swap:false,readonly:false,broken:false,
     input:[{id:3,name:'row-private'}] as SqlBatch,previous:Array.from({length:26},(_,id)=>({id,label:'old-'+id})) as SqlBatch};
@@ -27,7 +27,8 @@ function setup() {
     if (state.lost) throw Error('提交结果未知：private endpoint');
   };
   const getTableStructure=async(database:string,table:string)=>({database,table,foreignKeys:[],columns:[
-    {name:'id',primaryKey:true},{name:database==='shop'?'name':'label',primaryKey:false,nullable:true},
+    {name:'id',primaryKey:true,type:'int',nullable:false},{name:database==='shop'?'name':'label',primaryKey:false,nullable:true,
+      type:convert && database!=='shop'?'int':'varchar(80)'},
   ]});
   const inspect=async()=>({identity:'source',revision:state.sourceRevision});
   const origin={getTableStructure,capabilities:{
@@ -56,6 +57,17 @@ function setup() {
 }
 
 describe('整表覆盖',()=>{
+  it('先转换再分页审阅，不允许覆盖时丢失前导零',async()=>{
+    const f=setup(true);
+    f.state.input=[{id:1,name:'001'}];
+    expect(await f.preview()).toMatchObject({kind:'error',message:expect.stringMatching(/第 1 行.*前导零/)});
+    f.state.input=[{id:1,name:'7'}];
+    const token=await f.token();
+    expect(await f.page(token,0,'after')).toMatchObject({rows:[{id:1,label:7}]});
+    f.state.input=[{id:1,name:'007'}];
+    expect(await f.apply(token)).toMatchObject({kind:'error'});
+    expect(f.write).not.toHaveBeenCalled();
+  });
   it('主进程保管两侧全表，按新列名分页，每个预览只能提交一次',async()=>{
     const f=setup(),token=await f.token();
     expect(await f.page(token,25)).toMatchObject({kind:'page',rows:[{id:25,label:'old-25'}]});

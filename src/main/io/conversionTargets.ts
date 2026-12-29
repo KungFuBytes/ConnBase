@@ -1,6 +1,6 @@
 import type {SqlAdapter} from '../../../sdk/adapter';
 import type {ColumnMeta} from '../../shared/types/database';
-import type {ComparisonMapping} from '../../shared/types/rowComparison';
+import type {ComparisonMapping,ComparisonPair} from '../../shared/types/rowComparison';
 import type {TransferTable} from '../../shared/types/transfer';
 import {ComparisonError} from '../../shared/utils/comparisonRows';
 
@@ -93,8 +93,12 @@ function representable(engine:string,encoding:string,value:string) {
 }
 
 export async function conversionTargets(target:Target,columns:ColumnMeta[],mapping:ComparisonMapping,signal:AbortSignal) {
+  return validateDestinations(target,columns,mapping.kind==='names'?[]:mapping.pairs,signal);
+}
+
+export async function validateDestinations(target:Target,columns:ColumnMeta[],pairs:ComparisonPair[],signal:AbortSignal) {
   const converted=new Map<string,ColumnMeta>(),texts=new Set<string>();
-  if (mapping.kind!=='names') for (const {left,right,conversion} of mapping.pairs) {
+  for (const {left,right,conversion} of pairs) {
     if (!conversion) continue;
     const column=columns.find(c=>c.name===right);
     if (!column || typeof column.nullable!=='boolean' || column.type!==conversion.to || target.type!==conversion.engine)

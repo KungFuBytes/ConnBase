@@ -4,7 +4,7 @@ import { replacePageSize, type IoProgress, type ReplaceRequest, type ReplaceResu
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input } from '../../design-system';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
-import { usePreviewExpiry } from './TransferReview';
+import { usePreviewExpiry, validConversions } from './TransferReview';
 
 export interface ReplaceTarget {
   source: TransferTable;
@@ -34,6 +34,7 @@ const same = (actual: string[], expected: string[]) => Array.isArray(actual) && 
 
 function validPlan(plan: Plan, expected: ReplaceTarget) {
   return typeof plan.token === 'string' && !!plan.token.trim() &&
+    validConversions(plan.conversions,expected.mapping) &&
     same(plan.fields, expected.fields) && same(plan.keys, expected.keys) &&
     Number.isSafeInteger(plan.before) && plan.before >= 0 && Number.isSafeInteger(plan.after) && plan.after > 0 &&
     Math.max(plan.before, plan.after) <= 100_000 && Math.max(plan.before, plan.after) * plan.fields.length <= 1_000_000;
@@ -237,6 +238,12 @@ export function ReplaceTableDialog(props: Props) {
             {(blocked || error) && <Alert tone="warning" ref={notice} tabIndex={-1}>{blocked || error}</Alert>}
             {!blocked && !progress && (plan && page ? <>
               <div className="tabular-nums" ref={notice} tabIndex={-1}>将删除 {plan.before} 行，写入 {plan.after} 行。预览有效期为 5 分钟。</div>
+              {plan.conversions && <details className="text-xs">
+                <summary className="cursor-pointer">已核对 {plan.conversions.length} 列类型转换，拟写记录显示转换后的值</summary>
+                <ul className="max-h-28 overflow-auto break-all">
+                  {plan.conversions.map(c=><li key={c.source}>{c.source}（{c.from}） → {c.target}（{c.to}）</li>)}
+                </ul>
+              </details>}
               <Records plan={plan} page={page} load={(side, offset) => loadPage(plan, side, offset)} />
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <Field label="输入目标表全名" hint={<span className="whitespace-pre-wrap">{target.table}</span>}>

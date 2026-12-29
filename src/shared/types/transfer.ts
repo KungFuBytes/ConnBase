@@ -8,7 +8,16 @@ export interface TransferSummary {
   mode: TransferMode;
   counts: TransferCounts;
 }
+export interface TransferConversion {
+  source:string;
+  target:string;
+  from:string;
+  to:string;
+  /** Original source values, aligned to the projected sample only. */
+  samples:(string|number|null)[];
+}
 export interface TransferPreview extends TransferSummary {
+  conversions?:TransferConversion[];
   selfReference:boolean;
   /** Non-null FK tuples on planned inserts and updates, including repeated references. */
   verifiedReferences:number;
@@ -36,7 +45,7 @@ export type ReplaceRequest={requestId:string} & (
   | {action:'apply';token:string;confirmTable:string;confirmRows:number}
 );
 export type ReplaceResult =
-  | {kind:'preview';token:string;before:number;after:number;fields:string[];keys:string[]}
+  | {kind:'preview';token:string;before:number;after:number;fields:string[];keys:string[];conversions?:Omit<TransferConversion,'samples'>[]}
   | {kind:'page';side:'before'|'after';offset:number;rows:Record<string,unknown>[]}
   | {kind:'done';deleted:number;inserted:number}
   | {kind:'error';message:string;unknown?:true};

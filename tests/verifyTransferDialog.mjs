@@ -540,6 +540,9 @@ try {
     ...['mode','counts','decisions','selfReference','verifiedReferences'].map(omit=>({omit})),
     ...[{mode:'append'},{selfReference:'false'},{selfReference:1},{verifiedReferences:-1},{verifiedReferences:0.5},
       {verifiedReferences:Number.MAX_SAFE_INTEGER+1},{verifiedReferences:'private-parent-key'},
+      {conversions:[]},{conversions:[{source:'name',target:'nickname',from:'TEXT',to:'int',samples:[5]}]},
+      {conversions:[{source:'extra',target:'id',from:'TEXT',to:'int',samples:[1,2]}]},
+      {conversions:[{source:'name',target:'nickname',from:'TEXT',to:'int',samples:[{},2]}]},
       {dependsOn:['orders_copy']},{satisfiedParents:[]},{externalParents:[]}].map(forged=>({forged})),
   ]) {
     await page.evaluate(({omit,forged})=>{transferTest.omit=omit;transferTest.forged=forged;},bad);

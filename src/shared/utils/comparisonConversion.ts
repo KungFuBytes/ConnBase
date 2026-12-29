@@ -46,12 +46,15 @@ function declaration(engine:ComparisonEngine,type:string):Declaration|undefined 
 
 export function conversionFor(engine:ComparisonEngine,left:ComparisonColumn,right:ComparisonColumn):ComparisonConversion|undefined {
   if (!['mysql','postgresql','sqlite'].includes(engine) || left.primaryKey || right.primaryKey || canPairColumns(left,right)) return;
-  if (temporalConverter(engine,left.type,right.type))
-    return {engine,from:left.type,to:right.type,kind:'temporal'};
-  const a=declaration(engine,left.type),b=declaration(engine,right.type);
+  return conversionSpec(engine,engine,left.type,right.type);
+}
+
+function conversionSpec(origin:ComparisonEngine,engine:ComparisonEngine,from:string,to:string):ComparisonConversion|undefined {
+  if (temporalConverter(origin,from,to,engine)) return {engine,from,to,kind:'temporal'};
+  const a=declaration(origin,from),b=declaration(engine,to);
   if (!a || !b || (a.family!==b.family && (a.family==='decimal' || b.family==='decimal'))) return;
   const kind=a.family===b.family ? a.family : a.family==='integer'?'integerToText':'textToInteger';
-  return {engine,from:left.type,to:right.type,kind};
+  return {engine,from,to,kind};
 }
 
 export function sameConversion(a?:ComparisonConversion,b?:ComparisonConversion) {
@@ -105,19 +108,34 @@ export function compileConversion(spec:ComparisonConversion) {
   const column=(type:string)=>({type,name:'',primaryKey:false});
   if (typeof from!=='string' || typeof to!=='string' ||
       !sameConversion(conversionFor(engine,column(from),column(to)),spec)) return reject(invalid);
+  return compile(engine,spec);
+}
+
+// Transfers derive this rule from both live declarations. Identical labels can
+// have different capacities across engines, in particular SQLite INT and TEXT.
+export function transferRule(origin:ComparisonEngine,engine:ComparisonEngine,from:string,to:string) {
+  const column=(type:string)=>({type,name:'',primaryKey:false});
+  if (origin===engine && canPairColumns(column(from),column(to))) return;
+  const spec=conversionSpec(origin,engine,from,to);
+  if (!spec) return reject('两端声明类型之间没有可核对的转换规则');
+  return {spec,convert:compile(origin,spec).left};
+}
+
+function compile(origin:ComparisonEngine,spec:ComparisonConversion) {
+  const {engine,from,to}=spec;
   if (spec.kind==='temporal') {
-    const write=temporalConverter(engine,from,to)!,read=temporalConverter(engine,to,to)!;
+    const write=temporalConverter(origin,from,to,engine)!,read=temporalConverter(engine,to,to)!;
     return {left:(v:unknown)=>v===null?null:write(v),right:(v:unknown)=>v===null?null:read(v)};
   }
-  const a=declaration(engine,from)!, b=declaration(engine,to)!;
-  function convert(source:Declaration,value:unknown):Value {
+  const a=declaration(origin,from)!, b=declaration(engine,to)!;
+  function convert(source:Declaration,inputEngine:ComparisonEngine,value:unknown):Value {
     if (value===null) return null;
     if (source.family==='decimal' && b.family==='decimal') return asDecimal(value,source,b);
     if (source.family==='decimal' || b.family==='decimal') return reject(invalid);
-    const input=source.family==='text'?asText(value,source):asInteger(value,source,engine);
-    return b.family==='text'?asText(String(input),b):asInteger(input,b,engine,source.family==='text');
+    const input=source.family==='text'?asText(value,source):asInteger(value,source,inputEngine);
+    return b.family==='text'?asText(String(input),b):asInteger(input,b,engine,true);
   }
-  return {left:(value:unknown)=>convert(a,value),right:(value:unknown)=>convert(b,value)};
+  return {left:(value:unknown)=>convert(a,origin,value),right:(value:unknown)=>convert(b,engine,value)};
 }
 
 export function conversionValue(spec:ComparisonConversion,value:unknown) {

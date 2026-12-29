@@ -287,17 +287,18 @@ export class TransferBatches {
         const old=previous?.[i];
         if (old && (this.registry.getSqlAdapter(item.source.connectionId)!==old.source ||
           this.registry.getSqlAdapter(item.target.connectionId)!==old.target)) throw Error(expired);
-        const {proof,sample,decisions}=await processTransfer(this.registry,owner,{...item,action:'preview',requestId},
+        const {proof,sample,decisions,conversions}=await processTransfer(this.registry,owner,{...item,action:'preview',requestId},
           {signal:job.signal,progress(phase,rows,total){ check(); job.progress(phase,rows,total,i); }},
           {preflightKeys:true,observeRow:refs.observer(i),atomicTargets:atomic?targets:undefined});
         refs.verify(i,proof);
         if ((old && (proof.signature!==old.signature || proof.source!==old.source || proof.target!==old.target)) ||
             (i && (proof.source!==proofs[0].source || proof.target!==proofs[0].target))) throw Error(expired);
-        sampleBytes+=Buffer.byteLength(JSON.stringify([sample,decisions]),'utf8');
+        sampleBytes+=Buffer.byteLength(JSON.stringify([sample,decisions,conversions]),'utf8');
         if (sampleBytes>4*1024*1024) throw new TransferConflict('预览样本超过 4 MiB，请缩小范围或使用单表传输。');
         proofs.push(proof);
         drafts.push({sourceTable:item.source.table,targetTable:item.target.table,total:proof.total,sample,
-          decisions,mode:proof.req.mode,counts:{...proof.counts},selfReference:proof.relations.selfReference});
+          decisions,mode:proof.req.mode,counts:{...proof.counts},selfReference:proof.relations.selfReference,
+          ...(conversions && {conversions})});
       } catch (error) {
         job.signal.throwIfAborted();
         const detail=error instanceof TransferConflict ? error.message : '请核对连接、主键、映射、非空数据范围和读取权限。';

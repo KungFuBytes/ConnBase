@@ -1,6 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
 import type { ColumnMeta } from '../../../shared/types/database';
-import type { TransferCheck, TransferCounts, TransferItem, TransferMapping, TransferMode, TransferPreview } from '../../../shared/types/transfer';
+import type { TransferCheck, TransferConversion, TransferCounts, TransferItem, TransferMapping, TransferMode, TransferPreview } from '../../../shared/types/transfer';
 import {Select} from '../../design-system';
 
 export const modes: Record<TransferMode,string> = {
@@ -52,6 +52,28 @@ function validCounts(counts:TransferCounts, mode:TransferMode) {
     (mode!=='update' || !counts.insert) && (mode!=='upsert' || !counts.skip);
 }
 
+// A whole-table replacement sends declarations only. Other previews also
+// supply one original value per sample, in the same order as the proposal.
+export function validConversions(changes:Omit<TransferConversion,'samples'>[]|undefined,mapping:TransferMapping[],count?:number) {
+  if (changes===undefined) return true;
+  if (!Array.isArray(changes) || !changes.length || changes.length>mapping.length) return false;
+  const sources=new Set<string>();
+  for (const change of changes) {
+    if (!change || typeof change!=='object' || Array.isArray(change) ||
+        ![change.from,change.to,change.source,change.target].every(name=>typeof name==='string' && !!name.trim()) ||
+        !mapping.some(m=>m.source===change.source && m.target===change.target) || sources.has(change.source)) return false;
+    sources.add(change.source);
+    if (count===undefined) {
+      if (Object.keys(change).length!==4 || 'samples' in change) return false;
+    } else {
+      if (Object.keys(change).length!==5 || !('samples' in change) || !Array.isArray(change.samples) ||
+          change.samples.length!==count || Object.keys(change.samples).length!==count ||
+          !change.samples.every(v=>v===null || typeof v==='string' || Number.isSafeInteger(v))) return false;
+    }
+  }
+  return true;
+}
+
 // A decision must refer to the sample at the same index and to the selected strategy.
 // Reject incomplete evidence rather than showing a guessed before-value or write count.
 export function validPreview(plan:TransferPreview,item:Pick<TransferItem,'mode'|'mapping'|'filter'>) {
@@ -62,7 +84,8 @@ export function validPreview(plan:TransferPreview,item:Pick<TransferItem,'mode'|
       !Number.isSafeInteger(plan.total) || plan.total<0 || (item.filter && item.filter.totalRows!==plan.total) ||
       plan.total!==keys.reduce((n,k)=>n+plan.counts[k],0) ||
       !Array.isArray(plan.sample) || !Array.isArray(plan.decisions) ||
-      plan.sample.length!==Math.min(plan.total,5) || plan.sample.length!==plan.decisions.length) return false;
+      plan.sample.length!==Math.min(plan.total,5) || plan.sample.length!==plan.decisions.length ||
+      !validConversions(plan.conversions,item.mapping,plan.sample.length)) return false;
   const remaining = {...plan.counts};
   const fields = item.mapping.flatMap(m=>m.target===null?[]:[m.target]);
   const complete = (row:Record<string,unknown>)=>row && typeof row==='object' && !Array.isArray(row) &&
@@ -111,6 +134,7 @@ export function TransferSamples({plan,columns,mapping,label='预览记录'}:{
   const {action,before} = plan.decisions[index];
   const writing=action==='insert' || action==='update';
   const primary = new Set(columns.filter(c=>c.primaryKey).map(c=>c.name));
+  const conversions=new Map(plan.conversions?.map(c=>[c.source,c]));
   return <div className="space-y-2 text-xs">
     <div className="flex flex-wrap gap-2 items-center">
       <Select size="sm" aria-label={label} className="max-w-44" value={index}
@@ -124,15 +148,21 @@ export function TransferSamples({plan,columns,mapping,label='预览记录'}:{
     <div className="overflow-auto max-h-[36vh]">
       <table className="cbui-table table-fixed min-w-[450px]" aria-label="字段与行值预览">
         <thead className="sticky top-0 z-10"><tr>
-          <th>源字段 → 目标字段</th><th>目标原值</th><th>{writing?'拟写值':'源值（不写入）'}</th>
+          <th>源字段 → 目标字段</th><th>目标原值</th><th>{writing?'拟写值':conversions.size?'映射值（不写入）':'源值（不写入）'}</th>
         </tr></thead>
-        <tbody>{mapping.map(({source,target})=><tr key={source}>
+        <tbody>{mapping.map(({source,target})=>{
+          const change=conversions.get(source);
+          return <tr key={source}>
           <td className="break-all">{source} → {target ?? '跳过字段'}
             {primary.has(source) && <span className="text-[var(--cb-secondary)]"> · 主键{action==='update'?'定位':''}</span>}
+            {change && <>
+              <div className="text-[var(--cb-accent)]">{change.from} → {change.to}</div>
+              <pre className="font-mono-code whitespace-pre-wrap break-all max-h-28 overflow-auto">源值 {display(change.samples[index])}</pre>
+            </>}
           </td>
           {[target===null?undefined:before?.[target],target===null?undefined:row[target]].map((value,j)=>
             <td key={j}><pre className="font-mono-code whitespace-pre-wrap break-all max-h-28 overflow-auto">{display(value)}</pre></td>)}
-        </tr>)}</tbody>
+        </tr>})}</tbody>
       </table>
     </div>
   </div>;

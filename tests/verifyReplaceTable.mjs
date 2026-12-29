@@ -60,6 +60,7 @@ const { output } = await build({
               if(scenario==='no-source')out.after=0;
               if(scenario==='bad-fields')out.fields=['id','note','name'];
               if(scenario==='bad-keys')out.keys=['name'];
+              if(scenario==='bad-conversion')out.conversions=[{source:'extra',target:'name',from:'text',to:'int'}];
               if(scenario==='no-token')out.token='';
               return out;
             }
@@ -153,7 +154,7 @@ try {
   assert.equal((await calls()).length,0);
   await click('返回传输');
   await entryButton.click();
-  for(const bad of ['bad-count','bad-fields','bad-keys','no-source','no-token','bad-side','bad-offset',
+  for(const bad of ['bad-count','bad-fields','bad-keys','bad-conversion','no-source','no-token','bad-side','bad-offset',
     'missing-cell','empty-key','duplicate-key','unsafe-number','extra-cell','short-page','bad-value']) {
     await scenario(bad);
     await click('预览整表覆盖');

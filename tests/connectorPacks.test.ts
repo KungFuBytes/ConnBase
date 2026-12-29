@@ -1,6 +1,7 @@
 import { checkSelectedDelete } from './fixtures/selectedDeleteContract';
 import { once } from 'node:events';
 import { checkTransfers } from './fixtures/transferContract';
+import { checkMixedTransfers } from './fixtures/mixedTransferContract';
 import { checkReplacement } from './fixtures/replaceContract';
 import { checkAtomicBatch } from './fixtures/atomicContract';
 import { checkSchemaDeployment } from './fixtures/schemaDeploymentContract';
@@ -205,6 +206,11 @@ it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在�
     },{port,username:'postgres',password,database:'postgres'});
   });
 },240000);
+
+it.skipIf(!pgHome || !process.env.CONNBASE_TEST_MYSQL_HOME || !process.env.CONNBASE_TEST_DEV_CBP_DIR)(
+  'MySQL 与 PostgreSQL 签名包双向传输精确数值和时间，末批转换失败时全部回滚',async()=>{
+    await withPostgres(async(_directory,port,password)=>checkMixedTransfers(port,password));
+  },150000);
 
 it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 包在独立临时库中验证传输、结构部署与对象目录',async()=>{
   await withPostgres(async(directory,port,password)=>{
