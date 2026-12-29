@@ -27,36 +27,36 @@
     "target": [
       "nsis",
       "portable"
-    ],
-    "extraResources": [
-      {
-        "from": "examples/optional",
-        "to": "bundled-plugins",
-        "filter": [
-          "clickhouse.cbp",
-          "elasticsearch.cbp",
-          "kingbase.cbp",
-          "mongodb.cbp",
-          "mssql.cbp",
-          "mysql.cbp",
-          "oceanbase.cbp",
-          "opengauss.cbp",
-          "postgresql.cbp",
-          "redis.cbp",
-          "sqlite.cbp",
-          "ssh.cbp",
-          "base64.cbp",
-          "binlog.cbp",
-          "json.cbp",
-          "url.cbp"
-        ]
-      },
-      {
-        "from": "dist-electron/THIRD-PARTY-NOTICES.txt",
-        "to": "THIRD-PARTY-NOTICES.txt"
-      }
     ]
   },
+  "extraResources": [
+    {
+      "from": "examples/optional",
+      "to": "bundled-plugins",
+      "filter": [
+        "clickhouse.cbp",
+        "elasticsearch.cbp",
+        "kingbase.cbp",
+        "mongodb.cbp",
+        "mssql.cbp",
+        "mysql.cbp",
+        "oceanbase.cbp",
+        "opengauss.cbp",
+        "postgresql.cbp",
+        "redis.cbp",
+        "sqlite.cbp",
+        "ssh.cbp",
+        "base64.cbp",
+        "binlog.cbp",
+        "json.cbp",
+        "url.cbp"
+      ]
+    },
+    {
+      "from": "dist-electron/THIRD-PARTY-NOTICES.txt",
+      "to": "THIRD-PARTY-NOTICES.txt"
+    }
+  ],
   "mac": {
     "category": "public.app-category.developer-tools",
     "target": [
@@ -64,6 +64,7 @@
     ]
   },
   "linux": {
+    "syncDesktopName": true,
     "icon": "public/connbase.png",
     "category": "Development",
     "maintainer": "ConnBase",

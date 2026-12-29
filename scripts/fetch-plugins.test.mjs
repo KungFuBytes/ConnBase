@@ -10,6 +10,18 @@ const bytes = Buffer.from('same artifact');
 const digest = createHash('sha256').update(bytes).digest('hex');
 const plugin = { ...readPluginLock()[0], sha256: digest };
 
+test('all desktop targets ship the same locked packages and third-party notices', () => {
+  const config = JSON.parse(readFileSync(new URL('../electron-builder.json', import.meta.url), 'utf8'));
+  const files = config.extraResources.find(entry => entry.to === 'bundled-plugins');
+  assert.equal(files.from, 'examples/optional');
+  assert.deepEqual([...files.filter].sort(), readPluginLock().map(entry => entry.file).sort());
+  assert.ok(config.extraResources.some(entry => entry.from === 'dist-electron/THIRD-PARTY-NOTICES.txt'
+    && entry.to === 'THIRD-PARTY-NOTICES.txt'));
+  for (const platform of ['win', 'mac', 'linux']) {
+    assert.equal(config[platform].extraResources, undefined);
+  }
+});
+
 test('release pins must agree with the installer allowlist, version and both official URLs', () => {
   const entries = readPluginLock();
   assert.equal(entries.length, 16);

@@ -1,16 +1,17 @@
-// node scripts/verify-windows-app.mjs "path/to/installed/ConnBase.exe"
+// node scripts/verify-packaged-app.mjs "path/to/installed/ConnBase.exe"
 // Run the actual desktop executable, not its installer. All writes use a fresh profile.
 import assert from 'node:assert/strict';
-import { copyFile, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { _electron } from 'playwright';
 
 const target = process.argv[2] ?? process.env.CONNBASE_TEST_EXE;
-assert.ok(target, 'Pass the installed ConnBase.exe or set CONNBASE_TEST_EXE');
-const executablePath = resolve(target);
-assert.equal(basename(executablePath).toLowerCase(), 'connbase.exe');
-const bundles = await readdir(join(dirname(executablePath), 'resources', 'bundled-plugins'));
+assert.ok(target, 'Pass the packaged ConnBase executable or set CONNBASE_TEST_EXE');
+const executablePath = await realpath(resolve(target));
+assert.equal(basename(executablePath).toLowerCase(), process.platform === 'win32' ? 'connbase.exe' : 'connbase');
+const resources = process.platform === 'darwin' ? '../Resources' : 'resources';
+const bundles = await readdir(join(dirname(executablePath), resources, 'bundled-plugins'));
 const expected = bundles.filter(file => file.endsWith('.cbp')).sort();
 assert.ok(expected.includes('sqlite.cbp') && expected.includes('json.cbp'));
 assert.ok(!expected.includes('dameng.cbp'), 'Do not distribute the Dameng driver');
@@ -33,6 +34,7 @@ async function launch() {
   const start = performance.now();
   desktop = await _electron.launch({
     executablePath, cwd: profile, env, timeout: 35000,
+    chromiumSandbox: true,
     args: ['--user-data-dir=' + profile],
   });
   // Check the loaded renderer and profile on disk after startup. The inspector
@@ -50,7 +52,7 @@ async function launch() {
     workingSetMiB:Math.round(processes.reduce((a,b)=>a+b,0)/1024*10)/10,
   }));
   assert.equal(new URL(page.url()).protocol, 'file:');
-  assert.ok(new URL(page.url()).pathname.endsWith('/resources/app.asar/dist/index.html'));
+  assert.ok(new URL(page.url()).pathname.toLowerCase().endsWith('/resources/app.asar/dist/index.html'));
   const index = await readFile(join(profile, 'plugins', 'plugins.json'), 'utf8');
   assert.ok(index.includes('drivers.sqlite') && index.includes('tools.json'));
   const enabled = await page.evaluate(async () => (await window.nexusApi.tools.list())
@@ -130,7 +132,7 @@ async function upgradeSqlite() {
   assert.ok(installed.capabilities.includes('sql.committed-stream'));
   assert.ok(installed.capabilities.includes('sql.stream-rows'));
   assert.ok(installed.capabilities.includes('sql.bound-query'));
-  console.log('PASS signed SQLite update in isolated Windows profile',installed.version);
+  console.log('PASS signed SQLite update in isolated desktop profile',installed.version);
   for(const name of ['postgresql','kingbase','opengauss','oceanbase','mssql']) {
     await desktop.evaluate(({dialog},file)=>{
       dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
@@ -389,7 +391,7 @@ try {
   await page.getByTitle('新建查询 (Ctrl+T)').click();
   const editor = page.locator('.cm-content[contenteditable="true"]:visible');
   await editor.click();
-  await page.keyboard.press('Control+a');
+  await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.insertText(select);
   await button('运行').click();
   await page.getByRole('cell', {name:'17042',exact:true}).waitFor();

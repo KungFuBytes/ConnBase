@@ -96,7 +96,7 @@ app.whenReady().then(async () => {
   registerUpdates(access, userDataDir);
   const diagnostics = registerDiagnostics(access, userDataDir);
   let runtime: ReturnType<typeof openRuntime> | undefined;
-  const bundles = app.isPackaged && process.platform === 'win32'
+  const bundles = app.isPackaged
     ? [userDataDir, path.join(app.getAppPath(), 'dist-electron', 'bundled-plugins.json'),
        path.join(process.resourcesPath, 'bundled-plugins')] as const : undefined;
   let checkedPlugins = false;

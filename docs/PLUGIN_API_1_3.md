@@ -517,7 +517,7 @@ QuickJS 和 Wasm 可在 `extension.runtime.views` 数组中按顺序注册 1 至
 
 ## 安装和分发
 
-Windows 打包版会在新配置中预装随附插件，源码开发模式不预装。用户从本地导入 CBP 或声明式筛选 JSON。桌面按安装记录加载连接器并管理会话。连接器缺失时，可恢复原插件，或在编辑连接时改用同驱动的连接器。
+桌面打包版会在新配置中预装随附插件，源码开发模式不预装。用户从本地导入 CBP 或声明式筛选 JSON。桌面按安装记录加载连接器并管理会话。连接器缺失时，可恢复原插件，或在编辑连接时改用同驱动的连接器。
 
 官方插件免费开源，由独立的 [GitHub](https://github.com/KungFuBytes/ConnBase-Plugins) 和 [Gitee](https://gitee.com/chaolemen/connbase-plugins) 仓库按插件版本发布。开源桌面版本地导入无需仓库地址。使用商城版发布时，在上传界面至少提供一个公开的 GitHub 或 Gitee 仓库首页，建议两个都填。地址对应发布记录，请勿将 `githubUrl` 或 `giteeUrl` 添加到清单。详见[公开源码与分发](独立插件开发.md#公开源码与分发)。
 

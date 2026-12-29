@@ -14,7 +14,7 @@
 | 专业视图 | `src/renderer/components/common/CodeEditor.tsx`、`components/tools/BinlogTab.tsx` | SQL 和 JSON 编辑器使用主题变量。Binlog 表格复用表格样式，保留业务的定位、选择和分页 |
 | 插件面板 | `src/main/plugins/panelPreload.ts`、`plugins/tools/shared/panel.html` | 宿主注入样式和主题，插件自行处理业务交互。面板不直接访问 Electron、Node 或宿主状态 |
 
-示例数据只在离线手册里。桌面程序不加载手册，也不预装示例连接。Windows 打包版会为新配置安装随附插件。
+示例数据只在离线手册里。桌面程序不加载手册，也不预装示例连接。桌面打包版会为新配置安装随附插件。
 
 ## 视觉与布局
 

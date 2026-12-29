@@ -77,6 +77,7 @@ async function boot(name){
   const home=join(work,name);
   app=await _electron.launch({executablePath:exe?resolve(exe):createRequire(import.meta.url)('electron'),
     cwd:project,env,timeout:35000,args:['--user-data-dir='+home,...(exe?[]:[project])]});
+  page=await app.firstWindow({timeout:25000});
   assert.equal(resolve(await app.evaluate(({app})=>app.getPath('userData'))),resolve(home));
   await app.evaluate(({BrowserWindow,dialog},file)=>{
     globalThis.fetch=async()=>{throw Error('offline');};
@@ -84,7 +85,6 @@ async function boot(name){
     dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
     dialog.showSaveDialog=async()=>({canceled:false,filePath:file});
   },file);
-  page=await app.firstWindow({timeout:25000});
   page.setDefaultTimeout(10000);
   page.on('pageerror',e=>errors.push(e.name));
   await page.context().setOffline(true);

@@ -157,7 +157,7 @@ pnpm dev
 
 在本地开发版中，可从[官方目录](docs/官方插件目录.md)核对插件来源与权限。数据库连接可配置[共享跳板机](docs/共享跳板机.md)和[指定库生产保护](docs/生产库写入保护.md)。查询变慢时，先看[会话诊断](docs/会话诊断.md)，再按需选择[多连接只读分析](docs/AI-多连接只读分析.md)或将[脱敏快照](docs/插件数据快照.md)交给已安装工具。共享跳板机需要 SSH/SFTP 2.0.2，部分能力需要尚未发行的开发包。
 
-**Windows 安装版**首次启动时会为新配置自动安装随包插件。已有配置不会被覆盖。如需补装，请从安装目录下的 `resources/bundled-plugins` 选择文件。
+**桌面安装版和便携版**首次启动时会为新配置自动安装随包插件。已有配置保留原有插件选择。需要补装时，在扩展中心选择随附的 `.cbp` 文件。Windows 和 Linux 的目录是程序旁的 `resources/bundled-plugins`，macOS 的目录是 `ConnBase.app/Contents/Resources/bundled-plugins`。
 
 **源码开发模式**需要手动安装插件。打开「扩展中心 → 导入本地插件」，选择 `examples/optional/` 中的 `.cbp` 文件，核对名称和权限后确认安装。导入插件无需联网。
 
@@ -175,7 +175,7 @@ pnpm dev
 
 ## 打包安装
 
-先完成依赖安装和 `pnpm setup:plugins`，再在目标平台执行对应命令。桌面产物写入 `release/`。Windows 随包分发锁定版本的 12 个连接器和 4 个工具。其他平台的插件包单独保存在 `examples/optional/`，驱动的签名必须与桌面端内置公钥匹配。
+在含有插件子模块的工作区安装依赖后，按下表在目标平台打包。命令会执行 `pnpm prepare:desktop`，按发行锁校验 12 个连接器和 4 个工具，生成插件清单和第三方许可说明，最后将桌面产物写入 `release/`。构建桌面安装包无需签名私钥。
 
 | 平台 | 打包命令 | 如何安装或启动 |
 | --- | --- | --- |
@@ -183,7 +183,9 @@ pnpm dev
 | macOS | `pnpm dist:mac` | 打开 DMG，将 ConnBase 拖到「应用程序」再启动。 |
 | Linux | `pnpm dist:linux` | 选择与发行版和架构匹配的 DEB 或 RPM，用系统软件管理器安装。也可给 AppImage 添加执行权限后运行。 |
 
-macOS 和 Linux 首次使用时，按上面的步骤导入所需插件。请勿把签名私钥复制到安装包或用户设备。第三方依赖遵循各自的许可证，**禁止随项目再分发达梦驱动**。
+在 Debian 12 x64 上只构建 DEB 时，先安装 `binutils`（提供 `ar`）和 `xz-utils`，在项目根目录执行 `pnpm prepare:desktop` 和 `pnpm exec electron-builder --linux deb --x64 --publish never`。例如，安装 `2.0.0-beta.4` 时执行 `sudo apt install ./release/ConnBase-deb-2.0.0-beta.4-amd64.deb`，其他版本请替换为实际文件名。升级前退出程序，再用同一命令安装新包。以普通用户运行 `connbase`，并确保当前图形会话的系统密钥环已解锁。系统安全存储不可用时会报错，见[本地安全说明](docs/本地安全.md)。
+
+安装后可运行 `pnpm verify:desktop /usr/bin/connbase` 验收 DEB，macOS 使用 `/Applications/ConnBase.app/Contents/MacOS/ConnBase`。验收仅操作临时配置。新配置会校验随包插件摘要与驱动签名，校验失败时请重新获取完整安装包。请勿将签名私钥复制到安装包或用户设备。第三方依赖遵循各自的许可证，**禁止随项目再分发达梦驱动**。
 
 ## 开发与验证
 
@@ -191,7 +193,7 @@ macOS 和 Linux 首次使用时，按上面的步骤导入所需插件。请勿�
 | --- | --- |
 | `pnpm typecheck`、`pnpm test` | 检查类型并运行测试 |
 | `pnpm build` | 构建桌面端 |
-| `pnpm verify:win "安装目录/ConnBase.exe"` | 使用独立的临时配置，验证 Windows 打包版首次启动、JSON 格式化、SQLite 读写和重启后查询 |
+| `pnpm verify:desktop "安装目录/ConnBase.exe"` | 用临时配置验证打包版首次启动、插件校验、JSON 格式化、SQLite 读写和重启后查询 |
 | `pnpm build:sdk`、`pnpm verify:sdk` | 在 `dist-sdk/` 生成 SDK，或重新构建并验证 |
 | `pnpm setup:plugins` | 下载并校验客户端锁定的官方插件。单独构建 Binlog 请看[独立插件开发](docs/独立插件开发.md) |
 | `pnpm design:verify` | 重新生成并检查离线组件手册 |

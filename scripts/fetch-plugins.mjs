@@ -13,7 +13,7 @@ const origins = ['https://github.com/KungFuBytes/ConnBase-Plugins', 'https://git
 const downloadHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'gitee.com', 'foruda.gitee.com']);
 
 export function readPluginLock(lock = readJson('bundled-plugins.lock.json')) {
-  const files = readJson('electron-builder.json').win.extraResources.find(entry => entry.to === 'bundled-plugins').filter;
+  const files = readJson('electron-builder.json').extraResources.find(entry => entry.to === 'bundled-plugins').filter;
   const entries = lock.plugins;
   assert.deepEqual(entries.map(p => p.file).sort(), [...files].sort(), '发行清单与安装包不一致');
   assert.equal(new Set(files).size, entries.length);
