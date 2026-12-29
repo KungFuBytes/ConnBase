@@ -63,7 +63,7 @@ try {
     const preview=await tools.preview();
     const installed=await tools.install(preview.token);
     const driver=installed.find(t=>t.id==='drivers.sqlite');
-    if(!driver?.enabled || !['sql.stream-rows','sql.committed-stream','sql.verified-merge','sql.schema-session']
+    if(!driver?.enabled || !['sql.stream-rows','sql.committed-stream','sql.verified-merge','sql.verified-delete','sql.schema-session']
       .every(cap=>driver.connector.profile.capabilities.includes(cap))) throw Error('Missing SQLite sync capabilities');
     const {signed,sha256}=await tools.verifyPackage(driver.id,driver.version);
     return {version:driver.version,signed,sha256};
@@ -250,6 +250,83 @@ try {
   assert.deepEqual(await readFile(files.left),sourceFile);
   console.log('PASS full insert showed and wrote the ignored note, update kept the existing target note');
 
+  // Keep one selected row outside the current page and filter throughout the review.
+  const extra=Array.from({length:51},(_,i)=>({id:i+105,title:'target-'+(i+105),note:'private-'+(i+105)}));
+  await page.evaluate(async ({target,rows})=>{
+    const sql='INSERT INTO main.sync_target VALUES '+rows.map(r=>"("+r.id+",'"+r.title+"','"+r.note+"')").join(',');
+    if((await window.nexusApi.sql.executeQuery(target.id,sql,target.database)).hasError) throw Error('Extra rows failed');
+  },{target:right,rows:extra});
+  const beforeDelete=[...persisted,...extra];
+  assert.deepEqual(await readTarget(),beforeDelete);
+  const preDeleteFile=await readFile(files.right);
+  await button(compare,'开始全表对比').click();
+  await matched(100);
+  const switchMode=button(compare,'选择右方独有行删除');
+  await button(compare,'选择本页').click();
+  assert.ok(await switchMode.isDisabled());
+  assert.equal(await pick(104).count(),0);
+  await button(compare,'清空选择').click();
+  await switchMode.click();
+  await matched(52);
+  const mark=id=>field('待删 '+JSON.stringify({id}));
+  // Comparison partitions do not define a SQL sort order. Use actual handles on each page.
+  const firstVisible=async()=>{
+    const first=compare.getByLabel(/^待删 /).first();
+    const id=JSON.parse((await first.getAttribute('aria-label')).slice(3)).id;
+    assert.ok(id>=104 && id<=155);
+    return id;
+  };
+  const a=await firstVisible();
+  await mark(a).check();
+  await button(compare,'差异下一页').click();
+  await mark(a).waitFor({state:'detached'});
+  const b=await firstVisible();
+  assert.notEqual(a,b);
+  const afterDelete=beforeDelete.filter(r=>![a,b].includes(r.id));
+  const picked=id=>beforeDelete.find(r=>r.id===id);
+  await mark(b).check();
+  await field('搜索全表差异').fill(picked(b).title);
+  await button(compare,'搜索差异').click();
+  await matched(1);
+  assert.ok(await mark(b).isChecked());
+  assert.equal(await mark(a).count(),0);
+  assert.doesNotMatch(await compare.innerText(),/private-\d+|keep-right/);
+  const consent=async response=>desktop.evaluate(({dialog},choice)=>{
+    const original=dialog.showMessageBox;
+    dialog.showMessageBox=async(_window,opts)=>{
+      dialog.showMessageBox=original;
+      if(opts.title!=='核验所选删除范围' || opts.cancelId!==0 || opts.defaultId!==0 ||
+        !opts.detail.includes('sync_source') || !opts.detail.includes('sync_target') ||
+        !opts.detail.includes('匹配列 id') || opts.detail.includes('private-')) throw Error('Unexpected approval');
+      return {response:choice};
+    };
+  },response);
+  await consent(0);
+  await button(compare,'预览删除').click();
+  await compare.getByText(/未授权跨连接核对主键/).waitFor();
+  assert.deepEqual(await readFile(files.right),preDeleteFile);
+  await consent(1);
+  await button(compare,'预览删除').click();
+  await compare.getByRole('heading',{name:'核对删除 · 仅右方 2 行'}).waitFor();
+  assert.ok((await compare.innerText()).includes(picked(a).note));
+  assert.match(await compare.innerText(),/对比时已忽略/);
+  await button(compare,'下一条').click();
+  assert.ok((await compare.innerText()).includes(picked(b).note));
+  const remove=button(compare,'确认删除 2 行');
+  const name=compare.getByRole('textbox');
+  assert.ok(await remove.isDisabled());
+  await name.fill('sync_source');
+  await compare.getByLabel(/已核对全部 2 行/).check();
+  assert.ok(await remove.isDisabled());
+  assert.deepEqual(await readTarget(),beforeDelete);
+  assert.deepEqual(await readFile(files.right),preDeleteFile);
+  await name.fill('sync_target');
+  await remove.click();
+  await compare.getByText(/已删除右方独有记录 2 行/).waitFor();
+  assert.deepEqual(await readTarget(),afterDelete);
+  assert.deepEqual(await readFile(files.left),sourceFile);
+  console.log('PASS separate delete selection, denied key transfer, hidden row review, table confirmation and exact readback');
+
   await desktop.close();
   desktop=undefined;
   await launch();
@@ -259,7 +336,7 @@ try {
     if(cfg?.filePath!==filePath || cfg.type!=='sqlite') throw Error('Wrong target after restart');
     if((await connections.connect(target.id)).status!=='connected') throw Error('Restart login failed');
   },{target:right,filePath:files.right});
-  assert.deepEqual(await readTarget(),persisted);
+  assert.deepEqual(await readTarget(),afterDelete);
   assert.deepEqual(await readFile(files.left),sourceFile);
   assert.deepEqual(errors,[]);
   console.log('PASS fresh packaged process reopened the saved connection and verified persisted SQLite rows');

@@ -3,7 +3,7 @@ import { ArrowLeftRight, ChevronLeft, ChevronRight, Download } from 'lucide-reac
 import {
   comparisonIdleMs, comparisonLabels, comparisonPageSize, differenceTypes, type ComparisonPage, type ComparisonSummary,
   syncSelectionLimit, type ComparisonKeyChoices, type ComparisonMatch, type DifferenceFilter, type LargeComparisonRequest,
-  type ComparisonMapping, type ComparisonMappingChoices, type SelectedSyncPreview,
+  type ComparisonMapping, type ComparisonMappingChoices, type SelectedSyncPreview, type SelectedDeletePreview,
 } from '../../../shared/types/rowComparison';
 import type { IoProgress } from '../../../shared/types/transfer';
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Input, Select } from '../../design-system';
@@ -11,6 +11,7 @@ import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { sameTable, type CompareTable } from './rowComparison';
 import { SyncChoices, SyncReview, sameList, validPage, validSyncPreview, type Selection } from './SelectedSync';
+import { DeleteReview, validDeletePreview } from './SelectedDelete';
 import { ComparisonMappingEditor, matchesMapping, OmittedColumns, validMappingChoices } from './ComparisonMappingEditor';
 import { fieldLabel } from './ComparisonRows';
 
@@ -85,7 +86,8 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
   const [stopping, setStopping] = useState(false);
   const [selected, setSelected] = useState<Selection>(new Map());
   const [fields, setFields] = useState(new Set<string>());
-  const [plan, setPlan] = useState<SelectedSyncPreview>();
+  const [plan, setPlan] = useState<SelectedSyncPreview | SelectedDeletePreview>();
+  const [deleting, setDeleting] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [endpoints] = useState(() => [bind(left), bind(right)]);
   const invalidated = useRef(false);
@@ -115,6 +117,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
   }
 
   function clearReport() {
+    setDeleting(false);
     setPlan(undefined);
     setSelected(new Map());
     setFields(new Set());
@@ -175,6 +178,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
       const req = active.current;
       if (!req || event.requestId !== req.requestId) return;
       const phase = event.phase === 'export' ? '导出差异' : event.phase === 'commit' ? '正在提交，无法中止' :
+        req.action === 'deletePreview' || req.action === 'deleteApply' ? '复核待删记录' :
         event.phase === 'write' ? '写入右方' : req.action === 'syncPreview' || req.action === 'syncApply'
           ? '复核勾选记录' : stages[event.tableIndex ?? 0];
       if (event.phase === 'commit') setCommitting(true);
@@ -238,7 +242,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
   async function run(req: LargeComparisonRequest) {
     if (active.current || !current()) return;
     if (recheckMapping && req.action !== 'mapping') return;
-    const applying = req.action === 'syncApply';
+    const applying = req.action === 'syncApply' || req.action === 'deleteApply';
     active.current = req;
     setError('');
     setNotice('');
@@ -302,7 +306,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
       if (!alive.current || !current()) return;
       if (result.kind === 'error') return setError(result.message + (applying ? ' 请重新全表对比。' : ''));
       if (result.kind === 'canceled' ||
-          (canceling.current && (req.action === 'syncPreview' || req.action === 'keys' ||
+          (canceling.current && (req.action === 'syncPreview' || req.action === 'deletePreview' || req.action === 'keys' ||
             req.action === 'fields' || req.action === 'mapping')))
         return setNotice(applying ? '同步已取消，请重新全表对比。' : '操作已取消。');
       if (req.action === 'mapping') {
@@ -337,8 +341,19 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
           : '两表没有可共同使用的业务唯一键。');
         return;
       }
+      if (req.action === 'deleteApply') {
+        if (!deleting || plan?.kind !== 'deletePreview' || result.kind !== 'deleted' ||
+          result.deleted !== plan.rows.length || result.deleted !== selected.size) return setError(unknown);
+        return setNotice('已删除右方独有记录 ' + result.deleted + ' 行。请刷新右方表并重新全表对比。');
+      }
+      if (req.action === 'deletePreview') {
+        if (!deleting || result.kind !== 'deletePreview' || !summary || !validDeletePreview(result, summary, selected))
+          return setError('删除预览与勾选的右方记录不符，请重新对比。');
+        if (result.expiresAt <= Date.now()) return expire();
+        return setPlan(result);
+      }
       if (applying) {
-        if (result.kind !== 'synced' || !plan || result.insert !== plan.insert || result.update !== plan.update)
+        if (result.kind !== 'synced' || plan?.kind !== 'syncPreview' || result.insert !== plan.insert || result.update !== plan.update)
           return setError(unknown);
         return setNotice('已同步 ' + (result.insert + result.update) + ' 行 · 新增 ' + result.insert +
           ' · 更新 ' + result.update + '。已打开的右方表请手动刷新。再次同步前请重新全表对比。');
@@ -419,7 +434,15 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
       {editor && !stale ? <ComparisonMappingEditor source={editor} mapping={mapping}
         mode={customKey ?? match?.kind ?? 'primary'} left={path(left)} right={path(right)}
         cancel={closeEditor} apply={changeMapping}/>
-      : plan && report && !stale ? <SyncReview key={plan.approval} plan={plan} match={report.match} mapping={report.mapping}
+      : plan?.kind === 'deletePreview' && report && !stale ? <DeleteReview key={plan.approval} plan={plan}
+        report={report} left={path(left)} right={path(right)} table={right.table}
+        progress={progress} stop={cancel} message={status} edit={edit} apply={confirmTable => {
+          if (busy || !deleting || !canPreview || confirmTable !== right.table) return;
+          if (plan.expiresAt <= Date.now()) return expire();
+          void run({ action: 'deleteApply', requestId: crypto.randomUUID(), token: report.token,
+            approval: plan.approval, confirmTable, confirmRows: plan.rows.length });
+        }}/>
+      : plan?.kind === 'syncPreview' && report && !stale ? <SyncReview key={plan.approval} plan={plan} match={report.match} mapping={report.mapping}
         ignored={report.ignored} left={path(left)} right={path(right)} table={right.table} selected={selected}
         progress={progress} stop={cancel} message={status} edit={edit} apply={confirmTable => {
           if (busy || !canPreview || confirmTable !== right.table) return;
@@ -527,7 +550,7 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
                 <span key={s}>{comparisonLabels[s]} <strong>{report.counts[s]}</strong></span>)}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Select aria-label="差异类型" size="sm" className="max-w-40" disabled={busy} value={filter.filter}
+              <Select aria-label="差异类型" size="sm" className="max-w-40" disabled={busy || deleting} value={filter.filter}
                 onChange={e => load(1, e.target.value as DifferenceFilter['filter'])}>
                 <option value="differences">全部差异</option>
                 {differenceTypes.map(s => <option key={s} value={s}>{comparisonLabels[s]}</option>)}
@@ -572,6 +595,11 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
                 </span>
               </div>
               <SyncChoices report={report} page={page} selected={selected} fields={fields} unmatched={unmatched}
+                deleting={deleting} switchMode={() => {
+                  if (busy || changed || selected.size || !report.deletion || report.deletion.disabled) return;
+                  setDeleting(!deleting);
+                  load(1, deleting ? 'differences' : 'right');
+                }}
                 setSelected={setSelected} setFields={setFields} disabled={busy || changed}/>
             </>}
           </>}
@@ -585,11 +613,14 @@ export function LargeComparisonDialog({ left, right, onBack, onClose }: Props) {
             action: 'compare', requestId: crypto.randomUUID(), left: reference(left), right: reference(right),
             match, ignored, mapping,
           })}>{report ? '重新全表对比' : '开始全表对比'}</Button>
-          {report && page && !report.sync.disabled && <Button ref={preview} disabled={!canPreview}
+          {report && page && !report.sync.disabled && (deleting ?
+            <Button ref={preview} disabled={!canPreview || filter.filter !== 'right'} variant="danger" onClick={() => run({
+              action: 'deletePreview', requestId: crypto.randomUUID(), token: report.token, selected: [...selected.keys()],
+            })}>预览删除</Button> : <Button ref={preview} disabled={!canPreview}
             variant={selected.size ? 'primary' : 'secondary'} onClick={() => run({
               action: 'syncPreview', requestId: crypto.randomUUID(), token: report.token, selected: [...selected.keys()],
               fields: updates.length ? report.fields.filter(k => fields.has(k)) : [],
-            })}>预览同步</Button>}
+            })}>预览同步</Button>)}
         </>}
       </DialogFooter>
       </>}

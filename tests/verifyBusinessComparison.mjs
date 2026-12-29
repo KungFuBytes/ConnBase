@@ -237,9 +237,10 @@ try {
   assert.ok(await sync.isChecked());
   await ignored('note').focus();
   await page.keyboard.press('Space');
+  // Wait for the keyboard change before checking the asynchronous exposed IPC call.
+  await dialog.getByText(/已忽略 1 列：note/).waitFor();
   assert.equal(requests.at(-1).action, 'release');
   assert.equal(await sync.count(), 0);
-  await dialog.getByText(/已忽略 1 列：note/).waitFor();
   assert.ok(await fits());
   const ignoreNote = { ...report, fields: ['qty'], ignored: ['note'] };
   responses.push(ignoreNote, difference);

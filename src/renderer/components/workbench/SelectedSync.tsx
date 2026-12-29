@@ -16,12 +16,26 @@ export function validPage(page: ComparisonPage, report: ComparisonSummary, selec
   if (!Array.isArray(page.rows) || !Array.isArray(page.rowIds) || page.rowIds.length !== page.rows.length ||
       Object.keys(page.rows).length !== page.rows.length) return false;
   const seen = new Set<string>();
+  const deleting = !!report.deletion && !report.deletion.disabled;
+  if (deleting ? (report.match.kind !== 'primary' || !!report.sync.disabled || !!report.excluded.length ||
+    !Array.isArray(page.deleteIds) || page.deleteIds.length !== page.rows.length) : page.deleteIds !== undefined) return false;
   const columns = [...report.keys, ...report.fields];
   const conversions = mappedConversions(report.mapping);
   for (const name of report.ignored) conversions.delete(name);
   return page.rows.every((row, i) => {
     const id = page.rowIds[i];
     if (!row || !row.key || !Array.isArray(row.different)) return false;
+    if (deleting) {
+      const handle = page.deleteIds![i];
+      if (row.status === 'right') {
+        if (id !== null || row.left || !row.right || row.different.length || typeof handle !== 'string' ||
+            !/^[a-f0-9]{64}$/.test(handle) || seen.has(handle) ||
+            columns.some(k => !Object.hasOwn(row.right!,k) || row.right![k] === undefined) ||
+            report.keys.some(k => !Object.hasOwn(row.key,k) || row.key[k] == null || row.key[k] !== row.right![k]) ||
+            (selected.has(handle) && JSON.stringify(selected.get(handle)) !== JSON.stringify(row))) return false;
+        seen.add(handle);
+      } else if (handle !== null) return false;
+    }
     if (report.match.kind === 'unique' && id !== null && row.status !== 'changed') return false;
     if (Object.keys(row.key).some(k => !report.keys.includes(k)) || row.different.some(k => !report.fields.includes(k)) ||
       [row.left, row.right].some(side => side && Object.keys(side).some(k => !columns.includes(k)))) return false;
@@ -93,6 +107,8 @@ function originalValue(item: SelectedSyncPreview['rows'][number], row: ComparedR
 }
 
 interface ChoicesProps {
+  deleting: boolean;
+  switchMode: () => void;
   report: ComparisonSummary;
   page: ComparisonPage;
   disabled: boolean;
@@ -103,14 +119,16 @@ interface ChoicesProps {
   unmatched: ComparedRow[];
 }
 
-export function SyncChoices({ report, page, disabled, selected, setSelected, fields, setFields, unmatched }: ChoicesProps) {
+export function SyncChoices({ report, page, disabled, selected, setSelected, fields, setFields, unmatched,
+  deleting, switchMode }: ChoicesProps) {
   const business = report.match.kind === 'unique';
   const keyLabel = business ? '业务键' : '主键';
   if (report.sync.disabled) return <>
     <Alert tone="warning">{report.sync.disabled}</Alert>
     <ComparisonRows rows={page.rows} keyLabel={keyLabel} mapping={report.mapping} />
   </>;
-  const ids = page.rowIds.filter((id): id is string => id !== null);
+  const handles = deleting ? page.deleteIds! : page.rowIds;
+  const ids = handles.filter((id): id is string => id !== null);
   const visible = ids.filter(id => selected.has(id)).length;
   const all = ids.length > 0 && visible === ids.length;
   const remaining = syncSelectionLimit - selected.size;
@@ -118,7 +136,7 @@ export function SyncChoices({ report, page, disabled, selected, setSelected, fie
   const updates = [...selected.values()].filter(r => r.status === 'changed').length;
   function togglePage() {
     const next = new Map(selected);
-    page.rowIds.forEach((id, i) => {
+    handles.forEach((id, i) => {
       if (!id) return;
       if (all) next.delete(id); else next.set(id, page.rows[i]);
     });
@@ -127,15 +145,21 @@ export function SyncChoices({ report, page, disabled, selected, setSelected, fie
   return <>
     <div className="space-y-2">
       <div className="cbui-row">
-        <strong>同步到右方</strong>
+        {deleting ? <strong className="text-[var(--cb-danger)]">删除右方独有行</strong> : <strong>同步到右方</strong>}
         {report.sync.production && <strong className="text-[var(--cb-danger)]">生产环境</strong>}
         <span role="status">已选 {selected.size} / {syncSelectionLimit} 条 · 当前页外 {selected.size - visible} 条</span>
         <Button size="sm" disabled={disabled || !ids.length || full} onClick={togglePage}>
-          {all ? '取消本页' : '选择本页'}
+          {all ? '取消本页' : deleting ? '勾选本页待删行' : '选择本页'}
         </Button>
         <Button size="sm" disabled={disabled || !selected.size} onClick={() => setSelected(new Map())}>清空选择</Button>
+        {report.deletion && !report.deletion.disabled && <Button size="sm" disabled={disabled || !!selected.size}
+          title={selected.size ? '请先清空当前选择' : undefined} onClick={switchMode}>
+          {deleting ? '返回新增和更新' : '选择右方独有行删除'}
+        </Button>}
       </div>
-      <p>跨页和搜索保留勾选。{business ? '只更新业务键匹配且值不同的记录，不新增或删除记录。'
+      {report.deletion?.disabled && !business && <p>无法删除 · {report.deletion.disabled}</p>}
+      <p>跨页和搜索保留勾选。{deleting ? '只删除勾选的右方独有行。清空选择后可以切换操作。'
+        : business ? '只更新业务键匹配且值不同的记录，不新增或删除记录。'
         : '仅左方的行整行新增，值不同的行只更新勾选的差异字段。保留仅右方的行。'}</p>
       {!remaining ? <p>已达 {syncSelectionLimit} 条上限，请先取消部分选择。</p>
         : full && <p>本页超过剩余 {remaining} 个名额，请逐条选择。</p>}
@@ -159,11 +183,11 @@ export function SyncChoices({ report, page, disabled, selected, setSelected, fie
       </fieldset>}
     </div>
     <ComparisonRows rows={page.rows} keyLabel={keyLabel} mapping={report.mapping} renderStatus={(row, i) => {
-      const id = page.rowIds[i];
+      const id = handles[i];
       if (!id) return comparisonLabels[row.status];
       const checked = selected.has(id);
       return <label className="flex items-center gap-1">
-        <input type="checkbox" aria-label={'同步 ' + JSON.stringify(row.key)} checked={checked}
+        <input type="checkbox" aria-label={(deleting ? '待删 ' : '同步 ') + JSON.stringify(row.key)} checked={checked}
           disabled={disabled || (!checked && !remaining)} onChange={() => {
             const next = new Map(selected);
             if (checked) next.delete(id); else next.set(id, row);

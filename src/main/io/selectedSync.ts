@@ -12,7 +12,7 @@ import {tableReader} from './tableReader';
 import {TransferReview} from './transferReview';
 import {ProductionDeclined} from '../ipc/production';
 
-type Counts={insert:number;update:number};
+type Counts={insert:number;update:number;delete?:number};
 export type ApproveSelection=(table:TransferTable,counts:Counts)=>Promise<boolean>;
 type Preview=Extract<LargeComparisonRequest,{action:'syncPreview'}>;
 type Apply=Extract<LargeComparisonRequest,{action:'syncApply'}>;
@@ -63,6 +63,7 @@ type SyncFields=ReturnType<typeof syncFields>;
 export class SelectedSync {
   private readonly secret=randomBytes(32);
   private plan?:Plan;
+  invalidate(){this.plan=undefined}
   constructor(private readonly data:ComparisonData,private readonly registry:ConnectionRegistry,
     private readonly approve?:ApproveSelection) {}
 

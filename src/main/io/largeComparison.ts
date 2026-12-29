@@ -13,6 +13,7 @@ import { ComparisonSpool } from './comparisonSpool';
 import type { IoJob } from './jobs';
 import { tableReader } from './tableReader';
 import { captureScope, type SyncScope } from './comparisonScope';
+import { captureDeletion } from './selectedDelete';
 import { assertAbsent, assertBusinessKey, comparisonKeys } from './comparisonKeys';
 import { mappingChoices, mappingVersions, resolveMapping, rightField } from './comparisonMapping';
 
@@ -70,6 +71,7 @@ function endpoint(registry: ConnectionRegistry, t: TransferTable) {
 }
 
 export interface ComparisonData {
+  deleteIdentity?:string;
   summary: ComparisonSummary;
   checkConverted: Awaited<ReturnType<typeof conversionTargets>>;
   leftColumns: ColumnMeta[];
@@ -84,7 +86,7 @@ export interface ComparisonData {
   check: () => void;
 }
 
-export type ApproveKeyExchange = (left: TransferTable, right: TransferTable, keys: string[]) => Promise<boolean>;
+export type ApproveKeyExchange = (left: TransferTable, right: TransferTable, keys: string[], purpose?:'delete') => Promise<boolean>;
 
 async function inputs(registry: ConnectionRegistry, left: TransferTable, right: TransferTable,
     job: IoJob, guard: () => void) {
@@ -217,6 +219,9 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
       await verifyMatch(signal);
     },
   } : initial;
+  active();
+  const deletion=await captureDeletion(registry,a.table,b.table,rightKeys,[...rightKeys,...ordinary.map(targetName)],
+    scope.sync.disabled || (identities || mapping.kind==='partial'?'删除需要完整主键匹配和全列映射。':undefined),job.signal);
   active();
   const leftRows = await a.count(job.signal);
   active();
@@ -378,8 +383,9 @@ export async function compareLargeTables(registry: ConnectionRegistry, left: Tra
     active();
     return {
       left: a.table, right: b.table, check, checkConverted, spool, leftColumns:ca, scope, identities, rightNames,
+      deleteIdentity:deletion.identity,
       summary: { kind: 'report', token: randomUUID(), counts, keys, fields, ignored: ordered, excluded, leftRows, rightRows, match, mapping,
-        sync:{...scope.sync} },
+        sync:{...scope.sync},...(counts.right?{deletion:deletion.disabled?{disabled:deletion.disabled}:{}}:{}) },
     };
   } catch (error) {
     await spool.close();

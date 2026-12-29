@@ -60,6 +60,11 @@ export type SqlVerifiedAppend = (
   req: SqlAppendRequest, produce: (push: SqlPush) => Promise<void>, signal: AbortSignal
 ) => Promise<void>;
 export type SqlMergeMode = 'skip' | 'update' | 'upsert';
+export type SqlVerifiedDelete = (
+  req: SqlAppendRequest & ({action:'inspect'} | {action:'preview'|'apply'; expected:string; rows:SqlBatch}),
+  beforeCommit: ()=>Promise<void>, signal: AbortSignal
+)=>Promise<string>;
+
 /** One isolated target snapshot. Review once before deletion. Verify once before commit. */
 export type SqlVerifiedReplace = (
   req: SqlAppendRequest & {preview:boolean},
@@ -168,6 +173,7 @@ export interface SqlAdapter extends BaseAdapter {
     'sql.committed-stream'?: boolean;
     'sql.verified-append'?: SqlVerifiedAppend;
     'sql.verified-merge'?: SqlVerifiedMerge;
+    'sql.verified-delete'?: SqlVerifiedDelete;
     'sql.verified-replace'?: SqlVerifiedReplace;
     'sql.verified-batch'?: SqlVerifiedBatch;
     'sql.schema-session'?: SqlSchemaSession;

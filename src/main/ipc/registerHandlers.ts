@@ -916,16 +916,18 @@ export function registerIpcHandlers(params: {
     return result.canceled ? undefined : result.filePath;
   },(target,counts)=>reviewWrite(target.connectionId,{
     database:target.database,table:[target.schema,target.table].filter(Boolean).join('.'),
-    action:'同步所选差异 · 新增 '+counts.insert+' 行，更新 '+counts.update+' 行',
-  }), async (left,right,keys)=>{
+    action:counts.delete?'删除右方独有记录 · '+counts.delete+' 行':'同步所选差异 · 新增 '+counts.insert+' 行，更新 '+counts.update+' 行',
+  }), async (left,right,keys,purpose)=>{
     const owner=getMainWindow();
     if (!owner || owner.isDestroyed()) return false;
     const describe=(t:typeof left)=>[registry.getSession(t.connectionId).config.name,t.database,t.schema,t.table]
       .filter(Boolean).join(' / ').replace(/[\x00-\x1f\x7f]/g,' ');
     const answer=await dialog.showMessageBox(owner,{
-      type:'warning',title:'跨连接业务键核验',message:'允许把未配对的业务键发送到另一端数据库？',
+      type:'warning',title:purpose==='delete'?'核验所选删除范围':'跨连接业务键核验',
+      message:purpose==='delete'?'允许将右方选中记录的主键发送到左方数据库？':'允许把未配对的业务键发送到另一端数据库？',
       detail:[describe(left),describe(right),'匹配列 '+keys.join('、').replace(/[\x00-\x1f\x7f]/g,' '),
-        '仅用于本次对比，双向检查排序规则与隐式转换冲突。数据库日志可能记录这些键值。'].join('\n'),
+        purpose==='delete'?'仅用于本次预览和提交时确认左方仍缺少这些主键。数据库日志可能记录这些键值。':
+          '仅用于本次对比，双向检查排序规则与隐式转换冲突。数据库日志可能记录这些键值。'].join('\n'),
       buttons:['取消','允许本次核验'],defaultId:0,cancelId:0,noLink:true,
     });
     return answer.response===1 && !owner.isDestroyed() && owner===getMainWindow();

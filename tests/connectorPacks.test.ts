@@ -1,3 +1,4 @@
+import { checkSelectedDelete } from './fixtures/selectedDeleteContract';
 import { once } from 'node:events';
 import { checkTransfers } from './fixtures/transferContract';
 import { checkReplacement } from './fixtures/replaceContract';
@@ -286,6 +287,26 @@ it.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME || !process.env.CONNBASE_TEST_DE
     try {
       const {port,user:username,password,database}=db.options;
       await exercise('mysql',undefined,checkReplacement,{port,username,password,database});
+    } finally {await db.close();}
+  },150000);
+
+it.skipIf(!process.env.CONNBASE_TEST_DEV_CBP_DIR)('SQLite 签名包勾选删除、并发复核与失败回滚',async()=>{
+  await exercise('sqlite',undefined,checkSelectedDelete);
+},60000);
+
+it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 签名包勾选删除、并发复核与失败回滚',async()=>{
+  await withPostgres(async(_dir,port,password)=>{
+    await exercise('postgresql',undefined,checkSelectedDelete,{port,username:'postgres',password,database:'postgres'});
+  });
+},150000);
+
+it.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME || !process.env.CONNBASE_TEST_DEV_CBP_DIR)(
+  'MySQL 签名包勾选删除、并发复核与失败回滚',async()=>{
+    const fixture='./fixtures/isolatedMysql.mjs';
+    const db=await (await import(fixture)).startIsolatedMysql({replacement:true});
+    try {
+      const {port,user:username,password,database}=db.options;
+      await exercise('mysql',undefined,checkSelectedDelete,{port,username,password,database});
     } finally {await db.close();}
   },150000);
 

@@ -12,6 +12,7 @@ import { compareLargeTables, listComparisonFields, listComparisonKeys, listCompa
   type ApproveKeyExchange, type ComparisonData } from './largeComparison';
 import { rightField } from './comparisonMapping';
 import { SelectedSync, type ApproveSelection } from './selectedSync';
+import { SelectedDelete } from './selectedDelete';
 import { comparisonWorkbook } from './comparisonWorkbook';
 
 type Group = { index: number; count: number; hits?: Uint8Array };
@@ -22,14 +23,16 @@ const expired = '结果已过期、连接已变化或窗口已关闭，请重新
 
 class Report {
   private readonly sync:SelectedSync;
+  private readonly deletion:SelectedDelete;
   private cached?: Selection;
   private timer: NodeJS.Timeout;
   private active = true;
   private lastAccess = Date.now();
 
   constructor(readonly data: ComparisonData, private owner: WebContents, private remove: () => void,
-      registry:ConnectionRegistry,approve?:ApproveSelection) {
+      registry:ConnectionRegistry,approve?:ApproveSelection,exchange?:ApproveKeyExchange) {
     this.sync=new SelectedSync(data,registry,approve);
+    this.deletion=new SelectedDelete(data,registry,approve,exchange);
     owner.once('destroyed', this.dispose);
     owner.once('did-navigate', this.dispose);
     owner.once('render-process-gone', this.dispose);
@@ -124,7 +127,13 @@ class Report {
     if (take) throw new ComparisonError(expired);
   }
 
-  async synchronize(req: Extract<LargeComparisonRequest,{action:'syncPreview'|'syncApply'}>,job:IoJob) {
+  async synchronize(req: Extract<LargeComparisonRequest,{action:'syncPreview'|'syncApply'|'deletePreview'|'deleteApply'}>,job:IoJob) {
+    if (req.action==='deletePreview' || req.action==='deleteApply') {
+      this.sync.invalidate();
+      try { return await this.deletion.run(req,job,()=>this.check(job)); }
+      finally { if (req.action==='deleteApply') await this.dispose(); }
+    }
+    this.deletion.invalidate();
     try { return await this.sync.run(req,job,()=>this.check(job)); }
     finally { if (req.action==='syncApply') await this.dispose(); }
   }
@@ -148,7 +157,8 @@ class Report {
         rows.push(...batch);
       }
       this.check(job);
-      return { kind: 'page', matched, page, rows, rowIds:rows.map(r=>this.sync.id(r)) };
+      return { kind: 'page', matched, page, rows, rowIds:rows.map(r=>this.sync.id(r)),
+        ...(this.data.deleteIdentity && this.data.summary.deletion?{deleteIds:rows.map(r=>this.deletion.id(r))}:{}) };
     }
 
     if (!matched) throw new ComparisonError('没有符合条件的差异。');
@@ -230,7 +240,7 @@ export class LargeComparisons {
         }
         const data = await compareLargeTables(this.registry, req.left, req.right, req.mapping, req.match, req.ignored,
           job, guard, this.approveExchange);
-        this.reports.set(owner, new Report(data, owner, () => this.reports.delete(owner),this.registry,this.approve));
+        this.reports.set(owner, new Report(data, owner, () => this.reports.delete(owner),this.registry,this.approve,this.approveExchange));
         return structuredClone(data.summary);
       }
       if (!report || report.data.summary.token !== req.token) throw new ComparisonError(expired);
@@ -238,7 +248,9 @@ export class LargeComparisons {
         await report.dispose();
         return { kind: 'released' };
       }
-      if (req.action==='syncPreview' || req.action==='syncApply') return await report.synchronize(req,job);
+      if (req.action==='syncPreview' || req.action==='syncApply' || req.action==='deletePreview' || req.action==='deleteApply') {
+        return await report.synchronize(req,job);
+      }
       if (req.action !== 'page' && req.action !== 'export') throw new ComparisonError('无效操作。');
       return await report.view(req, job, this.choosePath);
     } finally { this.busy.delete(owner); }

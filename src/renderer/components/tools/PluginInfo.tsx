@@ -33,6 +33,7 @@ export function capabilityLabel({ driver, profile }: DriverDescriptor) {
     if (cap === 'sql.stream-rows') return '流式读取表数据';
     if (cap === 'sql.verified-append') return '事务追加与回读校验';
     if (cap === 'sql.verified-merge') return '按主键跳过或更新，提交前核对原值';
+    if (cap === 'sql.verified-delete') return '按主键核对并删除选定的右方独有行';
     if (cap === 'sql.verified-replace') return '覆盖整表，删除前复核全表，提交前逐行回读';
     if (cap === 'sql.verified-batch') return '多表共用一个目标事务，按行处理外键依赖并一次提交';
     if (cap === 'sql.committed-stream') return '传输前核对文件和未结束的事务';

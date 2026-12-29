@@ -18,6 +18,13 @@ export type DifferenceType = typeof differenceTypes[number];
 export type DifferenceFilter = { filter: DifferenceType | 'differences'; query: string };
 export const comparisonPageSize = 50;
 export const syncSelectionLimit = 500;
+export interface SelectedDeletePreview {
+  kind:'deletePreview';
+  approval:string;
+  expiresAt:number;
+  production:boolean;
+  rows:{id:string;original:Row}[];
+}
 export interface SelectedSyncPreview {
   kind:'syncPreview';
   approval:string;
@@ -82,6 +89,8 @@ export type LargeComparisonRequest = { requestId: string } & (
   | (DifferenceFilter & { action: 'export'; token: string; format: 'json' | 'xlsx' })
   | {action:'syncPreview';token:string;selected:string[];fields:string[]}
   | {action:'syncApply';token:string;approval:string;confirmTable:string}
+  | {action:'deletePreview';token:string;selected:string[]}
+  | {action:'deleteApply';token:string;approval:string;confirmTable:string;confirmRows:number}
   | { action: 'release'; token: string }
 );
 
@@ -90,6 +99,7 @@ export interface ComparisonSummary {
   mapping: ComparisonMapping;
   match: ComparisonMatch;
   sync:{production:boolean;disabled?:string};
+  deletion?:{disabled?:string};
   token: string;
   counts: Record<DifferenceType | 'same', number>;
   keys: string[];
@@ -102,6 +112,7 @@ export interface ComparisonSummary {
 export interface ComparisonPage {
   kind: 'page';
   rowIds:(string|null)[];
+  deleteIds?:(string|null)[];
   rows: ComparedRow[];
   page: number;
   matched: number;
@@ -109,6 +120,8 @@ export interface ComparisonPage {
 export type LargeComparisonResult = ComparisonSummary | ComparisonPage | ComparisonKeyChoices | ComparisonMappingChoices
   | { kind: 'fields'; fields: string[] }
   | SelectedSyncPreview
+  | SelectedDeletePreview
+  | {kind:'deleted';deleted:number}
   | {kind:'synced';insert:number;update:number}
   | { kind: 'sqlitePage'; rows: Row[] }
   | { kind: 'export'; rows: number; format: 'json' | 'xlsx' }
