@@ -275,7 +275,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const connection=initial && connections.find(c=>c.id===initial.connectionId);
     const role=connectionBindings(tool.extension).find(r=>r.role===initial?.role);
     const table=initial?.table;
-    if(initial && (initial.id!==id || !connection || !role || (table && role.access==='summary') ||
+    if(initial && (initial.id!==id || !connection || !role || (table && role.access!=='schema' && role.access!=='rows') ||
       !matchingConnections(plugins,plugin,[connection],role.role).length))return;
     const revision=toolRevision(tool);
     const existing=tabs.find(t=>t.kind==='plugin' && t.revision===revision &&

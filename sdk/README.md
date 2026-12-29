@@ -49,6 +49,7 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 | `node cli.cjs init words` | QuickJS 词频统计 | `node cli.cjs run words input.json` |
 | `node cli.cjs init sampling --query-data` | 当前表单次只读抽样 | 打包导入后在「工具快照」选择「实时只读查询」，勾选一列 |
 | `node cli.cjs init field-check --bound-tool` | 绑定到指定连接的字段核对 | 在工具箱选择或新建连接，选择表和列后授权 |
+| `node cli.cjs init planner --estimated-plan` | 预计执行计划 | 在工作台选择连接和默认库，输入只读 SELECT 并逐次核对 SQL |
 | `node cli.cjs init stats --workbench` | 工作台标签和结果视图 | 打包导入后按 Ctrl+K 搜索「字符统计」，或勾选查询结果行，在「插件视图」选择「列值统计」 |
 | `node cli.cjs init event-count --binlog` | MySQL 事件分析 | 使用下文的 events.json |
 | `node cli.cjs init upper --wasm` | WebAssembly 英文大写转换，提供 WAT 和已编译模块 | `node cli.cjs run upper input.json` |
@@ -58,6 +59,16 @@ check 和 pack 校验包的结构、字段、权限、摘要和适用的驱动�
 | `node cli.cjs init service --stdio` | 通过本机 Go 程序倒序文本 | 审查 main.go 后自行编译，在桌面端绑定可信程序 |
 
 保留示例标识可以直接测试组合。改名后需同步修改组合的 steps，每步必须指定不同的插件和确切版本。不需要内置 AI 时将 `extension.ai` 改为 `false` 并移除 `permissions` 中的 `ai:tool`。面板和 AI 权限同时出现时，`ui:panel` 排在 `ai:tool` 前面。
+
+## 试跑计划工具
+
+运行 `node cli.cjs init planner --estimated-plan` 和 `node cli.cjs pack planner planner.cbp`。用 `node cli.cjs check planner.cbp` 核对 `plans:read` 和角色能力。安装后在工作台按 Ctrl+K 搜索「执行计划分析」，选择连接和默认库，授权后输入查询并运行。宿主会列出实际提交的估算语句。只在确认后获取计划。
+
+离线试跑时，在 `request.json` 中写入以下测试输入。运行 `node cli.cjs run planner.cbp request.json`，应返回带 `mode`、`sql` 和 `timeoutMs` 的 JSON。命令行不会连接数据库或自动执行 SQL。
+
+```json
+{"text":"{\"kind\":\"planRequest\",\"role\":\"planner\",\"driver\":\"sqlite\",\"text\":\"SELECT id FROM orders\",\"limits\":{\"maxTimeoutMs\":15000,\"maxSqlBytes\":8192,\"maxRows\":128,\"maxPlanBytes\":16384}}"}
+```
 
 ## 按角色绑定已有连接
 

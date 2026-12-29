@@ -31,12 +31,15 @@ function bindings(input:unknown):ToolBinding[] {
     const {role,label,access}=item;
     requireValid(typeof role==='string' && /^[a-z][a-z0-9_-]{0,31}$/.test(role) && !ids.has(role) &&
       typeof label==='string' && /^[\p{L}\p{N}_ .-]{1,32}$/u.test(label) && label.trim()===label &&
-      !labels.has(label) && (access==='summary'||access==='schema'||access==='rows'),
+      !labels.has(label) && (access==='summary'||access==='schema'||access==='rows'||access==='plan'),
       '请核对工具连接角色、显示名和读取范围');
     ids.add(role);labels.add(label);
     const targets=names(item.targets,8,/^[a-z][a-z0-9_]{0,31}$/);
     const capabilities=names(item.capabilities,16,/^[a-z][a-z0-9.-]{0,63}$/,true);
-    if (access!=='summary') {
+    if(access==='plan') {
+      requireValid(targets.every(driver=>['mysql','postgresql','sqlite'].includes(driver)) &&
+        capabilities.includes('sql.catalog-search'),'预计执行计划需要支持 sql.catalog-search 的 MySQL、PostgreSQL 或 SQLite 连接器');
+    } else if (access!=='summary') {
       requireValid(targets.every(driver=>['mysql','postgresql','sqlite'].includes(driver)) &&
         capabilities.includes('sql.schema-session') && (access!=='rows'||capabilities.includes('sql.stream-rows')),
         '表结构需要 sql.schema-session，读取列值还需要 sql.stream-rows');

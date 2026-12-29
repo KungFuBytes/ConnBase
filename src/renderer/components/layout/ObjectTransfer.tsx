@@ -138,7 +138,7 @@ export function useObjectTransfer(connection: ConnectionConfig, session?: Active
     }
     if (compare) items.push({label:'对比表结构',icon:<ArrowLeftRight size={14}/>,run:compare});
     if (compare && stamp && current && validSource(tree,node,connection.type)) {
-      const roles=boundToolsFor(plugins,connection).filter(item=>item.binding.access!=='summary');
+      const roles=boundToolsFor(plugins,connection).filter(({binding})=>binding.access==='schema'||binding.access==='rows');
       for(const {tool,binding} of roles) {
         const duplicate=roles.some(other=>other.tool.id!==tool.id &&
           other.tool.name===tool.name && other.binding.label===binding.label);

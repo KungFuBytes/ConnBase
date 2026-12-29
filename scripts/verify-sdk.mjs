@@ -104,6 +104,21 @@ try {
     columns:['c1','c2'],rows:[['***',null],['***',11]]})}));
   assert.deepEqual(JSON.parse(cli('run','surface.cbp','snapshot.json')).rows,[['c1',2,0,2],['c2',2,1,0]]);
   console.log('PASS workbench and result view template, plain text and masked snapshot');
+  cli('init','estimate','--estimated-plan');
+  cli('pack','estimate','estimate.cbp');
+  assert.deepEqual(JSON.parse(cli('check','estimate.cbp')).permissions,['connections:bind','plans:read']);
+  function plan(input) {
+    writeFileSync(join(tmp,'estimate.json'),JSON.stringify({text:JSON.stringify(input)}));
+    return JSON.parse(cli('run','estimate.cbp','estimate.json'));
+  }
+  const sql='SELECT id FROM inventory';
+  assert.deepEqual(plan({kind:'planRequest',role:'planner',driver:'sqlite',text:sql,
+    limits:{maxTimeoutMs:15000,maxRows:128,maxSqlBytes:8192,maxPlanBytes:16384}}),
+    {type:'json',value:{mode:'estimated',sql,timeoutMs:10000}});
+  assert.deepEqual(plan({kind:'connections',text:sql,connections:[{role:'planner',plan:{
+    mode:'estimated',format:'text',rawPlan:'Seq Scan on inventory',warnings:[],truncated:false}}]}),
+    {type:'text',text:'Seq Scan on inventory'});
+  console.log('PASS estimated plan template proposal and plan-only input');
   cli('init','reader','--binlog');
   writeFileSync(join(tmp,'rows.json'),JSON.stringify({text:'orders',events:[{
     table:'orders',database:'shop',operation:'INSERT',position:4,serverId:1,endPosition:24,eventType:'Write_rows',

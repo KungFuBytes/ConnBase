@@ -57,9 +57,11 @@
 | `label` | 不重复的界面名称，1 至 32 个字母、数字、空格、下划线、点或短横线，无首尾空格 |
 | `targets` | 1 至 8 个不重复的驱动标识，使用 `postgresql` 等稳定标识 |
 | `capabilities` | 0 至 16 个不重复的能力标识。选中的连接器必须全部具备。声明能力用于筛选，无法直接调用驱动方法 |
-| `access` | `summary` 只收角色标识、驱动类型、要求的能力和连接的只读标志。`schema` 增加指定列名、基础类型、可空和主键标志。`rows` 同时增加所选列的原值 |
+| `access` | `summary` 只收角色标识、驱动类型、要求的能力和连接的只读标志。`schema` 增加指定列名、基础类型、可空和主键标志。`rows` 同时增加所选列的原值。`plan` 增加单次确认后的预计执行计划 |
 
-权限列表以 `connections:bind` 开头。存在 `schema` 角色时追加 `schema:read`，存在 `rows` 角色时再追加 `data:read`，每种只写一次。两个读取范围均支持 MySQL、PostgreSQL、SQLite，要求 `sql.schema-session`。`rows` 还需 `sql.stream-rows`。用户在本机确认库、表、字段和行数。结构保护开启后拒绝行值授权与运行。
+权限列表以 `connections:bind` 开头。按 `schema:read`、`data:read`、`plans:read` 的顺序追加存在的 `schema`、`rows`、`plan` 角色所需权限，每种只写一次。三种读取范围均支持 MySQL、PostgreSQL、SQLite。`schema` 和 `rows` 需要 `sql.schema-session`，`rows` 还需 `sql.stream-rows`。用户在本机确认库、表、字段和行数。结构保护开启后禁止交付行值和执行计划。
+
+`plan` 需要 `sql.catalog-search`，由宿主核对默认库。用户先授权连接和默认库，再逐次核对 SQL。用 `node cli.cjs init planner --estimated-plan` 创建示例。首次调用收到 `planRequest` 和资源上限。插件只提出原始只读查询和 `estimated` 模式。宿主生成具体语句，确认后仅在已打开的连接上获取估算信息。正式调用的 `connections` 中，对应角色含 `plan`。详见 SDK 所附 `PLUGIN_API_1_3.md` 的「预计执行计划」一节。
 
 例如，先声明 `source` 角色允许 MySQL 或 PostgreSQL，要求读行值，再声明 `server` 角色接收 SSH 连接摘要。顶层 `targets` 需为 `["mysql","postgresql","ssh"]`，权限需为 `["connections:bind","data:read"]`。这个工具不能通过摘要在服务器上运行命令。
 

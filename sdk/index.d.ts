@@ -90,14 +90,31 @@ export interface ToolBinding {
   label:string;
   targets:string[];
   capabilities:string[];
-  access:'summary'|'schema'|'rows';
+  access:'summary'|'schema'|'rows'|'plan';
 }
 type BoundRuntime=Extract<ComputeRuntime,{type:'wasm'|'quickjs'}> & {
   bindings:[ToolBinding,...ToolBinding[]]; views?:{workbench:string;result?:never};
 };
-type BoundPermissions=['connections:bind']|['connections:bind','schema:read']|
+type BasePermissions=['connections:bind']|['connections:bind','schema:read']|
   ['connections:bind','data:read']|['connections:bind','schema:read','data:read'];
+type BoundPermissions=BasePermissions|[...BasePermissions,'plans:read'];
 export type BoundManifest=Omit<Manifest<BoundRuntime,BoundPermissions>,'targets'> & {targets:[string,...string[]]};
+/** Only approved plan roles receive this request. No session id or database name crosses the boundary. */
+export interface PlanRequest {
+  kind:'planRequest';
+  text:string;
+  role:string;
+  driver:'mysql'|'postgresql'|'sqlite';
+  limits:{maxTimeoutMs:number;maxPlanBytes:number;maxRows:number;maxSqlBytes:number};
+}
+export interface PlanProposal {mode:'estimated';sql:string;timeoutMs?:number}
+export type EstimatedPlan = {
+  mode:'estimated';
+  truncated:boolean;
+  warnings:('plan_rows_truncated'|'plan_truncated')[];
+} & ({format:'text';rawPlan:string}|{format:'table';rawPlan:{
+  columns:string[];rows:(string|number|boolean|null)[][];
+}});
 export interface BoundToolInput {
   kind:'connections';
   text:string;
@@ -106,6 +123,7 @@ export interface BoundToolInput {
     driver:string;
     capabilities:string[];
     readOnly:boolean;
+    plan?:EstimatedPlan;
     columns?:Array<{name:string;type:string;nullable:boolean;primaryKey:boolean}>;
     rows?:(string|number|boolean|null)[][];
   }>;

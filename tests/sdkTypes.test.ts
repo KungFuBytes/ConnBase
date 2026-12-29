@@ -4,12 +4,21 @@ import { join, resolve } from 'node:path';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
 import { parsePublishManifest } from '../src/main/tools/localTools';
+import { parseCbpBytes } from '../src/main/tools/localToolPackage';
 import { extensionExamples } from './fixtures/toolPackage';
 
 const read = (file: string) => readFileSync(resolve(file), 'utf8');
 const examples = ['../plugins/connectors/mysql/manifest.json', 'orders-delete.json', 'sdk/text-stats/manifest.json', 'sdk/event-stats/manifest.json',
-  'orders-insert.json', 'orders-update.json', ...['uppercase','word-panel','protocol','pipeline','stdio','query-data','workbench','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
+  'orders-insert.json', 'orders-update.json', ...['uppercase','word-panel','protocol','pipeline','stdio','query-data','workbench','estimated-plan','bound-tool'].map(name => 'sdk/' + name + '/manifest.json'),
 ].map(path => JSON.parse(read('examples/' + path)));
+
+it.each(['estimated-plan', 'workbench', 'bound-tool', 'query-data'])('示例包 %s 与公开的源码一致', name => {
+  const base = 'examples/sdk/' + name;
+  const pkg = parseCbpBytes(readFileSync(resolve(base + '.cbp')));
+  expect(pkg.manifest).toEqual(JSON.parse(read(base + '/manifest.json')));
+  expect(pkg.code?.toString('utf8').replaceAll('\r\n', '\n')).toBe(read(base + '/index.mjs').replaceAll('\r\n', '\n'));
+  expect(pkg.panel).toBeUndefined();
+});
 
 it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱动配置', () => {
   // Use the JSON Schema validator already pinned by electron-builder. The published SDK needs none.
@@ -41,6 +50,13 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   }
   expect(validate(runtime(connector, { driver: 'customdb', defaultPort: 0, profile:{...connector.extension.runtime.profile,transport:'file',capabilities:[]} }))).toBe(true);
   const bound=examples.at(-1);
+  const planner=examples.at(-2);
+  const role=planner.extension.runtime.bindings[0];
+  expect(validate({...planner,permissions:['connections:bind']})).toBe(false);
+  expect(validate({...bound,permissions:[...bound.permissions,'plans:read']})).toBe(false);
+  expect(validate(runtime(planner,{bindings:[{...role,capabilities:[]}]}))).toBe(false);
+  expect(validate(runtime(planner,{bindings:[{...role,targets:['ssh']}]}))).toBe(false);
+  expect(validate(runtime(planner,{bindings:[{...role,access:'analyze'}]}))).toBe(false);
   expect(validate({...bound,targets:[]})).toBe(false);
   expect(validate({...bound,permissions:[]})).toBe(false);
   expect(validate(runtime(bound,{bindings:[]}))).toBe(false);

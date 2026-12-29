@@ -10,12 +10,34 @@ import type {ConnectionConfig} from '../../../shared/types/connection';
 import type {ColumnMeta} from '../../../shared/types/database';
 import {bindingScope} from './PluginInfo';
 import {pluginError} from './ExtensionActions';
+import {useCatalogDatabases} from '../workbench/useCatalogDatabases';
 
 export function bindingRef(tool:LocalTool):BindingRef {
   return {id:tool.id,version:tool.version,scriptHash:tool.scriptHash!};
 }
 
-type GrantAction=(target?:BindingSelection)=>Promise<void>;
+type GrantAction=(target?:BindingSelection,planDatabase?:string)=>Promise<void>;
+
+function PlanDatabase({id,role,onGrant,busy}:{id:string;role:ToolBinding;onGrant:GrantAction;busy:boolean}) {
+  const session=useAppStore(s=>s.statuses[id]);
+  const catalog=useCatalogDatabases(id,session);
+  const [database,setDatabase]=useState('');
+  const current=catalog.names.includes(database)?database:'';
+  return <>
+    <div className="flex items-end gap-2 flex-wrap">
+      <Field className="min-w-40 flex-1" label={role.label+' · 默认库'}>
+        <Select disabled={busy||!catalog.names.length} value={current} onChange={e=>setDatabase(e.target.value)}>
+          <option value="">选择默认库</option>
+          {catalog.names.map(name=><option key={name} value={name}>{name}</option>)}
+        </Select>
+      </Field>
+      <Button size="sm" disabled={busy} onClick={catalog.retry}>刷新库名</Button>
+      <Button size="sm" disabled={busy||!current} onClick={()=>void onGrant(undefined,current)}>授权{role.label}</Button>
+    </div>
+    {catalog.error && <p role="alert" className="ct-error">{catalog.error}</p>}
+    <p>每次获取预计执行计划前，请核对工具提出的 SQL 和涉及的库表。计划可能包含对象名、索引和过滤条件。</p>
+  </>;
+}
 
 function TableScope({config,role,onGrant,busy,initial,fixed}:{
   config:ConnectionConfig;role:ToolBinding;onGrant:GrantAction;busy:boolean;initial?:BindingTable;fixed?:boolean;
@@ -105,10 +127,10 @@ function RoleChoice({tool,plugin,role,busy,grant,update,initial,fixed}:{
   const status=config && statuses[config.id];
   const scope=grant?.selection;
   const provider=matches[0];
-  const approve:GrantAction=async selection=>{
+  const approve:GrantAction=async (selection,planDatabase)=>{
     if(!config)return;
     await update(()=>getApi().plugins.grantBinding({tool:bindingRef(tool),role:role.role,connectionId:config.id,
-      ...(selection && {selection})}));
+      ...(selection && {selection}),...(planDatabase && {planDatabase})}));
   };
   return <fieldset className="min-w-0 grid gap-2 py-2 border-t border-[var(--cb-border)]" aria-label={role.label}>
     <div className="flex flex-wrap items-end gap-2">
@@ -125,9 +147,11 @@ function RoleChoice({tool,plugin,role,busy,grant,update,initial,fixed}:{
           {role:role.role,created:setCurrent})}>新建{role.label}连接</Button>}
       </>}
     </div>
-    {grant?<p className="break-all">已授权 · {bindingScope(role.access,scope)}</p>
+    {grant?<p className="break-all">已授权 · {bindingScope(role.access,scope,grant.planDatabase)}</p>
       :config && status?.status==='connected' && (role.access==='summary'
         ? <div><Button size="sm" disabled={busy} onClick={()=>void approve()}>授权{role.label}</Button></div>
+        : role.access==='plan'
+        ? <PlanDatabase key={config.id+'/'+status.connectedAt} id={config.id} role={role} busy={busy} onGrant={approve}/>
         : <TableScope key={config.id+'/'+status.connectedAt} config={config} role={role} busy={busy} onGrant={approve} fixed={fixed}
             initial={initial?.connectionId===config.id?initial.table:undefined}/>)}
   </fieldset>;

@@ -19,10 +19,11 @@ export interface BindingRequest {
   role:string;
   connectionId:string;
   selection?:BindingSelection;
+  planDatabase?:string;
 }
 export interface BindingGrant extends BindingRequest { token:string }
 export type BindingReview = Pick<LocalTool,'id'|'name'|'version'|'author'> &
-  Pick<ToolBinding,'role'|'label'|'access'> & Pick<BindingGrant,'token'|'selection'>;
+  Pick<ToolBinding,'role'|'label'|'access'> & Pick<BindingGrant,'token'|'selection'|'planDatabase'>;
 export interface BindingRun {
   tool:BindingRef;
   tokens:string[];

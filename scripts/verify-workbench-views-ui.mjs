@@ -32,12 +32,14 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
     }
   `);
   await author('bound-tool',bound,'元数据审阅',{workbench:'字段审阅'});
+  await install(join(sdk,'estimated-plan'),'example.estimated-plan',true);
   await page.getByRole('button',{name:'工作台',exact:true}).click();
   await desktop.evaluate(({dialog})=>{
     const checks=globalThis.viewsChecks={messages:[],approved:false};
     dialog.showMessageBox=async (_owner,opts)=>{
       if(opts.title!=='ConnBase · 插件权限'||opts.cancelId!==0||opts.defaultId!==0||
-        !['仅本次允许工具处理此快照？','允许工具使用这个连接？'].includes(opts.message))throw Error('unexpected privilege');
+        !['仅本次允许工具处理此快照？','允许工具使用这个连接？','仅本次允许工具获取预计执行计划？'].includes(opts.message))
+        throw Error('unexpected privilege');
       checks.messages.push(opts.detail);
       return {response:checks.approved?1:0};
     };
@@ -114,6 +116,7 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   const search=page.getByLabel('搜索数据源',{exact:true});
   await search.fill('quotes');
   await page.getByRole('button',{name:/^打开 .*quotes/}).first().press('Shift+F10');
+  assert.equal(await page.getByRole('menuitem',{name:/执行计划分析/}).count(),0);
   await page.getByRole('menuitem',{name:'元数据审阅 · 来源',exact:true}).click();
   const fields=page.getByRole('region',{name:/^字段审阅 · 来源 .*quotes$/});
   assert.ok(await fields.getByLabel('来源 · 连接').isDisabled());
@@ -168,4 +171,39 @@ export async function verifyWorkbenchViews({desktop,page,project,profile,install
   await close.click();
   await button('放弃更改',page.getByRole('dialog').filter({hasText:'脚本尚未保存'})).click();
   await close.waitFor({state:'detached'});
+  await goto('执行计划分析');
+  const planner=page.locator('.qs-panel:visible');
+  const database=planner.getByLabel('估算 · 默认库',{exact:true});
+  await database.selectOption('products.sqlite');
+  await button('授权估算',planner).click();
+  await button('撤销估算授权',planner).waitFor();
+  assert.equal((await prompts()).length,5);
+  const input=planner.getByLabel('输入文本');
+  await input.fill('EXPLAIN ANALYZE SELECT * FROM quotes');
+  await button('运行',planner).click();
+  await planner.getByRole('alert').filter({hasText:/预计执行计划/}).waitFor();
+  assert.equal((await prompts()).length,5);
+  const stmt='SELECT price FROM quotes WHERE id = 1';
+  await input.fill(stmt);
+  await desktop.evaluate(()=>{globalThis.viewsChecks.approved=false;});
+  await button('运行',planner).click();
+  await planner.getByText(/已取消本次预计执行计划/).waitFor();
+  assert.equal(await planner.getByRole('table').count(),0);
+  await desktop.evaluate(()=>{globalThis.viewsChecks.approved=true;});
+  await button('运行',planner).click();
+  const plan=planner.getByRole('table',{name:'插件输出'});
+  await plan.getByText(/SEARCH quotes/i).waitFor();
+  const messages=await prompts();
+  assert.equal(messages.length,7);
+  for(const detail of messages.slice(-2)) {
+    assert.ok(detail.endsWith('EXPLAIN QUERY PLAN '+stmt));
+    assert.ok(detail.includes('products.sqlite'));
+    assert.doesNotMatch(detail,/never-send|private-pq|localhost|password|ANALYZE/);
+  }
+  assert.doesNotMatch(await plan.innerText(),/never-send|private-pq|localhost|password|SELECT|\b47\b/);
+  await button('撤销估算授权',planner).click();
+  await button('授权估算',planner).waitFor();
+  assert.ok(await button('运行',planner).isDisabled());
+  assert.equal(await plan.count(),0);
+  console.log('PASS SDK planner, explicit database, reject ANALYZE, native deny/allow and plan-only output');
 }

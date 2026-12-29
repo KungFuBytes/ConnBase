@@ -39,6 +39,7 @@
 | quickjs、wasm 声明 runtime.bindings | connections:bind | 从桌面授权指定角色的连接摘要 |
 | 包含 schema 角色 | schema:read | 取所选列名与基础结构 |
 | 包含 rows 角色 | data:read | 取所选列的结构和受限行值 |
+| 包含 plan 角色 | plans:read | 按次确认预计执行计划 |
 | protocol | network:connection | 用户创建和连接的单一 TCP 或 TLS 端点 |
 | stdio | process:local | 手动选择且确认过的本机程序 |
 | ui 为 true | ui:panel | 打开独立的自定义 HTML 面板 |
@@ -126,6 +127,17 @@ QuickJS 和 Wasm 可用 `extension.runtime.views` 注册工作台标签和结果
 工具使用 `runtime.bindings` 声明 1 至 4 个角色，字段为 `role`、`label`、`targets`、`capabilities` 和 `access`。同角色可在多种驱动中任选一种。各角色都要有匹配的连接器和有效授权，未连接时先在工作台建连。当前通道限桌面工具箱，`ui`、`ai` 均须为 `false`，不允许通过面板、组合、其他快照、MCP、CLI 或 AI 继承授权。下表中关于计算工具的外部调用权限仅适用于无连接角色的工具。
 
 底座只交付按角色授权的文本数据。可在本机 SDK 运行 `node cli.cjs init field-check --bound-tool` 查看示例。授权绑定到当前窗口、插件版本及包摘要、角色和在线会话。每次运行重新核对驱动和读取范围。连接断开、工作台锁定、换包、停用、手动撤销会使相应授权失效。
+
+### 预计执行计划
+
+在计算工具的 `runtime.bindings` 中声明 `access: "plan"`，选择 MySQL、PostgreSQL、SQLite 中一个或多个目标并要求 `sql.catalog-search`。权限按角色要求合并，`plans:read` 放在最后。结构保护开启时拒绝。此角色从工具箱或连接入口发起，不能借用表的字段授权。
+
+1. 用户选择已连接的会话和默认库。宿主核对连接器、驱动来源、能力和实际库名，并请求连接授权。默认库只决定语句在哪个库下解析，应核对 SQL 中所有限定名。插件没有打开连接的接口。
+2. 对每个计划角色，客户端在隔离环境中调用一次入口。`JSON.parse(text)` 的 `kind` 为 `planRequest`，包含 `role`、`driver`、用户输入 `text` 和 `limits`，无连接标识、库名字段、凭据、其他角色的数据。插件返回 `{type:"json",value:{mode:"estimated",sql:"SELECT id FROM orders",timeoutMs:10000}}`。超时为可选正整数，按 15000 毫秒封顶。查询最长 8192 个 UTF-8 字节。
+3. 宿主验证单条 SELECT 或只读 WITH，拒绝直接 EXPLAIN、实际执行、写操作、多语句、注释、会话变量及无法确认只读的函数。按驱动生成估算语句。用户逐次确认后重新检查权限和目录。取消、超时、连接更换或撤权时丢弃结果。驱动支持取消时会收到中止信号，无法物理中止的同步操作仍可能需要等驱动返回。
+4. 最终输入沿用 `kind: "connections"`。计划角色的 `plan` 含 `mode: "estimated"`、`format`、`rawPlan`、`truncated`、`warnings`。PostgreSQL 返回 `text`，MySQL 与 SQLite 返回 `table`，其 `rawPlan` 为 `{columns,rows}`。不交付源查询结果集、驱动消息或错误详情。
+
+每份计划最多 128 行、16 KiB，按完整行保留，超限时标记 `plan_rows_truncated` 或 `plan_truncated`。首行已超限或格式不符时拒绝交付。全部角色内容与用户输入合计仍限 64 KiB。预计计划可能包含索引、对象名和过滤常量，请避免在输入中粘贴凭据。部分函数在数据库优化阶段也可能触发操作，请优先使用权限受限的只读账户。参见 [MySQL 派生表与估算的注意事项](https://dev.mysql.com/doc/refman/8.4/en/derived-tables.html) 和 [PostgreSQL EXPLAIN](https://www.postgresql.org/docs/current/sql-explain.html)。
 
 ### 底座调用权限
 

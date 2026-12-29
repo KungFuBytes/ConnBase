@@ -77,15 +77,17 @@ const permissionText: Record<string, string> = {
   'connections:bind':'连接摘要',
   'schema:read':'字段结构',
   'data:read':'字段结构和原值',
+  'plans:read':'预计执行计划（逐次确认）',
   'network:connection': '连接指定主机',
   'process:local': '启动本机程序',
   'ui:panel': '独立面板',
   'ai:tool': '可授权 AI 调用',
 };
 
-export const accessLabel={summary:'仅连接摘要',schema:'指定字段结构',rows:'指定字段结构和原值'};
+export const accessLabel={summary:'仅连接摘要',schema:'指定字段结构',rows:'指定字段结构和原值',plan:'预计执行计划（逐次确认）'};
 
-export function bindingScope(access:keyof typeof accessLabel,scope?:BindingSelection) {
+export function bindingScope(access:keyof typeof accessLabel,scope?:BindingSelection,planDatabase?:string) {
+  if(access==='plan' && planDatabase)return accessLabel.plan+' · 默认库 '+JSON.stringify(planDatabase);
   if(!scope)return accessLabel[access];
   const path=[scope.database,scope.schema,scope.table].filter(Boolean).map(s=>JSON.stringify(s)).join(' / ');
   return [accessLabel[access],path,scope.columns.map(s=>JSON.stringify(s)).join('、'),

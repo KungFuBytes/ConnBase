@@ -107,6 +107,13 @@ async function withPostgres(run:(directory:string,port:number,password:string)=>
   }
 }
 
+it.skipIf(!pgHome || !process.env.CONNBASE_TEST_DEV_CBP_DIR)('PostgreSQL 工作台和插件预计执行计划使用独立临时库',async()=>{
+  await withPostgres(async(_directory,port,password)=>{
+    await exercise('postgresql',undefined,(registry,config)=>checkWorkbench(registry,config.id,'postgres'),
+      {port,username:'postgres',password,database:'postgres'});
+  });
+},150000);
+
 it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGauss 只验证共享的 PG 协议路径',async()=>{
   await withPostgres(async(directory,port,password)=>{
     for(const driver of ['postgresql','kingbase','opengauss'] as const) {
@@ -133,7 +140,6 @@ it.skipIf(!pgHome)('PostgreSQL 包经私有临时实例查询，金仓和 openGa
           const earlier = await readSlowLog(path,'postgresql',{from:from-120000,to:from-60000});
           expect(earlier.count).toBe(0);
           expect(earlier.outsideWindow).toBeGreaterThanOrEqual(2);
-          if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkWorkbench(registry,id,'postgres');
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkTemporaryPostgres(registry,config);
           if(process.env.CONNBASE_TEST_DEV_CBP_DIR) await checkSqlActivity(registry,config);
           const schema=await db.getSchemaTree();

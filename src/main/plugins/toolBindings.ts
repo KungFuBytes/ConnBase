@@ -1,7 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import {connectorFor,pluginCatalog,supportsRequirements} from '../../shared/plugins/catalog';
 import {connectionBindings,type LocalTool,type ToolBinding} from '../../shared/types/localTools';
-import {scriptLimits} from '../../shared/types/pluginScript';
+import {scriptLimits,type ScriptResult} from '../../shared/types/pluginScript';
+import {planScope} from './toolPlans';
 import type {BindingGrant,BindingRef,BindingRequest,BindingReview,BindingRun,BindingSelection} from '../../shared/types/toolBindings';
 import type {ConnectionRegistry} from '../drivers/registry';
 import {inspectTable} from '../ipc/schemaPlan';
@@ -17,7 +18,7 @@ interface Grant {
   info:BindingGrant;
   review:BindingReview;
   check:Check;
-  payload(signal:AbortSignal,check:Check):Promise<object>;
+  payload(signal:AbortSignal,check:Check,text:string,propose:(input:string)=>Promise<ScriptResult>):Promise<object>;
 }
 interface Job {controller:AbortController;tokens:string[];worker:string}
 const expired='连接或插件授权已失效，请重新选择并授权';
@@ -33,7 +34,7 @@ function shape(item:unknown,keys:string[]) {
 function selection(role:ToolBinding,s:BindingSelection|undefined,session:Session) {
   const engine=session.config.type;
   const rows=role.access==='rows';
-  if(role.access==='summary') {requireValid(s===undefined,invalid);return;}
+  if(role.access==='summary'||role.access==='plan') {requireValid(s===undefined,invalid);return;}
   requireValid(s && (engine==='mysql'||engine==='postgresql'||engine==='sqlite') && session.adapter.kind==='sql',mismatch);
   shape(s,['database','table','columns',...(engine==='postgresql'?['schema']:[]),...(rows?['limit']:[])]);
   // The signed schema session resolves its own catalog name and checks the file
@@ -107,7 +108,7 @@ export class ToolBindings {
   private pending=new Map<string,{connectionId:string;controller:AbortController}>();
   constructor(private registry:Pick<ConnectionRegistry,'getSession'>,private scripts:Pick<ScriptHost,'runBound'|'cancel'>,
     private installed:()=>LocalTool[],private verify:(tool:LocalTool)=>Promise<unknown>|unknown,
-    private owner:()=>unknown,private confirm:(detail:string)=>Promise<boolean>,private privateMode:()=>boolean) {}
+    private owner:()=>unknown,private confirm:(detail:string,plan?:boolean)=>Promise<boolean>,private privateMode:()=>boolean) {}
 
   private tool(ref:BindingRef) {
     shape(ref,['id','version','scriptHash']);
@@ -137,13 +138,16 @@ export class ToolBindings {
 
   async grant(input:BindingRequest):Promise<BindingGrant> {
     requireValid(isRecord(input),invalid);
-    shape(input,['tool','role','connectionId',...(input.selection!==undefined?['selection']:[])]);
+    shape(input,['tool','role','connectionId',...(input.selection!==undefined?['selection']:[]),
+      ...(input.planDatabase!==undefined?['planDatabase']:[])]);
     const request=structuredClone(input);
     const {tool:ref,connectionId}=request;
     const tool=this.tool(ref),signature=identity(tool),owner=this.owner();
     const role=connectionBindings(tool.extension).find(b=>b.role===request.role);
     requireValid(owner && role && typeof connectionId==='string' && connectionId.length>0 && connectionId.length<=128,invalid);
     const session=this.session(connectionId);
+    const plans=role.access==='plan';
+    requireValid(plans?identifier(request.planDatabase):request.planDatabase===undefined,invalid);
     const {config,driver,adapter}=session;
     const label=()=>JSON.stringify([config.name,config.env,config.type,config.readOnly===true]);
     const initial=label();
@@ -157,6 +161,7 @@ export class ToolBindings {
         provider.driver===driver.driver && provider.profile.kind===adapter.kind &&
         supportsRequirements(provider,role) && supportsRequirements(driver,role),mismatch);
       requireValid(role.access!=='rows'||!this.privateMode(),'结构保护已开启，不能向工具提供行值');
+      requireValid(!plans||!this.privateMode(),'结构保护已开启，不能向工具提供执行计划');
     };
     check();
     const scope=selection(role,request.selection,session);
@@ -169,11 +174,13 @@ export class ToolBindings {
       await this.verify(tool);
       active();
       const data=scope?await tableInput(session,scope,signal,active):undefined;
+      const planner=plans?await planScope(session,request.planDatabase!,signal,active):undefined;
       active();
-      const detail=[tool.name+' · '+tool.id+' v'+tool.version+' · '+tool.author,
-        role.label+' ('+role.role+') · '+JSON.stringify(config.name)+' · '+config.env+' · '+config.type,
+      const recipient=[tool.name+' · '+tool.id+' v'+tool.version+' · '+tool.author,
+        role.label+' ('+role.role+') · '+JSON.stringify(config.name)+' · '+config.env+' · '+config.type].join('\n');
+      const detail=[recipient,
         '提供角色、驱动类型、所需能力及只读标志，不提供地址、账号、密码或连接句柄。',
-        data?.detail ?? '不提供表结构和行值。',
+        planner?.detail ?? data?.detail ?? '不提供表结构和行值。',
         '此连接断开、工作台锁定或手动撤权后失效。工具箱中每次运行都会重新读取授权范围。'].join('\n');
       requireValid(await this.confirm(detail),'已取消连接授权');
       active();
@@ -181,12 +188,15 @@ export class ToolBindings {
       active();
       const info={...request,token:randomUUID()};
       const review:BindingReview={id:tool.id,name:tool.name,author:tool.author,version:tool.version,
-        role:role.role,label:role.label,access:role.access,token:info.token,selection:scope};
-      const grant:Grant={info,review,check,payload:async(signal,validate)=>{
+        role:role.role,label:role.label,access:role.access,token:info.token,selection:scope,
+        ...(planner && {planDatabase:request.planDatabase})};
+      const grant:Grant={info,review,check,payload:async(signal,validate,text,propose)=>{
+        const plan=planner && await planner.read(signal,validate,planner.request(role.role,text),propose,
+          message=>this.confirm(recipient+'\n'+message,true));
         const result=await data?.read(signal,validate);
         validate();
         return {role:role.role,driver:config.type,capabilities:[...role.capabilities],
-          readOnly:config.readOnly===true,...result};
+          readOnly:config.readOnly===true,...result,...(plan && {plan})};
       }};
       this.pending.delete(key);
       for (const g of this.grants.values()) if(g.info.tool.id===tool.id && g.info.role===role.role) this.revoke(g.info.token);
@@ -225,9 +235,16 @@ export class ToolBindings {
       check();
       await this.verify(tool);
       check();
+      const propose=async(input:string)=>{
+        check();
+        requireValid(Buffer.byteLength(input)<=scriptLimits.maxTextBytes,'计划请求超过 64 KiB，请缩短输入');
+        const response=await this.scripts.runBound({...ref,requestId:worker,text:input},check);
+        check();
+        return response.result;
+      };
       const connections=[];
       for(const grant of grants) {
-        connections.push(await grant.payload(signal,check));
+        connections.push(await grant.payload(signal,check,text,propose));
         check();
       }
       const body=JSON.stringify({kind:'connections',text,connections});

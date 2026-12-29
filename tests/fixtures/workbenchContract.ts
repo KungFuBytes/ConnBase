@@ -66,6 +66,32 @@ export async function checkWorkbench(registry:ConnectionRegistry, connectionId:s
       runBound:async(req,check)=>{check();return {result:{type:'json',value:JSON.parse(req.text)}};},cancel:()=>{},
     },()=>[providerTool,tool],()=>{},()=>registry,async()=>true,()=>false);
     const selectedDatabase=dialect==='sqlite'?(await db.getSchemaTree()).databases[0].name:database;
+    const planner:LocalTool={...tool,extension:{runtime:{type:'quickjs',entry:'index.mjs',bindings:[{
+      role:'db',label:'估算',access:'plan',targets:[dialect],capabilities:['sql.catalog-search'],
+    }]},ui:false,ai:false}};
+    const statement='SELECT a,b,note FROM '+(dialect==='postgresql'?'public.':'')+'edit_rows WHERE a=1';
+    const requests:string[]=[];
+    const planning=new ToolBindings(registry,{
+      runBound:async(req,check)=>{
+        check();
+        const input=JSON.parse(req.text);
+        const value=input.kind==='planRequest'?{mode:'estimated',sql:statement}:input.connections[0].plan;
+        return {result:{type:'json',value}};
+      },cancel:()=>{},
+    },()=>[providerTool,planner],()=>{},()=>registry,async(detail,plan)=>{
+      if(plan)requests.push(detail);
+      return true;
+    },()=>false);
+    const ticket=await planning.grant({tool:ref,role:'db',connectionId,planDatabase:selectedDatabase});
+    const estimated=await planning.run({tool:ref,requestId:randomUUID(),text:'',tokens:[ticket.token]});
+    expect(estimated).toMatchObject({type:'json',value:{format:dialect==='postgresql'?'text':'table',truncated:false}});
+    expect(JSON.stringify(estimated)).toMatch(/edit_rows/i);
+    expect(JSON.stringify(estimated)).not.toMatch(/abc|password|private|SELECT /);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toContain(statement);
+    expect(requests[0]).toContain('EXPLAIN');
+    expect(requests[0]).not.toContain('ANALYZE');
+    planning.revoke(ticket.token);
     if(dialect==='sqlite'){
       expect(config.filePath).toBeUndefined();
       await expect(host.grant({tool:ref,role:'db',connectionId,selection:{

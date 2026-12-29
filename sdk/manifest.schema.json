@@ -38,11 +38,24 @@
   "oneOf": [
     {
       "title": "需要连接的工具",
+      "if": { "properties": { "extension": { "type": "object", "properties": {
+        "runtime": { "type": "object", "properties": {
+          "bindings": { "type": "array", "contains": { "type": "object", "properties": {
+            "access": { "const": "plan" }
+          } } }
+        } }
+      } } } },
+      "then": { "properties": { "permissions": { "type": "array", "contains": { "const": "plans:read" } } } },
+      "else": { "properties": { "permissions": { "type": "array", "not": { "contains": { "const": "plans:read" } } } } },
       "properties": {
         "kind": { "const": "tool" },
         "targets": { "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true, "items": { "$ref": "#/definitions/driver" } },
         "permissions": {
-          "enum": [["connections:bind"], ["connections:bind","schema:read"], ["connections:bind","data:read"], ["connections:bind","schema:read","data:read"]]
+          "enum": [
+            ["connections:bind"], ["connections:bind","schema:read"], ["connections:bind","data:read"], ["connections:bind","schema:read","data:read"],
+            ["connections:bind","plans:read"], ["connections:bind","schema:read","plans:read"], ["connections:bind","data:read","plans:read"],
+            ["connections:bind","schema:read","data:read","plans:read"]
+          ]
         },
         "extension": { "type": "object", "properties": {
           "runtime": { "$ref": "#/definitions/boundTool" },
@@ -203,7 +216,7 @@
         "label": { "type": "string", "pattern": "^(?! )(?!.* $)[\\p{L}\\p{N}_ .-]{1,32}$" },
         "targets": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "$ref": "#/definitions/driver" } },
         "capabilities": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z][a-z0-9.-]{0,63}$" } },
-        "access": { "enum": ["summary", "schema", "rows"] }
+        "access": { "enum": ["summary", "schema", "rows", "plan"] }
       },
       "allOf": [
         {
@@ -211,6 +224,13 @@
           "then": { "properties": {
             "targets": { "type": "array", "items": { "enum": ["mysql","postgresql","sqlite"] } },
             "capabilities": { "type": "array", "contains": { "const": "sql.schema-session" } }
+          } }
+        },
+        {
+          "if": { "properties": { "access": { "const": "plan" } } },
+          "then": { "properties": {
+            "targets": { "type": "array", "items": { "enum": ["mysql","postgresql","sqlite"] } },
+            "capabilities": { "type": "array", "contains": { "const": "sql.catalog-search" } }
           } }
         },
         {
