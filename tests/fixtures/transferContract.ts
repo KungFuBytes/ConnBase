@@ -157,7 +157,7 @@ export async function checkTransfers(remote: ConnectionConfig, directory: string
       rows.slice(0,300).map(row=>({id:row.k,code:row.label})));
     await query(source,'DROP TABLE cb_transfer_a');
     await checkTransferMerge(registry,target,source);
-    await checkTransferBatch(registry,source,target,directory);
+    await checkTransferBatch(registry,source,target,directory,[remote,other]);
     expect(owner.listenerCount('destroyed')).toBe(0);
   } finally { await registry.disconnectAll(); }
 }

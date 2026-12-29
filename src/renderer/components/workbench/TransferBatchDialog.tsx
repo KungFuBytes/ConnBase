@@ -1,7 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {
   transferBatchLimit, type IoProgress, type TransferBatchPreview, type TransferBatchRequest,
-  type TransferReport, type TransferTable,
+  type TransferRecoveryRef, type TransferReport, type TransferTable,
 } from '../../../shared/types/transfer';
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input } from '../../design-system';
 import { getApi } from '../../services/api';
@@ -13,7 +13,7 @@ import {
   usePreviewExpiry, validCheck, validPreview, writeRows,
 } from './TransferReview';
 
-const statuses={committed:'已提交',failed:'失败',unknown:'提交结果未知',stopped:'已停止', 'not-run':'未执行'};
+export const transferStatuses={committed:'已提交',failed:'失败',unknown:'提交结果未知',stopped:'已停止', 'not-run':'未执行'};
 const stages={preview:'预检',write:'写入',commit:'提交',export:'导出'};
 
 function validNames(names:string[]) {
@@ -72,7 +72,7 @@ function Checks({report}:{report:TransferReport}) {
         <tbody>{report.checks.map(c=><tr key={c.targetTable}>
           <td className="break-all">{c.sourceTable} → {c.targetTable}</td>
           <td><strong>{modes[c.mode]}</strong><p className="whitespace-nowrap">{countsText(c.counts)}</p></td>
-          <td className="whitespace-nowrap">{c.status==='committed' && !c.expectedRows?'已复核，未写入':statuses[c.status]}</td>
+          <td className="whitespace-nowrap">{c.status==='committed' && !c.expectedRows?'已复核，未写入':transferStatuses[c.status]}</td>
           <td data-type="number">{c.verifiedRows ?? '—'} / {c.expectedRows}</td>
         </tr>)}</tbody>
       </table>
@@ -86,6 +86,7 @@ function Checks({report}:{report:TransferReport}) {
 
 interface Props {
   initial:TransferDraft[];
+  recovery?:TransferRecoveryRef;
   deployment?:{reportToken:string;onApplied:()=>void};
   sourcePath:string;
   targetPath:string;
@@ -95,7 +96,7 @@ interface Props {
   onClose:()=>void;
 }
 
-export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,production,stale,onBack,onClose}:Props) {
+export function TransferBatchDialog({initial,deployment,recovery,sourcePath,targetPath,production,stale,onBack,onClose}:Props) {
   const [draftEntries,setEntries]=useState(initial);
   const [omitted,setOmitted]=useState(new Set<string>());
   const [review,setReview]=useState<ReturnType<typeof orderedReview>>();
@@ -103,6 +104,7 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
   const items=entries.map(entry=>entry.item);
   const [report,setReport]=useState<TransferReport>();
   const [history,setHistory]=useState<TransferReport[]>([]);
+  const [persist,setPersist]=useState(false);
   const [confirmed,setConfirmed]=useState<string[]>([]);
   const [progress,setProgress]=useState<IoProgress>();
   const [stopping,setStopping]=useState(false);
@@ -116,7 +118,10 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
   const refresh=useAppStore(s=>s.refreshSchema);
   const dirty=(item:TransferTable)=>tabs.some(tab=>tab.kind==='sql-table' && tab.dirty &&
     tab.connectionId===item.connectionId && tab.database===item.database && tab.table===item.table && tab.schema===item.schema);
-  const editable=!review && !report && !history.length && !uncertain;
+  const resume=history.length ? history.at(-1)?.recovery : recovery;
+  const editable=!recovery && !review && !report && !history.length && !uncertain;
+  const canSave=!recovery && !deployment && !report && !history.length && !uncertain && items.length>=2;
+  const wholeTables=items.every(item=>!item.filter);
   // A retry can only narrow the last approved plan. Never reselect entries from the original receipt.
   const included=items.map((item,i)=>report ? report.checks[i].status==='not-run' :
     !deployment || !editable || !omitted.has(item.target.table));
@@ -158,7 +163,7 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
   usePreviewExpiry(review?.token,()=>{
     if (active.current) return;
     resetReview();
-    setError(history.length?'本次重试预览已失效，请回查记录后重新选择未执行表。':'预览已失效，请重新预检。');
+    setError(history.length && !resume?'本次重试预览已失效，请回查记录后重新选择未执行表。':'预览已失效，请重新预检。');
   });
   useEffect(()=>{
     const io=getApi().io;
@@ -174,8 +179,10 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
   async function submit() {
     if (active.current || !ready || (review && !complete)) return;
     const requestId=crypto.randomUUID();
-    const request:TransferBatchRequest=review ? {action:'apply',token:review.token,confirmTables:confirmed,requestId}
+    const request:TransferBatchRequest=review ? {action:'apply',token:review.token,confirmTables:confirmed,requestId,
+          ...(canSave && wholeTables && persist ? {persist:true as const} : {})}
       : report ? {action:'retry',reportToken:report.reportToken,requestId}
+      : resume ? {action:'resume',id:resume.id,revision:resume.revision,requestId}
       : deployment ? {action:'preview-created',requestId,reportToken:deployment.reportToken,
           items:selected.map(({item})=>({source:item.source,target:item.target,mode:item.mode,mapping:item.mapping}))}
       : {action:'preview',items,requestId};
@@ -227,7 +234,7 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
     catch { setStopping(false);setError('停止请求未送达，请等待执行结果。'); }
   }
 
-  return <Dialog open title={deployment?'新表数据传输':'多表传输'} width={800} onClose={finish} initialFocusRef={summary}>
+  return <Dialog open title={deployment?'新表数据传输':recovery?'续做多表传输':'多表传输'} width={800} onClose={finish} initialFocusRef={summary}>
     <DialogBody>
       <div className="space-y-3 text-[13px]">
         <div className="space-y-1 break-all" tabIndex={-1} ref={summary}>
@@ -247,7 +254,17 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
           </Alert> :
             <Alert tone="warning">已停止后续传输。请回查失败或提交结果未知的目标表，核对主键、约束、触发器和源数据变化。仅未执行项可重新预检。</Alert>}
           <Checks report={report}/>
+          {report.recovery && <p className="text-xs">续做记录已加密保存在本机。重启后可从「执行历史」打开「恢复多表传输」。</p>}
         </> : <>
+          {resume && <p>仅处理记录中明确未执行的表。将重新读取数据并核对外键，沿用原字段映射和写入策略。</p>}
+          {canSave && (wholeTables ? <div className="space-y-1">
+            <label className="cbui-row">
+              <input type="checkbox" checked={persist} disabled={!!progress || stale}
+                onChange={e=>{setPersist(e.target.checked);setConfirmed([]);}}/>
+              在本机加密保存续做记录
+            </label>
+            <p className="text-xs text-[var(--cb-secondary)]">仅限整表。中断后从「执行历史」重新预检未执行的表。最多保存 20 份，删除相关连接会清除记录。</p>
+          </div> : <p className="text-xs text-[var(--cb-secondary)]">批次包含筛选条件，不能保存整表续做记录。</p>)}
           <Alert tone={review && production?'danger':'warning'}>
             <div className="space-y-1">
               <p>{production && '生产环境 · '}每表最多 10 万条源记录。预检会核对主键和所需的父键。类型转换、排序规则和唯一约束仍可能引发冲突。</p>
@@ -275,7 +292,7 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
                 <strong className="min-w-0 flex-1 break-all">{i+1}. {item.source.table} → {item.target.table}</strong>
                 <span>{item.filter?'匹配行':'整表'}{table && ' · '+table.total+' 行'}</span>
                 {editable && !deployment && i>0 && <Button size="sm" disabled={!!progress} onClick={()=>{
-                  setEntries(entries.filter((_,index)=>index!==i));setError('');
+                  setEntries(entries.filter((_,index)=>index!==i));setError('');setPersist(false);
                 }}>移除</Button>}
               </div>
               {table && table.dependsOn.length>0 &&
@@ -290,9 +307,10 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
               </Alert>}
               {table && hasParents(table) && <TransferReferences plan={table}/>}
               <TransferModeField label={'第 '+(i+1)+' 张表写入策略'} value={item.mode}
-                disabled={!!deployment || !!progress || stale || uncertain || !!history.length}
+                disabled={!!recovery || !!deployment || !!progress || stale || uncertain || !!history.length}
                 onChange={mode=>{
                   resetReview();
+                  setPersist(false);
                   setEntries(draftEntries.map(entry=>entry.item===item?{...entry,item:{...item,mode}}:entry));
                 }}/>
               {issues[i] && <Alert tone="warning">{issues[i]}{deployment?'请取消勾选此表，核对依赖后再预检。':
@@ -312,7 +330,7 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
             </div>;
           })}
           {editable && !deployment && items.length<transferBatchLimit && <TransferBatchAdd items={items} disabled={!!progress || stale}
-            onDraft={setDraft} onAdd={entry=>{setEntries([...entries,entry]);setDraft(false);setError('');}}/>}
+            onDraft={setDraft} onAdd={entry=>{setEntries([...entries,entry]);setDraft(false);setError('');setPersist(false);}}/>}
           {review && !production && <label className="cbui-row">
             <input type="checkbox" checked={complete} disabled={!!progress}
               onChange={e=>setConfirmed(e.target.checked ? items.map(item=>item.target.table) : [])}/>
@@ -334,11 +352,13 @@ export function TransferBatchDialog({initial,deployment,sourcePath,targetPath,pr
       </> : <>
         <Button onClick={finish}>{deployment?'返回部署结果':'关闭批次'}</Button>
         {editable && !deployment && onBack && <Button onClick={onBack}>返回单表</Button>}
-        {review && !history.length && <Button onClick={resetReview}>调整批次</Button>}
+        {review && !history.length && !recovery && <Button onClick={resetReview}>调整批次</Button>}
+        {review && resume && <Button onClick={resetReview}>返回核对</Button>}
         {review ? <Button variant={production?'danger':'primary'} disabled={!ready || !complete} onClick={submit}>
           {writes?'确认'+(appendOnly?'追加':'写入')+' '+items.length+' 张表':'复核并生成报告'}
         </Button> : report ? pending.length>0 &&
           <Button variant="primary" disabled={!ready} onClick={submit}>重新预检 {pending.length} 张未执行表</Button> :
+          resume && !uncertain ? <Button variant="primary" disabled={!ready} onClick={submit}>重新预检 {selected.length} 张未执行表</Button> :
           editable && <Button variant="primary" disabled={!ready} onClick={submit}>预检批次</Button>}
       </>}
     </DialogFooter>

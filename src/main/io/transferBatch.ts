@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { WebContents } from 'electron';
 import {
   transferBatchLimit, type TransferBatchPreview, type TransferBatchRequest, type TransferBatchResult,
-  type TransferCheck, type TransferItem, type TransferReport, type TransferTable,
+  type TransferCheck, type TransferItem, type TransferReport, type TransferTable, type TransferRecoveryRef,
 } from '../../shared/types/transfer';
 import type { ConnectionRegistry } from '../drivers/registry';
 import type { IoJob } from './jobs';
@@ -12,9 +12,10 @@ import { inspectParents } from './transferParents';
 import { dependencySignature } from './transferOrder';
 import { ProductionDeclined } from '../ipc/production';
 import type { CreatedGuard } from '../ipc/deploymentTransfer';
+import { RecoveryError, type TransferRecoveries } from './transferRecovery';
 
 type Saved = {owner:WebContents; release:()=>void; expires:number; created?:CreatedGuard} & (
-  | {kind:'preview'; proofs:TransferProof[]; dependencies:string}
+  | {kind:'preview'; proofs:TransferProof[]; dependencies:string; recovery?:TransferRecoveryRef; mayPersist:boolean}
   | {kind:'report'; report:TransferReport; pending:TransferProof[]; retrying?:boolean}
 );
 const invalid = '请重新选择传输范围和目标表。';
@@ -54,9 +55,10 @@ function record(proof:TransferProof):TransferCheck {
 export class TransferBatches {
   private saved = new Map<string,Saved>();
   constructor(private registry:ConnectionRegistry,private approve?:ApproveTransfer,
-    private fromDeployment?:(owner:WebContents,token:string,items:TransferItem[])=>CreatedGuard) {}
+    private fromDeployment?:(owner:WebContents,token:string,items:TransferItem[])=>CreatedGuard,
+    private recoveries?:TransferRecoveries) {}
 
-  private remember(owner:WebContents, data:Pick<Extract<Saved,{kind:'preview'}>,'kind'|'proofs'|'dependencies'> |
+  private remember(owner:WebContents, data:Pick<Extract<Saved,{kind:'preview'}>,'kind'|'proofs'|'dependencies'|'recovery'|'mayPersist'> |
     Pick<Extract<Saved,{kind:'report'}>,'kind'|'report'|'pending'>,created?:CreatedGuard) {
     const token = data.kind==='report' ? data.report.reportToken : randomUUID();
     if (owner.isDestroyed()) return token;
@@ -84,8 +86,9 @@ export class TransferBatches {
     return entry;
   }
 
-  private report(owner:WebContents,checks:TransferCheck[],pending:TransferProof[],created?:CreatedGuard) {
-    const report={checks,completedAt:new Date().toISOString(),reportToken:randomUUID()};
+  private report(owner:WebContents,checks:TransferCheck[],pending:TransferProof[],created?:CreatedGuard,
+    recovery?:TransferRecoveryRef) {
+    const report={checks,completedAt:new Date().toISOString(),reportToken:randomUUID(),...(recovery && {recovery})};
     this.remember(owner,{kind:'report',report:structuredClone(report),pending},pending.length?created:undefined);
     return report;
   }
@@ -118,23 +121,60 @@ export class TransferBatches {
       } catch {return {kind:'error',message:changed};}
       return this.preview(owner,input.requestId,items,job,check,undefined,guard);
     }
+    if (input.action==='resume' && fields(input,['action','requestId','id','revision'])) {
+      const ref={id:input.id,revision:input.revision};
+      if (!this.recoveries) throw Error(expired);
+      let items;
+      try { items=this.recoveries.items(ref); }
+      catch (error) {return {kind:'error',message:error instanceof RecoveryError?error.message:expired};}
+      validate(items,1);
+      return this.preview(owner,input.requestId,items,job,check,undefined,undefined,ref);
+    }
     if (input.action==='retry' && fields(input,['action','requestId','reportToken'])) {
       const entry=this.find(owner,input.reportToken);
       if (entry.kind!=='report' || !entry.pending.length || entry.retrying) throw Error(expired);
       entry.retrying=true;
       try {
-        const next=await this.preview(owner,input.requestId,entry.pending.map(p=>p.req),job,check,entry.pending,entry.created);
+        const ref=entry.report.recovery;
+        if (ref) this.recoveries!.verify(ref,entry.pending);
+        const next=await this.preview(owner,input.requestId,entry.pending.map(p=>p.req),job,check,entry.pending,entry.created,ref);
         if (next.kind==='preview') entry.pending=[];
         return next;
       } finally { entry.retrying=false; }
     }
-    if (input.action!=='apply' || !fields(input,['action','requestId','token','confirmTables'])) throw Error(invalid);
+    if (input.action!=='apply' || !fields(input,['action','requestId','token','confirmTables','persist']) ||
+        (Object.hasOwn(input,'persist') && input.persist!==true)) throw Error(invalid);
     const entry=this.find(owner,input.token);
     if (entry.kind!=='preview') throw Error(expired);
     const {proofs}=entry;
     if (!Array.isArray(input.confirmTables) || input.confirmTables.length!==proofs.length ||
         proofs.some((p,i)=>p.req.target.table!==input.confirmTables[i])) throw Error('请按顺序确认每张目标表。');
     entry.release();
+    if (input.persist && !entry.mayPersist)
+      return {kind:'error',beforeWrite:true,message:'只能为已有表的整表传输保存新记录。'};
+    let journal:ReturnType<TransferRecoveries['start']>|undefined;
+    if (input.persist || entry.recovery) {
+      try {
+        if (!this.recoveries) throw Error();
+        journal=this.recoveries.start(proofs,entry.recovery);
+      } catch (error) {
+        return {kind:'error',beforeWrite:true,message:error instanceof RecoveryError?error.message:'无法打开传输记录。'};
+      }
+    }
+    try {
+      const result=await this.execute(owner,entry,input.confirmTables,job,check,journal);
+      if (journal && result.kind==='error' && result.beforeWrite) {
+        try {journal.discardNew();}
+        catch {return {...result,message:result.message+'请在执行历史中核对本机续做记录。'};}
+      }
+      return result;
+    }
+    finally {journal?.release();}
+  }
+
+  private async execute(owner:WebContents,entry:Extract<Saved,{kind:'preview'}>,confirmTables:string[],
+    job:IoJob,check:()=>void,journal?:ReturnType<TransferRecoveries['start']>):Promise<TransferBatchResult> {
+    const {proofs}=entry;
     const checks=proofs.map(record);
     for (const [i,proof] of proofs.entries()) {
       if (i) job.nextTable?.();
@@ -160,13 +200,18 @@ export class TransferBatches {
         }
         if (entry.created) {
           try {
-            await entry.created.verify(i?[proof.req.target.table]:input.confirmTables,job.signal,check);
+            await entry.created.verify(i?[proof.req.target.table]:confirmTables,job.signal,check);
             if (!i) entry.created.claim();
           } catch (error) {
             if (!i && !job.signal.aborted) return {kind:'error',message:changed,beforeWrite:true};
             throw error;
           }
         }
+        // Persist uncertainty before handing any rows to the driver. An interrupted
+        // transaction may have committed even if the host never saw its result.
+        check();
+        job.signal.throwIfAborted();
+        journal?.mark(proof,'unknown');
         await processTransfer(this.registry,owner,proof.req,{signal:job.signal,progress(phase,rows,total){
           check();
           job.progress(phase,rows,total,i);
@@ -175,17 +220,22 @@ export class TransferBatches {
         checks[i].status='committed';
         checks[i].verifiedRows=written(proof.counts);
       } catch (error) {
+        if (error instanceof RecoveryError)
+          return {kind:'error',message:error.message,...(!i && {beforeWrite:true as const})};
         if (error instanceof ProductionDeclined) break;
         checks[i].status=committing || (error instanceof Error && error.message.startsWith('提交结果未知'))
           ? 'unknown' : job.signal.aborted ? 'stopped' : 'failed';
-        break;
       }
+      try {journal?.mark(proof,checks[i].status);}
+      catch {return {kind:'error',message:'传输进度保存失败，请回查目标表。请勿重复提交。'};}
+      if (checks[i].status!=='committed') break;
     }
-    return {kind:'report',report:this.report(owner,checks,proofs.filter((_,i)=>checks[i].status==='not-run'),entry.created)};
+    return {kind:'report',report:this.report(owner,checks,proofs.filter((_,i)=>checks[i].status==='not-run'),
+      entry.created,journal?.ref())};
   }
 
   private async preview(owner:WebContents,requestId:string,items:TransferItem[],job:IoJob,check:()=>void,
-    previous?:TransferProof[],created?:CreatedGuard):Promise<TransferBatchResult> {
+    previous?:TransferProof[],created?:CreatedGuard,recovery?:TransferRecoveryRef):Promise<TransferBatchResult> {
     if (created) {
       try {await created.verify(items.map(item=>item.target.table),job.signal,check);}
       catch {job.signal.throwIfAborted();return {kind:'error',message:changed};}
@@ -228,15 +278,17 @@ export class TransferBatches {
     job.signal.throwIfAborted();
     try {
       const {counts,order}=await refs.finish();
+      if (recovery) this.recoveries!.verify(recovery,proofs);
       const tables=order.map(({index,dependsOn,satisfiedParents,externalParents})=>({
         ...drafts[index],dependsOn,satisfiedParents,externalParents,verifiedReferences:counts[index],
       }));
       const token=this.remember(owner,{kind:'preview',proofs:order.map(t=>proofs[t.index]),
-        dependencies:dependencySignature(order)},created);
+        dependencies:dependencySignature(order),recovery,
+        mayPersist:!previous && !created && !recovery && proofs.every(p=>p.req.filter===undefined)},created);
       return {kind:'preview',preview:{token,tables}};
     } catch (error) {
       job.signal.throwIfAborted();
-      const detail=error instanceof TransferConflict?error.message:'无法核实父键，请检查连接和读取权限。';
+      const detail=error instanceof TransferConflict || error instanceof RecoveryError?error.message:'无法核实父键，请检查连接和读取权限。';
       return {kind:'error',message:detail+'未写入任何表。'};
     }
   }

@@ -8,10 +8,20 @@ import type { ConnectionRegistry } from '../../src/main/drivers/registry';
 import { publishFile } from '../../src/main/io/importExport';
 import { IoJobs } from '../../src/main/io/jobs';
 import { TransferBatches } from '../../src/main/io/transferBatch';
+import { TransferRecoveries } from '../../src/main/io/transferRecovery';
+import { AppStore } from '../../src/main/storage/appStore';
+import type { ConnectionConfig } from '../../src/shared/types/connection';
+import { testCrypto } from './testCrypto';
 import type { IoProgress, TransferTable, TransferItem, TransferBatchRequest } from '../../src/shared/types/transfer';
 
-export async function checkTransferBatch(registry:ConnectionRegistry,source:TransferTable,target:TransferTable,directory:string) {
-  const transfer=new TransferBatches(registry);
+export async function checkTransferBatch(registry:ConnectionRegistry,source:TransferTable,target:TransferTable,directory:string,
+  configs:ConnectionConfig[]) {
+  const profile=join(directory,'batch-profile');
+  const open=()=>new AppStore(profile,testCrypto(profile));
+  const manager=(store:AppStore)=>new TransferBatches(registry,undefined,undefined,new TransferRecoveries(store,registry));
+  const store=open();
+  for (const config of configs) store.saveConnection(config);
+  let transfer=manager(store);
   const jobs=new IoJobs();
   const mapping=['id','label'].map(name=>({source:name,target:name}));
   let stopAtCommit=false;
@@ -92,7 +102,8 @@ export async function checkTransferBatch(registry:ConnectionRegistry,source:Tran
     const back=await preview(reverse);
     if (back.kind!=='preview') throw Error('Expected reverse preview');
     stopAtCommit=true;
-    const partial=await apply(back.preview.token,reverse.map(pair=>pair.target.table));
+    const partial=await run({requestId:randomUUID(),action:'apply',token:back.preview.token,
+      confirmTables:reverse.map(pair=>pair.target.table),persist:true});
     if (partial.kind!=='report') throw Error('Expected partial report');
     expect(partial.report.checks.map(c=>c.status)).toEqual(['committed','not-run','not-run']);
     expect(await rows(reverse[0].target)).toEqual([{id:1,label:'row-private'}]);
@@ -102,9 +113,35 @@ export async function checkTransferBatch(registry:ConnectionRegistry,source:Tran
     await expect(retry(partial.report.reportToken)).rejects.toThrow(/失效/);
     expect(owner.listenerCount('destroyed')).toBe(0);
 
+    // Drop every in-memory preview and receipt. Reopen the encrypted workspace
+    // and reconnect the file and server drivers. A :memory: database is session-local.
+    stopAtCommit=false;
+    const restored=open();
+    const [record]=restored.listTransferRecoveries();
+    expect(record.entries.map(e=>e.status)).toEqual(['committed','not-run','not-run']);
+    expect(JSON.stringify(record)).not.toMatch(/private|not-filtered|password|requestId|whereClause/);
+    transfer=manager(restored);
+    for (const config of configs) {
+      if (config.filePath===':memory:') continue;
+      await registry.disconnect(config.id);
+      const saved=restored.getConnectionById(config.id)!;
+      expect((await registry.connect(restored.resolveConnection(saved))).status).toBe('connected');
+    }
+    const remaining=reverse.slice(1).map(pair=>pair.target.table);
+    const resumed=await run({requestId:randomUUID(),action:'resume',id:record.id,revision:record.revision});
+    if (resumed.kind!=='preview') throw Error('Expected a new preview after reconnect');
+    expect(resumed.preview.tables.map(t=>t.targetTable)).toEqual(remaining);
+    expect(await rows(reverse[1].target)).toEqual([]);
+    expect(await rows(reverse[2].target)).toEqual([]);
+    expect(await apply(resumed.preview.token,remaining)).toMatchObject({kind:'report',report:{checks:[
+      {status:'committed',verifiedRows:1},{status:'committed',verifiedRows:2},
+    ]}});
+    expect(open().listTransferRecoveries()).toEqual([]);
+    for(const pair of reverse) expect(await rows(pair.target)).toEqual(await rows(pair.source));
+    for(const pair of reverse.slice(1)) await query(pair.target,'DELETE FROM '+pair.target.table);
+
     // Reuse the signed reverse endpoints. Each table has its own policy and
     // transaction. Only the unstarted table may be previewed again on retry.
-    stopAtCommit=false;
     const mixed:TransferItem[]=[
       {...reverse[0],mode:'skip'}, {...reverse[1],mode:'update'}, {...reverse[2],mode:'upsert'},
     ];

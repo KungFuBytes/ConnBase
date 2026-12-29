@@ -285,6 +285,7 @@ const api: NexusApi = {
     exportData: (req, id) => ipcRenderer.invoke('io:exportData', req, id),
     transferData: (req) => ipcRenderer.invoke('io:transferData',req),
     transferBatch: req => ipcRenderer.invoke('io:transferBatch',req),
+    transferRecovery: req => ipcRenderer.invoke('io:transferRecovery',req),
     compareRows: req => ipcRenderer.invoke('io:compareRows', req),
     exportTransferReport: token => ipcRenderer.invoke('io:exportTransferReport',token),
     cancelJob: id => ipcRenderer.invoke('io:cancelJob',id),

@@ -10,6 +10,7 @@ const bundle = await build({
     import { createRoot } from 'react-dom/client';
     import { TableDataTab } from './src/renderer/components/workbench/TableDataTab';
     import { TransferDialog } from './src/renderer/components/workbench/TransferDialog';
+    import { Sidebar } from './src/renderer/components/layout/Sidebar';
     import { useAppStore } from './src/renderer/store/useAppStore';
     const table = { name: 'orders_copy', type: 'table' };
     const extra=['items','messages'].map(name=>({name,type:'table'}));
@@ -55,17 +56,29 @@ const bundle = await build({
         getTableStructure: async (id,database,table,schema) => {
           log.reads?.push({id,database,table,schema});
           if (log.failRead) { log.failRead=false; throw Error('读取失败，请重试'); }
+          if (log.reorderFields && id==='a') return {database,table,schema,columns:cols(['id','note','nickname'])};
           return { database,table,schema,columns:cols(['id','nickname','note']) };
         },
         getSchemaTree: async () => tree,
       },
       io: {
         exportTransferReport:async token=>{log.saved=token;return true;},
+        transferRecovery:async request=>{
+          log.recordCalls.push(request);
+          if (log.failRecovery) throw Error('private-recovery-data');
+          if (request.action==='remove') log.receipt=undefined;
+          if (request.action==='open' && log.wrongRevision) return [{...log.receipt,revision:'other'}];
+          if (request.action==='open' && log.holdOpen) await new Promise(done=>{log.finishOpen=done;});
+          return log.receipt ? [structuredClone(log.receipt)] : [];
+        },
         transferBatch:async req=>{
           (log.batchCalls??=[]).push(req);
           if (req.action==='preview' && log.batchCalls.length===1) return {kind:'error',message:'第 2 张表存在主键冲突'};
           if (req.action==='preview') log.batch=[...req.items.slice(1),req.items[0]];
           if (req.action==='retry') log.batch=log.batch.slice(2);
+          if (req.action==='resume') {
+            log.batch=log.receipt.entries.filter(e=>e.status==='not-run').reverse().map(e=>e.item);
+          }
           const tables=log.batch.map((item,i)=>{
             if (req.action==='retry') return {sourceTable:item.source.table,targetTable:item.target.table,
               ...preview(item,true),dependsOn:[],satisfiedParents:[],externalParents:[]};
@@ -123,7 +136,12 @@ const bundle = await build({
           if (req.action!=='apply') return {kind:'preview',preview:{token:'batch-'+tables.length,tables}};
           if (log.changed) return {kind:'error',message:'目标外键已变化，未写入任何表。',beforeWrite:true};
           if (log.badReport) tables.reverse();
+          if (log.receipt) {
+            for (const entry of log.receipt.entries) if (entry.status==='not-run') entry.status='committed';
+            log.receipt.revision='after-write';
+          }
           return {kind:'report',report:{completedAt:new Date().toISOString(),reportToken:'report-'+tables.length,
+            ...(log.receipt?{recovery:{id:log.receipt.id,revision:log.receipt.revision}}:{}),
             checks:tables.map((t,i)=>{
               const expectedRows=t.counts.insert+t.counts.update;
               return {sourceTable:t.sourceTable,targetTable:t.targetTable,mode:t.mode,counts:t.counts,
@@ -158,6 +176,29 @@ const bundle = await build({
       }
     };
     const root=createRoot(document.getElementById('root'));
+    log.connection=mode=>{
+      const target={...connections[1],readOnly:mode==='readOnly',env:mode==='dev'?'dev':'prod'};
+      useAppStore.setState({connections:[connections[0],target],statuses:{...statuses,
+        b:{status:mode==='offline'?'disconnected':'connected'}}});
+    };
+    log.openHistory=()=>{
+      log.connection('offline');
+      useAppStore.setState({sidebarTab:'history',history:[],tabs:[]});
+      const pair=(name,status)=>({status,item:{
+        mode:'append',source:{connectionId:'a',database:'sales',table:name},
+        target:{connectionId:'b',database:'archive',schema:'public',table:name+'_copy'},
+        mapping:['id','nickname','note'].map(source=>({source,target:source})),
+      }});
+      log.receipt={id:'local-record',revision:'original',active:false,updatedAt:new Date().toISOString(),
+        entries:['committed','failed','unknown','stopped','not-run'].map((status,i)=>pair(['done','bad','unclear','partial','orders'][i],status))};
+      log.badReport=false;
+      log.bad='';
+      log.batchFull=true;
+      log.reads=[];
+      log.batchCalls=[];
+      log.recordCalls=[];
+      root.render(<Sidebar width={240}/>);
+    };
     root.render(<React.StrictMode><TableDataTab tab={tab}/></React.StrictMode>);
     log.openPaste=({schema,table:chosen='',create=true,stale=false,partial=false})=>{
       const orders={name:'orders',type:'table'};
@@ -331,6 +372,9 @@ try {
   await assertFits();
   await click('预检批次');
   await dialog.getByText(/第 2 张表存在主键冲突/).waitFor();
+  const persist = field('在本机加密保存续做记录');
+  assert.equal(await persist.count(),0);
+  await dialog.getByText(/批次包含筛选条件/).waitFor();
   for (const bad of ['legacy','missing','duplicate','forward','unknown','repeat','external','source','mode',
     'missingSatisfied','typeSatisfied','invalidSatisfied','repeatSatisfied','outsideSatisfied','selfSatisfied','overlapSatisfied',
     'driver','noEvidence','noSelfFlag','fakeSelf','selfAsParent','negative','fraction','rawKey','noParent','noWrite']) {
@@ -404,6 +448,7 @@ try {
   await dialog.getByText('本次各表已完成校验，写入 2 行。').waitFor();
   await dialog.getByRole('cell',{name:'2 / 2',exact:true}).waitFor();
   const batch=await page.evaluate(()=>transferTest.batchCalls);
+  assert.ok(batch.every(req=>!Object.hasOwn(req,'persist')));
   assert.deepEqual(batch[0].items.map(item=>item.filter?.totalRows),[2,undefined,undefined]);
   assert.deepEqual(batch[0].items.map(item=>item.mode),['append','skip','update']);
   assert.deepEqual(batch.at(-4).items.map(item=>item.mode),['append','upsert','update']);
@@ -581,13 +626,19 @@ try {
   await page.evaluate(()=>{transferTest.changed=false;});
   await click('预检批次');
   assert.equal(await field('确认逐表独立提交').isChecked(),false);
+  assert.equal(await persist.isChecked(),false);
+  await field('确认逐表独立提交').check();
+  await persist.check();
+  assert.equal(await field('确认逐表独立提交').isChecked(),false);
   await field('确认逐表独立提交').check();
   await click('确认追加 2 张表');
   await dialog.getByText('本次各表已完成校验，写入 4 行。').waitFor();
   assert.deepEqual(await page.evaluate(()=>transferTest.batchCalls.at(-1).confirmTables),['items','orders_copy']);
+  assert.equal(await page.evaluate(()=>transferTest.batchCalls.at(-1).persist),true);
   await click('关闭批次');
   await setup('c');
   await addParent();
+  assert.ok(!await persist.isChecked());
   await field('确认逐表独立提交').check();
   await page.evaluate(()=>{transferTest.badReport=true;});
   await click('确认追加 2 张表');
@@ -702,8 +753,97 @@ try {
   await click('返回对象树');
   await dialog.waitFor({state:'detached'});
   assert.equal(await totalCalls(),callsBefore+3);
+  // Fresh renderer and sessions. No old tab, report or preflight token survives.
+  await page.evaluate(()=>transferTest.openHistory());
+  await click('恢复多表传输');
+  const openRecord=button('核对未执行表');
+  const reloadRecords=()=>click('刷新记录');
+  const preflight=button('重新预检 1 张未执行表');
+  const finishBatch=async()=>{await click('关闭批次');await openRecord.waitFor();};
+  const record=dialog.getByRole('region',{name:'传输记录 1'});
+  const calls=()=>page.evaluate(()=>transferTest.batchCalls);
+  await record.getByText(/请先连接来源和目标库/).waitFor();
+  assert.ok(await openRecord.isDisabled());
+  assert.deepEqual(await record.getByRole('table').locator('tbody tr td:last-child').allTextContents(),
+    ['已提交','失败','提交结果未知','已停止','未执行']);
+  await assertFits();
+  await page.evaluate(()=>transferTest.connection('readOnly'));
+  await record.getByText(/目标连接只读/).waitFor();
+  assert.ok(await openRecord.isDisabled());
+  await page.evaluate(()=>{transferTest.connection('prod');transferTest.receipt.active=true;});
+  await reloadRecords();
+  await record.getByText(/正在执行/).waitFor();
+  assert.ok(await openRecord.isDisabled() && await button('移除记录').isDisabled());
+  await page.evaluate(()=>{transferTest.receipt.active=false;transferTest.wrongRevision=true;});
+  await reloadRecords();
+  await openRecord.click();
+  await dialog.getByRole('alert').filter({hasText:'无法核对续做记录'}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>transferTest.reads),[]);
+  await page.evaluate(()=>{transferTest.wrongRevision=false;transferTest.holdOpen=true;});
+  await openRecord.click();
+  await page.waitForFunction(()=>!!transferTest.finishOpen);
+  await page.evaluate(()=>{transferTest.reconnect();transferTest.holdOpen=false;transferTest.finishOpen();});
+  await dialog.getByRole('alert').filter({hasText:'无法核对续做记录'}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>transferTest.reads),[]);
+  await page.evaluate(()=>{transferTest.reorderFields=true;});
+  await openRecord.click();
+  await dialog.getByRole('alert').filter({hasText:'无法核对续做记录'}).waitFor();
+  assert.equal((await calls()).length,0);
+  await page.evaluate(()=>{transferTest.reorderFields=false;transferTest.reads=[];});
+  await openRecord.click();
+  await preflight.waitFor();
+  assert.deepEqual(await page.evaluate(()=>transferTest.reads.map(({id,table})=>[id,table])),[['a','orders'],['b','orders_copy']]);
+  const recoveryRef={id:'local-record',revision:'original'};
+  assert.deepEqual(await page.evaluate(()=>transferTest.recordCalls.at(-1)),{...recoveryRef,action:'open'});
+  assert.equal(await button('加入批次').count(),0);
+  assert.equal(await button('移除').count(),0);
+  assert.equal(await persist.count(),0);
+  assert.ok(await field('第 1 张表写入策略').isDisabled());
+  await assertFits();
+  await preflight.click();
+  const approve=field('确认第 1 张目标表名');
+  await approve.fill('orders_copy');
+  assert.ok(await button('确认追加 1 张表').isEnabled());
+  await page.clock.fastForward(301000);
+  await dialog.getByText(/预览已失效/).waitFor();
+  await preflight.click();
+  assert.equal(await approve.inputValue(),'');
+  assert.ok(await button('确认追加 1 张表').isDisabled());
+  await click('返回核对');
+  await preflight.click();
+  await approve.fill('orders_copy');
+  await page.evaluate(()=>transferTest.reconnect());
+  await dialog.getByText(/连接或表已变化/).waitFor();
+  assert.ok(await button('确认追加 1 张表').isDisabled());
+  await finishBatch();
+  assert.equal((await calls()).length,3);
+  for (const request of await calls()) assert.deepEqual(request,{...recoveryRef,action:'resume',requestId:request.requestId});
+  await openRecord.click();
+  await preflight.click();
+  assert.equal(await approve.inputValue(),'');
+  await approve.fill('orders_copy');
+  await click('确认追加 1 张表');
+  await dialog.getByText(/续做记录已加密保存/).waitFor();
+  const write=(await calls()).at(-1);
+  assert.deepEqual(write,{action:'apply',requestId:write.requestId,token:'batch-1',confirmTables:['orders_copy']});
+  await finishBatch();
+  await record.getByText(/没有可续做的表/).waitFor();
+  assert.ok(await openRecord.isDisabled());
+  await click('移除记录');
+  await click('取消移除');
+  assert.equal((await page.evaluate(()=>transferTest.recordCalls)).filter(req=>req.action==='remove').length,0);
+  await click('移除记录');
+  await click('确认移除记录');
+  await dialog.getByText('暂无续做记录。').waitFor();
+  assert.deepEqual(await page.evaluate(()=>transferTest.recordCalls.at(-1)),{action:'remove',id:'local-record',revision:'after-write'});
+  await page.evaluate(()=>{transferTest.failRecovery=true;});
+  await reloadRecords();
+  await dialog.getByRole('alert').filter({hasText:'未能读取续做记录'}).waitFor();
+  assert.doesNotMatch(await dialog.innerText(),/private-recovery-data/);
+  await click('返回历史');
+  await dialog.waitFor({state:'detached'});
   assert.deepEqual(errors,[]);
-  console.log('PASS transfer strategies, dependency order, filtered retry, row decisions, counts, expiration, confirmation, cancellation, paste targets and narrow layout');
+  console.log('PASS transfer strategies, dependencies, filtered retry, recovery across sessions, expiration, confirmation, cancellation, paste targets and narrow layout');
 } finally {
   await browser.close();
 }

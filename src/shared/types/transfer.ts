@@ -55,7 +55,8 @@ export const transferBatchLimit = 8;
 export type TransferBatchRequest = {requestId:string} & (
   | {action:'preview'; items:TransferItem[]}
   | {action:'preview-created'; reportToken:string; items:TransferItem[]}
-  | {action:'apply'; token:string; confirmTables:string[]}
+  | {action:'apply'; token:string; confirmTables:string[]; persist?:true}
+  | ({action:'resume'} & TransferRecoveryRef)
   | {action:'retry'; reportToken:string}
 );
 export interface TransferCheck extends TransferSummary {
@@ -70,7 +71,17 @@ export interface TransferReport {
   reportToken:string;
   completedAt:string;
   checks:TransferCheck[];
+  recovery?:TransferRecoveryRef;
 }
+export interface TransferRecoveryRef {id:string; revision:string}
+export interface TransferRecovery extends TransferRecoveryRef {
+  updatedAt:string;
+  active:boolean;
+  entries:{item:TransferItem; status:TransferCheck['status']}[];
+}
+export type TransferRecoveryRequest =
+  | {action:'list'}
+  | ({action:'open'|'remove'} & TransferRecoveryRef);
 export interface TransferBatchPreview {
   token:string;
   /** Execution order. Parent identifiers are resolved from the target catalog by the main process. */

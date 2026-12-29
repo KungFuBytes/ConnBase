@@ -7,6 +7,9 @@ import { DEFAULT_GROUPS, isLabelName, labelKey, normalizeTagNames } from '../../
 import { assertLocalSource, isConnection, isConnectionGroup, parseConnectionExport } from './exportConnection';
 import { CryptoStore } from '../security/cryptoStore';
 import { pinRevision, validObjectPins, type StoredObjectPin } from './objectPins';
+import {
+  transferRecoveryLimit, validTransferRecoveries, validTransferRecovery, type StoredTransferRecovery,
+} from './transferRecovery';
 import { sqlObjectKey, validObjectIdentity, type LocalObjectPin, type SqlObjectIdentity } from '../../shared/types/objectPins';
 import {
   type StoredConnection, isStoredConnection, openConnection, removeCredentials, sealConnection, viewConnection,
@@ -15,6 +18,7 @@ import {
 
 interface PersistedState {
   objectPins?: StoredObjectPin[];
+  transferRecoveries?: StoredTransferRecovery[];
   version: number;
   connections: StoredConnection[];
   groups: ConnectionGroup[];
@@ -109,10 +113,12 @@ export class AppStore {
       const raw = fs.readFileSync(this.filePath, 'utf8');
       const parsed = JSON.parse(this.crypto.openWorkspace(raw)) as PersistedState;
       if (parsed?.version !== STORE_VERSION ||
-          !Object.keys(parsed).every(key => ['version', 'connections', 'groups', 'tagNames', 'history', 'snippets', 'settings', 'objectPins'].includes(key)) ||
+          !Object.keys(parsed).every(key => ['version', 'connections', 'groups', 'tagNames', 'history', 'snippets',
+            'settings', 'objectPins', 'transferRecoveries'].includes(key)) ||
           !Array.isArray(parsed.connections) ||
           !parsed.connections.every(isStoredConnection) ||
           !validObjectPins(parsed.objectPins, parsed.connections) ||
+          !validTransferRecoveries(parsed.transferRecoveries, parsed.connections) ||
           new Set(parsed.connections.map(c => c.config.id)).size !== parsed.connections.length ||
           !Array.isArray(parsed.groups) ||
           !parsed.groups.every(validGroup) ||
@@ -135,7 +141,7 @@ export class AppStore {
     const sealed = this.crypto.sealWorkspace(JSON.stringify(nextState));
     const tmpPath = `${this.filePath}.${uuidv4()}.tmp`;
     try {
-      fs.writeFileSync(tmpPath, sealed, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      fs.writeFileSync(tmpPath, sealed, { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true });
       fs.renameSync(tmpPath, this.filePath);
     } catch (error) {
       fs.rmSync(tmpPath, { force: true });
@@ -241,7 +247,38 @@ export class AppStore {
       throw new Error('请先在其他连接中解除对这台共享跳板机的引用。');
     }
     this.commit({ ...this.state, connections: this.state.connections.filter(c => c.config.id !== id),
+      transferRecoveries: this.state.transferRecoveries?.filter(record => !record.entries.some(({ item }) =>
+        item.source.connectionId === id || item.target.connectionId === id)),
       objectPins: this.state.objectPins?.filter(p => p.connectionId !== id) });
+  }
+
+  transferConnectionRevision(id: string): string {
+    return pinRevision(this.state.connections, id);
+  }
+
+  listTransferRecoveries(): StoredTransferRecovery[] {
+    return structuredClone(this.state.transferRecoveries ?? []);
+  }
+
+  saveTransferRecovery(value: StoredTransferRecovery, previousRevision?: string): void {
+    const state = this.state;
+    const record = structuredClone(value);
+    if (!validTransferRecovery(record, state.connections)) throw Error('传输续做记录格式、关联连接或大小无效。');
+    const records = state.transferRecoveries ?? [];
+    const current = records.find(r => r.id.toLowerCase() === record.id.toLowerCase());
+    if (current?.revision !== previousRevision || (current && (current.id !== record.id ||
+        current.revision.toLowerCase() === record.revision.toLowerCase()))) {
+      throw Error('传输续做记录已变化，请刷新后重试。');
+    }
+    if (!current && records.length >= transferRecoveryLimit) throw Error('最多保留 20 条传输续做记录，请先移除不再需要的记录。');
+    this.commit({ ...state, transferRecoveries: [record, ...records.filter(r => r !== current)] });
+  }
+
+  removeTransferRecovery(id: string, revision: string): void {
+    const records = this.state.transferRecoveries ?? [];
+    const current = records.find(r => r.id === id && r.revision === revision);
+    if (!current) throw Error('传输续做记录已变化，请刷新后重试。');
+    this.commit({ ...this.state, transferRecoveries: records.filter(r => r !== current) });
   }
 
   getObjectPins(connectionId: string): LocalObjectPin[] {

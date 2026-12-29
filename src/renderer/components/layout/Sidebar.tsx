@@ -35,6 +35,7 @@ import { filterConnections, searchable } from '../common/connectionSearch';
 import { ConnectionTools } from '../tools/ToolCenter';
 import { ObjectTree } from './ObjectTree';
 import { CopiedTableBar } from './ObjectTransfer';
+import { TransferRecoveryDialog } from '../workbench/TransferRecoveryDialog';
 
 interface SidebarProps {
   width: number;
@@ -70,6 +71,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
   const openTab = useAppStore((s) => s.openTab);
   const sqlTrees = useAppStore((s) => s.sqlTrees);
   const history = useAppStore((s) => s.history);
+  const [recoverTransfers, setRecoverTransfers] = useState(false);
   const clearHistory = useAppStore((s) => s.clearHistory);
   const snippets = useAppStore((s) => s.snippets);
   const deleteSnippet = useAppStore((s) => s.deleteSnippet);
@@ -512,6 +514,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
                 </button>
               )}
             </div>
+            <div className="px-2 pt-2">
+              <Button size="sm" className="w-full" onClick={() => setRecoverTransfers(true)}>恢复多表传输</Button>
+            </div>
             <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
               {history.length === 0 ? (
                 <div className="py-10 text-center text-xs text-[var(--cb-muted)]">
@@ -642,6 +647,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
           </>
         )}
       </div>
+      {recoverTransfers && <TransferRecoveryDialog onClose={() => setRecoverTransfers(false)} />}
     </aside>
   );
 };

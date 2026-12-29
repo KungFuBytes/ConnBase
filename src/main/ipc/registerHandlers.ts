@@ -47,6 +47,8 @@ import { ComparisonError } from '../../shared/utils/comparisonRows';
 import type { LargeComparisonRequest, LargeComparisonResult } from '../../shared/types/rowComparison';
 import { TableTransfers } from '../io/transfer';
 import { TransferBatches } from '../io/transferBatch';
+import { TransferRecoveries } from '../io/transferRecovery';
+import type { TransferRecoveryRequest } from '../../shared/types/transfer';
 import type { TransferBatchRequest, TransferBatchResult } from '../../shared/types/transfer';
 import type { TransferRequest, TransferResult } from '../../shared/types/transfer';
 import { getGridData, applyGridMutations } from './tableGrid';
@@ -927,8 +929,13 @@ export function registerIpcHandlers(params: {
     await reviewWrite(target.connectionId,{database:target.database,table,
       action:'传输并写入目标表 · '+method+' · 新增 '+counts.insert+' 行，更新 '+counts.update+' 行'});
   };
+  const recoveries=new TransferRecoveries(store,registry);
+  handle('io:transferRecovery',(_event,req:TransferRecoveryRequest)=>{
+    try {return recoveries.manage(req);}
+    catch {throw Error('无法操作传输记录，请核对两端连接和记录状态。');}
+  });
   const batches=new TransferBatches(registry,approveTransfer,(owner,token,items)=>
-    deployments.createdTransfer(owner,()=>params.access.epoch,token,items));
+    deployments.createdTransfer(owner,()=>params.access.epoch,token,items),recoveries);
   const transfers=new TableTransfers(registry,(owner,proof)=>batches.recordSingle(owner,proof),approveTransfer);
   handle('io:transferBatch',async (event,req:TransferBatchRequest):Promise<TransferBatchResult>=>{
     const epoch=params.access.epoch;

@@ -7,6 +7,9 @@ import type { ConnectionRegistry } from '../src/main/drivers/registry';
 import { IoJobs } from '../src/main/io/jobs';
 import { TableTransfers } from '../src/main/io/transfer';
 import { TransferBatches } from '../src/main/io/transferBatch';
+import { TransferRecoveries } from '../src/main/io/transferRecovery';
+import type { StoredTransferRecovery } from '../src/main/storage/transferRecovery';
+import type { TransferRecoveryRef } from '../src/shared/types/transfer';
 import { targetRelations, transferGraph, transferOrder, type TargetRelations } from '../src/main/io/transferOrder';
 import { ProductionDeclined } from '../src/main/ipc/production';
 import type { ForeignKeyMeta } from '../src/shared/types/database';
@@ -65,6 +68,196 @@ function fixture(approve?:()=>Promise<void>,merge?:SqlVerifiedMerge) {
   const single=(req:TransferRequest)=>jobs.run(tab,req.requestId,job=>transfer.run(tab,req,job));
   return {run,preview,apply,append,flags,config,batches,tab,registry,jobs,single,relations,data,existing};
 }
+
+function resumable() {
+  const f=fixture();
+  let record:StoredTransferRecovery|undefined;
+  let revision='stored-connection-v1';
+  const save=vi.fn((value:StoredTransferRecovery,previous?:string)=>{
+    expect(record?.revision).toBe(previous);
+    record=structuredClone(value);
+  });
+  const store={
+    listTransferRecoveries:()=>record?[structuredClone(record)]:[],
+    saveTransferRecovery:save,
+    removeTransferRecovery:(id:string,version:string)=>{
+      expect(record).toMatchObject({id,revision:version});
+      record=undefined;
+    },
+    transferConnectionRevision:()=>revision,
+  };
+  const driver={id:'sql',version:'1.0.0'};
+  const session=f.registry.getSession;
+  f.registry.getSession=id=>({...session(id),driver} as ReturnType<ConnectionRegistry['getSession']>);
+  const approve=vi.fn(async()=>{});
+  function launch() {
+    const window=owner();
+    const manager=new TransferRecoveries(store,f.registry);
+    const runner=new TransferBatches(f.registry,approve,undefined,manager);
+    const run=(req:TransferBatchRequest)=>f.jobs.run(window,req.requestId,job=>runner.run(window,req,job,()=>{}));
+    return {
+      window,manager,runner,
+      preview:async(batch=items)=>{
+        const p=await run({action:'preview',items:batch,requestId:randomUUID()});
+        if(p.kind!=='preview')throw Error(JSON.stringify(p));
+        return p.preview.token;
+      },
+      persist:(token:string)=>run({action:'apply',token,confirmTables,persist:true,requestId:randomUUID()}),
+      apply:(token:string,names:string[])=>run({action:'apply',token,confirmTables:names,requestId:randomUUID()}),
+      resume:(ref:TransferRecoveryRef)=>run({action:'resume',...ref,requestId:randomUUID()}),
+      retry:(reportToken:string)=>run({action:'retry',reportToken,requestId:randomUUID()}),
+    };
+  }
+  return {...f,save,approve,driver,launch,current:()=>structuredClone(record),change:()=>{revision+='!';}};
+}
+
+describe('多表传输跨窗口恢复',()=>{
+  it('仅保存整表计划和摘要，未知提交不重放，重启后读取最后一张表的新数据并逐表重新审批',async()=>{
+    const f=resumable(), a=f.launch();
+    f.flags.lost=true;
+    const first=await a.persist(await a.preview());
+    if(first.kind!=='report'||!first.report.recovery)throw Error('missing receipt');
+    const ref=first.report.recovery;
+    expect(f.current()?.entries.map(e=>e.status)).toEqual(['committed','unknown','not-run']);
+    expect(JSON.stringify(f.current())).not.toMatch(/private|requestId|token|sample":|counts|digest|password|stored-connection/);
+    expect(a.runner.exportJson(a.window,first.report.reportToken)).not.toContain(ref.id);
+    a.window.emit('destroyed');
+    const b=f.launch();
+    const list=b.manager.manage({action:'list'});
+    expect(list).toEqual([expect.objectContaining({...ref,active:false})]);
+    expect(JSON.stringify(list)).not.toMatch(/signature|binding/);
+    expect(b.manager.manage({action:'open',...ref})).toEqual(list);
+    f.data.set('gamma',[{id:3,value:'new-data'}]);
+    const p=await b.resume(ref);
+    if(p.kind!=='preview')throw Error(JSON.stringify(p));
+    expect(p.preview.tables).toMatchObject([{sourceTable:'gamma',sample:[{id:3,value:'new-data'}]}]);
+    expect(f.append).toHaveBeenCalledTimes(2);
+    await expect(b.apply(p.preview.token,['beta'])).rejects.toThrow(/按顺序/);
+    const done=await b.apply(p.preview.token,['gamma']);
+    if(done.kind!=='report'||!done.report.recovery)throw Error('missing receipt');
+    expect(f.approve).toHaveBeenCalledTimes(3);
+    expect(f.existing.get('copy.gamma')).toEqual([{id:3,value:'new-data'}]);
+    expect(f.current()?.entries.map(e=>e.status)).toEqual(['committed','unknown','committed']);
+    expect(()=>b.manager.manage({action:'remove',...ref})).toThrow();
+    expect(await b.resume(done.report.recovery)).toMatchObject({kind:'error'});
+    expect(b.manager.manage({action:'remove',...done.report.recovery})).toEqual([]);
+    b.window.emit('destroyed');
+  });
+
+  it('同批重试与跨窗口预检共享版本，一次提交后失效，取消生产确认的表可续做',async()=>{
+    const f=resumable(),a=f.launch(),b=f.launch();
+    f.approve.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new ProductionDeclined());
+    const first=await a.persist(await a.preview());
+    if(first.kind!=='report'||!first.report.recovery)throw Error('missing receipt');
+    const again=await a.retry(first.report.reportToken);
+    const p=await b.resume(first.report.recovery);
+    if(again.kind!=='preview'||p.kind!=='preview')throw Error('missing preview');
+    expect(p.preview.tables.map(t=>t.targetTable)).toEqual(['beta','gamma']);
+    const names=['beta','gamma'];
+    expect(await a.apply(again.preview.token,names)).toMatchObject({kind:'report'});
+    expect(f.current()).toBeUndefined();
+    expect(await b.apply(p.preview.token,names)).toMatchObject({kind:'error',beforeWrite:true});
+    expect(f.append).toHaveBeenCalledTimes(3);
+    a.window.emit('destroyed'); b.window.emit('destroyed');
+  });
+
+  it('写入前先落盘为未知，期间不可删除或并发恢复。若提交后落盘失败，重启也不会重放',async()=>{
+    const f=resumable(),a=f.launch();
+    let before:string[]|undefined,locked=false;
+    const append=f.append.getMockImplementation()!;
+    f.append.mockImplementationOnce(async(...args)=>{
+      before=f.current()?.entries.map(e=>e.status);
+      const [{id,revision,active}]=a.manager.manage({action:'list'});
+      locked=active;
+      expect(()=>a.manager.manage({action:'remove',id,revision})).toThrow();
+      expect(await a.resume({id,revision})).toMatchObject({kind:'error'});
+      await append(...args);
+      f.save.mockImplementationOnce(()=>{throw Error('private-disk-error');});
+    });
+    const result=await a.persist(await a.preview());
+    expect(result).toMatchObject({kind:'error'});
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(locked).toBe(true);
+    expect(before).toEqual(['unknown','not-run','not-run']);
+    expect(f.current()?.entries.map(e=>e.status)).toEqual(before);
+    expect(f.append).toHaveBeenCalledTimes(1);
+    expect(f.existing.get('copy.alpha')).toHaveLength(1);
+    a.window.emit('destroyed');
+    const b=f.launch();
+    const [{id,revision}]=b.manager.manage({action:'list'});
+    expect(await b.resume({id,revision})).toMatchObject({kind:'preview',preview:{tables:[{targetTable:'beta'},{targetTable:'gamma'}]}});
+    b.window.emit('destroyed');
+  });
+
+  it('创建或写前标记失败时禁止调用写入，且不暴露存储错误细节',async()=>{
+    for(const first of [true,false]) {
+      const f=resumable(),a=f.launch();
+      if(!first)f.save.mockImplementationOnce(f.save.getMockImplementation()!);
+      f.save.mockImplementationOnce(()=>{throw Error('private-disk-path');});
+      const result=await a.persist(await a.preview());
+      expect(result).toMatchObject({kind:'error',beforeWrite:true});
+      expect(JSON.stringify(result)).not.toContain('private');
+      expect(f.append).not.toHaveBeenCalled();
+      a.window.emit('destroyed');
+    }
+  });
+
+  it('预检后重连到同结构库，不能把旧预览绑定到新会话或请求生产授权',async()=>{
+    const f=resumable(),a=f.launch();
+    const token=await a.preview();
+    f.flags.changed=true;
+    f.approve.mockRejectedValueOnce(new ProductionDeclined());
+    expect(await a.persist(token)).toMatchObject({kind:'error',beforeWrite:true});
+    expect(f.approve).not.toHaveBeenCalled();
+    expect(f.save).not.toHaveBeenCalled();
+    expect(f.append).not.toHaveBeenCalled();
+    a.window.emit('destroyed');
+  });
+  it('首表复核被拒绝时不留下重复的新计划，恢复已有计划时保留原记录',async()=>{
+    const f=resumable(),a=f.launch();
+    const token=await a.preview();
+    f.relations.set('gamma',[fk('alpha')]);
+    expect(await a.persist(token)).toMatchObject({kind:'error',beforeWrite:true});
+    expect(f.current()).toBeUndefined();
+    f.relations.clear();
+    f.approve.mockRejectedValueOnce(new ProductionDeclined());
+    const done=await a.persist(await a.preview());
+    if(done.kind!=='report'||!done.report.recovery)throw Error('missing receipt');
+    const original=f.current(),p=await a.resume(done.report.recovery);
+    if(p.kind!=='preview')throw Error('missing preview');
+    f.relations.set('gamma',[fk('alpha')]);
+    expect(await a.apply(p.preview.token,confirmTables)).toMatchObject({kind:'error',beforeWrite:true});
+    expect(f.current()).toEqual(original);
+    expect(f.append).not.toHaveBeenCalled();
+    a.window.emit('destroyed');
+  });
+  it.each(['schema','connection','driver','readonly','removed'])('恢复拒绝过时的目标 %s',async change=>{
+    const f=resumable(),a=f.launch();
+    f.approve.mockRejectedValueOnce(new ProductionDeclined());
+    const done=await a.persist(await a.preview());
+    if(done.kind!=='report'||!done.report.recovery)throw Error('missing receipt');
+    const ref=done.report.recovery;
+    if(change==='schema')f.relations.set('beta',[fk('alpha')]);
+    if(change==='connection')f.change();
+    if(change==='driver')f.driver.version='1.0.1';
+    if(change==='readonly')f.config.readOnly=true;
+    if(change==='removed')a.manager.manage({action:'remove',...ref});
+    expect(await a.resume(ref)).toMatchObject({kind:'error'});
+    expect(f.append).not.toHaveBeenCalled();
+    a.window.emit('destroyed');
+  });
+  it('不持久化筛选字面量，不允许从恢复请求注入计划',async()=>{
+    const f=resumable(),a=f.launch();
+    const scoped=structuredClone(items);
+    scoped[0].filter={whereClause:"value='private-text'",totalRows:1,sortDirection:'ASC'};
+    const token=await a.preview(scoped);
+    expect(await a.persist(token)).toMatchObject({kind:'error',beforeWrite:true});
+    expect(f.save).not.toHaveBeenCalled();
+    expect(f.append).not.toHaveBeenCalled();
+    await expect(a.resume({id:randomUUID(),revision:randomUUID(),items} as TransferRecoveryRef)).rejects.toThrow();
+    a.window.emit('destroyed');
+  });
+});
 
 function fk(referencedTable:string,referencedSchema='copy',column='value') {
   return {name:'fk_'+referencedTable+'_'+column,column,referencedTable,referencedSchema,referencedColumn:'id'};
