@@ -120,6 +120,14 @@ try {
     once(server,'exit').then(()=>{throw Error('Web server exited before listening');})]);
   const origin=chunk.toString().trim();
   assert.match(origin,/^http:\/\/127\.0\.0\.1:\d+$/);
+  const ready=async status=>{
+    const result=await fetch(origin+'/ready');
+    assert.equal(result.status,status);
+    assert.equal(result.headers.get('cache-control'),'no-store');
+    assert.equal(await result.text(),'');
+  };
+  await ready(204);
+  assert.equal((await fetch(origin+'/ready',{headers:{origin:'https://example.invalid'}})).status,403);
   const authFor=key=>({authorization:'Bearer '+key});
   const post=(path,headers,body)=>fetch(origin+path,{method:'POST',headers:{origin,'content-type':'application/json',...headers},
     body:body&&JSON.stringify(body)});
@@ -220,9 +228,11 @@ try {
   await click('刷新');
   await page.getByText(/会话已失效/).waitFor();
   await writeFile(profile,'{');
+  await ready(503);
   assert.equal((await post('/check',auth)).status,401);
   assert.equal(await readFile(profile,'utf8'),'{');
   await configure(false);
+  await ready(204);
   assert.equal((await post('/check',auth)).status,401);
   assert.equal(await page.locator('td').count(),0);
   assert.equal(await page.locator('#db option,#table option').count(),0);

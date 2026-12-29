@@ -23,6 +23,7 @@ export async function serve(profile:Profile,port:number) {
   if (process.env.CONNBASE_WEB_TOKEN!==undefined) throw Error('已停用 CONNBASE_WEB_TOKEN。请移除该变量并使用独立配置中的 webGrants。');
   const sessions=new WebSessions(profile);
   let origin='',pending=0;
+  let readiness:Promise<boolean>|undefined;
   let tail=Promise.resolve();
   const server=createServer({requestTimeout:10000,headersTimeout:8000},async (req,res)=>{
     res.setHeader('Cache-Control','no-store');
@@ -35,6 +36,10 @@ export async function serve(profile:Profile,port:number) {
     };
     if (!origin || 'http://'+req.headers.host!==origin || (req.headers.origin && req.headers.origin!==origin)) return send(403);
     if (req.method==='GET') {
+      if(req.url==='/ready'){
+        readiness??=sessions.ready().finally(()=>{readiness=undefined;});
+        return send(await readiness?204:503);
+      }
       if (req.url==='/') return send(200,html,'text/html');
       if (req.url==='/app.css') return send(200,css+style,'text/css');
       if (req.url==='/app.js') return send(200,'('+webClient.toString()+')();','text/javascript');

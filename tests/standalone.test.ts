@@ -85,6 +85,30 @@ it('loads signed packages without Electron, holds to exact column grants and rej
   } finally {await registry.disconnectAll();await rm(dir,{recursive:true,force:true});}
 });
 
+it('readiness rechecks policy without opening a database, touching idle time or exposing grant details',async()=>{
+  vi.useFakeTimers();
+  try{
+    const token=randomBytes(32).toString('hex');
+    const grant={id:'reader',tokenSha256:createHash('sha256').update(token).digest('hex'),
+      expiresAt:new Date(Date.now()+3600000).toISOString(),
+      tables:[{connection:'one',table:'items',operations:['summary' as const]}]};
+    const read=vi.fn(async()=>[grant]);
+    const sessions=new WebSessions({currentWebGrants:read});
+    const user=(await sessions.login(token))!;
+    vi.advanceTimersByTime(540000);
+    expect(await sessions.ready()).toBe(true);
+    vi.advanceTimersByTime(61000);
+    expect(await sessions.check(user.session)).toBeUndefined();
+    const next=(await sessions.login(token))!;
+    read.mockRejectedValueOnce(Error('sensitive path'));
+    expect(await sessions.ready()).toBe(false);
+    expect(await sessions.check(next.session)).toBeUndefined();
+    read.mockResolvedValueOnce([]);
+    expect(await sessions.ready()).toBe(true);
+    expect((await sessions.login(token))!.session).not.toBe(user.session);
+  }finally{vi.useRealTimers();}
+});
+
 it('expires Web grants and idle sessions, invalidates a changed scope, and fails closed on reload errors',async()=>{
   vi.useFakeTimers();
   try {

@@ -24,14 +24,17 @@ export class WebSessions {
     } catch {
       // Never keep a last-known-good authorization after a missing or unreadable policy.
       this.sessions.clear();
-      return [];
+      return undefined;
     }
   }
+
+  /** Validate the current policy without opening connections or extending idle sessions. */
+  async ready(){ return (await this.refresh())!==undefined; }
 
   async login(token:string) {
     if (!/^[a-zA-Z0-9_-]{32,256}$/.test(token)) return;
     const digest=createHash('sha256').update(token).digest();
-    const grant=(await this.refresh()).find(g=>timingSafeEqual(Buffer.from(g.tokenSha256,'hex'),digest));
+    const grant=(await this.refresh())?.find(g=>timingSafeEqual(Buffer.from(g.tokenSha256,'hex'),digest));
     if (!grant || this.sessions.size>=128) return;
     const session=randomBytes(32).toString('base64url');
     this.sessions.set(session,{grant,lastRead:Date.now()});

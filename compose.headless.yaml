@@ -1,0 +1,38 @@
+services:
+  workspace:
+    image: "${CONNBASE_IMAGE:-connbase-readonly:local}"
+    build:
+      context: .
+      dockerfile: Dockerfile.headless
+      network: none
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - type: bind
+        source: "${CONNBASE_CONFIG_DIR:?Set CONNBASE_CONFIG_DIR to the absolute profile directory}"
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+    # The Web process verifies both Host and Origin against its own listening port.
+    command: ["web", "--port", "${CONNBASE_WEB_PORT:-7357}"]
+    ports:
+      - "127.0.0.1:${CONNBASE_WEB_PORT:-7357}:${CONNBASE_WEB_PORT:-7357}"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:${CONNBASE_WEB_PORT:-7357}/ready',
+          {signal:AbortSignal.timeout(2500),redirect:'error'})
+          .then(r=>process.exit(r.status===204?0:1),()=>process.exit(1))
+      interval: 10s
+      timeout: 4s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
