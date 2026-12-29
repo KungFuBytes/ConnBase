@@ -165,6 +165,7 @@ const api: NexusApi = {
     getSystemEnv: () => ipcRenderer.invoke('window:getSystemEnv'),
   },
   connections: {
+    lanAddresses:()=>ipcRenderer.invoke('conn:lanAddresses'),
     networkProfiles:()=>ipcRenderer.invoke('conn:networkProfiles'),
     saveNetworkProfile:draft=>ipcRenderer.invoke('conn:saveNetworkProfile',draft),
     deleteNetworkProfile:ref=>ipcRenderer.invoke('conn:deleteNetworkProfile',ref),

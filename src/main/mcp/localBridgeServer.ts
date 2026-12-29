@@ -241,7 +241,7 @@ export class LocalBridgeServer {
     if (isProduction(conn) && this.access?.vault.status().confirmProduction) {
       throw new Error('请先在工作台确认并连接生产环境。');
     }
-    const st = await this.registry.connect(this.store.resolveConnection(conn));
+    const st = await this.registry.connect(this.store.resolveConnection(conn),undefined,'internal');
     if (st.status !== 'connected') {
       throw new Error(`自动连接「${conn.name}」失败: ${st.error || 'unknown error'}`);
     }

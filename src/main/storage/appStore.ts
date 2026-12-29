@@ -247,6 +247,7 @@ export class AppStore {
     const found = this.state.connections.find(c => c.config.id === id);
     if (!found) throw new Error('找不到要复制的连接。');
     const duplicate = structuredClone(found);
+    delete duplicate.config.sshForward;
     if (duplicate.config.ssh.share) {
       delete duplicate.config.ssh.share;
       delete duplicate.config.ssh.shareId;

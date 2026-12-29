@@ -1,3 +1,5 @@
+import {publishForward,type PublishedForward,type ForwardPolicy} from './sshForward';
+import {forwardIssue} from '../../shared/utils/sshForward';
 import {verifyProviders} from './virtualBrowser';
 import { requireDriverValues } from '../../shared/utils/driverFields';
 import { formActionFor, actionResponse } from './formActions';
@@ -43,6 +45,7 @@ interface ManagedSession extends Providers {
   config: ConnectionConfig;
   adapter: AnyDatabaseAdapter;
   tunnel?: ActiveSshTunnel;
+  published?:PublishedForward;
   state: ActiveConnectionState;
 }
 
@@ -59,12 +62,14 @@ interface Opening extends TestOptions, Providers {
   cancelled: boolean;
   adapter?: AnyDatabaseAdapter;
   tunnel?: ActiveSshTunnel;
+  published?:PublishedForward;
 }
 
 const busy = '该连接正在建立或测试中';
 const cancelled = '连接已取消，请重新连接。';
 
-async function closeResources({ adapter, tunnel }: Pick<Opening, 'adapter' | 'tunnel'>) {
+async function closeResources({ adapter, tunnel, published }: Pick<Opening, 'adapter' | 'tunnel' | 'published'>) {
+  published?.stop();
   try { await adapter?.disconnect(); } catch { /* Still close the tunnel. */ }
   try { await tunnel?.close(); } catch { /* Best effort after network failure. */ }
 }
@@ -185,6 +190,7 @@ export class ConnectionRegistry {
   private assertActive(task: Opening) {
     if (task.cancelled) throw new Error(cancelled);
     if (task.tunnel?.failure) throw task.tunnel.failure;
+    if (task.published?.failure) throw task.published.failure;
     this.checkProviders(task);
   }
 
@@ -211,6 +217,7 @@ export class ConnectionRegistry {
     };
     progress('plugin');
     const plugin = task.driver = await this.plugins.authorize(task.config);
+    if(forwardIssue(config,plugin.profile.transport==='file'))throw Object.assign(Error(),{code:'SSH_LISTENER'});
     check();
     requireDriverValues(plugin.profile.fields,config,allowMissing);
     if(plugin.profile.fields?.some(f=>f.type==='file')) {
@@ -417,7 +424,7 @@ export class ConnectionRegistry {
     }
   }
 
-  async connect(config: ConnectionConfig,input?:DesktopInput): Promise<ActiveConnectionState> {
+  async connect(config: ConnectionConfig,input?:DesktopInput,policy?:ForwardPolicy): Promise<ActiveConnectionState> {
     const task = this.begin(config);
     if (!task) return { connectionId: config.id, status: 'error', error: busy };
 
@@ -425,18 +432,26 @@ export class ConnectionRegistry {
       if (this.sessions.has(config.id)) await this.closeSession(config.id);
       const { adapter, serverVersion, latencyMs } = await this.open(task, config,input);
       this.assertActive(task);
+      if(config.sshForward&&policy!=='internal'){
+        if(!task.tunnel||!config.ssh.hostFingerprint)throw Object.assign(Error(),{code:'SSH_LISTENER'});
+        const id=task.config.id,tunnel=task.tunnel;
+        task.published=await publishForward(config.sshForward,tunnel,task.controller.signal,
+          ()=>this.sessions.get(id)?.tunnel===tunnel,this.tunnelLost(task),policy);
+      }
+      this.assertActive(task);
       const state: ActiveConnectionState = {
         connectionId: config.id,
         status: 'connected',
         serverVersion,
         latencyMs,
         sshActive: Boolean(task.jump),
+        sshForward:task.published?.endpoint,
         networkLayers: Array.isArray(task.route)?task.route.length+Number(config.ssh.enabled):undefined,
         sslActive: Boolean(config.ssl?.enabled),
         connectedAt: new Date().toISOString(),
       };
       this.sessions.set(config.id, { config:task.config, driver:task.driver, jump:task.jump, adapter,
-        route:task.route, tunnelSource:task.tunnelSource, tunnel:task.tunnel, state });
+        route:task.route, tunnelSource:task.tunnelSource, tunnel:task.tunnel, published:task.published, state });
       this.onSessionEvent?.('opened',state);
       return state;
     } catch (err) {
@@ -458,6 +473,7 @@ export class ConnectionRegistry {
     const session = this.sessions.get(id);
     if (!session) return;
     this.sessions.delete(id);
+    session.published?.stop();
     if(lost)this.onSessionEvent?.('lost',session.state);
     this.onSessionEvent?.('closed',session.state);
     for (const listener of this.closeListeners) {

@@ -13,6 +13,7 @@ export function networkFault(code?:string){
 }
 
 const codeSet = new Set([
+  'SSH_LISTENER','SSH_PORT_BUSY','SSH_BIND','SSH_LAN_ADDRESS','SSH_LAN_DECLINED',
   'PROXY_TARGET','PROXY_AUTH','PROXY_TIMEOUT','PROXY_CLOSED','PROXY_PROTOCOL',
   'PROTOCOL_CONNECTION_LOST','ECONNRESET','EPIPE','ECONNREFUSED','EHOSTUNREACH','ENETUNREACH',
   'ETIMEDOUT','ERR_SOCKET_CONNECTION_TIMEOUT','ENOTFOUND','EAI_AGAIN','ER_ACCESS_DENIED_ERROR',
@@ -53,6 +54,11 @@ export function connectionFailure(error:unknown, step:ConnectionStep, config:Con
   const fail=(stage:ConnectionDiagnostic['stage'],message:string,hint:string,safeCode=code): Failure=>({
     message,diagnostic:{stage,code:safeCode,hint},
   });
+  if(code==='SSH_PORT_BUSY')return fail('forward','指定的本地端口已被占用。','请关闭占用端口的程序、换一个端口或留空自动分配。');
+  if(code==='SSH_BIND')return fail('forward','无法监听指定的地址或端口。','请检查网卡地址、端口和系统权限。');
+  if(code==='SSH_LAN_ADDRESS')return fail('forward','局域网地址不可用。','请选择当前网卡，并填写同一子网内另一台设备的 IPv4 地址。');
+  if(code==='SSH_LAN_DECLINED')return fail('forward','本次局域网转发未获确认。','请重新连接并核对设备，或关闭局域网转发。');
+  if(code==='SSH_LISTENER')return fail('forward','SSH 端口设置无效。','请检查最后一跳、固定端口和获准设备地址。');
   if(code.startsWith('PROXY_'))return fail('route','代理连接失败。',networkFault(code)!);
   if(step==='route' && !code.startsWith('SSH_'))
     return fail('route','网络路由不可用。','请核对路由顺序、环境和配置版本。');

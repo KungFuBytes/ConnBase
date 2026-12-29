@@ -9,6 +9,7 @@ import { assertLocalSource, isConnection } from './exportConnection';
 import {v4 as uuid,validate as validUuid} from 'uuid';
 import {validRoute} from './networkProfiles';
 import {sameRoute} from '../../shared/types/network';
+import {forwardIssue} from '../../shared/utils/sshForward';
 
 type Fields = Partial<Record<ConnectionSecret, string>>;
 
@@ -50,6 +51,7 @@ function validShape(config: ConnectionConfig): boolean {
   return Object.entries(config).every(([key, value]) => {
     if (rootStrings.has(key)) return value === undefined || typeof value === 'string';
     switch (key) {
+      case 'sshForward': return !forwardIssue(config);
       case 'route': return validRoute(config.route);
       case 'tags': case 'savedSecrets': case 'productionDatabases': return true;
       case 'driverOptions': case 'driverSecrets':
@@ -80,6 +82,7 @@ function split(input: ConnectionConfig) {
   for(const [k,v] of Object.entries(driverSecrets??{})) values[driverSecret(k)]=v;
   const config: ConnectionConfig = { ...metadata, ssh: jump, ssl: { ...metadata.ssl } };
   if(config.route)config.route=structuredClone(config.route);
+  if(config.sshForward)config.sshForward=structuredClone(config.sshForward);
   if(metadata.driverOptions)config.driverOptions={...metadata.driverOptions};
   return { config, values, savedSecrets };
 }
@@ -89,7 +92,7 @@ export function isStoredConnection(record: StoredConnection): boolean {
     typeof record.credentials !== 'object' || Array.isArray(record.credentials) ||
     Object.keys(record).some(k => k !== 'config' && k !== 'credentials')) return false;
   const { values } = split(record.config);
-  if(record.config.route && record.config.type==='mongodb' && record.credentials.uri)return false;
+  if((record.config.route||record.config.sshForward) && record.config.type==='mongodb' && record.credentials.uri)return false;
   if (Boolean(record.config.ssh.shareId)!==Boolean(record.config.ssh.share || record.config.ssh.sharedFrom)) return false;
   return record.config.savedSecrets === undefined && record.config.driverSecrets===undefined &&
     Object.values(values).every(v => v === undefined) &&

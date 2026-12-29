@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AppStore } from '../src/main/storage/appStore';
+import {allScope} from '../src/shared/types/sync';
 import { exportConnections } from '../src/main/storage/exportConnection';
 import { CONNECTION_SECRETS, type ConnectionConfig } from '../src/shared/types/connection';
 import { testCrypto } from './fixtures/testCrypto';
@@ -41,6 +42,30 @@ const profile:DriverProfile={kind:'sql',transport:'tcp',accentColor:'#123456',ca
   {key:'tenant',type:'text',label:'租户',required:true},
   {key:'token',type:'password',label:'访问令牌'},
 ]};
+it('keeps SSH port choices local, drops them from copies and refuses invalid or obsolete forwarding shapes',()=>{
+  const sshForward={port:4567,lan:{address:'192.168.14.5',peer:'192.168.14.18'}};
+  const saved=store.saveConnection({...sample,sshForward});
+  const reopened=new AppStore(directory,crypto).getConnectionById(saved.id)!;
+  expect(reopened.sshForward).toEqual(sshForward);
+  expect(store.duplicateConnection(saved.id).sshForward).toBeUndefined();
+  expect(JSON.stringify(exportConnections([reopened],[]))).not.toContain('sshForward');
+  const opened=store.resolveConnection(reopened);
+  expect(sessionConfig(opened)).not.toHaveProperty('sshForward');
+  expect(driverConfig(opened,{...profile,fields:undefined},true)).not.toHaveProperty('sshForward');
+  const scope={...allScope(),connectionSecrets:[]};
+  const archive=store.syncSnapshot(scope);
+  expect(archive.connections.every(c=>!Object.hasOwn(c,'sshForward'))).toBe(true);
+  const before=disk();
+  for(const value of [null,{}, {port:'8080'}, {port:0}, {port:65536}, {port:0.1}, {port:80,expose:true},
+    {lan:{...sshForward.lan,peer:'10.0.0.01'}},{lan:{...sshForward.lan,peer:'127.0.0.1'}},
+    {lan:{...sshForward.lan,address:'8.8.8.8'}},{lan:{...sshForward.lan,open:true}}]){
+    expect(()=>store.saveConnection({...saved,sshForward:value} as ConnectionConfig)).toThrow();
+  }
+  expect(()=>store.saveConnection({...saved,ssh:{...saved.ssh,enabled:false}})).toThrow();
+  expect(()=>store.saveConnection({...saved,ssh:{...saved.ssh,localPort:4567}} as ConnectionConfig)).toThrow();
+  expect(disk()).toBe(before);
+});
+
 it('keeps a connection note local and rejects corrupt edits without touching stored credentials',()=>{
   const note='saved only in this profile';
   const saved=store.saveConnection({...sample,note,color:'#12ad90'});

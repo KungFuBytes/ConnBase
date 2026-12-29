@@ -125,6 +125,7 @@ export interface NexusApi {
 
   // Connections & Groups (Encrypted storage)
   connections: {
+    lanAddresses:()=>Promise<string[]>;
     networkProfiles:()=>Promise<import('./network').NetworkProfile[]>;
     saveNetworkProfile:(draft:import('./network').NetworkDraft)=>Promise<import('./network').NetworkProfile>;
     deleteNetworkProfile:(ref:NetworkRef)=>Promise<void>;

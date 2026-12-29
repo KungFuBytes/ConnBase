@@ -1,3 +1,5 @@
+import {SshForwardFields} from './SshForwardFields';
+import {forwardIssue} from '../../../shared/utils/sshForward';
 import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input, Select, Textarea } from '../../design-system';
 import { validProductionList } from '../../../shared/utils/production';
 import './connection.css';
@@ -265,19 +267,19 @@ function ConnectionForm() {
   const chooseJump = (id:string) => {
     const selected = sources.find(c=>c.id === id);
     const ssh = selected?.ssh;
-    setForm({...form, route:selected?selected.route:form.route, savedSecrets:form.savedSecrets?.filter(key=>!key.startsWith('ssh.')),
+    setForm({...form, sshForward:undefined, route:selected?selected.route:form.route, savedSecrets:form.savedSecrets?.filter(key=>!key.startsWith('ssh.')),
       ssh:ssh ? {enabled:true, sharedFrom:id, shareId:ssh.shareId, host:ssh.host, port:ssh.port, username:ssh.username,
         authMethod:ssh.authMethod, hostFingerprint:ssh.hostFingerprint}
         : {...buildDefaultConfig(form.type).ssh,enabled:true}});
   };
-  const sshIssue = !form.ssh.enabled ? '' :
+  const sshIssue = forwardIssue(draft,file) || (!form.ssh.enabled ? '' :
     !tunnels.length ? '请先到扩展中心安装并启用支持 SSH 隧道的连接器。' :
     tunnels.length > 1 ? '请只启用一个提供 SSH 隧道的连接器。' :
     (form.ssh.share || form.ssh.sharedFrom) && !shareSupported ? '请更新 SSH 连接器以使用共享跳板机，或改为独立配置。' :
     expired ? '共享跳板机已变化或不在同一环境，请重新选择。' :
     !form.ssh.host.trim() ? '请填写跳板机的 SSH 主机地址。' :
     !Number.isInteger(form.ssh.port) || form.ssh.port < 1 || form.ssh.port > 65535 ? 'SSH 端口应为 1 至 65535 之间的整数。' :
-    !form.ssh.username.trim() ? '请填写跳板机的 SSH 用户名。' : '';
+    !form.ssh.username.trim() ? '请填写跳板机的 SSH 用户名。' : '');
   const needsTunnelKey = form.ssh.enabled && !form.ssh.sharedFrom && form.ssh.authMethod === 'privateKey' &&
     !form.ssh.privateKeyPath?.trim() && !retained('ssh.privateKey');
   const needsKey = kind === 'ssh' && form.sshAuthMethod === 'privateKey' &&
@@ -696,7 +698,7 @@ function ConnectionForm() {
                   type="checkbox"
                   checked={form.ssh.enabled}
                   onChange={(e) =>
-                    setForm({ ...form, ssh: { ...form.ssh, enabled: e.target.checked, share:undefined, sharedFrom:undefined,shareId:undefined } })
+                    setForm({ ...form, sshForward:undefined, ssh: { ...form.ssh, enabled: e.target.checked, share:undefined, sharedFrom:undefined,shareId:undefined } })
                   }
                   className="cb-connection-check"
                 />
@@ -821,6 +823,8 @@ function ConnectionForm() {
                       onChange={event=>setForm({...form,ssh:{...form.ssh,share:event.target.checked}})}/>
                     允许同一环境的其他连接共享此跳板机
                   </label>}
+                {form.ssh.enabled&&<SshForwardFields value={form.sshForward}
+                  change={sshForward=>setForm(prev=>({...prev,sshForward}))}/>}
               </fieldset>}
             </div>
           )}
@@ -967,7 +971,7 @@ function ConnectionForm() {
           const defaults = buildDefaultConfig(sqlDriver, active);
           setForm({
             ...form, ...address, password,
-            ssh: defaults.ssh, ssl: address.ssl ?? defaults.ssl,
+            sshForward:undefined, ssh: defaults.ssh, ssl: address.ssl ?? defaults.ssl,
             connectionTimeoutMs: address.connectionTimeoutMs ?? defaults.connectionTimeoutMs,
           });
           setTab('general');

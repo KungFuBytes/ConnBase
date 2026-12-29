@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
+import {lanAddresses} from '../drivers/sshForward';
+import {forwardIssue} from '../../shared/utils/sshForward';
 import { app, BrowserWindow, dialog, powerMonitor } from 'electron';
 import { TemporarySqlWrites, temporaryFailureOutcome, type TemporarySqlOpen, type TemporarySqlRequest } from './temporarySql';
 import type { WorkspaceAccess } from '../security/access';
@@ -210,6 +212,7 @@ export function registerIpcHandlers(params: {
 
   // ─── Connections & Groups ────────────────────────────────────
   registry.network=store;
+  handle('conn:lanAddresses',()=>lanAddresses());
   handle('conn:networkProfiles',()=>store.listNetworkProfiles());
   handle('conn:saveNetworkProfile',(_event,draft:NetworkDraft)=>{
     if(draft?.replace)registry.requireNetworkIdle(draft.replace.id);
@@ -252,6 +255,10 @@ export function registerIpcHandlers(params: {
     if(draftId!==undefined)params.checkPanelDraft(draftId,config.id);
     // A changed endpoint must never inherit the old authenticated session.
     const fields=registry.plugins.formFields(config);
+    if(config.sshForward){
+      const issue=forwardIssue(config,registry.plugins.connector(config).profile.transport==='file');
+      if(issue)throw Error(issue);
+    }
     if (config.id) registry.requireTunnelSourceIdle(config.id);
     const saved = store.saveConnection(config, groupName, fields);
     if (config.id) await registry.invalidateTunnelSource(config.id);
@@ -311,7 +318,27 @@ export function registerIpcHandlers(params: {
     await params.access.confirm(config, isProduction(config), false);
     if (store.getConnectionById(id)?.updatedAt !== config.updatedAt) throw new Error('连接已变化，请重新连接。');
     const revision = store.connectionRevision(id);
-    const state = await registry.connect(store.resolveConnection(config),desktopInput(event));
+    const epoch=params.access.epoch;
+    const state = await registry.connect(store.resolveConnection(config),desktopInput(event),async(lan,port,signal)=>{
+      const owner=getMainWindow();
+      const valid=()=>{
+        params.access.requireOpen(epoch);
+        return !!owner&&!owner.isDestroyed()&&owner===getMainWindow()&&event.sender===owner.webContents&&
+          store.connectionRevision(id)===revision&&store.getConnectionById(id)?.updatedAt===config.updatedAt;
+      };
+      if(!owner||!valid())return false;
+      const safe=(s:string)=>s.replace(/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/g,'�');
+      const result=await dialog.showMessageBox(owner,{
+        signal,type:'warning',title:'确认局域网转发',message:'允许 '+lan.peer+' 使用本次 SSH 隧道？',
+        detail:['本机监听 '+lan.address+':'+port,
+          '转发目标 '+safe(config.host)+':'+config.port+' · '+config.env.toUpperCase(),
+          '跳板机 '+safe(config.ssh.host)+':'+config.ssh.port,
+          '仅按来源 IP 限制设备，请核对可信网络。对方需自行登录数据库，工作台的只读限制不适用于外部工具。',
+          '本机到对方的链路不经过 SSH，请在对方客户端校验数据库 TLS。断开此连接或锁定工作台即停止转发。'].join('\n'),
+        buttons:['取消连接','仅本次允许'],defaultId:0,cancelId:0,noLink:true,
+      });
+      return result.response===1&&valid();
+    });
     if (state.status === 'connected' && (config.type === 'mysql' || config.type === 'postgresql')) {
       activityArchives.bind(registry.getSession(id), revision);
     }

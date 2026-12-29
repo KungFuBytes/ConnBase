@@ -11,6 +11,11 @@ export type EnvTag = 'local' | 'dev' | 'staging' | 'prod';
 export interface NetworkRef {id:string;revision:string}
 export type NetworkRoute = NetworkRef[] | 'unbound';
 
+export interface SshForward {
+  port?:number;
+  lan?:{address:string;peer:string};
+}
+
 export interface SSHConfig {
   enabled: boolean;
   host: string;
@@ -102,6 +107,8 @@ export interface ConnectionConfig {
   // Security & Tunnel
   /** Ordered desktop-only network profiles. Exports require explicit rebinding. */
   route?:NetworkRoute;
+  /** Host-only forwarding policy. Never supplied to a driver or another device. */
+  sshForward?:SshForward;
   ssh: SSHConfig;
   ssl: SSLConfig;
   // Options
@@ -112,7 +119,7 @@ export interface ConnectionConfig {
 }
 
 /** Driver input has no authority to reference credentials kept by the desktop. */
-export type DriverLogin = Omit<ConnectionConfig,'savedSecrets'|'route'>;
+export type DriverLogin = Omit<ConnectionConfig,'savedSecrets'|'route'|'sshForward'>;
 export type DriverInputSpec={
   prompt:string;
   title?:string;
@@ -170,6 +177,7 @@ export interface ActiveConnectionState {
   serverVersion?: string;
   latencyMs?: number;
   sshActive?: boolean;
+  sshForward?:{port:number;lan?:SshForward['lan']};
   networkLayers?:number;
   sslActive?: boolean;
   error?: string;
