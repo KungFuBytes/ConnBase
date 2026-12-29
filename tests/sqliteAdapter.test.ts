@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ConnectionConfig } from '../src/shared/types/connection';
+import type { DriverLogin } from '../src/shared/types/connection';
 import type { SqlAdapter } from '../sdk/adapter';
 import { SqliteAdapter } from '../plugins/connectors/sqlite/adapter';
 import { createDemoSqliteFile } from './fixtures/demoSqlite';
@@ -15,7 +15,7 @@ function makeTmpDbPath(): string {
   return path.join(dir, 'demo.sqlite');
 }
 
-function makeConfig(filePath: string, readOnly = false): ConnectionConfig {
+function makeConfig(filePath: string, readOnly = false): DriverLogin {
   const now = new Date().toISOString();
   return {
     id: 'sqlite-test',

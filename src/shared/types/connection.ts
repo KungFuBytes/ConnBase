@@ -1,3 +1,6 @@
+import type { DriverValue } from '../../../sdk/index';
+export type { DriverValue, DriverField, FieldCondition } from '../../../sdk/index';
+
 /** Stable driver identifier from the installed connector. */
 export type DbType = string;
 
@@ -44,7 +47,8 @@ export const CONNECTION_SECRETS = [
   'ssh.password', 'ssh.privateKey', 'ssh.passphrase',
 ] as const;
 
-export type ConnectionSecret = typeof CONNECTION_SECRETS[number];
+export type DriverSecret = `driver.${string}`;
+export type ConnectionSecret = typeof CONNECTION_SECRETS[number] | DriverSecret;
 
 export interface ConnectionConfig {
   id: string;
@@ -54,6 +58,10 @@ export interface ConnectionConfig {
   connectorId?: string;
   /** Pins an imported plugin to its original distribution channel. */
   connectorSource?: string;
+  /** Declared non-secret fields of the selected driver. */
+  driverOptions?: Record<string,DriverValue>;
+  /** Only supplied on input and to the authorized driver. Never sent in saved records or to tools. */
+  driverSecrets?: Record<string,string>;
   name: string;
   type: DbType;
   groupId?: string;
@@ -96,6 +104,8 @@ export interface ConnectionConfig {
   updatedAt: string;
 }
 
+/** Driver input has no authority to reference credentials kept by the desktop. */
+export type DriverLogin = Omit<ConnectionConfig,'savedSecrets'>;
 export type ConnectionStep = 'plugin' | 'ssh' | 'connect' | 'ping';
 export interface ConnectionDiagnostic {
   stage: ConnectionStep | 'dns' | 'tcp' | 'handshake' | 'tls' | 'auth' | 'database' | 'forward';

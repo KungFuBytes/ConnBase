@@ -23,6 +23,16 @@ try {
     const kind: ConnectorManifest['extension']['runtime']['profile']['kind'] = adapter.kind;
     const providers: NonNullable<SqlAdapter['capabilities']> = {[BINLOG_READER]: reader};
     const factory: DriverModule['createAdapter'] = driver.createAdapter;
+    const fields: ConnectorManifest['extension']['runtime']['profile']['fields'] = [
+      {key:'tenant',label:'Tenant',type:'text',required:true},
+      {key:'token',label:'Token',type:'password'},
+      // @ts-expect-error Credentials never have defaults.
+      {key:'other',label:'Secret',type:'password',default:'example'},
+    ];
+    declare const config: Parameters<typeof factory>[0];
+    const token:string|undefined = config.driverSecrets?.token;
+    // @ts-expect-error Stored credential handles belong to the host.
+    const flags = config.savedSecrets;
     assertReadOnlySql('SELECT 1');
   `);
   writeFileSync(join(tmp,'tsconfig.json'),JSON.stringify({

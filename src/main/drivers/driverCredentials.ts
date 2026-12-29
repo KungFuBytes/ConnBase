@@ -1,5 +1,6 @@
-import type { ConnectionConfig, SSHConfig } from '../../shared/types/connection';
+import type { ConnectionConfig, DriverLogin, SSHConfig } from '../../shared/types/connection';
 import type { DriverProfile } from '../../shared/types/localTools';
+import { requireDriverValues } from '../../shared/utils/driverFields';
 
 /** Authorization, cancellation and live session metadata must never retain the login object. */
 export function sessionConfig(config: ConnectionConfig): ConnectionConfig {
@@ -28,8 +29,11 @@ export function jumpConfig(ssh: SSHConfig): SSHConfig {
 }
 
 /** Project the fields for the authorized connector profile, never the entire stored record. */
-export function driverConfig(config: ConnectionConfig, profile: DriverProfile, viaTunnel: boolean): ConnectionConfig {
+export function driverConfig(config: ConnectionConfig, profile: DriverProfile, viaTunnel: boolean): DriverLogin {
+  requireDriverValues(profile.fields,{driverOptions:config.driverOptions,driverSecrets:config.driverSecrets});
   const out = sessionConfig(config);
+  if(config.driverOptions)out.driverOptions={...config.driverOptions};
+  if(config.driverSecrets)out.driverSecrets={...config.driverSecrets};
   delete out.productionDatabases;
   delete out.database;
   out.connectionTimeoutMs = config.connectionTimeoutMs;

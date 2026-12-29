@@ -19,7 +19,7 @@ export function safeServerVersion(version: unknown, config: ConnectionConfig): s
   const { ssh, ssl } = config;
   const secrets = [config.password, config.apiKey, config.uri, config.sshPrivateKey, config.sshPassphrase,
     config.sshPrivateKeyPath, ssh.password, ssh.privateKey, ssh.privateKeyPath, ssh.passphrase,
-    ssl.keyPath, ssl.certPath, ssl.caPath];
+    ssl.keyPath, ssl.certPath, ssl.caPath, ...Object.values(config.driverSecrets??{})];
   // MongoDB multi-host connection strings are not necessarily valid WHATWG URLs.
   const login = config.uri?.trim().match(/^[^:/]+:\/\/([^/@]*)@/)?.[1];
   if (login) {

@@ -111,6 +111,64 @@
 
 `driver` 使用小写字母开头的驱动标识。PostgreSQL 使用 `postgresql`，`pg` 只是搜索词。MySQL 驱动不支持日志读取时，省略能力列表中的 `mysql.binlog.read`。声明它必须同时满足 `driver: "mysql"` 和 `profile.kind: "sql"`，适配器还须实现 `probe`、`list`、`read`、`scan`。驱动包必须包含实现并通过签名验证。
 
+#### 连接器表单与凭据
+
+签名连接器可以在 `extension.runtime.profile.fields` 声明专属参数。宿主仍管理连接名称、主机、端口、用户名、数据库、隧道和 TLS 等通用项。字段名只在当前驱动的参数中有效，不覆盖通用项。工具使用 `runtime.bindings` 申请已连接的会话，无权获取这些参数。
+
+下面是完整的区域连接器清单。打开令牌认证后才会显示并要求填写访问令牌。作者还需要提供签名的 `driver.cjs`，由驱动在建连时使用这些值。
+
+```json
+{
+  "schemaVersion": "1.3",
+  "minAppVersion": "2.0.0-beta.4",
+  "kind": "connector",
+  "id": "example.regional-sql",
+  "version": "1.0.0",
+  "name": "区域连接器",
+  "description": "根据区域及租户建立 MySQL 连接",
+  "targets": [],
+  "permissions": [],
+  "extension": {
+    "ui": false,
+    "ai": false,
+    "runtime": {
+      "type": "connector",
+      "driver": "mysql",
+      "defaultPort": 3306,
+      "profile": {
+        "kind": "sql",
+        "transport": "tcp",
+        "accentColor": "#317DA6",
+        "capabilities": [],
+        "fields": [
+          {"key":"tenant","type":"text","label":"租户代号","required":true},
+          {"key":"region","type":"select","label":"接入区域","default":"east",
+           "options":[{"label":"华东","value":"east"},{"label":"华西","value":"west"}]},
+          {"key":"batch","type":"number","label":"批量上限","min":1,"max":200,"default":20},
+          {"key":"auth","type":"boolean","label":"令牌认证","default":false},
+          {"key":"token","type":"password","label":"访问令牌","required":true,
+           "visibleWhen":{"field":"auth","oneOf":[true]}}
+        ]
+      }
+    }
+  }
+}
+```
+
+字段数组可省略。声明时需有 1 至 24 项。每项必须有唯一的 `key`、唯一的 `label` 和 `type`。`key` 匹配 `^[a-z][a-zA-Z0-9_]{0,31}$`，不能占用对象原型成员或 `prototype`。显示名最多 48 个字符。可选的 `description` 最多 160 个字符。文本长度按 UTF-16 代码单元计算。标签、选项、提示和说明均为单行，不能有首尾空白。
+
+| type | 取值和可选约束 |
+| --- | --- |
+| `text`、`textarea` | 单行最多 256 个字符，多行最多 4096 个字符。可设 `placeholder`，最多 80 个字符 |
+| `password` | 单行凭据，最多 4096 个字符。只允许提示文字，不允许 `default`。密码、令牌、密钥等敏感输入必须用此类型 |
+| `number` | 有符号 32 位整数。可用 `min` 和 `max` 设定闭区间 |
+| `boolean` | JSON 布尔值。选择否也是有效输入 |
+| `select`、`radio` | 提供 1 至 32 项 `options`。每项只有显示名 `label` 和字符串 `value`，分别最多 48 和 64 个字符，各自不得重复 |
+
+普通字段的 `default` 只用于初始化表单，必须符合该字段的类型、选项和范围。`required: true` 表示该项显示时必填。`visibleWhen` 和 `requiredWhen` 只能引用前面的非凭据字段。条件 `{"field":"auth","oneOf":[true]}` 严格区分布尔值、整数与字符串。`oneOf` 接受 1 至 16 个不重复的合法值。可用 `{"not":条件}`、`{"allOf":[条件]}` 和 `{"anyOf":[条件]}` 组合，最多嵌套 3 层，每组 1 至 8 项。缺失或隐藏的选项不会匹配条件，对它取反也不会让下级字段出现。隐藏项不会随测试、保存或连接交给驱动。升级不能删除或更改已有字段的类型。
+
+`createAdapter` 的首个参数是 `DriverLogin`。从 `config.driverOptions?.region` 等位置读取普通值，从 `config.driverSecrets?.token` 读取本次获准使用的凭据。未提供的字段不存在。驱动不得把这些值写入日志、诊断信息或错误消息。保存的凭据由宿主加密，编辑时只显示保存状态。改动普通参数可能改变连接目标，需重新确认并填写相关凭据。导出连接时不包含连接器专属参数及其凭据。
+
 #### SQL 工作台能力（开发版）
 
 把支持的能力名写入 `extension.runtime.profile.capabilities`，并在 `SqlAdapter.capabilities` 提供同名实现。连接时核对清单和实现。工具只能通过宿主已授权的入口访问数据。

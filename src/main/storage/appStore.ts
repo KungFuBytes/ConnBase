@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
-import type { ConnectionConfig, ConnectionGroup } from '../../shared/types/connection';
+import type { ConnectionConfig, ConnectionGroup, DriverField } from '../../shared/types/connection';
 import type { AppSettings, HistoryEntry, SavedSnippet } from '../../shared/types/workspace';
 import { DEFAULT_GROUPS, isLabelName, labelKey, normalizeTagNames } from '../../shared/utils/connectionLabels';
 import { assertLocalSource, isConnection, isConnectionGroup, parseConnectionExport } from './exportConnection';
@@ -203,7 +203,7 @@ export class AppStore {
     this.current = next;
   }
 
-  saveConnection(config: ConnectionConfig, groupName?: string): ConnectionConfig {
+  saveConnection(config: ConnectionConfig, groupName?: string, fields?:DriverField[]): ConnectionConfig {
     const groups = [...this.state.groups];
     const tags = new Set(this.state.tagNames);
     const record = prepareConnection(config, tags);
@@ -221,7 +221,7 @@ export class AppStore {
     }
     const connections = [...this.state.connections];
     const idx = connections.findIndex(c => c.config.id === record.id);
-    const stored = sealConnection(this.crypto, record, connections[idx]);
+    const stored = sealConnection(this.crypto, record, connections[idx], fields);
     jumpOwner(stored.config, connections);
     if (idx >= 0) connections[idx] = stored;
     else connections.push(stored);

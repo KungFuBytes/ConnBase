@@ -1,3 +1,4 @@
+import { requireDriverValues } from '../../shared/utils/driverFields';
 import type {
   ActiveConnectionState,
   ConnectionConfig,
@@ -146,6 +147,7 @@ export class ConnectionRegistry {
     };
     progress('plugin');
     const plugin = task.driver = await this.plugins.authorize(task.config);
+    requireDriverValues(plugin.profile.fields,config);
     this.assertActive(task);
     let effectiveHost = config.host || '127.0.0.1';
     let effectivePort = config.port || plugin.defaultPort;

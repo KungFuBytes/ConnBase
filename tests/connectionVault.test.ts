@@ -6,6 +6,9 @@ import { AppStore } from '../src/main/storage/appStore';
 import { exportConnections } from '../src/main/storage/exportConnection';
 import { CONNECTION_SECRETS, type ConnectionConfig } from '../src/shared/types/connection';
 import { testCrypto } from './fixtures/testCrypto';
+import { driverConfig, sessionConfig } from '../src/main/drivers/driverCredentials';
+import { safeServerVersion } from '../src/main/drivers/connectionDiagnosis';
+import type { DriverProfile } from '../src/shared/types/localTools';
 
 let directory: string;
 let store: AppStore;
@@ -32,6 +35,58 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   rmSync(directory, { recursive: true, force: true });
+});
+
+const profile:DriverProfile={kind:'sql',transport:'tcp',accentColor:'#123456',capabilities:[],fields:[
+  {key:'tenant',type:'text',label:'租户',required:true},
+  {key:'token',type:'password',label:'访问令牌'},
+]};
+it('keeps custom credentials out of disk, views, exports, session metadata and server banners',()=>{
+  const cfg={...sample,driverOptions:{tenant:'demo'},driverSecrets:{token:'sensitiveValue'}};
+  const saved=store.saveConnection(cfg,undefined,profile.fields);
+  expect(saved.savedSecrets).toContain('driver.token');
+  expect(saved.driverSecrets).toBeUndefined();
+  const requiresPlaintext={...profile,fields:profile.fields!.map(f=>({...f,required:true}))};
+  expect(()=>driverConfig(saved,requiresPlaintext,false)).toThrow(/访问令牌/);
+  const workspace=crypto.openWorkspace(disk());
+  expect(workspace).not.toContain('sensitiveValue');
+  expect(JSON.parse(workspace).connections[0].credentials['driver.token']).toMatch(/^enc:safe:/);
+  expect(JSON.stringify(exportConnections([saved],[]))).not.toMatch(/driverOptions|driverSecrets|driver.token/);
+  const reopened=new AppStore(directory,crypto);
+  const view=reopened.getConnectionById(saved.id)!;
+  const opened=reopened.resolveConnection(view);
+  expect(driverConfig(opened,requiresPlaintext,false).driverSecrets).toEqual(cfg.driverSecrets);
+  expect(driverConfig(opened,profile,false)).toMatchObject({driverOptions:cfg.driverOptions,driverSecrets:cfg.driverSecrets});
+  expect(()=>driverConfig(opened,{...profile,fields:undefined},false)).toThrow();
+  expect(JSON.stringify(sessionConfig(opened))).not.toMatch(/demo|sensitiveValue|driverSecrets/);
+  expect(safeServerVersion('v2 sensitiveValue',opened)).toBeUndefined();
+  const edited=reopened.saveConnection({...view,name:'edited'},undefined,profile.fields);
+  const next=reopened.saveConnection({...edited,driverSecrets:{token:'replacedValue'}},undefined,profile.fields);
+  expect(reopened.resolveConnection(next).driverSecrets).toEqual({token:'replacedValue'});
+  const cleared=reopened.saveConnection({...next,savedSecrets:['password']},undefined,profile.fields);
+  expect(reopened.resolveConnection(cleared).driverSecrets).toBeUndefined();
+  expect(crypto.openWorkspace(disk())).not.toContain('driver.token');
+});
+it('rejects forged, misplaced and stale driver fields and preserves the original record',()=>{
+  const cfg={...sample,driverOptions:{tenant:'demo'},driverSecrets:{token:'sensitiveValue'}};
+  expect(()=>store.saveConnection(cfg)).toThrow();
+  const saved=store.saveConnection(cfg,undefined,profile.fields);
+  const before=disk();
+  const changed={...saved,driverOptions:{tenant:'other'}};
+  expect(()=>store.resolveConnection(changed)).toThrow();
+  for(const patch of [{driverOptions:{tenant:'demo',token:'mistake'}},{driverOptions:{}},
+    {driverSecrets:{tenant:'mistake'}},{driverSecrets:{token:42}},{driverSecrets:{other:'bad'}},
+    {driverOptions:{tenant:'other'}},{connectorId:'driver.other'},{connectorSource:'other'},
+    {driverOptions:{tenant:'demo',constructor:'x'}},{savedSecrets:['driver.other']}]) {
+    expect(()=>store.saveConnection({...saved,...patch} as ConnectionConfig,undefined,profile.fields)).toThrow();
+  }
+  expect(disk()).toBe(before);
+  const tampered=JSON.parse(crypto.openWorkspace(before));
+  tampered.connections[0].config.driverSecrets={token:'bad'};
+  const invalid=crypto.sealWorkspace(JSON.stringify(tampered));
+  writeFileSync(file(),invalid);
+  expect(()=>new AppStore(directory,crypto).getConnections()).toThrow();
+  expect(disk()).toBe(invalid);
 });
 
 it('keeps the on-demand catalog preference without accepting additional configuration types',()=>{

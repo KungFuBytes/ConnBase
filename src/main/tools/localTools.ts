@@ -1,5 +1,6 @@
 import { pluginCatalog } from '../../shared/plugins/catalog';
 import { bindingTargets } from '../../shared/types/localTools';
+import { validDriverFields } from '../../shared/utils/driverFields';
 import releases from '../../../bundled-plugins.lock.json';
 import { BINLOG_READER } from '../../shared/types/binlog';
 import { createHash, randomUUID } from 'node:crypto';
@@ -65,7 +66,8 @@ function isDriver(value: unknown): value is DriverDescriptor {
   if (!isRecord(value) || Object.keys(value).length !== 3 ||
       !isConnectorSummary({driver:value.driver,defaultPort:value.defaultPort})) return false;
   const p = value.profile;
-  if (!isRecord(p) || Object.keys(p).some(k=>!['kind','transport','capabilities','accentColor','defaults'].includes(k))) return false;
+  if (!isRecord(p) || Object.keys(p).some(k=>!['kind','transport','capabilities','accentColor','defaults','fields'].includes(k))) return false;
+  if (p.fields!==undefined && !validDriverFields(p.fields)) return false;
   if (p.defaults !== undefined && (!isRecord(p.defaults) || Object.entries(p.defaults).some(([key, val]) =>
     !['username','database'].includes(key) || !text(val,64,'defaults.'+key)))) return false;
   return typeof p.kind === 'string' && ['sql','mongodb','redis','elasticsearch','ssh'].includes(p.kind)
@@ -128,6 +130,10 @@ function requireCompatibleUpgrade(current: LocalTool, incoming: LocalTool) {
     const previous = current.connector.profile;
     const next = incoming.connector.profile;
     requireValid(previous.kind === next.kind && previous.transport === next.transport, '升级不能更改连接器类型或传输方式');
+    for(const field of previous.fields??[]) {
+      const updated=next.fields?.find(f=>f.key===field.key);
+      requireValid(updated?.type===field.type,'升级不能删除或改变连接器字段类型，请核对 '+field.key);
+    }
     const missing = previous.capabilities.filter(cap => !next.capabilities.includes(cap));
     requireValid(!missing.length, '升级不能移除现有连接器能力：' + missing.join('、'));
   }
@@ -357,6 +363,8 @@ export class LocalToolStore {
       if (!tool.enabled) notices.push('更新后仍会保持停用。');
       const added = tool.connector?.profile.capabilities.filter(cap => !installed.connector?.profile.capabilities.includes(cap));
       if (added?.length) notices.push('新增连接器能力：' + added.join('、') + '。');
+      const extra=tool.connector?.profile.fields?.filter(f=>!installed.connector?.profile.fields?.some(old=>old.key===f.key));
+      if(extra?.length)notices.push('新增连接器字段 '+extra.map(f=>f.label+(f.type==='password'?'（凭据）':'')).join('、')+'。');
       const [candidate] = pluginCatalog([{ ...tool, enabled: true }, ...rows.filter(item => item.id !== tool.id)]);
       if (!candidate.available) notices.push('更新后暂时无法运行。' + candidate.reason);
       const affected = rows.filter(parent => parent.extension?.runtime.type === 'pipeline' &&

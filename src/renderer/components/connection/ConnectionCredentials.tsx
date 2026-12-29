@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Eye, EyeOff, Trash2, Undo2 } from 'lucide-react';
 import type { ConnectionConfig, ConnectionSecret } from '../../../shared/types/connection';
 import { blockedSecrets, retainedKeyFiles } from '../../../shared/utils/connectionSecrets';
+import { isDriverSecret } from '../../../shared/utils/driverFields';
 import { Input } from '../../design-system';
 
 export const secretNames: Record<ConnectionSecret, string> = {
@@ -16,6 +17,7 @@ export const secretNames: Record<ConnectionSecret, string> = {
 };
 
 export function credentialValue(form: ConnectionConfig, field: ConnectionSecret) {
+  if(isDriverSecret(field))return form.driverSecrets?.[field.slice(7)];
   switch (field) {
     case 'sshPrivateKey': return form.sshPrivateKeyPath;
     case 'ssh.privateKey': return form.ssh.privateKeyPath;
@@ -28,6 +30,12 @@ export function credentialValue(form: ConnectionConfig, field: ConnectionSecret)
 /** Private key material never enters a form. The editor can only select a replacement file. */
 export function replaceCredential(form: ConnectionConfig, field: ConnectionSecret, value: string): ConnectionConfig {
   const next = { ...form, savedSecrets: form.savedSecrets?.filter(name => name !== field) };
+  if(isDriverSecret(field)) {
+    const secrets={...form.driverSecrets};
+    if(value)secrets[field.slice(7)]=value;
+    else delete secrets[field.slice(7)];
+    return {...next,driverSecrets:Object.keys(secrets).length?secrets:undefined};
+  }
   switch (field) {
     case 'sshPrivateKey': return { ...next, sshPrivateKey: '', sshPrivateKeyPath: value };
     case 'ssh.privateKey': return { ...next, ssh: { ...next.ssh, privateKey: '', privateKeyPath: value } };
@@ -66,6 +74,7 @@ export function credentialPlan(form: ConnectionConfig, original: ConnectionConfi
 
 interface CredentialProps {
   field: ConnectionSecret;
+  label?: string;
   value?: string;
   original: boolean;
   kept: boolean;
@@ -76,11 +85,11 @@ interface CredentialProps {
 }
 
 export function CredentialInput({
-  field, value, original, kept, blocked, onChange, onRestore, placeholder,
+  field, value, original, kept, blocked, onChange, onRestore, placeholder, label=secretNames[field],
 }: CredentialProps) {
   const [visible, setVisible] = useState(false);
   const file = field === 'sshPrivateKey' || field === 'ssh.privateKey';
-  const action = (kept ? '清除已保存的' : '恢复已保存的') + secretNames[field];
+  const action = (kept ? '清除已保存的' : '恢复已保存的') + label;
   const hint = blocked ? '请重新填写或清除' : kept ? '已保存，输入可替换' : original ? '保存后清除' : placeholder;
   const reveal = !!value && !file;
   const button = reveal || (original && !value);
@@ -99,7 +108,7 @@ export function CredentialInput({
         placeholder={hint} className={button ? 'cb-connection-password' : undefined} />
       {reveal ? (
         <button type="button" className="cb-connection-eye" onClick={() => setVisible(v => !v)}
-          aria-label={(visible ? '隐藏' : '显示') + secretNames[field]}>
+          aria-label={(visible ? '隐藏' : '显示') + label}>
           {visible ? <EyeOff size={14} /> : <Eye size={14} />}
         </button>
       ) : button && (

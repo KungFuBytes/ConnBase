@@ -1,5 +1,22 @@
 /** CBP 发布清单与 QuickJS 运行接口。仅包含类型，无宿主或 Node.js 依赖。 */
 export type Driver = string;
+export type DriverValue = string | number | boolean;
+export type FieldCondition = {field:string; oneOf:DriverValue[]} |
+  {allOf:FieldCondition[]} | {anyOf:FieldCondition[]} | {not:FieldCondition};
+export type DriverField = {
+  key:string;
+  label:string;
+  description?:string;
+  required?:boolean;
+  visibleWhen?:FieldCondition;
+  requiredWhen?:FieldCondition;
+} & (
+  | {type:'text'|'textarea';placeholder?:string;default?:string}
+  | {type:'password';placeholder?:string;default?:never}
+  | {type:'number';min?:number;max?:number;default?:number}
+  | {type:'boolean';default?:boolean}
+  | {type:'select'|'radio';options:{label:string;value:string}[];default?:string}
+);
 export type Operation = 'INSERT' | 'UPDATE' | 'DELETE';
 
 interface Identity {
@@ -26,6 +43,7 @@ export interface ConnectorRuntime {
     accentColor: string;
     capabilities: string[];
     defaults?: {username?:string; database?:string};
+    fields?: DriverField[];
   };
 }
 export type PipelineStep = { id: string; version: string };

@@ -40,7 +40,8 @@ const result = program.emit(undefined,(file,source)=>{
   const path = relative(out,file).split(sep).join('/');
   if (!publicSource(path.replace(/\.d\.ts$/,''))) throw new Error('SDK 输出了未公开的声明 '+path);
   const target = path.replace(/^(sdk|src)\//,'');
-  declarations.set(join(out,target), source.replaceAll('../src/shared/', './shared/'));
+  declarations.set(join(out,target), source.replaceAll('../src/shared/', './shared/')
+    .replaceAll('../../../sdk/index', '../../index'));
 });
 const diagnostics = [...ts.getPreEmitDiagnostics(program), ...result.diagnostics];
 if (result.emitSkipped || diagnostics.length) {

@@ -1,5 +1,5 @@
 import type { BinlogEvent } from './binlog';
-import type { DbType } from './connection';
+import type { DbType, DriverField } from './connection';
 
 export interface ConnectorSummary {
   driver: DbType;
@@ -12,6 +12,7 @@ export interface DriverProfile {
   accentColor: string;
   capabilities: string[];
   defaults?: { username?: string; database?: string };
+  fields?: DriverField[];
 }
 
 export interface DriverDescriptor extends ConnectorSummary {

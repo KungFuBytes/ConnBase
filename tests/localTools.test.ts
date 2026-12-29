@@ -232,6 +232,7 @@ describe('签名驱动', () => {
     const [row] = JSON.parse(readFileSync(join(directory, 'plugins.json'), 'utf8'));
     for (const [changes, reason] of [
       [{ capabilities:['mysql.binlog.read','db.custom'] }, /连接器能力/],
+      [{ fields:[{key:'extra',label:'通行凭据',type:'password'}] }, /连接器字段类型/],
       [{ kind:'redis', capabilities:[] }, /连接器类型/],
     ] as const) {
       const connector = { ...row.connector, profile:{ ...row.connector.profile,...changes } };

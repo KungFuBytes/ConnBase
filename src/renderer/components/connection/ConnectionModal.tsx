@@ -6,6 +6,8 @@ import { SqlAddressDialog } from './SqlAddressDialog';
 import { ConnectionImportDialog } from './ConnectionImportDialog';
 import { ConnectionLabels, labelError, selectedTags, type LabelDraft } from './ConnectionLabels';
 import { CredentialInput, credentialPlan, credentialValue, replaceCredential, secretNames } from './ConnectionCredentials';
+import { DriverFields } from './DriverFields';
+import { driverDefaults, driverForm, isDriverSecret } from '../../../shared/utils/driverFields';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   FolderOpen,
@@ -40,6 +42,7 @@ export function buildDefaultConfig(type: DbType = '', plugin?: ConnectorPlugin):
     host: '127.0.0.1',
     port: plugin?.defaultPort ?? 0,
     username: plugin?.profile.defaults?.username ?? '',
+    driverOptions:driverDefaults(plugin?.profile.fields),
     password: '',
     database: plugin?.profile.defaults?.database ?? '',
     filePath: '',
@@ -172,6 +175,8 @@ function ConnectionForm() {
     if (active?.id === plugin.id) return;
     setForm(prev => editing && prev.type === plugin.driver ? {
       ...prev, ...connectorFields(plugin),
+      driverOptions:driverDefaults(plugin.profile.fields),driverSecrets:undefined,
+      savedSecrets:prev.savedSecrets?.filter(name=>!isDriverSecret(name)),
       password: '', uri: '', apiKey: '', sshPassphrase: '', sshPrivateKey: '',
       ssh: { ...prev.ssh, password: '', privateKey: '', passphrase: '' },
     } : ({
@@ -193,13 +198,24 @@ function ConnectionForm() {
     if (picked) onPicked(picked);
   };
 
-  const { draft, retained, blocked, removed, files, discard } = credentialPlan(form, editing, useMongoUri, kind);
+  const fields=active?.profile.fields??[];
+  const plan=driverForm(fields,form);
+  const fieldName=(key:ConnectionSecret)=>isDriverSecret(key)?
+    fields.find(f=>f.key===key.slice(7))?.label??key.slice(7):secretNames[key];
+  const unrecognized=Object.keys(form.driverOptions??{}).some(k=>!fields.some(f=>f.key===k && f.type!=='password')) ||
+    [...Object.keys(form.driverSecrets??{}),...(form.savedSecrets??[]).filter(isDriverSecret).map(k=>k.slice(7))]
+      .some(k=>!fields.some(f=>f.key===k && f.type==='password'));
+  const issue=unrecognized?'已有参数与当前连接器不匹配。请恢复匹配的连接器，或另建连接。':plan.problem;
+  const { draft, retained, blocked, removed, files, discard } = credentialPlan({
+    ...form,driverOptions:plan.values.driverOptions,driverSecrets:plan.values.driverSecrets,
+    savedSecrets:plan.values.savedSecrets,
+  }, editing, useMongoUri, kind);
   const unsafe = blocked.length > 0 || files.length > 0;
   const invalidProtection = form.productionDatabases!==undefined && !validProductionList(form.productionDatabases);
   const updateCredential = (field: ConnectionSecret, value: string) =>
     setForm(prev => replaceCredential(prev, field, value));
   const credential = (field: ConnectionSecret, placeholder?: string) => (
-    <CredentialInput key={field} field={field} value={credentialValue(form, field)}
+    <CredentialInput key={field} field={field} label={fieldName(field)} value={credentialValue(form, field)}
       original={!!editing?.savedSecrets?.includes(field)} kept={retained(field)}
       blocked={blocked.includes(field)} placeholder={placeholder}
       onChange={value => updateCredential(field, value)}
@@ -249,7 +265,7 @@ function ConnectionForm() {
 
   const handleTest = async () => {
     if(pending.current){cancelTest();return;}
-    if(unsafe || missingCredential || invalidProtection)return;
+    if(unsafe || issue || missingCredential || invalidProtection)return;
     if (sshIssue) {setTab('ssh');return;}
     const id=uuidv4();
     pending.current=id;
@@ -277,7 +293,7 @@ function ConnectionForm() {
   };
 
   const handleSave = async (connectAfter: boolean) => {
-    if(!supported || unsafe || invalidProtection || missingUri || (connectAfter && missingCredential))return;
+    if(!supported || unsafe || issue || invalidProtection || missingUri || (connectAfter && missingCredential))return;
     if (labelError(labels.group) || labelError(labels.pending)) { setTab('general'); return; }
     if(sshIssue){setTab('ssh');return;}
     if(connectAfter && form.ssh.enabled && !form.ssh.hostFingerprint){
@@ -588,6 +604,8 @@ function ConnectionForm() {
                 </>
               )}
 
+              <DriverFields plan={plan} options={form.driverOptions} credential={credential}
+                onChange={driverOptions=>setForm({...form,driverOptions})}/>
               <label className="flex items-center gap-2 pt-1 cursor-pointer select-none">
                 <input
                   type="checkbox"
@@ -843,15 +861,20 @@ function ConnectionForm() {
       {invalidProtection && <Alert tone="warning" className="cb-connection-notice">
         请检查常规配置中的生产保护。请勿填写重复库名、空行、首尾空格或通配符。
       </Alert>}
+      {issue && supported && <Alert tone="warning" className="cb-connection-notice">
+        {issue}
+        {tab!=='general' && <Button variant="ghost" size="sm" onClick={()=>setTab('general')}>前往常规配置</Button>}
+      </Alert>}
       {unsafe ? (
         <Alert tone="warning" className="cb-connection-notice">
-          连接目标或认证设置已变更。请重新填写或清除{[...blocked.map(field => secretNames[field]),
+          连接目标或认证设置已变更。请重新填写或清除{[...blocked.map(fieldName),
             ...(files.length ? ['密钥或证书路径'] : [])].join('、')}。
-          <Button variant="ghost" size="sm" onClick={() => setForm(discard())}>清除受影响的凭据</Button>
+          <Button variant="ghost" size="sm" onClick={() => setForm({...discard(),
+            driverOptions:form.driverOptions,driverSecrets:form.driverSecrets})}>清除受影响的凭据</Button>
         </Alert>
       ) : removed.length > 0 && (
         <Alert tone="warning" className="cb-connection-notice">
-          保存后将清除{removed.map(field => secretNames[field]).join('、')}。
+          保存后将清除{removed.map(fieldName).join('、')}。
         </Alert>
       )}
       {!unsafe && missingCredential && (
@@ -877,14 +900,14 @@ function ConnectionForm() {
         }}/>
       {notice && <Alert tone={notice.tone} className="cb-connection-notice">{notice.text}</Alert>}
       <DialogFooter>
-        <Button onClick={handleTest} disabled={saving || (!testing && (!supported || unsafe || invalidProtection || missingCredential))} className="mr-auto">
+        <Button onClick={handleTest} disabled={saving || (!testing && (!supported || unsafe || !!issue || invalidProtection || missingCredential))} className="mr-auto">
           {testing ? '取消测试' : '测试连接'}
         </Button>
         <Button variant="ghost" disabled={saving} onClick={close}>取消</Button>
-        <Button disabled={testing || saving || !supported || unsafe || invalidProtection || missingUri} onClick={() => handleSave(false)}>
+        <Button disabled={testing || saving || !supported || unsafe || !!issue || invalidProtection || missingUri} onClick={() => handleSave(false)}>
           仅保存
         </Button>
-        <Button variant="primary" disabled={testing || saving || !supported || unsafe || invalidProtection || missingCredential} onClick={() => handleSave(true)}>
+        <Button variant="primary" disabled={testing || saving || !supported || unsafe || !!issue || invalidProtection || missingCredential} onClick={() => handleSave(true)}>
           保存并连接
         </Button>
       </DialogFooter>

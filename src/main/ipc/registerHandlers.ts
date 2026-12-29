@@ -67,6 +67,7 @@ import { QueryEdits } from './queryEdits';
 import {bindParameters,hideParameterDetails,type SqlParameter} from '../../shared/utils/sqlParameters';
 import { approveSqlWrite, ProductionDeclined, type WriteTarget } from './production';
 import { isProduction } from '../../shared/utils/production';
+import { requireDriverValues } from '../../shared/utils/driverFields';
 import { ActivityArchives, readSqlActivity, validateActivityRequest } from './sqlActivity';
 import { readSlowLog, validateSlowLogRequest } from '../tools/slowLog';
 import type { DmlPreviewRequest } from '../../shared/types/dmlPreview';
@@ -206,9 +207,9 @@ export function registerIpcHandlers(params: {
 
   handle('conn:save', async (_e, config: ConnectionConfig, groupName?: string) => {
     // A changed endpoint must never inherit the old authenticated session.
-    registry.plugins.connector(config);
+    const fields=registry.plugins.formFields(config);
     if (config.id) registry.requireTunnelSourceIdle(config.id);
-    const saved = store.saveConnection(config, groupName);
+    const saved = store.saveConnection(config, groupName, fields);
     if (config.id) await registry.invalidateTunnelSource(config.id);
     return saved;
   });
@@ -236,6 +237,7 @@ export function registerIpcHandlers(params: {
     if(typeof requestId==='string' && requestId) registry.cancelTest(event.sender.id+'/'+requestId);
   });
   handle('conn:test', async (event, config: ConnectionConfig, requestId?:string) => {
+    requireDriverValues(registry.plugins.formFields(config),config);
     const prior = store.getConnectionById(config.id);
     await params.access.confirm(config, isProduction(config) || isProduction(prior), true);
     if (prior?.updatedAt !== store.getConnectionById(config.id)?.updatedAt) throw new Error('原连接已变化，请重新测试。');

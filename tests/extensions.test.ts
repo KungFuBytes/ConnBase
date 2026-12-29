@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ConnectionConfig } from '../src/shared/types/connection';
+import type { DriverLogin } from '../src/shared/types/connection';
 import { ClickhouseAdapter } from '../plugins/connectors/clickhouse/adapter';
 import { ElasticsearchAdapter } from '../plugins/connectors/elasticsearch/adapter';
 import { buildExplainStatement, formatSqlPro, minifySql } from '../src/shared/utils/sqlFormatter';
@@ -103,7 +103,7 @@ describe('ElasticsearchAdapter & ClickhouseAdapter HTTP protocol', () => {
       }
     });
 
-    const cfg: ConnectionConfig = {
+    const cfg: DriverLogin = {
       id: 'es-1',
       name: 'Mock ES',
       type: 'elasticsearch',
@@ -151,7 +151,7 @@ describe('ElasticsearchAdapter & ClickhouseAdapter HTTP protocol', () => {
       }
     });
 
-    const cfg: ConnectionConfig = {
+    const cfg: DriverLogin = {
       id: 'ch-1',
       name: 'Mock CH',
       type: 'clickhouse',

@@ -210,6 +210,53 @@
         }
       ]
     },
+    "driverKey": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9_]{0,31}$" },
+    "driverInteger": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647 },
+    "fieldConditions": {
+      "type":"array", "minItems":1, "maxItems":8, "items":{"$ref":"#/definitions/fieldCondition"}
+    },
+    "fieldCondition": {
+      "type":"object", "additionalProperties":false,
+      "properties":{
+        "field":{"$ref":"#/definitions/driverKey"},
+        "oneOf":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,
+          "items":{"anyOf":[{"type":"string","minLength":1,"maxLength":4096},{"type":"boolean"},{"$ref":"#/definitions/driverInteger"}]}},
+        "not":{"$ref":"#/definitions/fieldCondition"},
+        "allOf":{"$ref":"#/definitions/fieldConditions"},
+        "anyOf":{"$ref":"#/definitions/fieldConditions"}
+      },
+      "oneOf":[
+        {"properties":{"field":true,"oneOf":true},"required":["field","oneOf"],"maxProperties":2},
+        {"properties":{"not":true},"required":["not"],"maxProperties":1},
+        {"properties":{"allOf":true},"required":["allOf"],"maxProperties":1},
+        {"properties":{"anyOf":true},"required":["anyOf"],"maxProperties":1}
+      ]
+    },
+    "driverField": {
+      "type":"object", "additionalProperties":false, "required":["key","label","type"],
+      "properties":{
+        "key":{"$ref":"#/definitions/driverKey"},
+        "label":{"type":"string","minLength":1,"maxLength":48},
+        "description":{"type":"string","minLength":1,"maxLength":160},
+        "required":{"type":"boolean"},
+        "visibleWhen":{"$ref":"#/definitions/fieldCondition"},
+        "requiredWhen":{"$ref":"#/definitions/fieldCondition"},
+        "type":{"enum":["text","textarea","password","number","boolean","radio","select"]},
+        "placeholder":{"type":"string","minLength":1,"maxLength":80},
+        "default":true, "min":{"$ref":"#/definitions/driverInteger"}, "max":{"$ref":"#/definitions/driverInteger"},
+        "options":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,
+          "items":{"type":"object","additionalProperties":false,"required":["label","value"],
+            "properties":{"label":{"type":"string","minLength":1,"maxLength":48},"value":{"type":"string","minLength":1,"maxLength":64}}}}
+      },
+      "oneOf":[
+        {"properties":{"type":{"const":"password"},"default":false,"min":false,"max":false,"options":false}},
+        {"properties":{"type":{"const":"text"},"default":{"type":"string","minLength":1,"maxLength":256},"min":false,"max":false,"options":false}},
+        {"properties":{"type":{"const":"textarea"},"default":{"type":"string","minLength":1,"maxLength":4096},"min":false,"max":false,"options":false}},
+        {"properties":{"type":{"const":"number"},"default":{"$ref":"#/definitions/driverInteger"},"options":false,"placeholder":false}},
+        {"properties":{"type":{"const":"boolean"},"default":{"type":"boolean"},"min":false,"max":false,"options":false,"placeholder":false}},
+        {"required":["options"],"properties":{"options":true,"type":{"enum":["select","radio"]},"default":{"type":"string","minLength":1,"maxLength":64},"min":false,"max":false,"placeholder":false}}
+      ]
+    },
     "connector": {
       "type": "object",
       "additionalProperties": false,
@@ -234,6 +281,7 @@
             "kind": { "enum": ["sql","mongodb","redis","elasticsearch","ssh"] },
             "transport": { "enum": ["tcp","file","ssh"] },
             "accentColor": { "type": "string", "pattern": "^#[a-fA-F0-9]{6}$" },
+            "fields": { "type":"array", "minItems":1, "maxItems":24,"items":{"$ref":"#/definitions/driverField"} },
             "defaults": {
               "type": "object", "additionalProperties": false,
               "properties": { "username":{"$ref":"#/definitions/shortText"}, "database":{"$ref":"#/definitions/shortText"} }

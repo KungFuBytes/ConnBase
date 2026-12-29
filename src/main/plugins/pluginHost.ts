@@ -26,6 +26,13 @@ export class PluginHost {
     return connector;
   }
 
+  /** Check the signed archive before trusting an index to classify a new credential. */
+  formFields(config:ConnectionConfig) {
+    const plugin=this.connector(config);
+    if(plugin.profile.fields)this.installed!.driverSource(this.requireCurrent(plugin));
+    return plugin.profile.fields;
+  }
+
   tunnelProvider(): ConnectorPlugin {
     const providers = enabledConnectors(pluginCatalog(this.installed?.list()))
       .filter(p => p.profile.capabilities.includes('ssh.tunnel') && p.profile.kind === 'ssh');

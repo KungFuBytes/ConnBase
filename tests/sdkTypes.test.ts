@@ -21,6 +21,14 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   const runtime = (spec: typeof connector, patch: object) => ({
     ...spec, extension: { ...spec.extension, runtime: { ...spec.extension.runtime, ...patch } },
   });
+  const withFields=(fields:unknown[])=>runtime(connector,{profile:{...connector.extension.runtime.profile,fields}});
+  const toggle={type:'boolean',key:'enabled',label:'启用',default:false};
+  const token={type:'password',key:'token',label:'口令',visibleWhen:{field:'enabled',oneOf:[true]}};
+  expect(validate(withFields([toggle,token])),JSON.stringify(validate.errors)).toBe(true);
+  for(const invalid of [[],[{...token,default:'bad'}],[{...toggle,type:'select'}],[{...toggle,default:'true'}],
+    [{...toggle,visibleWhen:{not:{}}}],[{...toggle,additional:true}]]){
+    expect(validate(withFields(invalid))).toBe(false);
+  }
   for (const spec of [...examples, ...extensionExamples]) {
     const valid = validate(spec);
     expect(valid, JSON.stringify(validate.errors)).toBe(true);
@@ -38,7 +46,8 @@ it('校验所有随附示例，拒绝不兼容的版本、权限、入口和驱�
   expect(validate(runtime(bound,{bindings:[]}))).toBe(false);
   const [panel, wasm, network, pipeline, stdio] = extensionExamples;
   const documented = [...read('sdk/MANIFEST.md').matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map(m => JSON.parse(m[1]));
-  expect(documented).toHaveLength(3);
+  expect(documented).toHaveLength(4);
+  expect(documented.find(sample=>sample.id==='example.regional-sql').extension.runtime.profile.fields).toHaveLength(5);
   const source = Buffer.from('export function run() {}');
   for (const sample of documented) {
     expect(validate(sample),JSON.stringify(validate.errors)).toBe(true);

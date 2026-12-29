@@ -2,7 +2,7 @@ import { attachTestDriver } from './fixtures/connector';
 import { createRequire } from 'node:module';
 import type { Pool } from 'mysql2/promise';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ConnectionConfig } from '../src/shared/types/connection';
+import type { DriverLogin } from '../src/shared/types/connection';
 import type { BinlogRequest } from '../src/shared/types/binlog';
 import { createAdapter } from '../plugins/connectors/mysql';
 import { createAdapter as createOceanbase } from '../plugins/connectors/oceanbase';
@@ -25,7 +25,7 @@ function event(pos: number, kind: string, info: string) {
   };
 }
 
-function testConnection(): ConnectionConfig {
+function testConnection(): DriverLogin {
   return {
     id: request.connectionId, name: 'MySQL', type: 'mysql', env: 'dev', readOnly: true,
     host: 'test.invalid', port: 3306, createdAt: '', updatedAt: '',

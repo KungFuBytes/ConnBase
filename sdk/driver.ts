@@ -1,4 +1,4 @@
-import type { ConnectionConfig, SSHConfig } from '../src/shared/types/connection';
+import type { DriverLogin, SSHConfig } from '../src/shared/types/connection';
 import type { AnyDatabaseAdapter } from './adapter';
 
 export * from './adapter';
@@ -30,7 +30,7 @@ export interface SshHub {
 export type CreateSshHub = (ssh: SSHConfig, timeoutMs: number, signal: AbortSignal) => Promise<SshHub>;
 
 export interface DriverModule {
-  createAdapter(config: ConnectionConfig, host: string, port: number, tunneled: boolean): AnyDatabaseAdapter;
+  createAdapter(config: DriverLogin, host: string, port: number, tunneled: boolean): AnyDatabaseAdapter;
   createSshTunnel?: CreateSshTunnel;
   createSshHub?: CreateSshHub;
 }

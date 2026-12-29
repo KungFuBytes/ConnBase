@@ -105,6 +105,7 @@ async function main() {
     runtime, targets:manifest.targets, permissions:manifest.permissions,
     bindings:tool.extension && 'bindings' in tool.extension.runtime?tool.extension.runtime.bindings:undefined,
     driver:tool.connector?.driver, capabilities:tool.connector?.profile.capabilities,
+    fields:tool.connector?.profile.fields?.map(({key,type,label})=>({key,type,label})),
     deviceModels:tool.extension?.runtime.type==='protocol' ? tool.extension.runtime.deviceModels : undefined,
     bytes:archive.byteLength,sha256},null,2));
 }

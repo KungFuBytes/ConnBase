@@ -1,6 +1,7 @@
 import {
-  CONNECTION_SECRETS, type ConnectionConfig, type ConnectionSecret,
+  CONNECTION_SECRETS, type ConnectionConfig, type ConnectionSecret, type DriverField,
 } from '../../shared/types/connection';
+import { driverSecret, isDriverSecret, requireDriverValues, validDriverMap } from '../../shared/utils/driverFields';
 import { blockedSecrets, retainedKeyFiles } from '../../shared/utils/connectionSecrets';
 import type { CryptoStore } from '../security/cryptoStore';
 import { assertLocalSource, isConnection } from './exportConnection';
@@ -15,6 +16,7 @@ export interface StoredConnection {
 }
 
 const fields = new Set<string>(CONNECTION_SECRETS);
+function knownSecret(k:string):k is ConnectionSecret { return fields.has(k) || isDriverSecret(k); }
 const rootStrings = new Set([
   'id', 'connectorId', 'connectorSource', 'name', 'type', 'groupId', 'env', 'color', 'host', 'username',
   'database', 'filePath', 'authSource', 'keySeparator', 'sshAuthMethod', 'sshPrivateKeyPath',
@@ -28,7 +30,7 @@ function validShape(config: ConnectionConfig): boolean {
   if (!isConnection(config) || /[@/?#\\]/.test(config.host) || /[@/?#\\]/.test(config.ssh.host)) return false;
   if (config.sshAuthMethod !== undefined && !['password', 'privateKey'].includes(config.sshAuthMethod)) return false;
   const keep = config.savedSecrets;
-  if (keep !== undefined && (!Array.isArray(keep) || !keep.every(key => fields.has(key)) ||
+  if (keep !== undefined && (!Array.isArray(keep) || keep.length>fields.size+24 || !keep.every(knownSecret) ||
       new Set(keep).size !== keep.length)) return false;
   const ssh = config.ssh;
   if (ssh.share !== undefined && typeof ssh.share !== 'boolean') return false;
@@ -45,6 +47,8 @@ function validShape(config: ConnectionConfig): boolean {
     if (rootStrings.has(key)) return value === undefined || typeof value === 'string';
     switch (key) {
       case 'tags': case 'savedSecrets': case 'productionDatabases': return true;
+      case 'driverOptions': case 'driverSecrets':
+        return value===undefined || (!!config.connectorId && !!config.connectorSource && validDriverMap(value,key==='driverSecrets'));
       case 'deferCatalog': case 'readOnly': return value === undefined || typeof value === 'boolean';
       case 'port': case 'redisDb': case 'connectionTimeoutMs':
         return value === undefined || Number.isFinite(value);
@@ -62,13 +66,15 @@ function validShape(config: ConnectionConfig): boolean {
 }
 
 function split(input: ConnectionConfig) {
-  const { password, uri, apiKey, sshPrivateKey, sshPassphrase, ssh, savedSecrets = [], ...metadata } = input;
+  const { password, uri, apiKey, sshPrivateKey, sshPassphrase, ssh, savedSecrets = [], driverSecrets, ...metadata } = input;
   const { password: jumpPassword, privateKey, passphrase, ...jump } = ssh;
   const values: Fields = {
     password, uri, apiKey, sshPrivateKey, sshPassphrase,
     'ssh.password': jumpPassword, 'ssh.privateKey': privateKey, 'ssh.passphrase': passphrase,
   };
+  for(const [k,v] of Object.entries(driverSecrets??{})) values[driverSecret(k)]=v;
   const config: ConnectionConfig = { ...metadata, ssh: jump, ssl: { ...metadata.ssl } };
+  if(metadata.driverOptions)config.driverOptions={...metadata.driverOptions};
   return { config, values, savedSecrets };
 }
 
@@ -78,14 +84,18 @@ export function isStoredConnection(record: StoredConnection): boolean {
     Object.keys(record).some(k => k !== 'config' && k !== 'credentials')) return false;
   const { values } = split(record.config);
   if (Boolean(record.config.ssh.shareId)!==Boolean(record.config.ssh.share || record.config.ssh.sharedFrom)) return false;
-  return record.config.savedSecrets === undefined && Object.values(values).every(v => v === undefined) &&
+  return record.config.savedSecrets === undefined && record.config.driverSecrets===undefined &&
+    Object.values(values).every(v => v === undefined) &&
+    Object.keys(record.credentials).filter(isDriverSecret).length<=24 &&
     Object.entries(record.credentials).every(([name, ciphertext]) =>
-      fields.has(name) && !(record.config.ssh.sharedFrom && name.startsWith('ssh.')) &&
+      knownSecret(name) && !(record.config.ssh.sharedFrom && name.startsWith('ssh.')) &&
+      (!isDriverSecret(name) || (!!record.config.connectorId && !!record.config.connectorSource &&
+        !Object.hasOwn(record.config.driverOptions??{},name.slice(7)))) &&
       typeof ciphertext === 'string' && /^enc:safe:[a-zA-Z0-9+/]+={0,2}$/.test(ciphertext));
 }
 
 export function viewConnection({ config, credentials }: StoredConnection): ConnectionConfig {
-  const savedSecrets = CONNECTION_SECRETS.filter(key => credentials[key]);
+  const savedSecrets = [...CONNECTION_SECRETS.filter(key => credentials[key]),...Object.keys(credentials).filter(isDriverSecret)];
   return structuredClone(savedSecrets.length ? { ...config, savedSecrets } : config);
 }
 
@@ -116,8 +126,9 @@ function prepare(input: ConnectionConfig, prior?: StoredConnection) {
   return { config, values, keep };
 }
 
-export function sealConnection(crypto: CryptoStore, input: ConnectionConfig, prior?: StoredConnection): StoredConnection {
+export function sealConnection(crypto: CryptoStore, input: ConnectionConfig, prior?: StoredConnection, fields?:DriverField[]): StoredConnection {
   const { config, values, keep } = prepare(input, prior);
+  requireDriverValues(fields,input);
   const jump=config.ssh;
   if (jump.share) {
     const old=prior?.config.ssh;
@@ -127,7 +138,8 @@ export function sealConnection(crypto: CryptoStore, input: ConnectionConfig, pri
     jump.shareId=same ? old.shareId : uuid();
   } else if(!jump.sharedFrom) delete jump.shareId;
   const credentials: Fields = {};
-  for (const key of CONNECTION_SECRETS) {
+  const keys=new Set<ConnectionSecret>([...CONNECTION_SECRETS,...keep,...Object.keys(values).filter(isDriverSecret)]);
+  for (const key of keys) {
     if (values[key]) {
       const encrypted = crypto.encrypt(values[key]);
       if (!encrypted) throw new Error('无法保存连接凭据。');
@@ -146,6 +158,10 @@ export function openConnection(crypto: CryptoStore, input: ConnectionConfig, pri
     const plain = crypto.decrypt(prior!.credentials[key]);
     if (!plain) throw new Error('无法读取连接凭据，请检查系统密钥链。');
     values[key] = plain;
+  }
+  for(const name of Object.keys(values).filter(isDriverSecret)) {
+    (config.driverSecrets??={})[name.slice(7)]=values[name]!;
+    delete values[name];
   }
   const { 'ssh.password': password, 'ssh.privateKey': privateKey, 'ssh.passphrase': passphrase, ...main } = values;
   return { ...config, ...main, ssh: { ...config.ssh, password, privateKey, passphrase } };
