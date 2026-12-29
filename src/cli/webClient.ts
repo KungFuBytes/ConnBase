@@ -1,5 +1,7 @@
+import {syncHtml,syncStyle} from './webSyncView';
+import type {webSyncClient} from './webSyncClient';
 // This function is served as a standalone script. No dynamic HTML, remote assets or browser storage.
-export function webClient() {
+export function webClient(createSync:typeof webSyncClient,editor:Parameters<typeof webSyncClient>[3]) {
   type Table = {id:string;operations:string[]};
   type Entry = {id:string;driver:string;tables:Table[]};
   const el=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
@@ -13,7 +15,8 @@ export function webClient() {
   let poll=0;
   let active: AbortController | undefined;
   const theme=window.matchMedia('(prefers-color-scheme: dark)');
-  const paint=()=>document.documentElement.dataset.cbTheme=theme.matches?'dark':'light';
+  let preference='',limit=50;
+  const paint=()=>document.documentElement.dataset.cbTheme=preference||(theme.matches?'dark':'light');
   paint();
   theme.addEventListener('change',paint);
   const post=(url:string,key:string,body?:object,signal?:AbortSignal)=>fetch(url,{
@@ -21,10 +24,18 @@ export function webClient() {
     headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},
     body:body===undefined?undefined:JSON.stringify(body),
   });
+  const workspace=createSync(post,expired,(color,size)=>{
+    preference=color;paint();
+    const nextLimit=Math.max(1,Math.min(size,200));
+    if(nextLimit!==limit){
+      limit=nextLimit;
+      if(token&&mode==='rows'&&!browser.hidden)void show('rows');
+    }
+  },editor);
   function end() {
     if (token) void post('/logout',token).catch(()=>{});
     active?.abort();
-    revision++; entries=[]; token=''; password.value='';
+    revision++; entries=[]; token=''; workspace.end(); password.value='';
     clearInterval(poll); el('expiry').textContent='';
     db.replaceChildren(); table.replaceChildren(); grid.replaceChildren();
     login.hidden=false; browser.hidden=true; el('logout').hidden=true;
@@ -98,10 +109,10 @@ export function webClient() {
           [c.name,c.type,c.primaryKey?'是':'—',c.nullable?'是':'否']));
         status.textContent=res.columns.length+' 个字段'+(t.operations.length===1?' · 仅获准查看结构':'');
       } else {
-        const res=await call('read_rows',{...args,limit:50,page:n});
+        const res=await call('read_rows',{...args,limit,page:n});
         if (request!==revision) return;
         render(res.columns,res.rows.map((r:Record<string,unknown>)=>res.columns.map((name:string)=>r[name])));
-        previous.disabled=n===1; next.disabled=res.rows.length<50||n>=100000;
+        previous.disabled=n===1; next.disabled=res.rows.length<limit||n>=100000;
         status.textContent='第 '+n+' 页 · '+res.rows.length+' 行';
       }
     } catch {
@@ -130,18 +141,20 @@ export function webClient() {
     try {
       const loginResult=await post('/login',secret);
       if (!loginResult.ok) throw Error();
-      const {session,expiresAt}=await loginResult.json();
+      const {session,expiresAt,sync}=await loginResult.json();
       if (request!==revision) { void post('/logout',session).catch(()=>{}); return; }
       token=session;
       const list=await call('list_connections',{});
       if (revision!==request) return;
       entries=list; activity();
+      if(sync)workspace.start(session);
       el('expiry').textContent='授权到期 · '+new Date(expiresAt).toLocaleString();
       poll=window.setInterval(async()=>{
         if (session!==token) return;
         try {
           const result=await post('/check',session);
           if (result.status===401 && session===token) expired();
+          else if(result.ok&&session===token&&sync)workspace.tick();
         } catch { if (session===token) expired(); }
       },15000);
       db.replaceChildren(...entries.map(e=>new Option(e.id+' · '+e.driver,e.id)));
@@ -167,7 +180,7 @@ export const html=`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ConnBase · 只读工作台</title><link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script>
 </head><body>
-<header class="cbui-row"><strong>ConnBase</strong><span>只读工作台</span><button hidden class="cbui-button" id="logout">退出</button></header>
+<header class="cbui-row"><strong>ConnBase</strong><span>只读工作台</span><button hidden class="cbui-button" id="workspace">同步工作台</button><button hidden class="cbui-button" id="logout">退出</button></header>
 <main><form id="login" class="cbui-stack" autocomplete="off">
 <label class="cbui-label" for="key">访问令牌</label>
 <input id="key" class="cbui-input" required autocomplete="off" type="password" maxlength="256">
@@ -185,7 +198,7 @@ export const html=`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"
 <div id="grid" tabindex="0" role="region" aria-label="查询结果"></div>
 <div class="cbui-row" id="pager" hidden><button class="cbui-button" id="previous">上一页</button><button class="cbui-button" id="next">下一页</button></div>
 </section>
-<p role="status" id="status"></p><small id="expiry"></small></main></body></html>`;
+<p role="status" id="status"></p><small id="expiry"></small></main>${syncHtml}</body></html>`;
 
 export const style=`
 *{box-sizing:border-box}
@@ -194,7 +207,7 @@ body{margin:0;background:var(--cb-canvas);color:var(--cb-text);font:var(--cb-fon
 header{height:var(--cb-header-height);background:var(--cb-panel);padding:0 18px;border-bottom:1px solid var(--cb-border)}
 strong{font-size:var(--cb-font-title);letter-spacing:-.5px}
 header span,#status,#expiry,.null{color:var(--cb-muted)}
-#logout{margin-left:auto}
+#workspace,#workspace[hidden]+#logout{margin-left:auto}
 main{padding:16px;max-width:1480px;margin:auto}
 #login{max-width:360px;margin:15vh auto 20px}
 #login:not([hidden])~p{text-align:center}
@@ -208,4 +221,5 @@ th{background:var(--cb-surface);position:sticky;top:0;font-weight:600}
 td{font:var(--cb-font-sm)/1.55 var(--cb-mono)}
 tr:hover td{background:var(--cb-hover)}
 .null{font-style:italic}
+${syncStyle}
 `;

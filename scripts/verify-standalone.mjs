@@ -46,7 +46,7 @@ try {
   await copyFile(join(process.env.CONNBASE_TEST_DEV_CBP_DIR||'examples/optional','sqlite.cbp'),join(root,'sqlite.cbp'));
   const sha256=createHash('sha256').update(await readFile(join(root,'sqlite.cbp'))).digest('hex');
   // The second connection also exercises an alias inherited by ordinary JS objects.
-  const access=(id,key,tables,ttl=3600000)=>({id,tokenSha256:createHash('sha256').update(key).digest('hex'),
+  const access=(id,key,tables,ttl=3600000)=>({id,sync:null,tokenSha256:createHash('sha256').update(key).digest('hex'),
     expiresAt:new Date(Date.now()+ttl).toISOString(),tables});
   const summaryGrant={connection:'demo',table:'items',operations:['summary']};
   const full=access('viewer',token,['demo','constructor'].flatMap(connection=>[
@@ -55,7 +55,7 @@ try {
   ]));
   const limited=access('analyst',analyst,[summaryGrant]);
   const grants=[full,limited,access('expired',expired,[summaryGrant],-60000)];
-  const configure=(allowUnkeyed,webGrants=grants)=>writeFile(profile,JSON.stringify({schemaVersion:2,webGrants,connections:[
+  const configure=(allowUnkeyed,webGrants=grants)=>writeFile(profile,JSON.stringify({schemaVersion:3,webGrants,connections:[
     {id:'demo',driver:'sqlite',file:'sample.sqlite',package:'sqlite.cbp',sha256,tables:[
       {id:'items',name:'sample',columns:['id','label'],operations:['schema','rows','summary']},
       {id:'structure',name:'sample',columns:['id'],operations:['schema']},

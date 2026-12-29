@@ -1,6 +1,6 @@
 import {request} from 'node:https';
 import {createHmac,createHash} from 'node:crypto';
-import {unzipSync,zipSync} from 'fflate';
+import {unpack,archive,archiveLimit} from './archive';
 import type {S3Destination} from '../../shared/types/sync';
 import {maxBytes} from './envelope';
 import {s3Target,s3Url} from './s3';
@@ -19,31 +19,9 @@ export interface S3Transport extends SyncTransport<S3Destination>{
   test(d:S3Destination,signal:AbortSignal):Promise<void>;
 }
 
-const zipEntry='workspace.cbsync';
-const limit=maxBytes+256;
 const invalid='S3 快照文件格式无效或超过大小限制。';
 const failure='S3 请求失败，请检查地址、网络和 TLS 证书。';
 const uncertain='S3 写入结果未确认。请先核对远端对象，勿直接重复上传。';
-const archive=(raw:Buffer)=>Buffer.from(zipSync({[zipEntry]:raw},{level:0,mtime:new Date(2000,0,1)}));
-
-function unpack(data:Buffer,zip:boolean){
-  if(zip){
-    try{
-      // Accept only our single stored (already encrypted) member. No extraction to disk.
-      let count=0;
-      const files=unzipSync(data,{filter:f=>{
-        if(++count!==1||f.name!==zipEntry||f.compression!==0||!f.size||f.size>maxBytes||f.originalSize!==f.size)throw Error();
-        return true;
-      }});
-      const bytes=Buffer.from(files[zipEntry]);
-      if(count!==1||!archive(bytes).equals(data))throw Error();
-      data=bytes;
-    }catch{throw new SyncRefusal('remote','仅支持当前 ConnBase 导出的单文件加密快照 ZIP。');}
-  }
-  if(!data.length||data.length>maxBytes||!Buffer.from(data.toString()).equals(data))throw new SyncRefusal('remote',invalid);
-  return data.toString();
-}
-
 const hash=(data:string|Buffer)=>createHash('sha256').update(data).digest('hex');
 const mac=(key:string|Buffer,s:string)=>createHmac('sha256',key).update(s).digest();
 
@@ -85,7 +63,7 @@ const exchange:S3Exchange=({url,headers,method,body},signal)=>{
       if(method!=='GET'||(status!==200&&status!==404)){
         resolve({status,etag});res.destroy();return;
       }
-      const bound=status===404?8192:limit;
+      const bound=status===404?8192:archiveLimit;
       const chunks:Buffer[]=[];
       const tooLarge=()=>{reject(new SyncRefusal('remote',invalid));res.destroy();};
       if(Number(res.headers['content-length'])>bound)return tooLarge();
@@ -129,7 +107,7 @@ export function makeS3Transport(http:S3Exchange=exchange):S3Transport{
     async read(d,signal){
       const result=await call(d,'GET',signal);
       if(!result)return undefined;
-      if(!result.body||result.body.length>limit)throw new SyncRefusal('remote',invalid);
+      if(!result.body||result.body.length>archiveLimit)throw new SyncRefusal('remote',invalid);
       return {raw:unpack(result.body,d.objectKey.endsWith('.zip')),etag:result.etag};
     },
     async write(d,signal,raw,tag){

@@ -1,8 +1,8 @@
 // Run on a local Docker host after build:electron. Never use an existing project, config or data file.
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {spawnSync,execFileSync} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
-import {chmod,copyFile,mkdir,mkdtemp,readFile,rename,rm,writeFile} from 'node:fs/promises';
+import {chmod,chown,readdir,copyFile,mkdir,mkdtemp,readFile,rename,rm,writeFile} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {once} from 'node:events';
 import {tmpdir} from 'node:os';
@@ -46,8 +46,9 @@ const port=await choosePort(),origin='http://127.0.0.1:'+port;
 const root=await mkdtemp(join(tmpdir(),name+'-'));
 const config=join(root,'config'),context=join(root,'build'),file=join(config,'profile.json');
 Object.assign(env,{CONNBASE_CONFIG_DIR:config,CONNBASE_WEB_PORT:port,CONNBASE_IMAGE:image,COMPOSE_DISABLE_ENV_FILE:'1'});
+let withSync=false;
 const compose=(args,input,timeout)=>docker(['compose','--project-name',name,'--project-directory',context,
-  '-f',join(context,'compose.headless.yaml'),...args],input,timeout);
+  '-f',join(context,'compose.headless.yaml'),...(withSync?['-f',join(context,'compose.web-sync.yaml'),'-f',join(context,'fixture.yaml')]:[]),...args],input,timeout);
 let baseline,started=false,built=false;
 // Docker replaces the listener synchronously. Probe each deployment on a new connection.
 const get=path=>fetch(origin+path,{headers:{connection:'close'},signal:AbortSignal.timeout(3500),redirect:'error'});
@@ -78,7 +79,7 @@ async function checkRows(key){
   assert.ok(!JSON.stringify(value).includes(hidden));
   assert.deepEqual(value.rows,rows);
 }
-const grant=(id,key,operations)=>({id,tokenSha256:sha(key),expiresAt:new Date(Date.now()+3600000).toISOString(),
+const grant=(id,key,operations)=>({id,sync:null,tokenSha256:sha(key),expiresAt:new Date(Date.now()+3600000).toISOString(),
   tables:[{connection:'demo',table:'items',operations}]});
 const viewer=grant('reader',first,['rows','schema','summary']);
 const update=grant('reader',next,['rows','schema','summary']);
@@ -95,6 +96,52 @@ async function startPrevious(){
     '-p','127.0.0.1:'+port+':'+port,priorId,'web','--port',port]);
   await waitFor(alive,'previous image');
 }
+
+// Run entirely inside the test container's loopback network. No host or external DAV account.
+async function exerciseTransfer(id,session,restoreKey,content,syncRequest){
+  const program=`
+    const fs=require('node:fs'),https=require('node:https');
+    let file;
+    https.createServer({cert:fs.readFileSync('/config/fixture.pem'),key:fs.readFileSync('/config/fixture.key')},(req,res)=>{
+      if(req.url!=='/fixture.zip'||!req.headers.authorization)return res.writeHead(403).end();
+      if(req.method==='GET')return file?res.writeHead(200,{ETag:'"1"'}).end(file):res.writeHead(404).end();
+      if(req.method!=='PUT'||file||req.headers['if-none-match']!=='*')return res.writeHead(412).end();
+      const chunks=[];
+      req.on('data',b=>chunks.push(b)).on('end',()=>{
+        file=Buffer.concat(chunks);
+        res.writeHead(file.subarray(0,2).toString()==='PK'?201:400).end();
+      });
+    }).listen(8433,'127.0.0.1');
+  `;
+  docker(['exec','-d',id,'node','-e',program]);
+  await waitFor(()=>{
+    try{
+      docker(['exec',id,'node','-e',"const s=require('node:net').connect(8433,'127.0.0.1',()=>s.end());"]);
+      return true;
+    }catch{return false;}
+  },'isolated HTTPS server',10000);
+  const destination={kind:'webdav',username:'fixture',secret:secret(),url:'https://127.0.0.1:8433/fixture.zip'};
+  const password=secret();
+  const transfer=async(session,direction)=>{
+    const state=await (await syncRequest(session,'state')).json();
+    const request={direction,password,destination,scope:{...state[direction],snippets:'all'}};
+    const result=await syncRequest(session,'preview',{request});
+    assert.equal(result.status,200);
+    const review=await result.json();
+    assert.equal(review.counts.snippets,1);
+    assert.equal(review.counts.connections,1);
+    assert.ok(!JSON.stringify(review).includes(content));
+    assert.equal((await syncRequest(session,'apply',{request,id:review.id,approve:false})).status,200);
+  };
+  await transfer(session,'send');
+  await transfer(restoreKey,'receive');
+  const restored=await (await syncRequest(restoreKey,'state')).json();
+  assert.deepEqual(restored.catalog.connections.map(c=>c.name),['demo']);
+  assert.equal((await (await syncRequest(restoreKey,'sql',{id:restored.catalog.snippets[0].id})).json()).content,content);
+  assert.equal((await query(restoreKey)).status,400);
+  console.log('PASS in-container HTTPS ZIP upload and confirmed restore without changing the second user’s summary-only grant');
+}
+
 function stopPrevious(){
   if(baseline){docker(['stop','--time','8',baseline]);baseline=undefined;}
 }
@@ -109,7 +156,9 @@ function up(){
   assert.ok(inspect.HostConfig.ReadonlyRootfs && !inspect.HostConfig.Privileged);
   assert.ok(inspect.HostConfig.CapDrop.includes('ALL'));
   assert.ok(inspect.HostConfig.SecurityOpt.some(opt=>opt.startsWith('no-new-privileges')));
-  assert.deepEqual(inspect.Mounts.map(m=>[m.Type,m.Destination,m.RW]),[['bind','/config',false]]);
+  const mounts=[['bind','/config',false]];
+  if(withSync)mounts.push(['bind','/run/secrets/connbase-web.key',false],['bind','/var/lib/connbase-web',true]);
+  assert.deepEqual(inspect.Mounts.map(m=>[m.Type,m.Destination,m.RW]).sort(),mounts);
   assert.deepEqual(inspect.NetworkSettings.Ports[port+'/tcp'],[{HostIp:'127.0.0.1',HostPort:port}]);
   assert.equal(docker(['exec',id,'node','-p','process.getuid()']),'1000');
   return id;
@@ -120,7 +169,7 @@ try{
   await mkdir(config);
   await chmod(config,0o755);
   await mkdir(join(context,'dist-electron'),{recursive:true});
-  for(const path of ['compose.headless.yaml','Dockerfile.headless','Dockerfile.headless.dockerignore','dist-electron/cli.cjs']){
+  for(const path of ['compose.headless.yaml','compose.web-sync.yaml','Dockerfile.headless','Dockerfile.headless.dockerignore','dist-electron/cli.cjs']){
     await copyFile(join(project,path),join(context,path));
   }
   const sqlite=join(config,'sample.sqlite'),driver=join(config,'sqlite.cbp');
@@ -135,7 +184,7 @@ try{
   const before=sha(await readFile(sqlite)),sha256=sha(await readFile(driver));
   const connections=[{id:'demo',driver:'sqlite',file:'sample.sqlite',package:'sqlite.cbp',sha256,
     tables:[{id:'items',name:'sample',columns:['id','title'],operations:['schema','rows','summary']}]}];
-  const profile={schemaVersion:2,connections,webGrants:[viewer,stats]};
+  const profile={schemaVersion:3,connections,webGrants:[viewer,stats]};
   await writeProfile(profile);
   compose(['config','--quiet']);
   built=true;
@@ -218,6 +267,59 @@ try{
   const logs=compose(['logs','--no-color',service]);
   for(const sensitive of [first,next,limited,initial,keep,fresh,hidden])assert.ok(!logs.includes(sensitive));
   console.log('PASS zero grants, unchanged database and driver, no test credentials or hidden columns in service logs');
+  // The optional overlay writes only encrypted per-grant state. Never mount the source tree.
+  down();
+  withSync=true;
+  const dir=join(root,'sync'),keyFile=join(root,'service.key'),key=secret();
+  await mkdir(dir,{mode:0o700});
+  await writeFile(keyFile,key,{mode:0o400});
+  if(process.getuid?.()===0){
+    await chown(dir,1000,1000);await chown(keyFile,1000,1000);
+  }
+  Object.assign(env,{CONNBASE_WEB_SYNC_DIR:dir,CONNBASE_WEB_SYNC_KEY_FILE:keyFile});
+  execFileSync(process.env.CONNBASE_TEST_OPENSSL||'openssl',[
+    'req','-new','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1',
+    '-addext','subjectAltName=IP:127.0.0.1','-keyout','fixture.key','-out','fixture.pem'
+  ],{cwd:config,windowsHide:true,stdio:'pipe',timeout:15000});
+  for(const path of ['fixture.key','fixture.pem'])await chmod(join(config,path),0o444);
+  await writeFile(join(context,'fixture.yaml'),'services:\n  workspace:\n    environment:\n      NODE_EXTRA_CA_CERTS: /config/fixture.pem\n');
+  const sync={workspace:'reader',targets:['https://127.0.0.1:8433/fixture.zip'],sources:['demo']};
+  await writeProfile({...profile,webGrants:[{...update,sync},stats]});
+  compose(['config','--quiet']);
+  const isolated=up();
+  const syncRequest=(session,name,args={})=>post('/sync',session,{name,args});
+  const editor=await login(next),reader=await login(limited);
+  assert.equal((await syncRequest(reader,'state')).status,403);
+  assert.equal((await syncRequest(editor,'seed',{id:'demo'})).status,200);
+  const content='SELECT '+JSON.stringify(secret());
+  assert.equal((await syncRequest(editor,'saveSql',{id:'',updatedAt:'',title:'Report',content})).status,200);
+  const folders=await readdir(dir);
+  assert.equal(folders.length,1);
+  const data=join(dir,folders[0],'nexusdb-store.json'),disk=await readFile(data,'utf8');
+  for(const value of [key,next,content,'Report','sample.sqlite'])assert.ok(!disk.includes(value));
+  compose(['restart','--timeout','8',service]);
+  await waitFor(alive,'restart with sync overlay');
+  assert.equal((await syncRequest(editor,'state')).status,401);
+  const resumed=await login(next);
+  const response=await syncRequest(resumed,'state');assert.equal(response.status,200);
+  const {catalog}=await response.json();
+  assert.deepEqual(catalog.connections.map(c=>c.name),['demo']);
+  assert.equal(catalog.snippets.length,1);
+  assert.equal((await (await syncRequest(resumed,'sql',{id:catalog.snippets[0].id})).json()).content,content);
+  await writeProfile({...profile,webGrants:[{...update,sync},{...stats,sync:{...sync,workspace:'restored',sources:[]}}]});
+  await exerciseTransfer(isolated,resumed,await login(limited),content,syncRequest);
+  const saved=await readFile(data,'utf8');
+  await writeProfile({...profile,webGrants:[update,stats]});
+  assert.equal((await syncRequest(resumed,'state')).status,401);
+  const restricted=await login(next);
+  assert.equal((await syncRequest(restricted,'state')).status,403);
+  await checkRows(restricted);
+  assert.equal(await readFile(keyFile,'utf8'),key);
+  assert.equal(await readFile(data,'utf8'),saved);
+  assert.equal(sha(await readFile(sqlite)),before);
+  const report=compose(['logs','--no-color',service]);
+  for(const value of [key,content,next,resumed,hidden])assert.ok(!report.includes(value));
+  console.log('PASS encrypted Web volume, isolated key, restart and removal of sync access without losing read grants');
 }finally{
   try{
     stopPrevious();

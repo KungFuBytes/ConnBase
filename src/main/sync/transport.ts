@@ -2,6 +2,8 @@ import {request} from 'node:https';
 import {createHash} from 'node:crypto';
 import {open,lstat} from 'node:fs/promises';
 import type {SyncDestination} from '../../shared/types/sync';
+import {unpack,archive,archiveLimit,SyncRefusal} from './archive';
+export {SyncRefusal};
 import {maxBytes} from './envelope';
 
 type Dav=Extract<SyncDestination,{kind:'webdav'}>;
@@ -11,9 +13,6 @@ export interface SyncTransport<T=Dav> {
   write(dest:T,signal:AbortSignal,raw:string,etag?:string):Promise<void>;
 }
 export const checksum=(text:string)=>createHash('sha256').update(text).digest('hex');
-export class SyncRefusal extends Error{
-  constructor(readonly reason:'credentials'|'remote',message:string){super(message);}
-}
 const changed='远端快照已变化。请先下载并核对，或更换新文件名。';
 const incomplete='未能核实远端写入结果。请先下载并核对，勿直接重复上传。';
 const failed='WebDAV 请求失败，请核对网络、证书和访问权限。';
@@ -24,11 +23,11 @@ export function davLocation(location:string){
   try{
     if(!safe(location,2048) || /[\s\\?#]/.test(location) || !/^https:\/\//.test(location))throw Error();
     const url=new URL(location);
-    if(!url.hostname || url.username || url.password || !url.pathname.toLowerCase().endsWith('.cbsync') ||
+    if(!url.hostname || url.username || url.password || !(/\.(cbsync|zip)$/i.test(url.pathname)) ||
       url.pathname.split('/').some(p=>/[/\\\x00-\x1f\x7f]/.test(decodeURIComponent(p))))throw Error();
     if(url.href.length>2048)throw Error();
     return url.href;
-  }catch{throw Error('请填写 HTTPS 文件地址（以 .cbsync 结尾，无内嵌账号或查询参数）、用户名和应用密码。');}
+  }catch{throw Error('请填写 HTTPS 文件地址（以 .cbsync 或 .zip 结尾，无内嵌账号或查询参数）、用户名和应用密码。');}
 }
 
 export function davUrl(dest:Dav){
@@ -37,10 +36,13 @@ export function davUrl(dest:Dav){
   return davLocation(dest.url);
 }
 
-async function exchange(dest:Dav,signal:AbortSignal,body?:string,tag?:string):Promise<RemoteFile|undefined>{
+async function exchange(dest:Dav,signal:AbortSignal,userAgent:string,raw?:string,tag?:string):Promise<RemoteFile|undefined>{
   const url=davUrl(dest);
   signal.throwIfAborted();
-  const sending=body!==undefined;
+  const zip=url.toLowerCase().endsWith('.zip'),limit=zip?archiveLimit:maxBytes;
+  const sending=raw!==undefined;
+  if(sending&&(!raw||Buffer.byteLength(raw)>maxBytes))throw Error('快照为空或超过大小限制。');
+  const body=sending&&zip?archive(Buffer.from(raw)):raw;
   if(sending && tag!==undefined && !strong(tag))throw Error('WebDAV 需要强 ETag 才能更新已有文件。');
   const timeout=AbortSignal.timeout(30000);
   const stop=AbortSignal.any([signal,timeout]);
@@ -48,11 +50,11 @@ async function exchange(dest:Dav,signal:AbortSignal,body?:string,tag?:string):Pr
     const failure=(msg:string)=>reject(Error(msg));
     const headers:Record<string,string>={
       authorization:'Basic '+Buffer.from(dest.username+':'+dest.secret).toString('base64'),
-      'accept-encoding':'identity','cache-control':'no-store',
+      'user-agent':userAgent,'accept-encoding':'identity','cache-control':'no-store',
     };
     if(sending){
-      headers['content-type']='application/octet-stream';
-      headers['content-length']=String(Buffer.byteLength(body));
+      headers['content-type']=zip?'application/zip':'application/octet-stream';
+      headers['content-length']=String(Buffer.byteLength(body!));
       if(tag)headers['if-match']=tag;
       else headers['if-none-match']='*';
     }
@@ -71,20 +73,19 @@ async function exchange(dest:Dav,signal:AbortSignal,body?:string,tag?:string):Pr
       if(code && code>=400 && code<500 && ![408,429].includes(code))return finish(failed,'remote');
       if(sending)return finish([200,201,204].includes(code??0)?undefined:incomplete);
       if(code!==200)return finish(failed);
-      if(Number(res.headers['content-length'])>maxBytes)return finish('远端文件超过大小限制。','remote');
+      if(Number(res.headers['content-length'])>limit)return finish('远端文件超过大小限制。','remote');
       const chunks:Buffer[]=[];
       let length=0;
       res.on('error',()=>failure(failed));
       res.on('data',(buf:Buffer)=>{
         length+=buf.length;
-        if(length>maxBytes)return finish('远端文件超过大小限制。','remote');
+        if(length>limit)return finish('远端文件超过大小限制。','remote');
         chunks.push(buf);
       });
       res.on('end',()=>{
         if(!res.complete)return failure(failed);
-        const raw=Buffer.concat(chunks);
-        if(!raw.length || !Buffer.from(raw.toString()).equals(raw))return finish('远端文件格式无效。','remote');
-        resolve({raw:raw.toString(),etag:res.headers.etag});
+        try{resolve({raw:unpack(Buffer.concat(chunks),zip),etag:res.headers.etag});}
+        catch(error){reject(error);}
       });
     });
     req.on('error',()=>failure(sending?incomplete:failed));
@@ -92,10 +93,15 @@ async function exchange(dest:Dav,signal:AbortSignal,body?:string,tag?:string):Pr
   });
 }
 
-export const webdav:SyncTransport={
-  read:(dest,signal)=>exchange(dest,signal),
-  async write(dest,signal,raw,tag){await exchange(dest,signal,raw,tag);},
-};
+export function makeDavTransport(userAgent='ConnBase'):SyncTransport{
+  if(!/^[\x20-\x7e]{1,128}$/.test(userAgent)||userAgent.trim()!==userAgent)
+    throw Error('WebDAV User-Agent 必须使用 1 至 128 个可打印的 ASCII 字符。');
+  return {
+    read:(dest,signal)=>exchange(dest,signal,userAgent),
+    async write(dest,signal,raw,tag){await exchange(dest,signal,userAgent,raw,tag);},
+  };
+}
+export const webdav=makeDavTransport();
 
 export function requireTag(file:RemoteFile){
   if(!strong(file.etag))throw Error('远端服务需要强 ETag 才能更新已有文件。请使用新文件名。');

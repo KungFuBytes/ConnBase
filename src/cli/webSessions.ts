@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Profile, WebGrant } from './profile';
 
 const idleMs=600_000;
-type Session={grant:WebGrant;lastRead:number};
+type Session={grant:WebGrant;lastRead:number;life:AbortController};
 
 /** Login credentials are never accepted as read credentials. Sessions live in this process only. */
 export class WebSessions {
@@ -17,13 +17,13 @@ export class WebSessions {
       const revisions=new Map(valid.map(g=>[g.id,JSON.stringify(g)]));
       for (const [key,s] of this.sessions) {
         if (now-s.lastRead>=idleMs || revisions.get(s.grant.id)!==JSON.stringify(s.grant)) {
-          this.sessions.delete(key);
+          this.logout(key);
         }
       }
       return valid;
     } catch {
       // Never keep a last-known-good authorization after a missing or unreadable policy.
-      this.sessions.clear();
+      this.close();
       return undefined;
     }
   }
@@ -37,8 +37,8 @@ export class WebSessions {
     const grant=(await this.refresh())?.find(g=>timingSafeEqual(Buffer.from(g.tokenSha256,'hex'),digest));
     if (!grant || this.sessions.size>=128) return;
     const session=randomBytes(32).toString('base64url');
-    this.sessions.set(session,{grant,lastRead:Date.now()});
-    return {session,expiresAt:grant.expiresAt};
+    this.sessions.set(session,{grant,lastRead:Date.now(),life:new AbortController()});
+    return {session,sync:!!grant.sync,expiresAt:grant.expiresAt};
   }
 
   async check(key:string,touch=false) {
@@ -56,5 +56,13 @@ export class WebSessions {
     if (await this.check(key)===grant) return result;
   }
 
-  logout(key:string) { this.sessions.delete(key); }
+  signal(key:string) { return this.sessions.get(key)?.life.signal; }
+
+  logout(key:string) {
+    const entry=this.sessions.get(key);
+    this.sessions.delete(key);
+    entry?.life.abort();
+  }
+
+  close() { for(const key of this.sessions.keys())this.logout(key); }
 }

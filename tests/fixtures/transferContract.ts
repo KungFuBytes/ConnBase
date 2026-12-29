@@ -65,7 +65,7 @@ export async function checkTransfers(remote: ConnectionConfig, directory: string
       const packagePath=resolve(driverPath(remote.type));
       const passwordEnv='CONNBASE_DB_'+randomUUID().replace(/-/g,'').toUpperCase();
       const file=join(directory,'read-only.json');
-      await writeFile(file,JSON.stringify({schemaVersion:2,webGrants:[],connections:[{
+      await writeFile(file,JSON.stringify({schemaVersion:3,webGrants:[],connections:[{
         id:'fixture',driver:remote.type,package:packagePath,sha256:createHash('sha256').update(await readFile(packagePath)).digest('hex'),
         host:remote.host,port:remote.port,database:remote.database,username:remote.username,passwordEnv,tls:false,
         tables:[{id:'demo',name:'cb_transfer_a',columns:['code'],operations:['schema','rows']}],

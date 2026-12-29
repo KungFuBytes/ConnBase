@@ -67,7 +67,7 @@ export function DavFields({model}:{model:ReturnType<typeof useDavFields>}){
       </Select>
     </Field>}
     <Field className="col-span-2" label="WebDAV 文件地址"
-      hint={selected?'已保存的密码仅用于此文件地址。':'使用已有目录，文件名以 .cbsync 结尾。预览时会访问该地址。'}>
+      hint={selected?'已保存的密码仅用于此文件地址。':'使用已有目录，文件名以 .cbsync 或 .zip 结尾。预览时会访问该地址。'}>
       <Input value={selected?.url??draft.url} readOnly={!!selected} type="url" autoComplete="off"
         placeholder="https://dav.example.org/workspace.cbsync" onChange={e=>update({url:e.target.value})}/>
     </Field>

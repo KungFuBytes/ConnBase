@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { LOCK_MINUTES, type SecurityStatus } from '../../shared/types/security';
 
 interface SystemStorage {
+  readonly webServiceKey?:true;
   isEncryptionAvailable(): boolean;
   encryptString(plainText: string): Buffer;
   decryptString(encrypted: Buffer): string;
@@ -108,7 +109,8 @@ export class CryptoStore {
       enabled: !!this.header?.salt,
       idleMinutes: this.header?.idleMinutes ?? 15,
       confirmProduction: this.header?.confirmProduction ?? true,
-      backend: process.platform === 'win32' ? 'Windows DPAPI' :
+      backend: this.storage.webServiceKey ? 'Web 工作台服务密钥' :
+        process.platform === 'win32' ? 'Windows DPAPI' :
         process.platform === 'darwin' ? 'macOS 钥匙串' : 'Linux 系统密钥环',
     };
   }

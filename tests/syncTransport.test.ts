@@ -41,8 +41,10 @@ it('requires HTTPS, application credentials and an unambiguous file without redi
   embedded.password=randomUUID();
   for(const url of ['http://example.org/test.cbsync',embedded.href,'https://example.org/a?q=1',
     'https://example.org/test.cbsync?key=123','https://example.org/test.cbsync#file',
-    'https://example.org/%0D%0Afile.cbsync','https://example.org/test.zip','file:///path.cbsync'])
+    'https://example.org/%0D%0Afile.cbsync','https://example.org/test.zip.exe','file:///path.cbsync'])
     expect(()=>davUrl({...destination,url})).toThrow();
+  const zip='https://example.org/test.zip';
+  expect(davUrl({...destination,url:zip})).toBe(zip);
   expect(davUrl(destination)).toBe(destination.url);
   expect(()=>davUrl({...destination,username:'bad:account'})).toThrow();
   expect(()=>requireTag({raw:'',etag:'W/"foo"'})).toThrow(/ETag/);

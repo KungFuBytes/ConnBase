@@ -31,7 +31,7 @@ it('loads signed packages without Electron, holds to exact column grants and rej
       {id:'metadata',name:'blocked',columns:['id'],operations:['schema']},
       {id:'totals',name:'allowed',columns:['n'],operations:['summary']},
     ]};
-    const save=async (entry:unknown,webGrants:unknown[]=[])=>writeFile(file,JSON.stringify({schemaVersion:2,webGrants,connections:[entry]}));
+    const save=async (entry:unknown,webGrants:unknown[]=[])=>writeFile(file,JSON.stringify({schemaVersion:3,webGrants,connections:[entry]}));
     await save(record);
     const before=await readFile(db);
     const profile=await openProfile(file);
@@ -65,9 +65,26 @@ it('loads signed packages without Electron, holds to exact column grants and rej
       expect(await reopened.call('read_rows',{connection:'constructor',table:'public_data'})).toMatchObject({page:1});
     } finally {await reopened.close();}
     expect(await readFile(db)).toEqual(before);
-    const grant={id:'reader',tokenSha256:'a'.repeat(64),expiresAt:'2030-01-01T00:00:00.000Z',
+    const grant={sync:null,id:'reader',tokenSha256:'a'.repeat(64),expiresAt:'2030-01-01T00:00:00.000Z',
       tables:[{connection:'example',table:'metadata',operations:['schema']}]};
-    for (const webGrants of [[grant,grant],[{...grant,expiresAt:'never'}],[{...grant,token:'plaintext'}],
+    const sync={workspace:'qa-reader',targets:['https://dav.example.test/a.zip'],sources:['example']};
+    await save(record,[{...grant,sync}]);
+    const enabled=await openProfile(file);
+    try {
+      const [policy]=await enabled.currentWebGrants();
+      const source=enabled.syncSource(policy,'example');
+      expect(source).toMatchObject({name:'example',readOnly:true,type:'sqlite'});
+      expect(JSON.stringify(source)).not.toMatch(/"password":|read\.sqlite|sqlite\.cbp/);
+      expect(()=>enabled.syncSource(policy,'other')).toThrow();
+      expect(()=>enabled.syncSource({...policy,sync:null},'example')).toThrow();
+    } finally {await enabled.close();}
+    await writeFile(file,JSON.stringify({schemaVersion:2,connections:[record],webGrants:[]}));
+    await expect(openProfile(file)).rejects.toThrow();
+    for (const webGrants of [[grant,grant],
+      [{...grant,sync:undefined}],[{...grant,sync:{...sync,workspace:'../other'}}],
+      [{...grant,sync:{...sync,sources:['hidden']}}],[{...grant,sync:{...sync,targets:[]}}],
+      [{...grant,sync:{...sync,targets:['http://dav.example.test/a.zip']}}],
+      [{...grant,sync},{...grant,sync,id:'second',tokenSha256:'c'.repeat(64)}],[{...grant,expiresAt:'never'}],[{...grant,token:'plaintext'}],
       [{...grant,tables:[{...grant.tables[0],operations:['rows']}]}],[{...grant,tables:[{...grant.tables[0],connection:'other'}]}]]) {
       await save(record,webGrants);
       const original=await readFile(file);
@@ -89,7 +106,7 @@ it('readiness rechecks policy without opening a database, touching idle time or 
   vi.useFakeTimers();
   try{
     const token=randomBytes(32).toString('hex');
-    const grant={id:'reader',tokenSha256:createHash('sha256').update(token).digest('hex'),
+    const grant={sync:null,id:'reader',tokenSha256:createHash('sha256').update(token).digest('hex'),
       expiresAt:new Date(Date.now()+3600000).toISOString(),
       tables:[{connection:'one',table:'items',operations:['summary' as const]}]};
     const read=vi.fn(async()=>[grant]);
@@ -113,7 +130,7 @@ it('expires Web grants and idle sessions, invalidates a changed scope, and fails
   vi.useFakeTimers();
   try {
     const token=randomBytes(32).toString('hex');
-    const grant={id:'analyst',expiresAt:new Date(Date.now()+1_800_000).toISOString(),
+    const grant={sync:null,id:'analyst',expiresAt:new Date(Date.now()+1_800_000).toISOString(),
       tokenSha256:createHash('sha256').update(token).digest('hex'),
       tables:[{connection:'a',table:'orders',operations:['summary' as const]}]};
     const read=vi.fn(async()=>[grant]);
@@ -122,7 +139,10 @@ it('expires Web grants and idle sessions, invalidates a changed scope, and fails
     const a=(await sessions.login(token))!,b=(await sessions.login(token))!;
     expect(a.session).not.toBe(b.session);
     expect(await sessions.check(token)).toBeUndefined();
+    const first=sessions.signal(a.session)!;
+    expect(a.sync).toBe(false);
     sessions.logout(a.session);
+    expect(first.aborted).toBe(true);
     expect(await sessions.check(a.session)).toBeUndefined();
     vi.advanceTimersByTime(599999);
     expect(await sessions.check(b.session)).toEqual(grant);

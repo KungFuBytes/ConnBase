@@ -65,7 +65,7 @@ export class SyncService{
 
   constructor(private store:AppStore,private pick:PickFile,private dav:SyncTransport=webdav,
     private snippets:SnippetTransport=makeSnippetTransport(),private s3:S3Transport=makeS3Transport(),
-    private approve?:(review:SensitiveReview)=>Promise<boolean>){}
+    private approve?:(review:SensitiveReview)=>Promise<boolean>,private beforeCommit?:()=>Promise<void>){}
 
   private destination(req:SyncRequest){
     const d=req.destination;
@@ -171,6 +171,7 @@ export class SyncService{
     try{
       signal.throwIfAborted();
       const saved=await this.read(dest,'',false,signal);
+      if(this.beforeCommit)await this.beforeCommit();
       signal.throwIfAborted();
       if(saved?.raw!==raw||revision!==this.store.syncRevision)throw Error();
       if(job||dest.kind==='s3')requireTag(saved);
@@ -227,7 +228,10 @@ export class SyncService{
           // Keep a local stop even if the workspace cannot be written. A later
           // launch must still verify the old receipt before making another PUT.
           this.clock={id,next:next(),paused:failure};
-          try{this.store.stopSchedule(id,failure);}catch{/* keep the original file */}
+          try{
+            if(this.beforeCommit)await this.beforeCommit();
+            this.store.stopSchedule(id,failure);
+          }catch{/* keep the original file */}
           return 'paused';
         }
       });
@@ -349,6 +353,7 @@ export class SyncService{
       }else{
         if(!file || !p.digest)throw Error(stale);
         const remote=await decodeSnapshot(file.raw,req.password);
+        if(this.beforeCommit)await this.beforeCommit();
         check();
         const {data,partial}=restoreSelection(remote,req.scope);
         const receipt=dest.kind==='file'?undefined:{target:p.target,digest:p.digest,partial};

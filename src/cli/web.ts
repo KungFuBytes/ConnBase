@@ -1,3 +1,6 @@
+import {WebWorkspaces,WebSyncError} from './webWorkspaces';
+import {scopeEditor} from './webScope';
+import {webSyncClient} from './webSyncClient';
 import { WebSessions } from './webSessions';
 import { createServer, type IncomingMessage } from 'node:http';
 import { once } from 'node:events';
@@ -6,12 +9,12 @@ import { html, style, webClient } from './webClient';
 import type { Profile } from './profile';
 import { isRecord } from '../main/tools/localToolPackage';
 
-async function message(req: IncomingMessage) {
+async function message(req: IncomingMessage,limit=4096) {
   let size=0;
   const chunks:Buffer[]=[];
   for await (const chunk of req) {
     size+=chunk.length;
-    if (size>4096) throw Error();
+    if (size>limit) throw Error();
     chunks.push(chunk);
   }
   const input:unknown=JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -21,7 +24,13 @@ async function message(req: IncomingMessage) {
 
 export async function serve(profile:Profile,port:number) {
   if (process.env.CONNBASE_WEB_TOKEN!==undefined) throw Error('已停用 CONNBASE_WEB_TOKEN。请移除该变量并使用独立配置中的 webGrants。');
-  const sessions=new WebSessions(profile);
+  const sessions=new WebSessions({async currentWebGrants(){
+    const grants=await profile.currentWebGrants();
+    if(!workspaces.enabled&&grants.some(g=>g.sync))throw Error('启用 Web 同步前请配置独立数据目录和服务密钥。');
+    return grants;
+  }});
+  const workspaces:WebWorkspaces=new WebWorkspaces(profile,sessions);
+  if(!await sessions.ready())throw Error('请核对 Web 授权。同步需要 CONNBASE_WEB_SYNC_DIR 与 CONNBASE_WEB_SYNC_KEY_FILE。');
   let origin='',pending=0;
   let readiness:Promise<boolean>|undefined;
   let tail=Promise.resolve();
@@ -42,10 +51,10 @@ export async function serve(profile:Profile,port:number) {
       }
       if (req.url==='/') return send(200,html,'text/html');
       if (req.url==='/app.css') return send(200,css+style,'text/css');
-      if (req.url==='/app.js') return send(200,'('+webClient.toString()+')();','text/javascript');
+      if (req.url==='/app.js') return send(200,'('+webClient.toString()+')('+webSyncClient.toString()+','+scopeEditor.toString()+');','text/javascript');
       return send(404);
     }
-    if (req.method!=='POST' || !['/login','/logout','/check','/read'].includes(req.url??'') || req.headers.origin!==origin ||
+    if (req.method!=='POST' || !['/login','/logout','/check','/read','/sync'].includes(req.url??'') || req.headers.origin!==origin ||
         req.headers['content-type']!=='application/json') return send(403);
     const key=/^Bearer ([a-zA-Z0-9_-]{32,256})$/.exec(req.headers.authorization??'')?.[1];
     if (!key) return send(401);
@@ -58,6 +67,19 @@ export async function serve(profile:Profile,port:number) {
         return session ? send(200,JSON.stringify(session),'application/json') : send(401);
       }
       if (req.url==='/check') return send(await sessions.check(key)?204:401);
+      if(req.url==='/sync'){
+        if(!await sessions.check(key))return send(401);
+        const {name,args}=await message(req,1024*1024);
+        try{
+          const result=await workspaces.run(key,name,args);
+          if(!res.destroyed)send(200,JSON.stringify(result),'application/json');
+        }catch(error){
+          if(error instanceof WebSyncError&&!res.destroyed)
+            return send(error.status,JSON.stringify({message:error.message}),'application/json');
+          throw error;
+        }
+        return;
+      }
       const {name,args}=await message(req);
       // A queued request may lose access both while waiting and while the driver is reading.
       const job=tail.then(async()=>{
@@ -80,9 +102,9 @@ export async function serve(profile:Profile,port:number) {
   if (!address || typeof address==='string') throw Error('无法启动 Web 工作台。');
   origin='http://127.0.0.1:'+address.port;
   console.log(origin);
-  const stop=()=>{server.close();server.closeAllConnections();};
+  const stop=()=>{sessions.close();server.close();server.closeAllConnections();};
   process.once('SIGINT',stop);
   process.once('SIGTERM',stop);
   try { await once(server,'close'); }
-  finally {process.off('SIGINT',stop);process.off('SIGTERM',stop);}
+  finally {sessions.close();process.off('SIGINT',stop);process.off('SIGTERM',stop);}
 }

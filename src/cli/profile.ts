@@ -1,3 +1,4 @@
+import {davLocation} from '../main/sync/transport';
 import { open, stat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { isRecord, readLocalPackage, requireValid } from '../main/tools/localToolPackage';
@@ -11,7 +12,9 @@ import type { ConnectionConfig } from '../shared/types/connection';
 export type Operation = 'schema' | 'rows' | 'summary';
 interface Grant { id:string; name:string; schema?:string; columns:string[]; operations:Operation[] }
 interface Entry { config:ConnectionConfig; tables:Grant[]; driver:'sqlite'|'mysql'|'postgresql' }
+export interface WebSyncPolicy {workspace:string;targets:string[];sources:string[]}
 export interface WebGrant {
+  sync:WebSyncPolicy|null;
   id:string;
   tokenSha256:string;
   expiresAt:string;
@@ -41,9 +44,9 @@ function operations(value:unknown):asserts value is Operation[] {
 
 function webGrants(raw:unknown,entries:Map<string,Entry>):WebGrant[] {
   requireValid(Array.isArray(raw) && raw.length<=128,invalid);
-  const ids=new Set<string>(), tokens=new Set<string>();
+  const workspaces=new Set<string>(), ids=new Set<string>(), tokens=new Set<string>();
   return raw.map(item=>{
-    record(item,['id','tokenSha256','expiresAt','tables']);
+    record(item,['sync','id','tokenSha256','expiresAt','tables']);
     const {id,tokenSha256,expiresAt,tables}=item;
     alias(id);
     requireValid(!ids.has(id) && typeof tokenSha256==='string' && /^[a-f0-9]{64}$/.test(tokenSha256) &&
@@ -51,7 +54,7 @@ function webGrants(raw:unknown,entries:Map<string,Entry>):WebGrant[] {
       new Date(expiresAt).toISOString()===expiresAt && Array.isArray(tables) && tables.length>0,invalid);
     ids.add(id); tokens.add(tokenSha256);
     const seen=new Set<string>();
-    return {id,tokenSha256,expiresAt,tables:tables.map(t=>{
+    const allowed=tables.map(t=>{
       record(t,['connection','table','operations']);
       const {connection,table,operations:ops}=t;
       alias(connection);alias(table);operations(ops);
@@ -60,7 +63,18 @@ function webGrants(raw:unknown,entries:Map<string,Entry>):WebGrant[] {
       requireValid(base && ops.every(op=>base.operations.includes(op)) && !seen.has(key),invalid);
       seen.add(key);
       return {connection,table,operations:ops};
-    })};
+    });
+    const sync=item.sync;
+    if(sync===null)return {id,tokenSha256,expiresAt,tables:allowed,sync:null};
+    record(sync,['workspace','targets','sources']);
+    const {workspace,targets,sources}=sync;
+    alias(workspace);
+    requireValid(!workspaces.has(workspace) && Array.isArray(targets) && targets.length>0 && targets.length<=16 &&
+      new Set(targets).size===targets.length && targets.every(url=>typeof url==='string'&&davLocation(url)===url) &&
+      Array.isArray(sources) && new Set(sources).size===sources.length &&
+      sources.every(key=>allowed.some(t=>t.connection===key)),invalid);
+    workspaces.add(workspace);
+    return {id,tokenSha256,expiresAt,tables:allowed,sync:{workspace,targets,sources}};
   });
 }
 
@@ -99,7 +113,7 @@ export async function openProfile(file:string) {
   const root=dirname(resolve(file));
   const raw=await parseConfig(file).catch(()=>{throw Error(invalid);});
   record(raw,['schemaVersion','connections','webGrants']);
-  requireValid(raw.schemaVersion===2 && Array.isArray(raw.webGrants) && Array.isArray(raw.connections) &&
+  requireValid(raw.schemaVersion===3 && Array.isArray(raw.webGrants) && Array.isArray(raw.connections) &&
     raw.connections.length>=1 && raw.connections.length<=16,invalid);
   const entries=new Map<string,Entry>();
   const packages=new Map<string,{tool:LocalTool; code:Buffer; hash:string}>();
@@ -143,7 +157,7 @@ export async function openProfile(file:string) {
   async function currentWebGrants() {
     const current=await parseConfig(file).catch(()=>{throw Error(invalid);});
     record(current,['schemaVersion','connections','webGrants']);
-    requireValid(current.schemaVersion===2 && JSON.stringify(current.connections)===connectionSnapshot,
+    requireValid(current.schemaVersion===3 && JSON.stringify(current.connections)===connectionSnapshot,
       '独立连接或授权列已变化，请核对配置后重新启动。');
     return webGrants(current.webGrants,entries);
   }
@@ -249,6 +263,15 @@ export async function openProfile(file:string) {
     }
     return {ok:report.every(s=>s.ok),connections:report};
   }
-  return {call,doctor,currentWebGrants,close:()=>{closed=true;return registry.disconnectAll();}};
+  function syncSource(grant:WebGrant,id:string):ConnectionConfig {
+    const entry=entries.get(id);
+    requireValid(entry && grant.sync?.sources.includes(id) && grant.tables.some(t=>t.connection===id),denied);
+    const {config:c}=entry;
+    // Never copy the credential, file, package path or physical table grants.
+    return {id,name:id,type:c.type,env:'local',readOnly:true,connectorId:c.connectorId,connectorSource:'local',
+      host:c.host,port:c.port,database:c.database,username:c.username,connectionTimeoutMs:10000,createdAt:'',updatedAt:'',
+      ssl:{enabled:c.ssl.enabled,rejectUnauthorized:true},ssh:{enabled:false,host:'',port:22,username:'',authMethod:'password'}};
+  }
+  return {call,doctor,currentWebGrants,syncSource,close:()=>{closed=true;return registry.disconnectAll();}};
 }
 export type Profile = Awaited<ReturnType<typeof openProfile>>;
