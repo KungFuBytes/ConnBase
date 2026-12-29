@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Plus, X } from 'lucide-react';
+import { Copy, Plus, X } from 'lucide-react';
 import type { ColumnMeta } from '../../../shared/types/database';
 import type { SqlDialect } from '../../../shared/utils/sqlUtils';
 import { buildGridFilter, filterOperators, type ColumnFilter, type FilterGroup } from '../../../shared/utils/gridFilters';
@@ -18,6 +18,7 @@ interface GridFilterProps {
 export function GridFilterDialog({ columns, dialect, initial, currentWhere, onApply, onClose }: GridFilterProps) {
   const blank = (): ColumnFilter => ({ column: columns[0].name, operator: '=', value: '' });
   const [group, setGroup] = useState<FilterGroup>(() => initial ?? { join: 'AND', rules: [blank()] });
+  const [copy, setCopy] = useState<{group: FilterGroup; status: 'pending' | 'copied' | 'failed'}>();
   const join = useRef<HTMLSelectElement>(null);
   const update = (index: number, patch: Partial<ColumnFilter>) => {
     setGroup({ ...group, rules: group.rules.map((rule, i) => i === index ? { ...rule, ...patch } : rule) });
@@ -27,6 +28,21 @@ export function GridFilterDialog({ columns, dialect, initial, currentWhere, onAp
   let error = '';
   try { sql = buildGridFilter(group, columns, dialect); }
   catch (err) { error = formatError(err); }
+  const preview = 'WHERE ' + sql;
+  const copying = copy?.status === 'pending';
+  // An edit creates a different group even when the user retypes the old value.
+  // Keep one clipboard write in flight and only acknowledge its original draft.
+  const feedback = copy?.group === group ? copy.status : undefined;
+  async function copyWhere() {
+    if (copying || error) return;
+    setCopy({group, status: 'pending'});
+    try {
+      await navigator.clipboard.writeText(preview);
+      setCopy({group, status: 'copied'});
+    } catch {
+      setCopy({group, status: 'failed'});
+    }
+  }
 
   return (
     <Dialog open title="组合筛选" onClose={onClose} initialFocusRef={join} width={650}>
@@ -66,7 +82,14 @@ export function GridFilterDialog({ columns, dialect, initial, currentWhere, onAp
             );
           })}
           {error ? <Alert tone="danger">{error}</Alert>
-            : <pre className="font-mono-code text-xs whitespace-pre-wrap break-all text-[var(--cb-secondary)]">WHERE {sql}</pre>}
+            : <pre className="font-mono-code text-xs whitespace-pre-wrap break-all select-text text-[var(--cb-secondary)]">{preview}</pre>}
+          <div className="cbui-row">
+            <Button size="sm" disabled={!!error} busy={copying} onClick={copyWhere}>
+              <Copy size={14} />复制 WHERE
+            </Button>
+            {feedback === 'copied' && <span role="status" className="text-xs text-[var(--cb-secondary)]">已复制 WHERE</span>}
+            {feedback === 'failed' && <span role="alert" className="text-xs text-[var(--cb-danger)]">复制失败，请手动选择上方条件并复制。</span>}
+          </div>
         </div>
       </DialogBody>
       <DialogFooter>
