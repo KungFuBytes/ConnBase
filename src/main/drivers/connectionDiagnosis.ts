@@ -3,6 +3,12 @@ import type { ConnectionConfig, ConnectionDiagnostic, ConnectionStep } from '../
 type Failure = { message: string; diagnostic: ConnectionDiagnostic };
 export function networkFault(code?:string){
   switch(code){
+    case 'TUNNEL_AUTH':return 'HTTP 隧道认证失败，请核对隧道令牌。';
+    case 'TUNNEL_TARGET':return 'HTTP 隧道未接通指定目标，请核对获准的主机和端口。';
+    case 'TUNNEL_TIMEOUT':return 'HTTP 隧道建立超时，请检查服务及其到目标的网络。';
+    case 'TUNNEL_BUSY':return 'HTTP 隧道服务繁忙，请稍后重试。';
+    case 'TUNNEL_CLOSED':return 'HTTP 隧道已关闭，请重新连接。';
+    case 'TUNNEL_PROTOCOL':return '无法建立 HTTP 隧道，请核对 HTTPS 地址、证书和 HTTP/2 支持。';
     case 'PROXY_TARGET':return '代理无法连接指定目标，请核对主机、端口和转发权限。';
     case 'PROXY_AUTH':return '代理拒绝了指定的认证方式或凭据。';
     case 'PROXY_TIMEOUT':return '代理握手超时，请检查网络路径和代理服务。';
@@ -15,6 +21,7 @@ export function networkFault(code?:string){
 const codeSet = new Set([
   'SSH_LISTENER','SSH_PORT_BUSY','SSH_BIND','SSH_LAN_ADDRESS','SSH_LAN_DECLINED',
   'PROXY_TARGET','PROXY_AUTH','PROXY_TIMEOUT','PROXY_CLOSED','PROXY_PROTOCOL',
+  'TUNNEL_AUTH','TUNNEL_TARGET','TUNNEL_TIMEOUT','TUNNEL_BUSY','TUNNEL_CLOSED','TUNNEL_PROTOCOL',
   'PROTOCOL_CONNECTION_LOST','ECONNRESET','EPIPE','ECONNREFUSED','EHOSTUNREACH','ENETUNREACH',
   'ETIMEDOUT','ERR_SOCKET_CONNECTION_TIMEOUT','ENOTFOUND','EAI_AGAIN','ER_ACCESS_DENIED_ERROR',
   'ER_DBACCESS_DENIED_ERROR','ER_BAD_DB_ERROR','ER_CON_COUNT_ERROR','HANDSHAKE_SSL_ERROR',
@@ -60,6 +67,7 @@ export function connectionFailure(error:unknown, step:ConnectionStep, config:Con
   if(code==='SSH_LAN_DECLINED')return fail('forward','本次局域网转发未获确认。','请重新连接并核对设备，或关闭局域网转发。');
   if(code==='SSH_LISTENER')return fail('forward','SSH 端口设置无效。','请检查最后一跳、固定端口和获准设备地址。');
   if(code.startsWith('PROXY_'))return fail('route','代理连接失败。',networkFault(code)!);
+  if(code.startsWith('TUNNEL_'))return fail('route','HTTP 隧道连接失败。',networkFault(code)!);
   if(step==='route' && !code.startsWith('SSH_'))
     return fail('route','网络路由不可用。','请核对路由顺序、环境和配置版本。');
   if(step==='connect'){

@@ -5,6 +5,7 @@ import {once} from 'node:events';
 import type {ActiveSshTunnel} from '../../../sdk/driver';
 import type {NetworkLogin} from '../../shared/types/network';
 import {validEndpoint} from '../storage/networkProfiles';
+import {openHttpTunnel} from './httpTunnel';
 
 export type Endpoint={host:string;port:number};
 type ProxyCode='PROXY_AUTH'|'PROXY_TARGET'|'PROXY_TIMEOUT'|'PROXY_PROTOCOL'|'PROXY_CLOSED';
@@ -109,6 +110,7 @@ function httpConnect(login:NetworkLogin,target:Endpoint,signal:AbortSignal):Prom
 }
 
 export async function connectProxy(login:NetworkLogin,target:Endpoint,timeout:number,signal:AbortSignal){
+  if(login.kind==='http-tunnel')return openHttpTunnel(login,target,timeout,signal);
   if(!validEndpoint(target.host,target.port) || !validEndpoint(login.host,login.port))throw fault('PROXY_TARGET');
   if(!['socks5','http-connect'].includes(login.kind) || !['none','password'].includes(login.auth) ||
     (login.auth==='password' && (!login.username || !login.password)))throw fault('PROXY_PROTOCOL');
@@ -155,6 +157,7 @@ export async function proxyForward(login:NetworkLogin,target:Endpoint,timeout:nu
         }
       };
       remote.once('end',remoteEnd).once('error',remoteEnd);
+      if(login.kind==='http-tunnel')remote.once('close',remoteEnd);
       socket.once('close',()=>remote.destroy());
       remote.once('close',()=>socket.destroy());
       socket.pipe(remote).pipe(socket);

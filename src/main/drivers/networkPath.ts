@@ -1,7 +1,7 @@
 import type {ActiveSshTunnel,CreateSshHub,CreateSshTunnel,SSHConfig,SshHub} from '../../../sdk/driver';
 import type {ConnectorPlugin} from '../../shared/plugins/catalog';
 import type {EnvTag} from '../../shared/types/connection';
-import type {NetworkLogin} from '../../shared/types/network';
+import {allowedHop,type NetworkLogin} from '../../shared/types/network';
 import {validEndpoint,type RouteHop} from '../storage/networkProfiles';
 import {connectProxy,proxyForward,type Endpoint} from './proxyTransport';
 import {SshPool} from './sshPool';
@@ -13,7 +13,7 @@ export interface SshProvider {
 }
 
 function sshLogin(p:NetworkLogin):SSHConfig{
-  if(p.kind!=='ssh'||p.auth==='none')throw Error('无效的 SSH 登录配置。');
+  if(p.kind!=='ssh'||(p.auth!=='password'&&p.auth!=='privateKey'))throw Error('无效的 SSH 登录配置。');
   return {enabled:true,host:p.host,port:p.port,authMethod:p.auth,username:p.username,
     hostFingerprint:p.fingerprint,password:p.password,privateKey:p.privateKey,passphrase:p.passphrase};
 }
@@ -34,7 +34,9 @@ function chain(tunnel:ActiveSshTunnel,up?:ActiveSshTunnel):ActiveSshTunnel{
 /** Each layer sees the next destination only. The connection's own SSH jump, if enabled, is last. */
 export class NetworkPath {
   constructor(private readonly pool:SshPool,private readonly hops:RouteHop[],private readonly env:EnvTag,
-    private readonly timeout:number,private readonly ssh?:SshProvider){}
+    private readonly timeout:number,private readonly ssh?:SshProvider){
+    if(hops.some((hop,index)=>!allowedHop(hop.kind,index)))throw Error('HTTP 隧道只能用作第一跳。');
+  }
 
   private async hub(count:number,login:SSHConfig,timeout:number,signal:AbortSignal):Promise<SshHub>{
     const create=this.ssh?.createSshHub;
@@ -101,6 +103,7 @@ export class NetworkPath {
 
   /** Test a pending profile over the selected prefix, without using the database login. */
   async probe(login:NetworkLogin,target:Endpoint|undefined,signal:AbortSignal){
+    if(!allowedHop(login.kind,this.hops.length))throw Error('HTTP 隧道只能用作第一跳。');
     if(login.kind==='ssh'){
       const hub=await this.hub(this.hops.length,sshLogin(login),this.timeout,signal);
       hub.close();

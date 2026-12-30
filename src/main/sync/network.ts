@@ -1,7 +1,7 @@
 import {isDeepStrictEqual} from 'node:util';
 import type {ConnectionConfig} from '../../shared/types/connection';
 import {CONNECTION_SECRETS} from '../../shared/types/connection';
-import {MAX_ROUTE_LAYERS,type NetworkLogin,type NetworkLayer} from '../../shared/types/network';
+import {allowedHop,MAX_ROUTE_LAYERS,type NetworkLogin,type NetworkLayer} from '../../shared/types/network';
 import type {ProfileItem,SyncScope} from '../../shared/types/sync';
 import type {CryptoStore} from '../security/cryptoStore';
 import {openConnection,sealConnection,viewConnection,type StoredConnection} from '../storage/connectionVault';
@@ -10,7 +10,7 @@ import {ScopeError,selected} from './scope';
 
 export interface PortableProfile extends NetworkLayer {id:string}
 type Login=Partial<Record<typeof CONNECTION_SECRETS[number]|'jumpFingerprint',string>>;
-type HopLogin=Pick<NetworkLogin,'password'|'privateKey'|'passphrase'>;
+type HopLogin=Pick<NetworkLogin,'token'|'password'|'privateKey'|'passphrase'>;
 export interface NetworkData {
   profiles:PortableProfile[];
   routes:Record<string,string[]>;
@@ -83,14 +83,14 @@ export function checkNetwork(data:NetworkData & {connections:ConnectionConfig[]}
   for(const [id,values] of Object.entries(data.profileSecrets)){
     const p=profiles.get(id);
     if(!p||p.auth==='none'||!object(values)||
-      Object.keys(values).some(k=>!['password','privateKey','passphrase'].includes(k))||
+      Object.keys(values).some(k=>!['token','password','privateKey','passphrase'].includes(k))||
       !validSecrets({...p,...values}))bad();
   }
   const connections=new Map(data.connections.map(c=>[c.id,c]));
   for(const [id,path] of Object.entries(data.routes)){
     const c=connections.get(id);
     if(!c||c.route!=='unbound'||!Array.isArray(path)||!path.length||path.length>MAX_ROUTE_LAYERS||
-      new Set(path).size!==path.length||path.some(n=>profiles.get(n)?.env!==c.env))bad();
+      new Set(path).size!==path.length||path.some((n,i)=>profiles.get(n)?.env!==c.env||!allowedHop(profiles.get(n)!.kind,i)))bad();
   }
   for(const [id,login] of Object.entries(data.connectionSecrets)){
     const c=connections.get(id);
@@ -100,8 +100,8 @@ export function checkNetwork(data:NetworkData & {connections:ConnectionConfig[]}
 }
 
 export function readHop(crypto:CryptoStore,row:StoredProfile):HopLogin{
-  const {password,privateKey,passphrase}=openProfile(crypto,row);
-  return { ...(password?{password}:{}),...(privateKey?{privateKey}:{}),...(passphrase!==undefined?{passphrase}:{}) };
+  const {token,password,privateKey,passphrase}=openProfile(crypto,row);
+  return { ...(token?{token}:{}),...(password?{password}:{}),...(privateKey?{privateKey}:{}),...(passphrase!==undefined?{passphrase}:{}) };
 }
 export function readLogin(crypto:CryptoStore,row:StoredConnection):Login{
   if(!loginLabel(row.config,row.credentials))throw new ScopeError();
@@ -154,10 +154,14 @@ export function projectNetwork(data:NetworkData,scope:SyncScope,connections:Map<
   return result;
 }
 
+export function networkLoginLabel(auth:NetworkLayer['auth']){
+  return auth==='token'?'隧道令牌':auth==='privateKey'?'私钥':'密码';
+}
+
 export function profileItems(data:NetworkData,local?:StoredProfile[]):ProfileItem[]{
   const saved=new Set(local?.filter(p=>p.credential).map(p=>p.id));
   return data.profiles.map(({id,name,env,kind,host,port,auth,fingerprint})=>({
     id,name,env,kind,host,port,auth,fingerprint,
-    login:saved.has(id)||Object.hasOwn(data.profileSecrets,id)?(auth==='privateKey'?'私钥':'密码'):undefined
+    login:saved.has(id)||Object.hasOwn(data.profileSecrets,id)?networkLoginLabel(auth):undefined
   }));
 }

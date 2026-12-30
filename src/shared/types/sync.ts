@@ -1,4 +1,4 @@
-import type {NetworkKind} from './network';
+import type {NetworkKind,NetworkLayer} from './network';
 import type {AppSettings} from './workspace';
 
 export const preferenceKeys=['theme','sidebarWidth','fontSize','defaultPageSize','pluginLocale'] as const;
@@ -60,7 +60,7 @@ export interface ProfileItem {
   kind:NetworkKind;
   host:string;
   port:number;
-  auth:'none'|'password'|'privateKey';
+  auth:NetworkLayer['auth'];
   fingerprint?:string;
   login?:string;
 }

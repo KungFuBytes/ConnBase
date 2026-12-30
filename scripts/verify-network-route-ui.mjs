@@ -1,4 +1,4 @@
-// Only disposable MySQL, SSH, SOCKS5, CONNECT and desktop profiles on loopback.
+// Only disposable MySQL, SSH, SOCKS5, CONNECT, HTTP tunnel and desktop profiles on loopback.
 import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,rm} from 'node:fs/promises';
@@ -11,6 +11,9 @@ import offlineProfile from '../dist-fixtures/offline-profile.cjs';
 import {startIsolatedMysql} from '../tests/fixtures/isolatedMysql.mjs';
 import {startJumpHost} from '../tests/fixtures/jumpHost.mjs';
 import {startProxy} from '../tests/fixtures/networkProxy.mjs';
+import {startTestTunnel} from './fixtures/httpTunnel.mjs';
+
+const tunnelMode=process.argv.includes('--http-tunnel');
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const exe=process.env.CONNBASE_TEST_EXE;
@@ -69,12 +72,12 @@ async function install(){
   await page.locator('.cb-engines [data-connector="drivers.mysql"]').waitFor();
 }
 
-async function database(name,host,login){
+async function database(name,host,login,port=3306){
   await page.locator('.cb-engines [data-connector="drivers.mysql"]').click();
   const input=text=>page.locator('label').filter({hasText:text}).locator('..').locator('input');
   await input('连接名称').fill(name);
   await input('主机地址').fill(host);
-  await input('端口').fill('3306');
+  await input('端口').fill(String(port));
   await field('用户名').fill(login.user);
   await page.locator('input[type="password"]').fill(login.password);
   await input('默认数据库').fill(login.database);
@@ -92,9 +95,29 @@ async function layer(name,kind,login,target,fingerprint){
   await entry('网络类型').selectOption(kind);
   await entry('服务地址').fill(login.host);
   await entry('服务端口').fill(String(login.port));
-  if(!fingerprint)await entry('登录方式').selectOption('password');
-  await entry('登录用户').fill(login.username);
-  await entry('登录密码').fill(login.password);
+  if(kind==='http-tunnel'){
+    const secret=entry('隧道令牌');
+    assert.equal(await secret.getAttribute('type'),'password');
+    await secret.fill('invalid');
+    assert.equal(await secret.getAttribute('aria-invalid'),'true');
+    await dialog.getByRole('alert').filter({hasText:'请输入 64 位令牌'}).waitFor();
+    await secret.fill(login.token);
+    await entry('服务地址').fill('different.test');
+    assert.equal(await secret.inputValue(),'');
+    await entry('服务地址').fill(login.host);
+    assert.ok(await button('测试此跳',dialog).isDisabled()&&await button('保存并加入路由',dialog).isDisabled());
+    await secret.fill((login.token[0]==='0'?'1':'0')+login.token.slice(1));
+    await click('测试此跳',dialog);
+    await dialog.getByText(/HTTP 隧道认证失败/).waitFor();
+    await secret.fill(login.token);
+    await entry('测试目标主机').fill('wrong.invalid');
+    await click('测试此跳',dialog);
+    await dialog.getByText(/HTTP 隧道未接通指定目标/).waitFor();
+  }else{
+    if(!fingerprint)await entry('登录方式').selectOption('password');
+    await entry('登录用户').fill(login.username);
+    await entry('登录密码').fill(login.password);
+  }
   if(target){
     await entry('测试目标主机').fill(target.host);
     await entry('测试目标端口').fill(String(target.port));
@@ -106,13 +129,19 @@ async function layer(name,kind,login,target,fingerprint){
     await click('指纹一致，信任此跳',dialog);
     await click('测试此跳',dialog);
     await dialog.getByText('SSH 身份与登录验证通过。',{exact:true}).waitFor();
+  }else if(kind==='http-tunnel'){
+    await dialog.getByText('HTTP 隧道已连通获准目标。',{exact:true}).waitFor();
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+2));
+    await dialog.screenshot({path:join(evidence,name==='独立入口'?'single.png':'tunnel.png'),animations:'disabled',scale:'css',maskColor:'#8492a6',
+      mask:[entry('隧道令牌'),entry('测试目标端口'),entry('服务端口')]});
+    console.log('PASS malformed token blocked locally, wrong token and mismatched target refused, HTTPS target confirmed');
   }else await dialog.getByText('代理已连通测试目标。',{exact:true}).waitFor();
   await click('保存并加入路由',dialog);
   await dialog.waitFor({state:'hidden'});
   await page.getByRole('listitem').filter({hasText:name}).first().waitFor();
 }
 
-async function query(name){
+async function query(name,count=4){
   await button('已连接',row(name)).waitFor();
   const result=await page.evaluate(async name=>{
     const {connections,sql}=window.nexusApi;
@@ -123,7 +152,7 @@ async function query(name){
       server:state.serverVersion,readOnly:c.readOnly};
   },name);
   assert.match(result.server,/MySQL 8\./);
-  assert.ok(result.row===37 && result.ssh && result.readOnly && result.count===4);
+  assert.ok(result.row===37 && result.ssh===(count===4) && result.readOnly && result.count===count);
 }
 async function shot(name){
   const dialog=page.getByRole('dialog');
@@ -149,6 +178,7 @@ async function migrate(names,originals,first,last){
   const inspect=async()=>{
     const options=await desktop.evaluate(()=>globalThis.syncApproval);
     assert.ok(options?.message.includes('6 项登录凭据'));
+    assert.equal(options.detail.includes('1 项 HTTP 隧道令牌'),tunnelMode);
     assert.ok(secrets.every(s=>!JSON.stringify(options).includes(s)));
   };
   const enter=async(send)=>{
@@ -159,7 +189,7 @@ async function migrate(names,originals,first,last){
   };
   const selectLogins=async(send)=>{
     await dialog().locator('summary').filter({hasText:'登录凭据'}).click();
-    const box=text=>dialog().getByRole('checkbox',{name:new RegExp(text+' · 密码')});
+    const box=text=>dialog().getByRole('checkbox',{name:new RegExp(text+' · '+(tunnelMode&&text===names[0]?'隧道令牌':'密码'))});
     assert.ok(await box('路由一').isDisabled());
     for(const name of names){
       assert.ok(!await box(name).isChecked());
@@ -193,6 +223,7 @@ async function migrate(names,originals,first,last){
   await click('选择文件并预览');
   await dialog().getByText('查看快照中的连接和 SQL 标题').click();
   assert.ok((await dialog().innerText()).includes(names.join(' → ')));
+  assert.equal((await dialog().innerText()).includes(' · 隧道令牌'),tunnelMode);
   await shot('save-review');
   await click('确认保存');
   await dialog().waitFor({state:'hidden'});
@@ -220,6 +251,7 @@ async function migrate(names,originals,first,last){
   await dialog().getByText('将恢复 6 项登录凭据').waitFor();
   const review=await dialog().innerText();
   assert.ok([first.fingerprint,last.fingerprint].every(s=>review.includes(s)));
+  assert.equal(review.includes(' · 隧道令牌'),tunnelMode);
   assert.ok(secrets.every(s=>!review.includes(s)));
   await dialog().getByText('请通过可信渠道核对 SSH 主机指纹').scrollIntoViewIfNeeded();
   await shot('restore-review');
@@ -252,25 +284,81 @@ async function migrate(names,originals,first,last){
   console.log('PASS rejected trust left copy empty, both pins reviewed, new local references, no automatic connection, restart and two real MySQL 8 queries over restored shared route');
 }
 
+// No previous session, no SSH jump and no proxy. Confirm a wrong certificate fails before credentials are usable.
+async function directDatabase(mysql){
+  const work=join(profile,'direct');
+  await mkdir(work);
+  offlineProfile.createOfflineProfile(work);
+  const gateway=await own(startTestTunnel(profile,mysql.limited,env));
+  const {host,port}=mysql.limited;
+  const probe=async draft=>page.evaluate(({draft,target})=>window.nexusApi.connections.probeNetwork(
+    crypto.randomUUID(),{draft:{...draft,name:'入口',kind:'http-tunnel',auth:'token',env:'local',username:''},target}),
+    {draft,target:{host,port}});
+  secrets.push(gateway.draft.token);
+  delete env.NODE_EXTRA_CA_CERTS;
+  await start(work);
+  const untrusted=await probe(gateway.draft);
+  assert.ok(!untrusted.success&&untrusted.message.includes('证书'));
+  await desktop.close();
+  env.NODE_EXTRA_CA_CERTS=gateway.ca;
+  await start(work);
+  await install();
+  const label='隧道直达';
+  await database(label,host,mysql.limited,port);
+  await layer('独立入口','http-tunnel',gateway.draft,{host,port});
+  await click('测试连接');
+  await page.getByText(/连接测试通过/).waitFor();
+  await click('保存并连接');
+  await query(label,1);
+  const original={...gateway.draft};
+  await gateway.drop();
+  await button('连接',row(label)).waitFor();
+  await gateway.rotate();
+  secrets.push(gateway.draft.token);
+  const stale=await probe(original);
+  assert.ok(!stale.success&&stale.message.includes('认证失败'));
+  assert.ok((await probe(gateway.draft)).success);
+  const blocked=await page.evaluate(async label=>{
+    const {connections}=window.nexusApi;
+    const c=(await connections.list()).connections.find(c=>c.name===label);
+    return connections.connect(c.id);
+  },label);
+  assert.ok(blocked.status==='error'&&blocked.diagnostic?.code==='TUNNEL_AUTH');
+  assert.ok(secrets.every(s=>!JSON.stringify([untrusted,stale,blocked]).includes(s)));
+  await desktop.close();
+  await gateway.close();
+  delete env.NODE_EXTRA_CA_CERTS;
+  console.log('PASS untrusted TLS refused, single-hop MySQL 8 read-only query, disconnect, old login rejected after rotation, new token accepted');
+}
+
 try{
   await mkdir(evidence,{recursive:true});
   const mysql=await own(startIsolatedMysql());
+  secrets.push(mysql.limited.password);
+  if(tunnelMode)await directDatabase(mysql);
   const last=await own(startJumpHost(mysql.limited.port));
   const inner=await own(startProxy('socks5',last.config.port));
   const first=await own(startJumpHost(inner.draft.port,{destination:inner.draft}));
-  const outer=await own(startProxy('http-connect',first.config.port));
-  secrets.push(mysql.limited.password,last.config.password,inner.draft.password,first.config.password,outer.draft.password);
+  const outer=await own(tunnelMode?startTestTunnel(profile,first.config,env):startProxy('http-connect',first.config.port));
+  if(tunnelMode)env.NODE_EXTRA_CA_CERTS=outer.ca;
+  secrets.push(last.config.password,inner.draft.password,first.config.password,outer.draft.token??outer.draft.password);
   offlineProfile.createOfflineProfile(profile);
   await start();
   await install();
-  const names=['办公网络','入口跳板机','内网代理','数据中心跳板机'];
+  const names=[tunnelMode?'HTTPS 入口':'办公网络','入口跳板机','内网代理','数据中心跳板机'];
   await database('路由一','mysql.internal.test',mysql.limited);
-  await layer(names[0],'http-connect',outer.draft,first.config);
+  await layer(names[0],tunnelMode?'http-tunnel':'http-connect',outer.draft,first.config);
   await layer(names[1],'ssh',first.config,null,first.fingerprint);
   await layer(names[2],'socks5',inner.draft,last.config);
   await layer(names[3],'ssh',last.config,null,last.fingerprint);
-  await button('第 2 跳上移').press('Enter');
-  await button('第 1 跳下移').press('Enter');
+  if(tunnelMode){
+    assert.ok(await button('第 2 跳上移').isDisabled()&&await button('第 1 跳下移').isDisabled());
+    await button('第 3 跳上移').press('Enter');
+    await button('第 2 跳下移').press('Enter');
+  }else{
+    await button('第 2 跳上移').press('Enter');
+    await button('第 1 跳下移').press('Enter');
+  }
   await shot('light');
   await click('测试连接');
   await page.getByText(/连接测试通过/).waitFor();
@@ -293,10 +381,11 @@ try{
   assert.ok(secrets.every(s=>!JSON.stringify(profiles).includes(s)));
   const disk=await readFile(join(profile,'nexusdb-store.json'),'utf8');
   assert.ok(secrets.every(s=>!disk.includes(s)));
-  outer.drop();
+  await outer.drop();
   for(const name of ['路由一','路由二'])await button('连接',row(name)).waitFor();
   console.log('PASS two simultaneous SQL sessions, both SSH logins reused, upstream loss clears both sessions');
   await desktop.close();
+  if(tunnelMode)await outer.start();
   await start();
   for(const name of ['路由一','路由二']){
     await click('连接',row(name));

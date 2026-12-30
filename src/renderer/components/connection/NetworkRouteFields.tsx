@@ -1,13 +1,13 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {ArrowDown,ArrowUp} from 'lucide-react';
 import {ENV_META,type ConnectionConfig,type NetworkRef,type NetworkRoute} from '../../../shared/types/connection';
-import {MAX_ROUTE_LAYERS,type NetworkDraft,type NetworkLogin,type NetworkProfile,type NetworkResult} from '../../../shared/types/network';
+import {allowedHop,validTunnelToken,MAX_ROUTE_LAYERS,type NetworkDraft,type NetworkLogin,type NetworkProfile,type NetworkResult} from '../../../shared/types/network';
 import {Alert,Button,Dialog,DialogBody,DialogFooter,Field,Input,Select,Textarea} from '../../design-system';
 import {getApi,isElectronAvailable} from '../../services/api';
 import {formatError} from '../../../shared/utils/formatters';
 
-const labels={socks5:'SOCKS5','http-connect':'HTTP CONNECT',ssh:'SSH'};
-const ports={socks5:1080,'http-connect':8080,ssh:22};
+const labels={socks5:'SOCKS5','http-connect':'HTTP CONNECT','http-tunnel':'HTTP 隧道',ssh:'SSH'};
+const ports={socks5:1080,'http-connect':8080,'http-tunnel':443,ssh:22};
 const refOf=({id,revision}:NetworkRef)=>({id,revision});
 const hostOf=(p:{host:string;port:number})=>(p.host.includes(':')?'['+p.host+']':p.host)+':'+p.port;
 
@@ -30,6 +30,7 @@ export function useNetworkProfiles(form:ConnectionConfig,sshReady:boolean){
   const issue=form.route==='unbound'?'原连接需要网络路由。请重新添加各跳，或明确移除路由。':
     !route.length?'':!loaded?'正在读取网络配置…':error?error:
     hops.some(p=>!p)?'路由中的网络配置已变化或跨环境，请重新选择。':
+    hops.some((p,i)=>p&&!allowedHop(p.kind,i))?'HTTP 隧道只能用作第一跳。':
     !sshReady && hops.some(p=>p?.kind==='ssh')?'请启用一个支持共享跳板机的 SSH 连接器。':'';
   return {profiles,route,hops,issue,error,refresh};
 }
@@ -59,8 +60,9 @@ function NetworkEditor({form,profile,prefix,sshReady,saved,close}:EditorProps){
   const pending=useRef<string|undefined>(undefined);
   const nameRef=useRef<HTMLInputElement>(null);
   const ssh=draft.kind==='ssh';
-  const canTest=!!draft.host.trim() && draft.port>0 && draft.port<=65535 &&
-    (draft.auth==='none'||(!!draft.username.trim() && (draft.auth==='password'?!!draft.password:!!draft.privateKey?.trim()))) &&
+  const tunnel=draft.kind==='http-tunnel';
+  const canTest=allowedHop(draft.kind,prefix.length) && !!draft.host.trim() && draft.port>0 && draft.port<=65535 &&
+    (tunnel?validTunnelToken(draft.token):draft.auth==='none'||(!!draft.username.trim() && (draft.auth==='password'?!!draft.password:!!draft.privateKey?.trim()))) &&
     (!ssh || sshReady);
   const edit=(patch:Partial<NetworkLogin>)=>{
     setResult(undefined);
@@ -106,19 +108,25 @@ function NetworkEditor({form,profile,prefix,sshReady,saved,close}:EditorProps){
         <Field label="网络类型">
           <Select value={draft.kind} onChange={e=>{
             const kind=e.target.value as NetworkLogin['kind'];
-            edit({kind,auth:kind==='ssh'?'password':'none',port:ports[kind],username:'',
+            edit({kind,token:undefined,auth:kind==='http-tunnel'?'token':kind==='ssh'?'password':'none',port:ports[kind],username:'',
               password:undefined,privateKey:undefined,passphrase:undefined,fingerprint:undefined});
           }}>
             <option value="socks5">SOCKS5</option>
             <option value="http-connect">HTTP CONNECT</option>
+            <option value="http-tunnel" disabled={prefix.length>0}>HTTP 隧道（仅第一跳）</option>
             <option value="ssh">SSH</option>
           </Select>
         </Field>
         <Field label="服务地址"><Input value={draft.host} autoComplete="off" placeholder="主机名或 IP"
-          onChange={e=>edit({host:e.target.value,fingerprint:undefined})} /></Field>
+          onChange={e=>edit({host:e.target.value,fingerprint:undefined,token:undefined})} /></Field>
         <Field label="服务端口"><Input type="number" min={1} max={65535} value={draft.port||''}
-          onChange={e=>edit({port:Number(e.target.value),fingerprint:undefined})} /></Field>
-        <Field label="登录方式">
+          onChange={e=>edit({port:Number(e.target.value),fingerprint:undefined,token:undefined})} /></Field>
+        {tunnel?<Field className="col-span-2" label="隧道令牌"
+          error={draft.token&&!validTunnelToken(draft.token)?'请输入 64 位令牌，仅含数字和小写字母 a 至 f。':undefined}
+          hint="服务地址只填主机名或 IP。服务须支持 HTTPS 和 HTTP/2，目标须与管理员配置一致。">
+          <Input type="password" value={draft.token??''} autoComplete="new-password" spellCheck={false}
+            placeholder={profile?'保存时需重新填写':'64 位小写十六进制令牌'} onChange={e=>edit({token:e.target.value})} />
+        </Field>:<Field label="登录方式">
           <Select value={draft.auth} onChange={e=>{
             const auth=e.target.value as NetworkDraft['auth'];
             edit({auth,username:auth==='none'?'':draft.username,password:undefined,privateKey:undefined,passphrase:undefined});
@@ -127,8 +135,8 @@ function NetworkEditor({form,profile,prefix,sshReady,saved,close}:EditorProps){
             <option value="password">用户名和密码</option>
             {ssh && <option value="privateKey">私钥</option>}
           </Select>
-        </Field>
-        {draft.auth!=='none' && <Field label="登录用户"><Input value={draft.username} autoComplete="off"
+        </Field>}
+        {!tunnel && draft.auth!=='none' && <Field label="登录用户"><Input value={draft.username} autoComplete="off"
           onChange={e=>edit({username:e.target.value})} /></Field>}
         {draft.auth==='password' && <Field className="col-span-2" label="登录密码"
           hint={ssh?undefined:'代理认证本身不加密。只在可信网络或加密隧道中使用。'}>
@@ -189,9 +197,13 @@ export function NetworkRouteFields({form,change,state,sshReady}:{
   const [failure,setFailure]=useState('');
   const selected=profiles.find(p=>p.id===selection);
   const canAdd=route.length<MAX_ROUTE_LAYERS;
-  const append=(p:NetworkProfile)=>change([...route,refOf(p)]);
+  const canAppend=(p:NetworkProfile)=>canAdd&&p.ready&&allowedHop(p.kind,route.length)&&!route.some(r=>r.id===p.id);
+  const append=(p:NetworkProfile)=>{if(canAppend(p))change([...route,refOf(p)]);};
   const index=edit && edit!=='new'?route.findIndex(r=>r.id===edit.id):-1;
+  const movable=(i:number,to:number)=>to>=0&&to<route.length&&
+    (i!==0&&to!==0||profiles.find(p=>p.id===route[0].id)?.kind!=='http-tunnel');
   const move=(from:number,to:number)=>{
+    if(!movable(from,to))return;
     const next=route.slice();
     next.splice(to,0,...next.splice(from,1));
     change(next);
@@ -231,13 +243,13 @@ export function NetworkRouteFields({form,change,state,sshReady}:{
               {row && <p className="text-xs">{labels[row.kind]} · {hostOf(row)}{!hops[i]?' · 需重新选择':''}</p>}
             </div>
             <div className="shrink-0 flex items-center gap-1">
-              <Button variant="ghost" size="sm" aria-label={'第 '+(i+1)+' 跳上移'} disabled={i===0} onClick={()=>move(i,i-1)}>
+              <Button variant="ghost" size="sm" aria-label={'第 '+(i+1)+' 跳上移'} disabled={!movable(i,i-1)} onClick={()=>move(i,i-1)}>
                 <ArrowUp size={14} />
               </Button>
-              <Button variant="ghost" size="sm" aria-label={'第 '+(i+1)+' 跳下移'} disabled={i===route.length-1} onClick={()=>move(i,i+1)}>
+              <Button variant="ghost" size="sm" aria-label={'第 '+(i+1)+' 跳下移'} disabled={!movable(i,i+1)} onClick={()=>move(i,i+1)}>
                 <ArrowDown size={14} />
               </Button>
-              {row && !hops[i] && row.ready?<Button size="sm" onClick={()=>change(route.map((r,j)=>i===j?refOf(row):r))}>重新选择</Button>:
+              {row && !hops[i] && row.ready && allowedHop(row.kind,i)?<Button size="sm" onClick={()=>change(route.map((r,j)=>i===j?refOf(row):r))}>重新选择</Button>:
                 row && <Button size="sm" onClick={()=>setEdit(row)}>编辑</Button>}
               <Button size="sm" variant="ghost" onClick={()=>{
                 const next=route.filter(r=>r.id!==ref.id);
@@ -253,12 +265,12 @@ export function NetworkRouteFields({form,change,state,sshReady}:{
           <option value="">选择已有配置</option>
           {profiles.map(p=><option key={p.id} value={p.id}>{p.name} · {labels[p.kind]}{!p.ready?' · 需填写凭据':''}</option>)}
         </Select>
-        <Button disabled={!canAdd||!selected?.ready||route.some(r=>r.id===selection)}
+        <Button disabled={!selected||!canAppend(selected)}
           onClick={()=>{if(selected)append(selected);setSelection('');setRemove(undefined);}}>加入路由</Button>
         <Button disabled={!canAdd} onClick={()=>setEdit('new')}>新建配置</Button>
       </div>
       {selected && <div className="flex flex-wrap gap-2 items-center">
-        <span className="break-all min-w-0 flex-1">{hostOf(selected)} · {selected.uses} 条引用</span>
+        <span className="break-all min-w-0 flex-1">{hostOf(selected)} · {selected.uses} 条引用{!allowedHop(selected.kind,route.length)&&!route.some(p=>p.id===selected.id)&&' · 仅可作为第一跳'}</span>
         <Button size="sm" onClick={()=>setEdit(selected)}>编辑配置</Button>
         {remove===selected?<><Button size="sm" onClick={()=>setRemove(undefined)}>取消删除</Button>
           <Button size="sm" variant="danger" onClick={()=>void erase(selected)}>确认删除配置</Button></>:
@@ -271,6 +283,6 @@ export function NetworkRouteFields({form,change,state,sshReady}:{
       {form.ssh.enabled && <>最后通过 SSH 跳板机 {hostOf(form.ssh)} · </>}目标 {hostOf(form)}
     </p>
     {edit && <NetworkEditor profile={edit==='new'?undefined:edit} form={form} sshReady={sshReady}
-      prefix={index>=0?route.slice(0,index):route} saved={p=>void saved(p)} close={()=>setEdit(undefined)}/>}
+      prefix={index>=0?route.slice(0,index):edit!=='new'&&edit.kind==='http-tunnel'?[]:route} saved={p=>void saved(p)} close={()=>setEdit(undefined)}/>}
   </div>;
 }

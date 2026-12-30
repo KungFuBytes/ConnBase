@@ -30,6 +30,7 @@ export function registerWorkspaceSync(store:AppStore,access:WorkspaceAccess,onSe
       (send?'保存到 ':'读取自 ')+review.location,
       send?'知道同步口令并持有快照的人可以读取这些内容。':'只恢复自己信任的快照。已有连接及其凭据将保留。',
       review.panelCount&&(send?'面板设置值可能含敏感信息。':'已选设置会写入相应插件，替换预览中列出的同名设置。'),
+      review.tunnelCount>0&&('含 '+review.tunnelCount+' 项 HTTP 隧道令牌。请核对预览中的隧道服务地址。'),
       review.serviceCount>0&&(send?'含 '+review.serviceCount+' 项同步服务凭据。持有者可能读写其他文件或片段。':'含 '+review.serviceCount+' 项同步服务凭据。请确认信任预览中列出的服务。不会自动联网。'),
       review.recurring&&'按此次范围定时上传，包含已选设置的新值。登录凭据变更后暂停。',
       pins&&'请先通过可信渠道逐项核对预览中的 SSH 指纹。',

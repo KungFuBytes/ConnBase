@@ -1,10 +1,11 @@
-import {randomUUID} from 'node:crypto';
+import {randomUUID,randomBytes} from 'node:crypto';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {afterEach,beforeEach,expect,it} from 'vitest';
 import {AppStore} from '../src/main/storage/appStore';
 import {SyncService} from '../src/main/sync/service';
+import {sensitiveReview} from '../src/main/sync/review';
 import {decodeSnapshot,encodeSnapshot} from '../src/main/sync/envelope';
 import {allScope,initialScope,type SyncRequest,type SyncScope} from '../src/shared/types/sync';
 import type {ConnectionConfig} from '../src/shared/types/connection';
@@ -275,3 +276,44 @@ it('follows non-sensitive changes on a schedule without opting newly created acc
   expect(accept).toHaveLength(1);
   expect(writes).toBe(2);
 },15000);
+
+it('keeps HTTP tunnel tokens separate, encrypted, and restricted to the first hop',()=>{
+  const token=randomBytes(32).toString('hex');
+  const gateway={kind:'http-tunnel' as const,auth:'token' as const,username:'',name:'隧道',env:'dev' as const,
+    host:'db-access.test',port:443,token};
+  for(const patch of [{token:undefined},{token:token+'\n'},{token:'1234'},{username:'user'},{auth:'none' as const},
+    {host:'https://user@db-access.test'},{host:'db-access.test/path'},{password:'other'},{privateKey:'other'}])
+    expect(()=>source.saveNetworkProfile({...gateway,...patch})).toThrow();
+  expect(()=>source.saveNetworkProfile({...proxy,token})).toThrow();
+  const entry=source.saveNetworkProfile(gateway);
+  const exit=source.listNetworkProfiles().find(p=>p.name===jump.name)!;
+  const route=[ref(entry),ref(exit)];
+  expect(()=>source.saveConnection({...config,id:'reversed',route:route.slice().reverse()})).toThrow(/第一跳/);
+  const saved=source.saveConnection({...config,id:'tunnel',name:'隧道内连接',route});
+  const copy={...scope,connections:[saved.id],profiles:[entry.id,exit.id],connectionSecrets:[saved.id],
+    profileSecrets:[entry.id,exit.id]};
+  const metadata=source.syncSnapshot({...copy,connectionSecrets:[],profileSecrets:[]});
+  for(const value of [entry,saved,source.syncCatalog(),metadata,source.resolveConnection(saved),
+    readFileSync(join(dir,'source','nexusdb-store.json'),'utf8')])expect(JSON.stringify(value)).not.toContain(token);
+  expect(source.syncCatalog().profiles.find(p=>p.id===entry.id)?.login).toBe('隧道令牌');
+  const data=source.syncSnapshot(copy);
+  expect(data.profileSecrets[data.routes.c0[0]]).toEqual({token});
+  for(const direction of ['send','receive'] as const){
+    const review=sensitiveReview(data,request(copy,direction),'local');
+    expect(review.logins.filter(line=>line.endsWith(' · 隧道令牌'))).toHaveLength(1);
+    expect(review.tunnelCount).toBe(1);
+    expect(JSON.stringify(review)).not.toContain(token);
+  }
+  expect(sensitiveReview(metadata,request(copy),'local').tunnelCount).toBe(0);
+  const bad=structuredClone(data);
+  bad.routes.c0.reverse();
+  const before=disk();
+  expect(()=>target.mergeSnapshot(bad)).toThrow();
+  expect(disk()).toEqual(before);
+  target.mergeSnapshot(data);
+  const again=open('target');
+  expect(again.openNetworkRoute(again.getConnections()[0].route,'dev')).toMatchObject([gateway,jump]);
+  expect(disk().toString()).not.toContain(token);
+  again.clearCredentials();
+  expect(()=>again.openNetworkRoute(again.getConnections()[0].route,'dev')).toThrow();
+});

@@ -127,7 +127,8 @@ export class ConnectionRegistry {
       await path.probe(draft,target,controller.signal);
       controller.signal.throwIfAborted();
       if(ssh)this.plugins.requireCurrent(ssh.plugin);
-      return {success:true,message:draft.kind==='ssh'?'SSH 身份与登录验证通过。':'代理已连通测试目标。'};
+      return {success:true,message:draft.kind==='ssh'?'SSH 身份与登录验证通过。':
+        draft.kind==='http-tunnel'?'HTTP 隧道已连通获准目标。':'代理已连通测试目标。'};
     }catch(error){
       if(controller.signal.aborted)return {success:false,message:'已取消网络测试。'};
       const {code,fingerprint}=(error??{}) as {code?:string;fingerprint?:string};
