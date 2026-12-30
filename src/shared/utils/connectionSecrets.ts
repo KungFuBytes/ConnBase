@@ -1,4 +1,5 @@
 import type { ConnectionConfig, ConnectionSecret } from '../types/connection';
+import {sameRoute} from '../types/network';
 
 function changes(previous: ConnectionConfig, draft: ConnectionConfig) {
   const a = previous.ssh;
@@ -7,13 +8,17 @@ function changes(previous: ConnectionConfig, draft: ConnectionConfig) {
   const next = draft.ssl;
   const driver = previous.type !== draft.type || previous.connectorId !== draft.connectorId ||
     previous.connectorSource !== draft.connectorSource;
-  const jump = a.enabled !== b.enabled || a.host !== b.host || a.port !== b.port ||
-    a.username !== b.username || a.hostFingerprint !== b.hostFingerprint;
+  const routeChanged=!sameRoute(previous.route,draft.route);
+  const jump = routeChanged || a.enabled !== b.enabled || a.host !== b.host || a.port !== b.port ||
+    a.username !== b.username || a.hostFingerprint !== b.hostFingerprint || a.sharedFrom !== b.sharedFrom;
   const tunnel = a.enabled || b.enabled;
   const uri = !!draft.uri || (previous.savedSecrets?.includes('uri') && !draft.savedSecrets?.includes('uri'));
   const tls = first.enabled && (!next.enabled || (first.rejectUnauthorized && !next.rejectUnauthorized) ||
     (first.caPath ?? '') !== (next.caPath ?? ''));
-  const target = driver || (tunnel && jump) || tls || uri || previous.host !== draft.host ||
+  const options=new Set([...Object.keys(previous.driverOptions??{}),...Object.keys(draft.driverOptions??{})]);
+  const changedOptions=Array.from(options).some(k=>previous.driverOptions?.[k]!==draft.driverOptions?.[k]);
+  const target = routeChanged || driver || changedOptions || (previous.filePath??'')!==(draft.filePath??'') ||
+    (tunnel && jump) || tls || uri || previous.host !== draft.host ||
     previous.port !== draft.port || (previous.username ?? '') !== (draft.username ?? '') ||
     (previous.authSource ?? '') !== (draft.authSource ?? '');
   return { target, jump: driver || jump };

@@ -1,6 +1,8 @@
+import {fileTab,defaultFiles} from '../workbench/fileTab';
 import React from 'react';
 import {
   Braces,
+  Blocks,
   Code2,
   FolderOpen,
   KeyRound,
@@ -15,11 +17,13 @@ import {
 } from 'lucide-react';
 import type { TabKind } from '../../../shared/types/workspace';
 import { isSqlDb } from '../../../shared/utils/sqlUtils';
-import { useAppStore } from '../../store/useAppStore';
+import { continueWorkspaceClose, pendingSqlDraft, useAppStore } from '../../store/useAppStore';
 import { DbIcon } from '../common/DbIcon';
 
-function TabKindIcon({ kind }: { kind: TabKind }) {
+function TabKindIcon({ kind }: { kind: TabKind|'plugin'|'standalone-files' }) {
   switch (kind) {
+    case 'plugin':
+      return <Blocks className="w-4 h-4 text-[var(--cb-accent)] shrink-0"/>;
     case 'binlog':
       return <SearchCode className="w-4 h-4 text-teal-500 shrink-0" />;
     case 'sql-query':
@@ -38,6 +42,8 @@ function TabKindIcon({ kind }: { kind: TabKind }) {
       return <SearchCode className="w-3.5 h-3.5 text-cyan-400 shrink-0" />;
     case 'ssh-terminal':
       return <Terminal className="w-3.5 h-3.5 text-purple-400 shrink-0" />;
+    case 'virtual-files':
+    case 'standalone-files':
     case 'sftp-browser':
       return <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />;
     case 'ssh-sftp':
@@ -54,17 +60,26 @@ export const TabBar: React.FC = () => {
   const closeTab = useAppStore((s) => s.closeTab);
   const openTab = useAppStore((s) => s.openTab);
   const selectedConnectionId = useAppStore((s) => s.selectedConnectionId);
+  const plugins=useAppStore(s=>s.plugins);
   const connections = useAppStore((s) => s.connections);
   const statuses = useAppStore((s) => s.statuses);
   const sqlTrees = useAppStore((s) => s.sqlTrees);
 
+  const pending = tabs.some(t => t.transactionOpen || pendingSqlDraft(t));
+  React.useLayoutEffect(() => {
+    window.nexusApi?.window.reportGridDrafts(pending);
+  }, [pending]);
+  React.useLayoutEffect(() => window.nexusApi?.window.onReviewGridDrafts(continueWorkspaceClose), []);
+
   if (tabs.length === 0) return null;
 
   const activeConn = connections.find((c) => c.id === selectedConnectionId);
+  const files=activeConn && defaultFiles(activeConn,plugins);
   const canAddQuery = Boolean(activeConn && statuses[activeConn.id]?.status === 'connected');
 
   const handleQuickNewTab = () => {
     if (!activeConn) return;
+    if(files)return void openTab(fileTab(activeConn,files));
     if (isSqlDb(activeConn.type)) {
       const dbName = sqlTrees[activeConn.id]?.databases[0]?.name || activeConn.database;
       openTab(
@@ -131,6 +146,7 @@ export const TabBar: React.FC = () => {
           return (
             <div
               key={tab.id}
+              title={tab.kind==='plugin'?tab.title+' · '+tab.toolId:tab.title}
               onClick={() => setActiveTab(tab.id)}
               className={`group relative h-full flex items-center gap-2 px-3 border-r border-[var(--cb-border)] cursor-pointer select-none max-w-[220px] transition-colors ${
                 isActive
@@ -141,11 +157,16 @@ export const TabBar: React.FC = () => {
               {isActive && (
                 <span className="absolute top-0 left-0 right-0 h-[2px] bg-brand-500" />
               )}
-              <DbIcon type={tab.dbType} size={13} className="shrink-0 opacity-85" />
+              {tab.dbType && <DbIcon type={tab.dbType} size={13} className="shrink-0 opacity-85" />}
               <TabKindIcon kind={tab.kind} />
-              <span className="text-xs font-medium truncate">{tab.title}</span>
+              <button type="button" className="h-full text-xs font-medium truncate" aria-pressed={isActive}
+                aria-label={'切换标签页 '+tab.title} onClick={e=>{e.stopPropagation();setActiveTab(tab.id);}}>
+                {tab.title}
+              </button>
+              {tab.transactionOpen && <span className="text-[10px] text-[var(--cb-warning)]">事务中</span>}
               {tab.dirty && (
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" title="有未提交变更" />
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+                  title={tab.kind === 'sql-query' ? '脚本尚未保存' : '有未提交变更'} />
               )}
               <button
                 onClick={(e) => {
@@ -154,6 +175,7 @@ export const TabBar: React.FC = () => {
                 }}
                 className="ml-1 p-0.5 rounded opacity-60 group-hover:opacity-100 hover:bg-[var(--cb-hover)] text-[var(--cb-secondary)] hover:text-[var(--cb-text)]"
                 title="关闭标签页"
+                aria-label={`关闭标签页 ${tab.title}`}
               >
                 <X className="w-3 h-3" />
               </button>
@@ -165,7 +187,7 @@ export const TabBar: React.FC = () => {
       {canAddQuery && (
         <button
           onClick={handleQuickNewTab}
-          title="新建查询 / 终端标签页"
+          title={files?'浏览文件':'新建查询 / 终端标签页'}
           className="ml-1 p-1.5 rounded text-[var(--cb-muted)] hover:text-[var(--cb-text)] hover:bg-[var(--cb-hover)] transition-colors shrink-0"
         >
           <Plus className="w-3.5 h-3.5" />

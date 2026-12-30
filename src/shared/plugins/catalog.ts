@@ -3,6 +3,7 @@ import { BINLOG_READER } from '../types/binlog';
 import type { ConnectionConfig, DbType } from '../types/connection';
 import type { LocalTool, PluginExtension, DriverDescriptor } from '../types/localTools';
 import { driverLabel } from './labels';
+import { bindingTargets, connectionBindings, toolViews, type ToolBinding } from '../types/localTools';
 
 type ToolRuntime = 'extension' | 'quickjs' | 'binlog-filter';
 
@@ -53,7 +54,7 @@ function installed(item: LocalTool): Plugin {
     const {runtime}=item.extension;
     return runtime.type==='protocol'
       ? {...shared,extension:item.extension,kind:'protocol',runtime:'protocol',defaultPort:runtime.defaultPort}
-      : {...shared,extension:item.extension,kind:'tool',runtime:'extension',capabilities:[]};
+      : {...shared,extension:item.extension,kind:'tool',runtime:'extension',targets:bindingTargets(item.extension),capabilities:[]};
   }
   if (item.connector) return { ...shared, kind:'connector', runtime:'connector', ...item.connector };
   // The manifest validator binds both Binlog runtimes to their exact targets and permissions.
@@ -72,7 +73,7 @@ export function toolRequirements({targets, capabilities}: ToolPlugin): ToolRequi
 
 /** Pure compatibility check. It can also describe disabled providers before activation. */
 export function supportsRequirements(connector: DriverDescriptor, requirements: ToolRequirements): boolean {
-  return requirements.targets.includes(connector.driver)
+  return connector.profile.transport!=='standalone' && requirements.targets.includes(connector.driver)
     && requirements.capabilities.every(capability => connector.profile.capabilities.includes(capability));
 }
 
@@ -80,21 +81,43 @@ export function providesBinlog(connector?: ConnectorPlugin): boolean {
   return !!connector?.available && supportsRequirements(connector, binlogRequirements());
 }
 
-export function matchingConnectors(plugins: Plugin[], tool: ToolPlugin): ConnectorPlugin[] {
-  if (!tool.available) return [];
-  return enabledConnectors(plugins).filter(provider => supportsRequirements(provider, tool));
+export function isBinlogTool(plugin:Plugin|undefined):boolean {
+  return plugin?.kind==='tool' && (plugin.runtime==='binlog-filter'||plugin.runtime==='quickjs');
 }
 
-export function matchingConnections(plugins: Plugin[], tool: ToolPlugin, connections: ConnectionConfig[]): ConnectionConfig[] {
-  const providers = new Set(matchingConnectors(plugins, tool));
+export function boundToolsFor(plugins:Plugin[],config:ConnectionConfig) {
+  const provider=connectorFor(plugins,config);
+  if(!provider?.available)return [];
+  const entries=plugins.flatMap(tool=>{
+    if(tool.kind!=='tool' || !tool.available)return [];
+    const views=toolViews(tool.extension,'workbench');
+    return connectionBindings(tool.extension).filter(role=>supportsRequirements(provider,role))
+      .flatMap(binding=>(views.length?views:[undefined]).map(view=>({
+        tool,binding,workbenchId:view?.id,
+        label:[tool.name,binding.label,views.length>1?view?.label:undefined].filter(Boolean).join(' · '),
+      })));
+  });
+  return entries.map(entry=>entries.some(e=>e!==entry && e.label===entry.label)
+    ?{...entry,label:entry.label+' · '+entry.tool.id}:entry);
+}
+
+export function matchingConnectors(plugins: Plugin[], tool: ToolPlugin,role?:string): ConnectorPlugin[] {
+  if (!tool.available) return [];
+  const roles=connectionBindings(tool.extension);
+  const needs=roles.length?roles.find(r=>r.role===role):role===undefined?tool:undefined;
+  return needs?enabledConnectors(plugins).filter(provider => supportsRequirements(provider, needs)):[];
+}
+
+export function matchingConnections(plugins: Plugin[], tool: ToolPlugin, connections: ConnectionConfig[],role?:string): ConnectionConfig[] {
+  const providers = new Set(matchingConnectors(plugins, tool,role));
   return connections.filter(connection => {
     const provider = connectorFor(plugins, connection);
     return !!provider && providers.has(provider);
   });
 }
 
-function missingProvider(connectors: ConnectorPlugin[], requirements: ToolRequirements): string | undefined {
-  const candidates = connectors.filter(c => requirements.targets.includes(c.driver));
+export function missingProvider(connectors: ConnectorPlugin[], requirements: ToolRequirements): string | undefined {
+  const candidates = connectors.filter(c => c.profile.transport!=='standalone' && requirements.targets.includes(c.driver));
   const compatible = candidates.filter(c => supportsRequirements(c, requirements));
   if (compatible.some(c => c.available)) return;
   const label = requirements.targets.map(driverLabel).join(' 或 ');
@@ -119,6 +142,12 @@ export function pluginCatalog(external: readonly LocalTool[] = []): Plugin[] {
         p.available=false;
         p.reason='需要已启用的独立工具 '+missing.id+' v'+missing.version;
       }
+    } else if (p.runtime==='extension' && p.targets.length) {
+      const missing=missingRoles(providers,connectionBindings(p.extension));
+      if(missing.length){
+        p.reason=missing.map(({binding,reason})=>binding.label+' · '+reason).join('；');
+        p.available=false;
+      }
     } else if (p.targets.length) {
       p.reason = missingProvider(providers, p);
       p.available = !p.reason;
@@ -130,16 +159,32 @@ export function pluginCatalog(external: readonly LocalTool[] = []): Plugin[] {
 /** A pipeline can only call computing plugins from the same channel. No implicit process or connection grants. */
 export function canCompose(step:{id:string;version:string}, item:LocalTool) {
   return item.id===step.id && item.version===step.version && item.enabled &&
-    !appVersionIssue(item.minAppVersion) && item.script==='extension' &&
+    !appVersionIssue(item.minAppVersion) && item.script==='extension' && !connectionBindings(item.extension).length &&
       (item.extension?.runtime.type==='wasm' || item.extension?.runtime.type==='quickjs');
+}
+
+export function missingRoles(connectors:ConnectorPlugin[],bindings:ToolBinding[]) {
+  return bindings.flatMap(binding=>{
+    const reason=missingProvider(connectors,binding);
+    return reason?[{binding,reason}]:[];
+  });
 }
 
 export function isConnector(p: Plugin): p is ConnectorPlugin {
   return p.kind === 'connector';
 }
 
+export function offersConnection(p:Plugin){
+  return p.kind==='protocol' || (p.kind==='connector' && p.profile.transport!=='standalone');
+}
+
+export function independentServices(plugins:Plugin[]){
+  return plugins.flatMap(plugin=>plugin.kind==='connector' && plugin.available
+    ?(plugin.profile.filesystems??[]).filter(f=>f.scope==='standalone').map(provider=>({plugin,provider})):[]);
+}
+
 export function enabledConnectors(plugins: Plugin[]): ConnectorPlugin[] {
-  return plugins.filter(isConnector).filter(p=>p.available);
+  return plugins.filter(isConnector).filter(p=>p.available && p.profile.transport!=='standalone');
 }
 
 export function connectorFields(plugin: ConnectorPlugin) {
@@ -151,7 +196,7 @@ export function connectorFields(plugin: ConnectorPlugin) {
 /** An unavailable connector must not silently fall back to another plugin with the same driver. */
 export function connectorFor(plugins: Plugin[], config: ConnectionConfig): ConnectorPlugin | undefined {
   const plugin = plugins.find(p=>p.id===config.connectorId);
-  if (plugin?.kind !== 'connector' || plugin.driver !== config.type) return;
+  if (plugin?.kind !== 'connector' || plugin.profile.transport==='standalone' || plugin.driver !== config.type) return;
   if (plugin.source !== config.connectorSource) return;
   return plugin;
 }

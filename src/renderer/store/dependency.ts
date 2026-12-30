@@ -1,7 +1,8 @@
 import type { DbType } from '../../shared/types/connection';
 import type { BinlogLocation } from '../../shared/types/workspace';
-import { pluginCatalog, supportsRequirements, type Plugin, type ToolRequirements } from '../../shared/plugins/catalog';
-import type { LocalTool } from '../../shared/types/localTools';
+import type { BinlogTable } from '@workbench/renderer/components/tools/binlogScope';
+import { isBinlogTool, pluginCatalog, supportsRequirements, type Plugin, type ToolRequirements } from '../../shared/plugins/catalog';
+import {connectionBindings,type LocalTool} from '../../shared/types/localTools';
 import type { DesktopPage } from './useAppStore';
 
 export interface DependencyRequest {
@@ -13,7 +14,7 @@ export interface DependencyRequest {
   binlogTool?: boolean;
   reason?: string;
   parentId?: string;
-  binlog?: { connectionId: string; toolId: string; at?: BinlogLocation };
+  binlog?: { connectionId: string; toolId: string; at?: BinlogLocation; target?: BinlogTable };
 }
 export interface DependencyTask extends DependencyRequest {
   back: DesktopPage;
@@ -25,11 +26,11 @@ export function dependencyMatch(request: DependencyRequest, candidate: LocalTool
   if (request.requirements && (!candidate.connector || !supportsRequirements(candidate.connector, request.requirements))) {
     return '此连接器不满足所需能力 ' + request.requirements.capabilities.join('、') + '。';
   }
-  if ((request.binlogTool || request.binlog && !request.driver) && !pluginCatalog([candidate])[0].targets.includes('mysql')) {
+  if ((request.binlogTool || request.binlog && !request.driver) && !isBinlogTool(pluginCatalog([candidate])[0])) {
     return '原任务需要支持 MySQL Binlog 的分析工具。';
   }
   if (request.version && request.version !== candidate.version) return '需要精确版本 v' + request.version;
-  if (request.version && !['quickjs', 'wasm'].includes(candidate.extension?.runtime.type ?? '')) {
+  if (request.version && (connectionBindings(candidate.extension).length || !['quickjs', 'wasm'].includes(candidate.extension?.runtime.type ?? ''))) {
     return '组合工具只能使用独立的 QuickJS 或 WebAssembly 计算工具。';
   }
 }

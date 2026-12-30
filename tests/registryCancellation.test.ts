@@ -1,4 +1,4 @@
-import { attachTestDriver } from './fixtures/connector';
+import { attachTestDriver, mysqlFixtureCapabilities } from './fixtures/connector';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
 import type { ConnectionConfig } from '../src/shared/types/connection';
@@ -6,7 +6,7 @@ import type { ConnectionConfig } from '../src/shared/types/connection';
 // Exercise the actual session registry and plugin host without creating any sockets.
 const mock = vi.hoisted(() => ({ driver: vi.fn(), tunnel: vi.fn() }));
 vi.mock('../src/main/plugins/drivers', () => ({
-  loadDriver: () => ({ createAdapter: mock.driver, createSshTunnel: mock.tunnel }),
+  loadDriver: () => ({ createAdapter: mock.driver, createSshTunnel: mock.tunnel, createSshHub:vi.fn() }),
 }));
 
 function config(id = 'a'): ConnectionConfig {
@@ -20,6 +20,7 @@ function config(id = 'a'): ConnectionConfig {
 const ping = { version: 'fixture', latencyMs: 1 };
 function fixture() {
   const adapter = {
+    capabilities: mysqlFixtureCapabilities(),
     kind: 'sql', connect: vi.fn(async () => undefined), ping: vi.fn(async () => ping),
     disconnect: vi.fn(async () => undefined),
   };
@@ -39,6 +40,12 @@ function pause<T>(result: T) {
 }
 
 let registry: ConnectionRegistry;
+it('rejects a driver whose advertised write protection differs from its signed manifest before dialing', async()=>{
+  const {adapter}=fixture();
+  adapter.capabilities['sql.safe-mutations']=!adapter.capabilities['sql.safe-mutations'];
+  expect((await registry.connect(config())).status).toBe('error');
+  expect(adapter.connect).not.toHaveBeenCalled();
+});
 beforeEach(() => {
   registry = new ConnectionRegistry();
   attachTestDriver(registry,'mysql',true);

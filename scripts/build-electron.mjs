@@ -34,13 +34,17 @@ export async function buildElectron(watch = false) {
     format: 'cjs',
     sourcemap: true,
     external,
+    alias: { '@host':root, '@workbench':path.join(root,'plugins/workbenches/data/src'), '@studio':path.join(root,'plugins/workbenches/data/src') },
     plugins: [aliasPlugin],
     logLevel: 'info',
   };
 
   const mainOpts = {
     ...common,
-    define: { __CONNBASE_UPDATE_ORIGIN__: JSON.stringify(process.env.CONNBASE_UPDATE_ORIGIN || '') },
+    define: {
+      __CONNBASE_UPDATE_ORIGIN__: JSON.stringify(process.env.CONNBASE_UPDATE_ORIGIN || ''),
+      __CONNBASE_DIAGNOSTICS_ORIGIN__: JSON.stringify(process.env.CONNBASE_DIAGNOSTICS_ORIGIN || ''),
+    },
     entryPoints: [path.resolve(root, 'src/main/index.ts')],
     outfile: path.resolve(root, 'dist-electron/main.cjs'),
   };
@@ -51,6 +55,7 @@ export async function buildElectron(watch = false) {
     entryPoints: {
       preload:path.resolve(root,'src/main/preload.ts'),
       'panel-preload':path.resolve(root,'src/main/plugins/panelPreload.ts'),
+      'link-consent':path.resolve(root,'src/main/plugins/linkConsentPreload.ts'),
     },
     outdir:dist, outExtension:{'.js':'.cjs'},
   };
@@ -65,6 +70,7 @@ export async function buildElectron(watch = false) {
 
   const cliOpts = {
     ...common,
+    loader: { '.css': 'text' },
     entryPoints: [path.resolve(root, 'src/cli/index.ts')],
     outfile: path.resolve(root, 'dist-electron/cli.cjs'),
     banner: { js: '#!/usr/bin/env node' },

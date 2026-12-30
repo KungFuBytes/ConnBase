@@ -15,7 +15,7 @@ export function ConnectionFeedback({testing,step,result,trust,configureSsh,copy}
   const tone = testing ? undefined : result?.success ? 'success' : diag?.fingerprint ? 'warning' : 'danger';
   return <Alert tone={tone} className="cb-connection-notice">
     {testing && <div className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin"/>
-      {{plugin:'正在检查连接器…',ssh:'正在连接 SSH 跳板机…',connect:'正在连接数据库服务…',ping:'正在检测服务响应…'}[step]}
+      {{route:'正在连接网络路由…',plugin:'正在检查连接器…',ssh:'正在连接 SSH 跳板机…',connect:'正在连接数据库服务…',ping:'正在检测服务响应…'}[step]}
     </div>}
     {result && <div className="flex gap-2 items-start">
       {result.success ? <CheckCircle2 className="w-4 h-4 shrink-0"/> : <XCircle className="w-4 h-4 shrink-0"/>}

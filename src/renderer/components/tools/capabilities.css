@@ -1,20 +1,20 @@
 /* 1.2 runtime disclosures and authorizations */
 .px-info,.px-actions,.px-workspace {overflow-wrap:anywhere}
 .px-info {display:grid;gap:6px;line-height:1.6;color:var(--cb-secondary);font-size:12px;min-width:0}
-.px-info .ex-tag {max-width:100%}
+.px-info .ex-tag {max-width:100%;overflow-wrap:anywhere}
 .px-info code,.px-actions code {user-select:text;color:var(--cb-text)}
 .px-actions>.cb-row {flex-wrap:wrap;gap:8px;color:var(--cb-secondary);font-size:12px}
 .px-actions button.cbui-button {font-size:12px;padding:0 10px;height:var(--cb-control-sm)}
 .ct-summary>.px-info,.px-actions {margin-top:10px}
 .px-run-access {background:var(--cb-canvas);border-radius:8px;padding:12px 14px;margin:0 0 15px}
 .px-actions p.ct-error {color:color-mix(in srgb,#df5039 75%,var(--cb-text))}
-.px-channel-summary {color:var(--cb-muted)}
+.px-channel-summary {color:var(--cb-muted);overflow-wrap:anywhere}
 .px-channel-summary[data-granted=true],.px-channel span[data-granted=true] {color:var(--cb-success)}
 .px-channels {font-size:var(--cb-font-body);line-height:1.6}
 .px-channel {display:flex;align-items:center;gap:16px;padding:12px 0;border-bottom:1px solid var(--cb-border)}
 .px-channel:first-child {padding-top:0}
 .px-channel>div {flex:1;min-width:0}
-.px-channel b {font-weight:600}
+.px-channel b {font-weight:600;overflow-wrap:anywhere}
 .px-channel span,.px-channel p,.px-channel code,.px-channel-note,.px-bridge-state {font-size:var(--cb-font-sm);color:var(--cb-secondary)}
 .px-channel span {margin-left:10px}
 .px-channel p,.px-channel code {display:block;margin-top:3px}

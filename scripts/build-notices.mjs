@@ -53,21 +53,23 @@ visit(root);
 for (const name of ['quickjs-emscripten-core', '@jitl/quickjs-singlefile-cjs-release-sync', 'tailwindcss']) {
   visit(join(root, 'node_modules', name));
 }
+const core = process.argv.includes('--windows-core');
 const connectors = join(root, 'plugins', 'connectors');
-for (const name of readdirSync(connectors)) {
+for (const name of core ? [] : readdirSync(connectors)) {
   if (name !== 'dameng' && existsSync(join(connectors, name, 'manifest.json'))) visit(join(connectors, name));
 }
 
 const sections = [
   'ConnBase\n\n' + read(root, 'LICENSE'),
-  'Third-party notices for the desktop and bundled plugins\n' +
+  (core ? 'Third-party notices for ConnBase Core\n' : 'Third-party notices for the desktop and bundled plugins\n') +
   'This list includes transitive dependencies, some of which may be unused in this build.\n' +
-  'See LICENSE.electron.txt and LICENSES.chromium.html in the application directory for runtime notices.',
+  (core ? 'See NODE-LICENSE.txt, WebView2-LICENSE.txt and WebView2-NOTICE.txt for runtime notices.'
+    : 'See LICENSE.electron.txt and LICENSES.chromium.html in the application directory for runtime notices.'),
   ...[...notices.keys()].sort().map(title => title + '\n\n' + notices.get(title)),
 ];
 const output = sections.join('\n\n' + '='.repeat(72) + '\n\n') + '\n';
 if (output.includes(root) || output.includes(root.replaceAll('\\', '/'))) throw new Error('Unexpected local build path');
-const destination = join(root, 'dist-electron');
+const destination = core ? join(root,'release/core-win') : join(root, 'dist-electron');
 mkdirSync(destination, { recursive: true });
 writeFileSync(join(destination, 'THIRD-PARTY-NOTICES.txt'), output);
 console.log('Collected license notices for ' + notices.size + ' dependencies.');

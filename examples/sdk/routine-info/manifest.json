@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "1.3",
+  "minAppVersion": "2.0.0-beta.4",
+  "kind": "tool",
+  "id": "example.routine-info",
+  "version": "1.0.1",
+  "name": "例程核对",
+  "author": "ConnBase SDK",
+  "description": "核对函数或存储过程所在的库、命名空间、类型和重载签名。",
+  "targets": ["mysql", "postgresql"],
+  "permissions": ["connections:bind", "schema:read"],
+  "extension": {
+    "runtime": {
+      "type": "quickjs",
+      "entry": "index.mjs",
+      "views": [{ "id": "identity", "slot": "workbench", "label": "例程核对" }],
+      "bindings": [{
+        "role": "routine",
+        "label": "例程",
+        "targets": ["mysql", "postgresql"],
+        "capabilities": ["sql.catalog-search", "sql.routines"],
+        "access": "routine"
+      }]
+    },
+    "ui": false,
+    "ai": false
+  }
+}

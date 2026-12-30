@@ -3,6 +3,7 @@
 import offlineProfile from '../dist-fixtures/offline-profile.cjs';
 import { checkPanelTheme, packPanel } from '../tests/fixtures/panelTheme.mjs';
 import { _electron } from 'playwright';
+import {strFromU8,unzipSync} from 'fflate';
 import { strict as assert } from 'node:assert';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -116,7 +117,7 @@ try {
   assert.equal(await page.locator('[data-plugin]').count(),3);
   await click('启用',card('drivers.mysql'));
   await button('新建连接',card('drivers.mysql')).waitFor();
-  const [panel]=await Promise.all([desktop.waitForEvent('window'),click('打开面板',card('tools.json'))]);
+  const [panel]=await Promise.all([desktop.waitForEvent('window'),click('在独立窗口打开',card('tools.json'))]);
   const frame=panel.frameLocator('iframe');
   const dark = await checkPanelTheme(page,frame,'dark');
   await frame.getByLabel('输入文本',{exact:true}).fill('{"value":42}');
@@ -142,14 +143,18 @@ try {
   console.log('PASS — only user imports persist, enabled state survives restart, JSON panel works');
 
   // Only the OS picker is stubbed. Preview, validation, installation and persistence use the real IPC.
+  const connector=join(project,'examples','optional','postgresql.cbp');
+  const files=unzipSync(await readFile(connector),{filter:file=>file.name==='manifest.json'});
+  const manifest=JSON.parse(strFromU8(files['manifest.json']));
+  assert.equal(manifest.id,id);
   await desktop.evaluate(({ dialog }, path) => {
     dialog.showOpenDialog = async () => ({ canceled:false, filePaths:[path] });
-  }, join(project, 'examples', 'optional', 'postgresql.cbp'));
+  }, connector);
   await click('导入本地插件');
   const review = page.getByRole('dialog');
   await review.getByText('核对连接器与驱动').waitFor();
   assert.match(await review.innerText(), /Postgres/);
-  assert.match(await review.innerText(), /v2\.0\.1/);
+  assert.ok((await review.innerText()).split(/\s+/).includes('v'+manifest.version));
   assert.match(await review.innerText(), /已验签/);
   assert.match(await review.innerText(), /5432/);
   assert.doesNotMatch(await review.innerText(), /筛选条件/);

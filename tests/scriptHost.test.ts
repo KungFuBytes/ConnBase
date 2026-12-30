@@ -9,7 +9,7 @@ import { LocalToolStore } from '../src/main/tools/localTools';
 import { buildToolPackage } from '../src/main/tools/buildPackage';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
 import { ScriptHost } from '../src/main/plugins/scriptHost';
-import { BinlogPlugin } from '../src/main/plugins/binlogPlugin';
+import { BinlogPlugin } from '../plugins/workbenches/data/src/main/plugins/binlogPlugin';
 import { pluginCatalog } from '../src/shared/plugins/catalog';
 import { scriptInput } from '../src/main/plugins/scriptInput';
 import type { ScriptRequest } from '../src/shared/types/pluginScript';
@@ -36,6 +36,33 @@ beforeEach(async ()=>{
   req={id:plugin.id,scriptHash:plugin.scriptHash!,version:plugin.version,requestId:randomUUID(),text:'one two one'};
 });
 afterEach(()=>rmSync(dir,{recursive:true,force:true}));
+
+it('routes workbench input and refuses to impersonate a result view from ordinary runs',async()=>{
+  const review=await tools.preview(join(process.cwd(),'examples/sdk/workbench.cbp'));
+  tools.install(review.token);
+  const tool=tools.list().find(p=>p.id==='example.cell-stats')!;
+  const base={id:tool.id,version:tool.version,scriptHash:tool.scriptHash!,text:'abc\ndef',requestId:randomUUID()};
+  expect((await owner.run({...base,workbenchId:'lines'})).result).toEqual({type:'text',text:'文本行数 2'});
+  expect((await owner.run({...base,workbenchId:'characters'})).result).toEqual({type:'text',text:'字符数 7'});
+  for(const invalid of [{workbenchId:'columns'},{workbenchId:'absent'},{resultViewId:'size'},
+    {view:{id:'size',slot:'result'}},{workbenchId:undefined}]){
+    await expect(owner.run({...base,...invalid})).rejects.toThrow();
+  }
+  await expect(owner.run(base,undefined,{slot:'result',id:'size'})).rejects.toThrow();
+  await expect(owner.run({...base,workbenchId:'lines'},()=>{},{slot:'result',id:'columns'})).rejects.toThrow();
+  await expect(owner.run(base,()=>{},{slot:'task',id:'columns'})).rejects.toThrow();
+  await expect(owner.run(base,()=>{},{slot:'workbench',id:'lines'})).rejects.toThrow();
+  const text=JSON.stringify({kind:'rows',columns:['c1'],rows:[['***']]});
+  expect((await owner.run({...base,text},()=>{},{slot:'result',id:'size'})).result).toEqual({type:'text',text:'1 行，1 列'});
+  const task={slot:'task' as const,id:'report'};
+  const body={kind:'task',source:tool.id,result:{type:'text',text:'字符数 7'}};
+  const report=(value:unknown)=>owner.run({...base,text:JSON.stringify(value)},()=>{},task);
+  expect((await report(body)).result).toEqual({type:'table',columns:['统计项','数量'],rows:[['字符数',7]]});
+  for(const input of [{...body,source:'other'},{...body,result:{type:'json',value:7}},
+    {...body,result:{type:'text',text:7}},{...body,input:'secret'}]){
+    await expect(report(input)).rejects.toThrow(/任务视图输入/);
+  }
+});
 
 it('runs the installed release only and rejects stale references, caller-supplied data and revoked permissions',async()=>{
   expect((await owner.run(req)).result).toEqual({type:'table',columns:['词','次数'],rows:[['one',2],['two',1]]});

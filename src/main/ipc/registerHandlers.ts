@@ -1,50 +1,35 @@
 import fs from 'node:fs';
 import os from 'node:os';
+import { lanAddresses } from '../drivers/sshForward';
+import { forwardIssue } from '../../shared/utils/sshForward';
 import { BrowserWindow, dialog } from 'electron';
 import type { WorkspaceAccess } from '../security/access';
-import type {
-  AgentConfig,
-  AgentRunRequest,
-  McpBridgeConfig,
-  ModelProfile,
-  SystemEnvInfo,
-} from '../../shared/types/agent';
+import type { AgentConfig, AgentReadScope, AgentRunRequest, McpBridgeSettings, McpClientChange, ModelProfile, SystemEnvInfo } from '../../shared/types/agent';
 import type { ConnectionConfig, ConnectionGroup } from '../../shared/types/connection';
-import type {
-  ApplyMutationsRequest,
-  DDLChangeRequest,
-  ErDiagramData,
-  ErEdge,
-  ErTableNode,
-  TableDataRequest,
-} from '../../shared/types/database';
-import type {
-  EsRestRequest,
-  EsSearchRequest,
-  MongoCommandRequest,
-  MongoFindRequest,
-  RedisMutationRequest,
-  RedisScanRequest,
-} from '../../shared/types/nosql';
-import type {
-  AppSettings,
-  ExportRequest,
-  ExportResult,
-  HistoryEntry,
-  ImportRequest,
-  ImportResult,
-  SavedSnippet,
-} from '../../shared/types/workspace';
+import type { AppSettings, HistoryEntry, SavedSnippet } from '../../shared/types/workspace';
 import type { AgentStore } from '../agent/agentStore';
 import { testModelProfile } from '../agent/llmClient';
 import type { AgentOrchestrator } from '../agent/orchestrator';
 import { ConnectionRegistry } from '../drivers/registry';
-import { exportDatasetToFile, importDatasetFromFile } from '../io/importExport';
+import type { NetworkRef } from '../../shared/types/connection';
+import type { NetworkDraft, NetworkProbe } from '../../shared/types/network';
+import type { PanelEvents } from '../plugins/panelEvents';
+import type { PluginSnapshots } from '../plugins/pluginSnapshots';
+import { isProduction } from '../../shared/utils/production';
+import { requireDriverValues } from '../../shared/utils/driverFields';
+import { registerDriverActionHandlers } from './driverActionHandlers';
+import { registerVirtualFiles } from './virtualFiles';
+import { registerConnectionQuestions } from './connectionQuestions';
 import type { LocalBridgeServer } from '../mcp/localBridgeServer';
+import { registerWorkspaceSync } from './workspaceSync';
 import { exportConnections } from '../storage/exportConnection';
 import { AppStore } from '../storage/appStore';
+import { registerDataHandlers } from '@workbench/backend';
 
-export function registerIpcHandlers(params: {
+export interface HostContext {
+  events:PanelEvents;
+  snapshots: PluginSnapshots;
+  onPrivacyChanged: () => void;
   access: WorkspaceAccess;
   getMainWindow: () => BrowserWindow | null;
   store: AppStore;
@@ -52,11 +37,15 @@ export function registerIpcHandlers(params: {
   agentStore: AgentStore;
   orchestrator: AgentOrchestrator;
   mcpBridge: LocalBridgeServer;
-  onThemeChanged: (theme: AppSettings['theme']) => void;
-}): void {
+  onPanelSettingsChanged: (settings: AppSettings) => void;
+  checkPanelDraft: (request:string,id:string)=>void;
+}
+
+export function registerIpcHandlers(params:HostContext): void {
   const { getMainWindow, store, registry, agentStore, orchestrator, mcpBridge } = params;
 
   const { handle } = params.access;
+  const onConnected=registerDataHandlers(params);
 
   handle(
     'window:pickFile',
@@ -145,25 +134,65 @@ export function registerIpcHandlers(params: {
   });
 
   // ─── Connections & Groups ────────────────────────────────────
+  registry.network=store;
+  handle('conn:lanAddresses',()=>lanAddresses());
+  handle('conn:networkProfiles',()=>store.listNetworkProfiles());
+  handle('conn:saveNetworkProfile',(_event,draft:NetworkDraft)=>{
+    if(draft?.replace)registry.requireNetworkIdle(draft.replace.id);
+    return store.saveNetworkProfile(draft);
+  });
+  handle('conn:deleteNetworkProfile',(_event,ref:NetworkRef)=>{
+    registry.requireNetworkIdle(ref.id);
+    store.deleteNetworkProfile(ref);
+  });
+  const networkTests=new Map<number,{id:string;controller:AbortController}>();
+  handle('conn:probeNetwork',async(event,id:string,request:NetworkProbe)=>{
+    const {sender}=event;
+    const key=sender.id;
+    if(!id || typeof id!=='string' || id.length>80 || networkTests.has(key))throw Error('请等待上次网络测试结束。');
+    const controller=new AbortController();
+    const stop=()=>controller.abort();
+    networkTests.set(key,{id,controller});
+    sender.once('destroyed',stop);
+    sender.once('did-start-navigation',stop);
+    try{
+      return await registry.probeNetwork(request,controller);
+    }finally{
+      sender.removeListener('destroyed',stop);
+      sender.removeListener('did-start-navigation',stop);
+      networkTests.delete(key);
+    }
+  });
+  handle('conn:cancelNetwork',({sender},id:string)=>{
+    const test=networkTests.get(sender.id);
+    if(test?.id===id)test?.controller.abort();
+  });
+
   handle('conn:list', () => ({
     connections: store.getConnections(),
     groups: store.getGroups(),
     tagNames: store.getTagNames(),
   }));
 
-  handle('conn:save', async (_e, config: ConnectionConfig, groupName?: string) => {
+  handle('conn:save', async (_e, config: ConnectionConfig, groupName?: string, draftId?:string) => {
+    if(draftId!==undefined)params.checkPanelDraft(draftId,config.id);
     // A changed endpoint must never inherit the old authenticated session.
-    registry.plugins.connector(config);
-    const saved = store.saveConnection(config, groupName);
-    if (config.id) await registry.disconnect(config.id);
+    const fields=registry.plugins.formFields(config);
+    if(config.sshForward){
+      const issue=forwardIssue(config,registry.plugins.connector(config).profile.transport==='file');
+      if(issue)throw Error(issue);
+    }
+    if (config.id) registry.requireTunnelSourceIdle(config.id);
+    const saved = store.saveConnection(config, groupName, fields);
+    if (config.id) await registry.invalidateTunnelSource(config.id);
     return saved;
   });
 
   handle('conn:duplicate', (_e, id: string) => store.duplicateConnection(id));
 
   handle('conn:delete', async (_e, id: string) => {
-    await registry.disconnect(id);
     store.deleteConnection(id);
+    await registry.invalidateTunnelSource(id);
   });
 
   handle('conn:saveGroup', (_e, group: ConnectionGroup) => {
@@ -178,34 +207,63 @@ export function registerIpcHandlers(params: {
     const win=getMainWindow();
     if (win && !win.isDestroyed()) win.webContents.send('conn:tunnelLost',id,connectedAt);
   };
+  registerDriverActionHandlers(params.access,registry,store);
+  registerVirtualFiles(params.access,registry,store);
+  const desktopInput=registerConnectionQuestions(params.access);
   handle('conn:cancelTest', (event,requestId:string)=>{
     if(typeof requestId==='string' && requestId) registry.cancelTest(event.sender.id+'/'+requestId);
   });
-  handle('conn:test', async (event, config: ConnectionConfig, requestId?:string) => {
+  handle('conn:test', async (event, config: ConnectionConfig, requestId?:string,draftId?:string) => {
+    if(draftId!==undefined)params.checkPanelDraft(draftId,config.id);
+    requireDriverValues(registry.plugins.formFields(config),config);
     const prior = store.getConnectionById(config.id);
-    await params.access.confirm(config, config.env === 'prod' || prior?.env === 'prod', true);
+    await params.access.confirm(config, isProduction(config) || isProduction(prior), true);
     if (prior?.updatedAt !== store.getConnectionById(config.id)?.updatedAt) throw new Error('原连接已变化，请重新测试。');
     const resolved = store.resolveConnection(config);
-    if(!requestId) return registry.testConnection(resolved);
+    const input=desktopInput(event);
+    if(!requestId) return registry.testConnection(resolved,{input});
     const sender=event.sender;
     const id=sender.id+'/'+requestId;
     const stop=()=>registry.cancelTest(id);
     sender.once('destroyed',stop);
     try {
-      return await registry.testConnection(resolved, {requestId:id, report:step=>{
+      return await registry.testConnection(resolved, {requestId:id,input, report:step=>{
         if(!sender.isDestroyed()) sender.send('conn:progress',requestId,step);
       }});
     } finally {sender.removeListener('destroyed',stop);}
   });
 
-  handle('conn:connect', async (_e, id: string) => {
+  handle('conn:connect', async (event, id: string) => {
     const config = store.getConnectionById(id);
     if (!config) {
       throw new Error('Connection configuration not found.');
     }
-    await params.access.confirm(config, config.env === 'prod', false);
+    await params.access.confirm(config, isProduction(config), false);
     if (store.getConnectionById(id)?.updatedAt !== config.updatedAt) throw new Error('连接已变化，请重新连接。');
-    return registry.connect(store.resolveConnection(config));
+    const revision = store.connectionRevision(id);
+    const epoch=params.access.epoch;
+    const state = await registry.connect(store.resolveConnection(config),desktopInput(event),async(lan,port,signal)=>{
+      const owner=getMainWindow();
+      const valid=()=>{
+        params.access.requireOpen(epoch);
+        return !!owner&&!owner.isDestroyed()&&owner===getMainWindow()&&event.sender===owner.webContents&&
+          store.connectionRevision(id)===revision&&store.getConnectionById(id)?.updatedAt===config.updatedAt;
+      };
+      if(!owner||!valid())return false;
+      const safe=(s:string)=>s.replace(/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/g,'�');
+      const result=await dialog.showMessageBox(owner,{
+        signal,type:'warning',title:'确认局域网转发',message:'允许 '+lan.peer+' 使用本次 SSH 隧道？',
+        detail:['本机监听 '+lan.address+':'+port,
+          '转发目标 '+safe(config.host)+':'+config.port+' · '+config.env.toUpperCase(),
+          '跳板机 '+safe(config.ssh.host)+':'+config.ssh.port,
+          '仅按来源 IP 限制设备，请核对可信网络。对方需自行登录数据库，工作台的只读限制不适用于外部工具。',
+          '本机到对方的链路不经过 SSH，请在对方客户端校验数据库 TLS。断开此连接或锁定工作台即停止转发。'].join('\n'),
+        buttons:['取消连接','仅本次允许'],defaultId:0,cancelId:0,noLink:true,
+      });
+      return result.response===1&&valid();
+    });
+    if (state.status === 'connected') onConnected?.(id,revision);
+    return state;
   });
 
   handle('conn:disconnect', async (_e, id: string) => {
@@ -253,393 +311,14 @@ export function registerIpcHandlers(params: {
     }
   });
 
-  // ─── SQL Handlers ────────────────────────────────────────────
-  handle('sql:getSchemaTree', async (_e, connectionId: string) => {
-    return registry.getSqlAdapter(connectionId).getSchemaTree();
-  });
-
-  handle(
-    'sql:getTableStructure',
-    async (_e, connectionId: string, database: string, table: string, schema?: string) => {
-      return registry.getSqlAdapter(connectionId).getTableStructure(database, table, schema);
-    }
-  );
-
-  handle(
-    'sql:getErDiagram',
-    async (_e, connectionId: string, database: string, schema?: string): Promise<ErDiagramData> => {
-      const adapter = registry.getSqlAdapter(connectionId);
-      const tree = await adapter.getSchemaTree();
-      const dbNode = tree.databases.find((d) => d.name === database) || tree.databases[0];
-      if (!dbNode) {
-        return { database, schema, tables: [], edges: [] };
-      }
-
-      let tableEntries = dbNode.tables || [];
-      if (dbNode.schemas) {
-        const sc =
-          (schema ? dbNode.schemas.find((s) => s.name === schema) : undefined) ||
-          dbNode.schemas.find((s) => s.name === 'public' || s.name === 'dbo') ||
-          dbNode.schemas[0];
-        tableEntries = sc ? sc.tables : [];
-      }
-
-      // Limit to 60 tables to keep ER layout responsive
-      const capped = tableEntries.slice(0, 60);
-      const tables: ErTableNode[] = [];
-      const edges: ErEdge[] = [];
-
-      for (const tbl of capped) {
-        try {
-          const struct = await adapter.getTableStructure(
-            dbNode.name,
-            tbl.name,
-            tbl.schema || schema
-          );
-          tables.push({
-            table: tbl.name,
-            schema: tbl.schema || schema,
-            columns: struct.columns,
-          });
-          for (const fk of struct.foreignKeys) {
-            edges.push({
-              id: `${tbl.name}.${fk.column}->${fk.referencedTable}.${fk.referencedColumn}`,
-              name: fk.name,
-              fromTable: tbl.name,
-              fromColumn: fk.column,
-              toTable: fk.referencedTable,
-              toColumn: fk.referencedColumn,
-            });
-          }
-        } catch {
-          // Skip unreadable tables
-        }
-      }
-
-      return { database: dbNode.name, schema, tables, edges };
-    }
-  );
-
-  handle('sql:getTableData', async (_e, req: TableDataRequest) => {
-    return registry.getSqlAdapter(req.connectionId).getTableData(req);
-  });
-
-  const runningSql=new Map<string,AbortController>();
-  handle('sql:cancelQuery', (event,requestId:string)=>{
-    runningSql.get(event.sender.id+'/'+requestId)?.abort();
-  });
-  handle('sql:executeQuery', async (event, connectionId:string, sql:string, database?:string,requestId?:string)=>{
-    const adapter=registry.getSqlAdapter(connectionId);
-    if(!requestId)return adapter.executeQuery(sql,database);
-    const key=event.sender.id+'/'+requestId;
-    if(runningSql.has(key))throw new Error('查询正在执行中。');
-    const controller=new AbortController();
-    const stop=()=>controller.abort();
-    const sender=event.sender;
-    runningSql.set(key,controller);
-    sender.once('destroyed',stop);
-    try {return await adapter.executeQuery(sql,database,controller.signal);}
-    finally {sender.removeListener('destroyed',stop);runningSql.delete(key);}
-  });
-
-  handle('sql:applyMutations', async (_e, req: ApplyMutationsRequest) => {
-    return registry.getSqlAdapter(req.connectionId).applyMutations(req);
-  });
-
-  handle('sql:previewDDL', async (_e, req: DDLChangeRequest) => {
-    return registry.getSqlAdapter(req.connectionId).previewDDL(req);
-  });
-
-  handle('sql:applyDDL', async (_e, req: DDLChangeRequest) => {
-    return registry.getSqlAdapter(req.connectionId).applyDDL(req);
-  });
-
-  // ─── MongoDB Handlers ────────────────────────────────────────
-  handle('mongo:getDatabases', async (_e, connectionId: string) => {
-    return registry.getMongoAdapter(connectionId).getDatabases();
-  });
-
-  handle('mongo:findDocuments', async (_e, req: MongoFindRequest) => {
-    return registry.getMongoAdapter(req.connectionId).findDocuments(req);
-  });
-
-  handle(
-    'mongo:insertDocument',
-    async (_e, connectionId: string, database: string, collection: string, docJson: string) => {
-      return registry.getMongoAdapter(connectionId).insertDocument(database, collection, docJson);
-    }
-  );
-
-  handle(
-    'mongo:updateDocument',
-    async (
-      _e,
-      connectionId: string,
-      database: string,
-      collection: string,
-      idValue: unknown,
-      docJson: string
-    ) => {
-      return registry
-        .getMongoAdapter(connectionId)
-        .updateDocument(database, collection, idValue, docJson);
-    }
-  );
-
-  handle(
-    'mongo:deleteDocument',
-    async (_e, connectionId: string, database: string, collection: string, idValue: unknown) => {
-      return registry.getMongoAdapter(connectionId).deleteDocument(database, collection, idValue);
-    }
-  );
-
-  handle('mongo:executeCommand', async (_e, req: MongoCommandRequest) => {
-    return registry.getMongoAdapter(req.connectionId).executeCommand(req);
-  });
-
-  // ─── Redis Handlers ──────────────────────────────────────────
-  handle('redis:getDatabases', async (_e, connectionId: string) => {
-    return registry.getRedisAdapter(connectionId).getDatabases();
-  });
-
-  handle('redis:scanKeys', async (_e, req: RedisScanRequest) => {
-    return registry.getRedisAdapter(req.connectionId).scanKeys(req);
-  });
-
-  handle('redis:getKeyDetail', async (_e, connectionId: string, db: number, key: string) => {
-    return registry.getRedisAdapter(connectionId).getKeyDetail(db, key);
-  });
-
-  handle(
-    'redis:mutateKey',
-    async (_e, connectionId: string, mutation: RedisMutationRequest) => {
-      return registry.getRedisAdapter(connectionId).mutateKey(mutation);
-    }
-  );
-
-  handle(
-    'redis:executeCommand',
-    async (_e, connectionId: string, db: number, commandLine: string) => {
-      return registry.getRedisAdapter(connectionId).executeCommand(db, commandLine);
-    }
-  );
-
-  handle(
-    'redis:deleteByPattern',
-    async (_e, connectionId: string, db: number, pattern: string) => {
-      return registry.getRedisAdapter(connectionId).deleteByPattern(db, pattern);
-    }
-  );
-
-  // ─── Elasticsearch Handlers ──────────────────────────────────
-  handle('es:getIndices', async (_e, connectionId: string) => {
-    return registry.getEsAdapter(connectionId).getIndices();
-  });
-
-  handle('es:search', async (_e, req: EsSearchRequest) => {
-    return registry.getEsAdapter(req.connectionId).search(req);
-  });
-
-  handle(
-    'es:indexDocument',
-    async (_e, connectionId: string, index: string, docJson: string, id?: string) => {
-      return registry.getEsAdapter(connectionId).indexDocument(index, docJson, id);
-    }
-  );
-
-  handle('es:deleteDocument', async (_e, connectionId: string, index: string, id: string) => {
-    return registry.getEsAdapter(connectionId).deleteDocument(index, id);
-  });
-
-  handle('es:executeRest', async (_e, req: EsRestRequest) => {
-    return registry.getEsAdapter(req.connectionId).executeRest(req);
-  });
-
-  // ─── SSH PTY Shell & SFTP Handlers ───────────────────────────
-  const shellOwnerMap = new Map<string, string>();
-
-  handle('ssh:openShell', async (_e, connectionId: string, cols: number, rows: number) => {
-    const adapter = registry.getSshAdapter(connectionId);
-    const res = await adapter.openShell(
-      cols,
-      rows,
-      (sessionId, data) => {
-        const win = getMainWindow();
-        if (win && !win.isDestroyed()) {
-          win.webContents.send('ssh:shell:data', { sessionId, data });
-        }
-      },
-      (sessionId, reason) => {
-        shellOwnerMap.delete(sessionId);
-        const win = getMainWindow();
-        if (win && !win.isDestroyed()) {
-          win.webContents.send('ssh:shell:closed', { sessionId, reason });
-        }
-      }
-    );
-    shellOwnerMap.set(res.sessionId, connectionId);
-    return res;
-  });
-
-  handle('ssh:writeShell', (_e, sessionId: string, data: string) => {
-    const connId = shellOwnerMap.get(sessionId);
-    if (!connId) return;
-    try {
-      registry.getSshAdapter(connId).writeShell(sessionId, data);
-    } catch {
-      // session already disconnected
-    }
-  });
-
-  handle('ssh:resizeShell', (_e, sessionId: string, cols: number, rows: number) => {
-    const connId = shellOwnerMap.get(sessionId);
-    if (!connId) return;
-    try {
-      registry.getSshAdapter(connId).resizeShell(sessionId, cols, rows);
-    } catch {
-      // ignore
-    }
-  });
-
-  handle('ssh:closeShell', (_e, sessionId: string) => {
-    const connId = shellOwnerMap.get(sessionId);
-    shellOwnerMap.delete(sessionId);
-    if (!connId) return;
-    try {
-      registry.getSshAdapter(connId).closeShell(sessionId);
-    } catch {
-      // ignore
-    }
-  });
-
-  handle('ssh:execCommand', async (_e, connectionId: string, command: string) => {
-    return registry.getSshAdapter(connectionId).execCommand(command);
-  });
-
-  handle('ssh:getServerInfo', async (_e, connectionId: string) => {
-    return registry.getSshAdapter(connectionId).getServerInfo();
-  });
-
-  handle('sftp:listDir', async (_e, connectionId: string, remotePath?: string) => {
-    return registry.getSshAdapter(connectionId).listDir(remotePath);
-  });
-
-  handle('sftp:readFile', async (_e, connectionId: string, remotePath: string) => {
-    return registry.getSshAdapter(connectionId).readFile(remotePath);
-  });
-
-  handle(
-    'sftp:writeFile',
-    async (_e, connectionId: string, remotePath: string, content: string) => {
-      return registry.getSshAdapter(connectionId).writeFile(remotePath, content);
-    }
-  );
-
-  handle('sftp:mkdir', async (_e, connectionId: string, remotePath: string) => {
-    return registry.getSshAdapter(connectionId).mkdir(remotePath);
-  });
-
-  handle('sftp:createFile', async (_e, connectionId: string, remotePath: string) => {
-    return registry.getSshAdapter(connectionId).createFile(remotePath);
-  });
-
-  handle(
-    'sftp:rename',
-    async (_e, connectionId: string, oldPath: string, newPath: string) => {
-      return registry.getSshAdapter(connectionId).rename(oldPath, newPath);
-    }
-  );
-
-  handle(
-    'sftp:deleteEntry',
-    async (_e, connectionId: string, remotePath: string, isDirectory: boolean) => {
-      return registry.getSshAdapter(connectionId).deleteEntry(remotePath, isDirectory);
-    }
-  );
-
-  handle(
-    'sftp:chmod',
-    async (_e, connectionId: string, remotePath: string, modeOctal: string) => {
-      return registry.getSshAdapter(connectionId).chmod(remotePath, modeOctal);
-    }
-  );
-
-  handle(
-    'sftp:uploadFiles',
-    async (_e, connectionId: string, remoteDir: string, localPaths?: string[]) => {
-      try {
-        let paths = localPaths;
-        if (!paths || paths.length === 0) {
-          const win = getMainWindow();
-          const opts = {
-            title: `上传文件至 ${remoteDir}`,
-            properties: ['openFile' as const, 'multiSelections' as const],
-          };
-          const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
-          if (res.canceled || res.filePaths.length === 0) {
-            return { success: false, canceled: true, uploaded: 0 };
-          }
-          paths = res.filePaths;
-        }
-
-        const adapter = registry.getSshAdapter(connectionId);
-        let uploaded = 0;
-        for (const lp of paths) {
-          if (!fs.existsSync(lp) || fs.statSync(lp).isDirectory()) continue;
-          await adapter.uploadFile(lp, remoteDir, (ev) => {
-            const win = getMainWindow();
-            if (win && !win.isDestroyed()) {
-              win.webContents.send('sftp:progress', ev);
-            }
-          });
-          uploaded++;
-        }
-        return { success: true, uploaded };
-      } catch (err) {
-        return {
-          success: false,
-          uploaded: 0,
-          error: err instanceof Error ? err.message : String(err),
-        };
-      }
-    }
-  );
-
-  handle('sftp:downloadFile', async (_e, connectionId: string, remotePath: string) => {
-    try {
-      const win = getMainWindow();
-      const baseName = remotePath.split('/').pop() || 'download';
-      const opts = {
-        title: `下载 ${baseName}`,
-        defaultPath: baseName,
-      };
-      const res = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
-      if (res.canceled || !res.filePath) {
-        return { success: false, canceled: true };
-      }
-
-      const adapter = registry.getSshAdapter(connectionId);
-      await adapter.downloadFile(remotePath, res.filePath, (ev) => {
-        const w = getMainWindow();
-        if (w && !w.isDestroyed()) {
-          w.webContents.send('sftp:progress', ev);
-        }
-      });
-      return { success: true, localPath: res.filePath };
-    } catch (err) {
-      return {
-        success: false,
-        error: err instanceof Error ? err.message : String(err),
-      };
-    }
-  });
-
   // ─── Workspace (History / Snippets / Settings) ───────────────
   handle('workspace:getHistory', () => store.getHistory());
   handle('workspace:addHistory', (_e, entry: Omit<HistoryEntry, 'id' | 'executedAt'>) =>
     store.addHistory(entry)
   );
   handle('workspace:clearHistory', () => store.clearHistory());
+
+  registerWorkspaceSync(store,params.access,()=>params.onPanelSettingsChanged(store.getSettings()));
 
   handle('workspace:getSnippets', () => store.getSnippets());
   handle('workspace:saveSnippet', (_e, snippet: SavedSnippet) =>
@@ -653,83 +332,22 @@ export function registerIpcHandlers(params: {
       throw new Error('请选择浅色或深色主题。');
     }
     const saved = store.saveSettings(settings);
-    if ('theme' in settings) params.onThemeChanged(saved.theme);
+    if ('theme' in settings || 'pluginLocale' in settings || 'fontSize' in settings) params.onPanelSettingsChanged(saved);
     return saved;
-  });
-
-  // ─── Data Import / Export ────────────────────────────────────
-  handle('io:exportData', async (_e, req: ExportRequest): Promise<ExportResult> => {
-    try {
-      const win = getMainWindow();
-      const ext = req.format;
-      const defaultName = `${req.tableOrCollection}.${ext}`;
-      const filters = [
-        { name: `${ext.toUpperCase()} Files`, extensions: [ext] },
-        { name: 'All Files', extensions: ['*'] },
-      ];
-      const saveRes = win
-        ? await dialog.showSaveDialog(win, {
-            title: `导出 ${req.tableOrCollection} 为 ${ext.toUpperCase()}`,
-            defaultPath: defaultName,
-            filters,
-          })
-        : await dialog.showSaveDialog({
-            title: `导出 ${req.tableOrCollection} 为 ${ext.toUpperCase()}`,
-            defaultPath: defaultName,
-            filters,
-          });
-
-      if (saveRes.canceled || !saveRes.filePath) {
-        return { success: false, canceled: true };
-      }
-
-      const { rowCount } = await exportDatasetToFile(saveRes.filePath, req, registry);
-      return { success: true, filePath: saveRes.filePath, rowCount };
-    } catch (err) {
-      return { success: false, error: err instanceof Error ? err.message : String(err) };
-    }
-  });
-
-  handle('io:importData', async (_e, req: ImportRequest): Promise<ImportResult> => {
-    try {
-      let filePath = req.filePath;
-      if (!filePath) {
-        const win = getMainWindow();
-        const ext = req.format;
-        const openRes = win
-          ? await dialog.showOpenDialog(win, {
-              title: `选择要导入的 ${ext.toUpperCase()} 文件`,
-              properties: ['openFile'],
-              filters: [
-                { name: `${ext.toUpperCase()} Files`, extensions: [ext] },
-                { name: 'All Files', extensions: ['*'] },
-              ],
-            })
-          : await dialog.showOpenDialog({
-              title: `选择要导入的 ${ext.toUpperCase()} 文件`,
-              properties: ['openFile'],
-              filters: [
-                { name: `${ext.toUpperCase()} Files`, extensions: [ext] },
-                { name: 'All Files', extensions: ['*'] },
-              ],
-            });
-        if (openRes.canceled || openRes.filePaths.length === 0) {
-          return { success: false, canceled: true };
-        }
-        filePath = openRes.filePaths[0];
-      }
-
-      const { importedCount } = await importDatasetFromFile(filePath, req, registry);
-      return { success: true, filePath, importedCount };
-    } catch (err) {
-      return { success: false, error: err instanceof Error ? err.message : String(err) };
-    }
   });
 
   // ─── AI Agent & Model Hub Handlers ───────────────────────────
   handle('agent:getConfig', () => agentStore.publicConfig());
   handle('agent:saveConfig', (_e, patch: Partial<AgentConfig>) => {
+    if(Object.hasOwn(patch,'mcpBridge'))throw Error('请在 MCP 与 CLI 接入中单独管理客户端和令牌');
+    const previous = agentStore.getConfig().schemaOnlyPrivacy;
     agentStore.saveConfig(patch);
+    if ('schemaOnlyPrivacy' in patch && previous !== patch.schemaOnlyPrivacy) {
+      params.onPrivacyChanged();
+      params.snapshots.revoke();
+      params.snapshots.sources.clear();
+      params.snapshots.tasks.clear();
+    }
     return agentStore.publicConfig();
   });
   handle('agent:saveProfile', (_e, profile: ModelProfile) => {
@@ -746,10 +364,14 @@ export function registerIpcHandlers(params: {
     return testModelProfile(agentStore.resolveProfile(profile), cfg.offlineMode);
   });
 
+  handle('agent:authorizeTargets', (_e, scope: AgentReadScope) => orchestrator.authorizeTargets(scope));
+  handle('agent:releaseTargets', (_e, grant: string) => orchestrator.releaseTargets(grant));
   handle('agent:run', async (_e, req: AgentRunRequest) => {
     const revision = params.access.epoch;
+    const report=params.events.agent();
     void orchestrator.run(req, (ev) => {
       if (revision !== params.access.epoch) return;
+      report(ev);
       const win = getMainWindow();
       if (win && !win.isDestroyed()) {
         win.webContents.send('agent:stream', ev);
@@ -757,6 +379,7 @@ export function registerIpcHandlers(params: {
     }).catch(() => {
       const win = getMainWindow();
       if (win && !win.isDestroyed() && revision === params.access.epoch) {
+        report({type:'error'});
         win.webContents.send('agent:stream', { runId: req.runId, type: 'error', message: '无法读取模型配置或启动请求。' });
       }
     });
@@ -779,14 +402,17 @@ export function registerIpcHandlers(params: {
   // ─── Local MCP & CLI Bridge Handlers ─────────────────────────
   handle('mcp:getStatus', () => mcpBridge.getStatus());
 
-  handle('mcp:updateConfig', async (_e, patch: Partial<McpBridgeConfig>) => {
+  handle('mcp:changeClient',(_e,change:McpClientChange)=>mcpBridge.changeClient(change));
+  handle('mcp:updateConfig', async (_e, patch: Partial<McpBridgeSettings>) => {
+    if(!patch || typeof patch!=='object' || Array.isArray(patch) ||
+      Object.keys(patch).some(k=>!['port','enabled','excludeProd','allowedConnectionIds'].includes(k)))throw Error('桥接设置无效');
     const cur = agentStore.getConfig().mcpBridge;
     agentStore.saveConfig({ mcpBridge: { ...cur, ...patch } });
     return mcpBridge.syncWithConfig();
   });
 
-  handle('mcp:regenerateToken', async () => {
-    agentStore.regenerateBridgeToken();
+  handle('mcp:regenerateCliToken', async () => {
+    agentStore.regenerateCliToken();
     return mcpBridge.syncWithConfig();
   });
 }

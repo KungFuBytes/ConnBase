@@ -5,12 +5,19 @@ import type { CryptoStore } from './cryptoStore';
 export class WorkspaceAccess {
   private paused = true;
   private revision = 0;
+  private controller=new AbortController();
+  get session(){return this.controller.signal;}
   constructor(readonly vault: CryptoStore, readonly window: () => BrowserWindow | null) {}
 
   get ready() { return !this.paused && !this.vault.status().locked; }
   get epoch() { return this.revision; }
 
-  pause() { this.paused = true; this.revision++; }
+  pause() {
+    this.paused=true;
+    this.revision++;
+    this.controller.abort();
+    this.controller=new AbortController();
+  }
   resume() { this.paused = false; }
 
   requireOpen(revision = this.revision) {
@@ -34,20 +41,22 @@ export class WorkspaceAccess {
     });
   };
 
-  async confirm(config: ConnectionConfig, production: boolean, test: boolean) {
+  async confirm(config: ConnectionConfig, production: boolean, test: boolean, form?:{label:string;driver:string;danger:boolean}) {
     const epoch = this.epoch;
     this.requireOpen(epoch);
-    if (!production || !this.vault.status().confirmProduction) return;
+    if (!form?.danger && (!production || !this.vault.status().confirmProduction)) return;
     const owner = this.window();
     if (!owner || owner.isDestroyed()) throw new Error('找不到主窗口。');
-    const action = test ? '测试连接' : '连接';
+    const action = form?'执行操作':test ? '测试连接' : '连接';
     const { response } = await dialog.showMessageBox(owner, {
-      type: 'warning', title: '确认生产环境操作',
-      message: action + '到生产环境？',
-      detail: [config.name, config.readOnly ? '只读模式' : '未启用只读模式'].join(' · '),
+      type: 'warning', title: production?'确认生产环境操作':'确认连接器操作',
+      message: form?'允许连接器执行「'+form.label+'」？':action + '到生产环境？',
+      detail: form?[form.driver,config.name,production?'生产环境':config.env,
+        '将使用当前表单和已授权的连接凭据。'].join(' · '):
+        [config.name, config.readOnly ? '只读模式' : '未启用只读模式'].join(' · '),
       buttons: ['取消', action], defaultId: 0, cancelId: 0, noLink: true,
     });
     this.requireOpen(epoch);
-    if (response !== 1) throw new Error('已取消生产环境连接。');
+    if (response !== 1) throw new Error(form?'已取消连接器操作。':'已取消生产环境连接。');
   }
 }

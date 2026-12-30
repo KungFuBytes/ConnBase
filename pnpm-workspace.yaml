@@ -1,6 +1,5 @@
 packages:
-  - plugins/connectors/*
-  - plugins/drivers/*
+  - '.'
 
 allowBuilds:
   electron: true

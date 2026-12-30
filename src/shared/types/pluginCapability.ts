@@ -5,6 +5,9 @@ export interface PluginCapabilityInfo {
   version: string;
   minAppVersion: string;
   description: string;
-  kind: 'text' | 'mysql-binlog';
+  kind: 'text' | 'mysql-binlog' | 'action';
+  action?: string;
+  /** Public session selector for a single action, channel and approved set of roles. */
+  target?: string;
   inputSchema: Record<string, unknown>;
 }

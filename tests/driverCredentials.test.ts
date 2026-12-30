@@ -4,10 +4,10 @@ import { ConnectionRegistry } from '../src/main/drivers/registry';
 import { safeServerVersion } from '../src/main/drivers/connectionDiagnosis';
 import type { ConnectionConfig } from '../src/shared/types/connection';
 import type { DriverProfile } from '../src/shared/types/localTools';
-import { attachTestDriver } from './fixtures/connector';
+import { attachTestDriver, mysqlFixtureCapabilities } from './fixtures/connector';
 
 const factory = vi.hoisted(() => ({ createAdapter: vi.fn(), createSshTunnel: vi.fn() }));
-vi.mock('../src/main/plugins/drivers', () => ({ loadDriver: () => factory }));
+vi.mock('../src/main/plugins/drivers', () => ({ loadDriver: () => ({...factory, createSshHub:vi.fn()}) }));
 
 const config: ConnectionConfig = {
   id: 'db', name: 'sample', type: 'mysql', connectorId: 'drivers.mysql', connectorSource: 'local',
@@ -30,6 +30,7 @@ function setup() {
   attachTestDriver(registry, 'mysql', true);
   const adapter = {
     kind: 'sql', connect: vi.fn(), ping: vi.fn().mockResolvedValue({ version: 'MySQL 8.0', latencyMs: 1 }),
+    capabilities: mysqlFixtureCapabilities(),
     disconnect: vi.fn(),
   };
   factory.createAdapter.mockReturnValue(adapter);

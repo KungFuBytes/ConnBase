@@ -30,6 +30,11 @@ export const StatusBar: React.FC = () => {
     void plugins.protocolCount().then(count=>{if (initial) setProtocolCount(count);}).catch(()=>{});
     return ()=>{initial=false; unsubscribe();};
   },[]);
+  const forwards=connections.flatMap(c=>{
+    const state=statuses[c.id];
+    const f=state?.status==='connected'&&state.sshForward;
+    return f&&f.lan?[c.name+' · '+f.lan.address+':'+f.port+' · 仅 '+f.lan.peer]:[];
+  });
   const connectedCount = Object.values(statuses).filter((s) => s.status === 'connected').length + protocolCount;
 
   return (
@@ -52,10 +57,11 @@ export const StatusBar: React.FC = () => {
                 只读模式
               </span>
             )}
-            {status.sshActive && (
+            {(status.sshActive || status.networkLayers) && (
               <span className="inline-flex items-center gap-1 text-[var(--cb-info)]">
                 <Shield className="w-3 h-3" />
-                SSH 隧道
+                {status.networkLayers ? '网络路由 · '+status.networkLayers+' 跳' : 'SSH 隧道'}
+                {status.sshForward&&<span className="select-text" title="本机连接地址">127.0.0.1:{status.sshForward.port}</span>}
               </span>
             )}
           </>
@@ -68,6 +74,8 @@ export const StatusBar: React.FC = () => {
       </div>
 
       <div className="flex items-center gap-3 shrink-0">
+        {!!forwards.length&&<span className="text-[var(--cb-warning)] whitespace-nowrap" tabIndex={0}
+          title={[...forwards,'断开对应连接即可停止转发。'].join('\n')}>局域网转发 · {forwards.length}</span>}
         {conn && (
           <span
             className="font-semibold"

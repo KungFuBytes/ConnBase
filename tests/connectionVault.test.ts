@@ -3,9 +3,13 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AppStore } from '../src/main/storage/appStore';
+import {allScope} from '../src/shared/types/sync';
 import { exportConnections } from '../src/main/storage/exportConnection';
 import { CONNECTION_SECRETS, type ConnectionConfig } from '../src/shared/types/connection';
 import { testCrypto } from './fixtures/testCrypto';
+import { driverConfig, sessionConfig, verifyDriverFiles } from '../src/main/drivers/driverCredentials';
+import { connectionFailure, safeServerVersion } from '../src/main/drivers/connectionDiagnosis';
+import type { DriverProfile } from '../src/shared/types/localTools';
 
 let directory: string;
 let store: AppStore;
@@ -32,6 +36,169 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   rmSync(directory, { recursive: true, force: true });
+});
+
+const profile:DriverProfile={kind:'sql',transport:'tcp',accentColor:'#123456',capabilities:[],fields:[
+  {key:'tenant',type:'text',label:'租户',required:true},
+  {key:'token',type:'password',label:'访问令牌'},
+]};
+it('keeps SSH port choices local, drops them from copies and refuses invalid or obsolete forwarding shapes',()=>{
+  const sshForward={port:4567,lan:{address:'192.168.14.5',peer:'192.168.14.18'}};
+  const saved=store.saveConnection({...sample,sshForward});
+  const reopened=new AppStore(directory,crypto).getConnectionById(saved.id)!;
+  expect(reopened.sshForward).toEqual(sshForward);
+  expect(store.duplicateConnection(saved.id).sshForward).toBeUndefined();
+  expect(JSON.stringify(exportConnections([reopened],[]))).not.toContain('sshForward');
+  const opened=store.resolveConnection(reopened);
+  expect(sessionConfig(opened)).not.toHaveProperty('sshForward');
+  expect(driverConfig(opened,{...profile,fields:undefined},true)).not.toHaveProperty('sshForward');
+  const scope={...allScope(),connectionSecrets:[]};
+  const archive=store.syncSnapshot(scope);
+  expect(archive.connections.every(c=>!Object.hasOwn(c,'sshForward'))).toBe(true);
+  const before=disk();
+  for(const value of [null,{}, {port:'8080'}, {port:0}, {port:65536}, {port:0.1}, {port:80,expose:true},
+    {lan:{...sshForward.lan,peer:'10.0.0.01'}},{lan:{...sshForward.lan,peer:'127.0.0.1'}},
+    {lan:{...sshForward.lan,address:'8.8.8.8'}},{lan:{...sshForward.lan,open:true}}]){
+    expect(()=>store.saveConnection({...saved,sshForward:value} as ConnectionConfig)).toThrow();
+  }
+  expect(()=>store.saveConnection({...saved,ssh:{...saved.ssh,enabled:false}})).toThrow();
+  expect(()=>store.saveConnection({...saved,ssh:{...saved.ssh,localPort:4567}} as ConnectionConfig)).toThrow();
+  expect(disk()).toBe(before);
+});
+
+it('keeps a connection note local and rejects corrupt edits without touching stored credentials',()=>{
+  const note='saved only in this profile';
+  const saved=store.saveConnection({...sample,note,color:'#12ad90'});
+  const reopened=new AppStore(directory,crypto).getConnectionById(saved.id)!;
+  expect(reopened).toMatchObject({note,color:'#12ad90'});
+  expect(JSON.stringify(exportConnections([reopened],[]))).not.toContain(note);
+  const opened=store.resolveConnection(reopened);
+  expect(sessionConfig(opened)).not.toHaveProperty('note');
+  expect(driverConfig(opened,{...profile,fields:undefined},false)).not.toHaveProperty('note');
+  const before=disk();
+  for(const bad of ['a'.repeat(513),'bad\u0000field',{secret:'hidden'}])
+    expect(()=>store.saveConnection({...saved,note:bad as string})).toThrow();
+  expect(disk()).toBe(before);
+  expect(store.resolveConnection(reopened).password).toBe(sample.password);
+});
+
+it('stores only encrypted paths and rechecks actual files before giving them to the connector',async()=>{
+  const name='local-only-data.crt',path=join(directory,name);
+  const files:DriverProfile={...profile,fields:[{key:'cert',type:'file',label:'证书',required:true,accept:['.crt']}]};
+  const key='driver.cert';
+  writeFileSync(path,'fixture-file-contents');
+  const saved=store.saveConnection({...sample,driverSecrets:{cert:path}},undefined,files.fields);
+  expect(saved.savedSecrets).toContain(key);
+  const workspace=crypto.openWorkspace(disk());
+  expect(workspace).not.toMatch(/local-only-data|fixture-file-contents/);
+  expect(JSON.parse(workspace).connections[0].credentials[key]).toMatch(/^enc:safe:/);
+  expect(JSON.stringify(exportConnections([saved],[]))).not.toMatch(/local-only-data|driver\.cert/);
+  const reopened=new AppStore(directory,crypto);
+  const opened=reopened.resolveConnection(reopened.getConnectionById(saved.id)!);
+  await verifyDriverFiles(opened,files);
+  expect(driverConfig(opened,files,false).driverSecrets).toEqual({cert:path});
+  expect(JSON.stringify(sessionConfig(opened))).not.toContain(name);
+  expect(()=>reopened.saveConnection({...saved,host:'different.invalid'},undefined,files.fields)).toThrow();
+  rmSync(path);
+  const error=await verifyDriverFiles(opened,files).then(()=>null,(e:unknown)=>e);
+  expect(error).toBeInstanceOf(Error);
+  expect(String(error)).not.toContain(name);
+  expect(connectionFailure(error,'plugin',opened).diagnostic.code).toBe('DRIVER_FILE');
+  await expect(verifyDriverFiles({...opened,driverSecrets:{cert:directory}},files)).rejects.toThrow();
+  expect(crypto.openWorkspace(disk())).toEqual(workspace);
+});
+
+it('keeps custom credentials out of disk, views, exports, session metadata and server banners',()=>{
+  const cfg={...sample,driverOptions:{tenant:'demo'},driverSecrets:{token:'sensitiveValue'}};
+  const saved=store.saveConnection(cfg,undefined,profile.fields);
+  expect(saved.savedSecrets).toContain('driver.token');
+  expect(saved.driverSecrets).toBeUndefined();
+  const requiresPlaintext={...profile,fields:profile.fields!.map(f=>({...f,required:true}))};
+  expect(()=>driverConfig(saved,requiresPlaintext,false)).toThrow(/访问令牌/);
+  const workspace=crypto.openWorkspace(disk());
+  expect(workspace).not.toContain('sensitiveValue');
+  expect(JSON.parse(workspace).connections[0].credentials['driver.token']).toMatch(/^enc:safe:/);
+  expect(JSON.stringify(exportConnections([saved],[]))).not.toMatch(/driverOptions|driverSecrets|driver.token/);
+  const reopened=new AppStore(directory,crypto);
+  const view=reopened.getConnectionById(saved.id)!;
+  const opened=reopened.resolveConnection(view);
+  expect(driverConfig(opened,requiresPlaintext,false).driverSecrets).toEqual(cfg.driverSecrets);
+  expect(driverConfig(opened,profile,false)).toMatchObject({driverOptions:cfg.driverOptions,driverSecrets:cfg.driverSecrets});
+  expect(()=>driverConfig(opened,{...profile,fields:undefined},false)).toThrow();
+  expect(JSON.stringify(sessionConfig(opened))).not.toMatch(/demo|sensitiveValue|driverSecrets/);
+  expect(safeServerVersion('v2 sensitiveValue',opened)).toBeUndefined();
+  const edited=reopened.saveConnection({...view,name:'edited'},undefined,profile.fields);
+  const next=reopened.saveConnection({...edited,driverSecrets:{token:'replacedValue'}},undefined,profile.fields);
+  expect(reopened.resolveConnection(next).driverSecrets).toEqual({token:'replacedValue'});
+  const cleared=reopened.saveConnection({...next,savedSecrets:['password']},undefined,profile.fields);
+  expect(reopened.resolveConnection(cleared).driverSecrets).toBeUndefined();
+  expect(crypto.openWorkspace(disk())).not.toContain('driver.token');
+});
+it('rejects forged, misplaced and stale driver fields and preserves the original record',()=>{
+  const cfg={...sample,driverOptions:{tenant:'demo'},driverSecrets:{token:'sensitiveValue'}};
+  expect(()=>store.saveConnection(cfg)).toThrow();
+  const saved=store.saveConnection(cfg,undefined,profile.fields);
+  const before=disk();
+  const changed={...saved,driverOptions:{tenant:'other'}};
+  expect(()=>store.resolveConnection(changed)).toThrow();
+  for(const patch of [{driverOptions:{tenant:'demo',token:'mistake'}},{driverOptions:{}},
+    {driverSecrets:{tenant:'mistake'}},{driverSecrets:{token:42}},{driverSecrets:{other:'bad'}},
+    {driverOptions:{tenant:'other'}},{connectorId:'driver.other'},{connectorSource:'other'},
+    {driverOptions:{tenant:'demo',constructor:'x'}},{savedSecrets:['driver.other']}]) {
+    expect(()=>store.saveConnection({...saved,...patch} as ConnectionConfig,undefined,profile.fields)).toThrow();
+  }
+  expect(disk()).toBe(before);
+  const tampered=JSON.parse(crypto.openWorkspace(before));
+  tampered.connections[0].config.driverSecrets={token:'bad'};
+  const invalid=crypto.sealWorkspace(JSON.stringify(tampered));
+  writeFileSync(file(),invalid);
+  expect(()=>new AppStore(directory,crypto).getConnections()).toThrow();
+  expect(disk()).toBe(invalid);
+});
+
+it('keeps the on-demand catalog preference without accepting additional configuration types',()=>{
+  const saved=store.saveConnection({...sample,deferCatalog:true});
+  expect(saved.deferCatalog).toBe(true);
+  expect(new AppStore(directory,crypto).getConnections().find(c=>c.id===saved.id)?.deferCatalog).toBe(true);
+  const exported=exportConnections(store.getConnections(),[]);
+  expect(exported.connections[0].deferCatalog).toBe(true);
+  expect(JSON.stringify(exported)).not.toContain('db-password');
+  for (const invalid of [{...sample,deferCatalog:'false'},{...sample,type:'redis',deferCatalog:true}]) {
+    expect(()=>store.saveConnection(invalid as ConnectionConfig)).toThrow();
+  }
+  expect(store.getConnections()[0].deferCatalog).toBe(true);
+});
+
+it('shares a pinned jump by reference only, without opening the owner database credentials', () => {
+  const owner = store.saveConnection({ ...sample, ssh: { ...sample.ssh, share: true, hostFingerprint: 'SHA256:'+'A'.repeat(43) } });
+  const config = { ...sample, id:'second', host:'second.invalid', password: 'independent',
+    ssh: { ...owner.ssh, share:undefined, sharedFrom:owner.id } };
+  const child = store.saveConnection(config);
+  expect(child.savedSecrets).toEqual(['password']);
+  const spy = vi.spyOn(crypto,'decrypt');
+  expect(store.resolveConnection(child)).toMatchObject({password:'independent',ssh:{password:sample.ssh.password}});
+  expect(spy).toHaveBeenCalledTimes(2);
+  const exported = JSON.stringify(exportConnections(store.getConnections(),[]));
+  expect(exported).not.toMatch(/share|Fingerprint|independent/);
+  for (const invalid of [
+    {...child, env:'dev' as const}, {...child, ssh:{...child.ssh,host:'other.invalid'}},
+    {...child, ssh:{...child.ssh,sharedFrom:child.id}}, {...child,ssh:{...child.ssh,share:true}},
+    {...child, ssh:{...child.ssh,password:'extra'}}, {...child, ssh:{...child.ssh,enabled:false}},
+    {...child, ssh:{...child.ssh,hostFingerprint:undefined}},
+  ]) {
+    expect(()=>store.saveConnection(invalid)).toThrow();
+    expect(()=>store.resolveConnection(invalid)).toThrow();
+  }
+  store.saveConnection({...owner,ssh:{...owner.ssh,share:undefined}});
+  expect(()=>store.resolveConnection(child)).toThrow(/共享/);
+  const renewed=store.saveConnection(owner);
+  expect(renewed.ssh.shareId).not.toBe(owner.ssh.shareId);
+  expect(()=>store.resolveConnection(child)).toThrow(/共享/);
+  const restored=store.saveConnection({...child,ssh:{...child.ssh,shareId:renewed.ssh.shareId}});
+  expect(store.resolveConnection(restored).ssh.password).toBe(sample.ssh.password);
+  expect(()=>store.deleteConnection(owner.id)).toThrow(/共享/);
+  store.deleteConnection(child.id);
+  store.deleteConnection(owner.id);
 });
 
 it('encrypts the entire workspace and opens individual credentials only for use', () => {

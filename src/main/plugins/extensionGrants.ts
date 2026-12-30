@@ -1,14 +1,15 @@
+import {actionGrant,actionGrants} from '../../shared/utils/pluginActions';
 import { appVersionIssue, requireAppVersion } from '../../shared/utils/pluginCompatibility';
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, join, isAbsolute, extname } from 'node:path';
 import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
-import type { LocalTool } from '../../shared/types/localTools';
-import { supportsChannel, type ExtensionAccess, type PluginChannel } from '../../shared/types/pluginScript';
+import {isPanelService,panelServices,type LocalTool} from '../../shared/types/localTools';
+import { supportsGrant, type ExtensionAccess, type PluginGrant } from '../../shared/types/pluginScript';
 import { isRecord, requireValid } from '../tools/localToolPackage';
 import { isPluginId } from '../tools/localToolExtension';
 
 interface Program { path:string; sha256:string }
-interface Grant { key:string; id:string; channel?:PluginChannel; program?:Program }
+interface Grant { key:string; id:string; channel?:PluginGrant; program?:Program }
 const invalid='插件授权文件 extension-access.json 无效或版本不受支持。请备份并移走该文件后重启 ConnBase，重新授权。';
 
 function readSettings(file:string) {
@@ -35,7 +36,7 @@ function decode(source:string):Grant[] {
         isAbsolute(program.path) && typeof program.sha256==='string' && digest.test(program.sha256),invalid);
       rows.push({key,id,program:{path:program.path,sha256:program.sha256}});
     } else {
-      requireValid(channel==='ai' || channel==='mcp' || channel==='cli',invalid);
+      requireValid(channel==='ai' || channel==='mcp' || channel==='cli' || isPanelService(channel) || actionGrant(channel),invalid);
       rows.push({key,id,channel});
     }
   }
@@ -66,6 +67,8 @@ export class ExtensionGrants {
   private rows:Grant[]=[];
   private snapshot?:string;
   private readError?:Error;
+  private changes=0;
+  get syncRevision(){return this.changes;}
   constructor(directory:string) {
     mkdirSync(directory,{recursive:true});
     this.file=join(directory,'extension-access.json');
@@ -78,7 +81,7 @@ export class ExtensionGrants {
     }
   }
 
-  private get(tool:LocalTool,channel?:PluginChannel) {
+  private get(tool:LocalTool,channel?:PluginGrant) {
     if (this.readError) throw this.readError;
     const key=identity(tool);
     return this.rows.find(row=>row.key===key && row.id===tool.id && row.channel===channel);
@@ -90,25 +93,33 @@ export class ExtensionGrants {
     persistSettings(this.file,data);
     this.snapshot=JSON.stringify(data);
     this.rows=rows;
+    this.changes++;
   }
   clear(id:string) {
     if(this.rows.some(row=>row.id===id)) this.save(this.rows.filter(row=>row.id!==id));
   }
   /** Each channel retains its own row identity until revoked, even if another channel changes. */
-  pin(tool:LocalTool,channel:PluginChannel) {
+  pin(tool:LocalTool,channel:PluginGrant) {
     const grant=this.get(tool,channel);
-    return () => !!grant && grant===this.get(tool,channel) && this.state(tool)[channel];
+    return () => !!grant && grant===this.get(tool,channel) && this.allowed(tool,channel);
+  }
+  private allowed(tool:LocalTool,channel:PluginGrant){
+    return !!this.get(tool,channel) && tool.enabled &&
+      !appVersionIssue(tool.minAppVersion) && supportsGrant(tool,channel);
   }
   state(tool:LocalTool):ExtensionAccess {
-    const allowed=(channel:PluginChannel)=>!appVersionIssue(tool.minAppVersion) && supportsChannel(tool,channel) && tool.enabled && !!this.get(tool,channel);
+    const allowed=(channel:PluginGrant)=>this.allowed(tool,channel);
     const ai=allowed('ai'),mcp=allowed('mcp'),cli=allowed('cli');
+    const actions=actionGrants(tool.extension).map(key=>[key,allowed(key)] as const);
     const slug=tool.id.replace(/[^a-z0-9]/g,'_').slice(0,39);
     const program=this.get(tool)?.program;
-    return {ai,mcp,cli,name:ai||mcp||cli?'cb_'+slug+'_'+identity(tool).slice(0,16):undefined,
+    return {ai,mcp,cli,name:ai||mcp||cli||actions.some(([,on])=>on)?'cb_'+slug+'_'+identity(tool).slice(0,16):undefined,
+      ...Object.fromEntries(actions),
+      ...Object.fromEntries(panelServices(tool.extension).map(key=>[key,allowed(key)])),
       program:program?basename(program.path):undefined};
   }
-  grant(tool:LocalTool,channel:PluginChannel,enabled:boolean) {
-    requireValid(supportsChannel(tool,channel) && typeof enabled==='boolean','该插件不支持此调用方式');
+  grant(tool:LocalTool,channel:PluginGrant,enabled:boolean) {
+    requireValid(supportsGrant(tool,channel) && typeof enabled==='boolean','该插件不支持此授权');
     requireValid(!enabled || tool.enabled,'插件未启用或已撤销');
     if (enabled) requireAppVersion(tool.minAppVersion);
     if (!!this.get(tool,channel)===enabled) return;

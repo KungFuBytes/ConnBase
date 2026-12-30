@@ -1,8 +1,19 @@
-import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input, Select } from '../../design-system';
+import {SshForwardFields} from './SshForwardFields';
+import {forwardIssue} from '../../../shared/utils/sshForward';
+import { Alert, Button, Dialog, DialogBody, DialogFooter, Field, Input, Select, Textarea } from '../../design-system';
+import { validProductionList } from '../../../shared/utils/production';
 import './connection.css';
 import { ConnectionFeedback } from './ConnectionFeedback';
+import { NetworkRouteFields,useNetworkProfiles } from './NetworkRouteFields';
+import {sameRoute} from '../../../shared/types/network';
+import { SqlAddressDialog } from './SqlAddressDialog';
+import { ConnectionImportDialog } from './ConnectionImportDialog';
 import { ConnectionLabels, labelError, selectedTags, type LabelDraft } from './ConnectionLabels';
 import { CredentialInput, credentialPlan, credentialValue, replaceCredential, secretNames } from './ConnectionCredentials';
+import {applySuggestions,ConnectionAppearance,connectionAppearanceIssue,EditSummary} from './ConnectionSuggestions';
+import { DriverFields } from './DriverFields';
+import { useDriverActions } from './DriverActions';
+import { credentialField, driverDefaults, driverForm, driverSecret, isDriverSecret } from '../../../shared/utils/driverFields';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   FolderOpen,
@@ -14,6 +25,7 @@ import {
   ENV_META,
   type ConnectionConfig,
   type ConnectionSecret,
+  type DriverField,
   type ConnectionTestResult,
   type ConnectionStep,
   type DbType,
@@ -37,6 +49,7 @@ export function buildDefaultConfig(type: DbType = '', plugin?: ConnectorPlugin):
     host: '127.0.0.1',
     port: plugin?.defaultPort ?? 0,
     username: plugin?.profile.defaults?.username ?? '',
+    driverOptions:driverDefaults(plugin?.profile.fields),
     password: '',
     database: plugin?.profile.defaults?.database ?? '',
     filePath: '',
@@ -77,6 +90,8 @@ export function buildDefaultConfig(type: DbType = '', plugin?: ConnectorPlugin):
 
 export const ConnectionModal: React.FC = () => {
   const open = useAppStore((s) => s.connectionModalOpen);
+  const importing = useAppStore(s => s.connectionImportOpen);
+  if (importing) return <ConnectionImportDialog />;
   return open ? <ConnectionForm /> : null;
 };
 
@@ -87,17 +102,20 @@ function ConnectionForm() {
   const task = useAppStore(s => s.connectionTool);
   const tool = task && plugins.find(p => p.id === task.id && p.version === task.version && p.kind === 'tool');
   const editing = useAppStore((s) => s.editingConnection);
+  const suggestion=useAppStore(s=>s.panelDraft);
   const close = useAppStore((s) => s.closeConnectionModal);
   const groups = useAppStore((s) => s.groups);
+  const connections = useAppStore(s => s.connections);
   const tagNames = useAppStore(s => s.tagNames);
   const [labels, setLabels] = useState<LabelDraft>({ group: '', tags: [], pending: '' });
   const saveConnection = useAppStore((s) => s.saveConnection);
   const connect = useAppStore((s) => s.connect);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [tab, setTab] = useState<'general' | 'ssh' | 'ssl'>('general');
+  const [tab, setTab] = useState<'general' | 'route' | 'ssh' | 'ssl'>('general');
   const [form, setForm] = useState<ConnectionConfig>(() => buildDefaultConfig());
   const [useMongoUri, setUseMongoUri] = useState(false);
+  const [pasteAddress, setPasteAddress] = useState(false);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
@@ -138,7 +156,7 @@ function ConnectionForm() {
     if (editing) {
       setForm({
         ...buildDefaultConfig(editing.type),
-        ...editing,
+        ...(suggestion?applySuggestions(editing,suggestion):editing),
         ssh: { ...buildDefaultConfig(editing.type).ssh, ...editing.ssh },
         ssl: { ...buildDefaultConfig(editing.type).ssl, ...editing.ssl },
       });
@@ -149,21 +167,24 @@ function ConnectionForm() {
       setForm({ ...buildDefaultConfig(plugin.driver, plugin), ...connectorFields(plugin) });
       setUseMongoUri(false);
     }
-  }, [editing, requested, close]);
+  }, [editing, requested, close, suggestion]);
 
   const active = connectorFor(plugins,form);
   const label = active?.name ?? form.type;
   const kind = active?.profile.kind;
   const file = active?.profile.transport === 'file';
-  const choices = task ? tool?.kind === 'tool' ? matchingConnectors(plugins,tool) : []
+  const choices = task ? tool?.kind === 'tool' ? matchingConnectors(plugins,tool,task.binding?.role) : []
     : enabledConnectors(plugins).filter(p => !editing || p.driver === editing.type);
   const supported = !!active && choices.includes(active);
   const canSwitch = choices.length > 1 || (!supported && choices.length > 0);
   const action = editing?.id ? '编辑' : '新建';
+  const sqlDriver = !editing && supported && (form.type === 'mysql' || form.type === 'postgresql') ? form.type : undefined;
   const handleSelectType = (plugin: ConnectorPlugin) => {
     if (active?.id === plugin.id) return;
     setForm(prev => editing && prev.type === plugin.driver ? {
       ...prev, ...connectorFields(plugin),
+      driverOptions:driverDefaults(plugin.profile.fields),driverSecrets:undefined,
+      savedSecrets:prev.savedSecrets?.filter(name=>!isDriverSecret(name)),
       password: '', uri: '', apiKey: '', sshPassphrase: '', sshPrivateKey: '',
       ssh: { ...prev.ssh, password: '', privateKey: '', passphrase: '' },
     } : ({
@@ -185,14 +206,38 @@ function ConnectionForm() {
     if (picked) onPicked(picked);
   };
 
-  const { draft, retained, blocked, removed, files, discard } = credentialPlan(form, editing, useMongoUri, kind);
+  const fields=active?.profile.fields??[];
+  const plan=driverForm(fields,form);
+  const fieldName=(key:ConnectionSecret)=>isDriverSecret(key)?
+    fields.find(f=>f.key===key.slice(7))?.label??key.slice(7):secretNames[key];
+  const unrecognized=Object.keys(form.driverOptions??{}).some(k=>!fields.some(f=>f.key===k && !credentialField(f))) ||
+    [...Object.keys(form.driverSecrets??{}),...(form.savedSecrets??[]).filter(isDriverSecret).map(k=>k.slice(7))]
+      .some(k=>!fields.some(f=>f.key===k && credentialField(f)));
+  const issue=connectionAppearanceIssue(form)??(unrecognized?'已有参数与当前连接器不匹配。请恢复匹配的连接器，或另建连接。':plan.problem);
+  const { draft, retained, blocked, removed, files, discard } = credentialPlan({
+    ...form,driverOptions:plan.values.driverOptions,driverSecrets:plan.values.driverSecrets,
+    savedSecrets:plan.values.savedSecrets,
+  }, editing, useMongoUri, kind);
   const unsafe = blocked.length > 0 || files.length > 0;
+  const invalidProtection = form.productionDatabases!==undefined && !validProductionList(form.productionDatabases);
   const updateCredential = (field: ConnectionSecret, value: string) =>
     setForm(prev => replaceCredential(prev, field, value));
-  const credential = (field: ConnectionSecret, placeholder?: string) => (
-    <CredentialInput key={field} field={field} value={credentialValue(form, field)}
+  const chooseDriverFile=async(f:Extract<DriverField,{type:'file'}>)=>{
+    const extensions=f.accept?.map(suffix=>suffix.slice(1))??['*'];
+    try {
+      if(!isElectronAvailable())throw Error();
+      await pickLocalFile('选择连接器文件 · '+label+' · '+f.label,[{name:f.label,extensions}],path=>{
+        // A late response must never change a different connector or a newly opened draft.
+        setForm(prev=>prev===form?replaceCredential(prev,driverSecret(f.key),path):prev);
+      });
+    } catch {
+      setNotice({tone:'danger',text:'无法打开文件选择器，请在桌面客户端重试。'});
+    }
+  };
+  const credential = (field: ConnectionSecret, placeholder?: string,chooseFile?:()=>Promise<void>) => (
+    <CredentialInput key={field} field={field} label={fieldName(field)} value={credentialValue(form, field)}
       original={!!editing?.savedSecrets?.includes(field)} kept={retained(field)}
-      blocked={blocked.includes(field)} placeholder={placeholder}
+      blocked={blocked.includes(field)} placeholder={placeholder} chooseFile={chooseFile}
       onChange={value => updateCredential(field, value)}
       onRestore={() => setForm(prev => ({ ...prev, savedSecrets: [...(prev.savedSecrets ?? []), field] }))} />
   );
@@ -207,22 +252,54 @@ function ConnectionForm() {
   });
 
   const tunnels = enabledConnectors(plugins).filter(p => p.profile.kind === 'ssh' && p.profile.capabilities.includes('ssh.tunnel'));
-  const sshIssue = !form.ssh.enabled ? '' :
+  const shareSupported = tunnels.length === 1 && tunnels[0].profile.capabilities.includes('ssh.shared-tunnel');
+  const network=useNetworkProfiles(form,shareSupported);
+  const uriConflict=!!form.route && kind==='mongodb' && useMongoUri;
+  const routeIssue=uriConflict?'网络路由不能使用 MongoDB URI，请关闭连接字符串并填写主机、端口和登录信息。':network.issue;
+  const sources = connections.filter(c => c.id !== form.id && c.env === form.env &&
+    c.ssh.enabled && c.ssh.share && c.ssh.hostFingerprint && !c.ssh.sharedFrom);
+  const source = sources.find(c => c.id === form.ssh.sharedFrom);
+  const expired = !!form.ssh.sharedFrom && (!source || source.ssh.host !== form.ssh.host ||
+    source.ssh.shareId!==form.ssh.shareId ||
+    !sameRoute(form.route,source.route) ||
+    source.ssh.port !== form.ssh.port || source.ssh.hostFingerprint !== form.ssh.hostFingerprint ||
+    source.ssh.username !== form.ssh.username || source.ssh.authMethod !== form.ssh.authMethod);
+  const chooseJump = (id:string) => {
+    const selected = sources.find(c=>c.id === id);
+    const ssh = selected?.ssh;
+    setForm({...form, sshForward:undefined, route:selected?selected.route:form.route, savedSecrets:form.savedSecrets?.filter(key=>!key.startsWith('ssh.')),
+      ssh:ssh ? {enabled:true, sharedFrom:id, shareId:ssh.shareId, host:ssh.host, port:ssh.port, username:ssh.username,
+        authMethod:ssh.authMethod, hostFingerprint:ssh.hostFingerprint}
+        : {...buildDefaultConfig(form.type).ssh,enabled:true}});
+  };
+  const sshIssue = forwardIssue(draft,file) || (!form.ssh.enabled ? '' :
     !tunnels.length ? '请先到扩展中心安装并启用支持 SSH 隧道的连接器。' :
     tunnels.length > 1 ? '请只启用一个提供 SSH 隧道的连接器。' :
+    (form.ssh.share || form.ssh.sharedFrom) && !shareSupported ? '请更新 SSH 连接器以使用共享跳板机，或改为独立配置。' :
+    expired ? '共享跳板机已变化或不在同一环境，请重新选择。' :
     !form.ssh.host.trim() ? '请填写跳板机的 SSH 主机地址。' :
     !Number.isInteger(form.ssh.port) || form.ssh.port < 1 || form.ssh.port > 65535 ? 'SSH 端口应为 1 至 65535 之间的整数。' :
-    !form.ssh.username.trim() ? '请填写跳板机的 SSH 用户名。' : '';
-  const needsTunnelKey = form.ssh.enabled && form.ssh.authMethod === 'privateKey' &&
+    !form.ssh.username.trim() ? '请填写跳板机的 SSH 用户名。' : '');
+  const needsTunnelKey = form.ssh.enabled && !form.ssh.sharedFrom && form.ssh.authMethod === 'privateKey' &&
     !form.ssh.privateKeyPath?.trim() && !retained('ssh.privateKey');
   const needsKey = kind === 'ssh' && form.sshAuthMethod === 'privateKey' &&
     !form.sshPrivateKeyPath?.trim() && !retained('sshPrivateKey');
   const missingUri = kind === 'mongodb' && useMongoUri && !form.uri?.trim() && !retained('uri');
   const missingCredential = needsTunnelKey || needsKey || missingUri;
 
+  const actions=useDriverActions({
+    connector:supported?active:undefined,form,mode:editing?.id?'edit':'create',
+    enabled:tab==='general' && !testing && !saving && !pasteAddress,
+    blocked:unsafe || unrecognized || invalidProtection || plan.invalid || !!routeIssue || !!sshIssue,
+    incomplete:!!issue || missingCredential,payload:preparePayload,close,
+    start:()=>{setNotice(null);setTestResult(null);},
+    apply:changes=>setForm(prev=>prev===form?{...prev,driverOptions:{...prev.driverOptions,...changes}}:prev),
+  });
+
   const handleTest = async () => {
     if(pending.current){cancelTest();return;}
-    if(unsafe || missingCredential)return;
+    if(actions.busy || unsafe || issue || missingCredential || invalidProtection)return;
+    if(routeIssue){setTab(uriConflict?'general':'route');return;}
     if (sshIssue) {setTab('ssh');return;}
     const id=uuidv4();
     pending.current=id;
@@ -231,7 +308,7 @@ function ConnectionForm() {
     setStep('plugin');
     setTestResult(null);
     try {
-      const res=await getApi().connections.test(preparePayload(),id);
+      const res=await getApi().connections.test(preparePayload(),id,suggestion?.request);
       if (pending.current===id) setTestResult(res);
     } catch {
       if (pending.current===id) setTestResult({success:false,latencyMs:0,message:'未能完成连接测试，请重试。'});
@@ -250,8 +327,9 @@ function ConnectionForm() {
   };
 
   const handleSave = async (connectAfter: boolean) => {
-    if(!supported || unsafe || missingUri || (connectAfter && missingCredential))return;
+    if(actions.busy || !supported || unsafe || issue || invalidProtection || missingUri || (connectAfter && missingCredential))return;
     if (labelError(labels.group) || labelError(labels.pending)) { setTab('general'); return; }
+    if(routeIssue){setTab(uriConflict?'general':'route');return;}
     if(sshIssue){setTab('ssh');return;}
     if(connectAfter && form.ssh.enabled && !form.ssh.hostFingerprint){
       setTab('ssh');
@@ -263,9 +341,10 @@ function ConnectionForm() {
       const payload = { ...preparePayload(), tags: selectedTags(labels, tagNames) };
       const saved = await saveConnection(payload, labels.group.trim());
       const state = useAppStore.getState();
-      if (!state.connectionModalOpen || state.connectionTool !== task) return;
+      if (!state.connectionModalOpen || state.connectionTool !== task || state.panelDraft!==suggestion) return;
       close();
-      if (task) state.openBinlog(saved.id, task.id);
+      if (task?.binding) task.binding.created(saved.id);
+      else if (task) state.openBinlog(saved.id, task.id);
       if (connectAfter) {
         await connect(saved.id);
       } else {
@@ -286,6 +365,7 @@ function ConnectionForm() {
       title={canSwitch ? action + '连接' : `${action} ${label} 连接`}
       icon={<DbIcon type={form.type} size={22} />}
       description={!supported ? '连接器或工具不可用，请切换连接器或在扩展中心恢复插件。'
+        : task?.binding ? `用于「${tool?.name}」。已按连接角色筛选，保存后回到工具确认授权。`
         : task ? `用于「${tool?.name}」。仅显示匹配的连接器，连接成功后自动检测日志读取权限。` : undefined}
       onClose={() => { if (!saving) close(); }}
       initialFocusRef={initialFocus}
@@ -296,6 +376,7 @@ function ConnectionForm() {
           {(
             [
               ['general', '常规配置'],
+              ['route','代理与多跳'],
               ['ssh', kind === 'ssh' ? '跳板机' : 'SSH 隧道'],
               ['ssl', 'SSL / TLS'],
             ] as const
@@ -310,6 +391,7 @@ function ConnectionForm() {
                 {k === 'ssh' && <KeyRound className="size-[14px]" />}
                 {k === 'ssl' && <Shield className="size-[14px]" />}
                 {label}
+                {k==='route' && form.route && <span className="w-1.5 h-1.5 rounded-full bg-[var(--cb-accent)]" />}
                 {k === 'ssh' && form.ssh.enabled && (
                   <span className="w-1.5 h-1.5 rounded-full bg-[var(--cb-accent)]" />
                 )}
@@ -320,6 +402,9 @@ function ConnectionForm() {
             );
           })}
         </div>}
+        {sqlDriver && <Button size="sm" disabled={testing || saving} onClick={() => setPasteAddress(true)}>
+          粘贴 URI / JDBC
+        </Button>}
         {canSwitch && (
           <Select aria-label="选择连接器" className="cb-connection-driver" size="sm"
             value={supported ? active.id : ''}
@@ -342,6 +427,7 @@ function ConnectionForm() {
 
       <DialogBody key={tab}>
         <div className="cbui-stack cb-connection-fields">
+          {suggestion && editing && <EditSummary original={editing} draft={suggestion}/>}
           {tab === 'general' && (
             <>
               <div className="grid grid-cols-12 gap-3">
@@ -367,6 +453,10 @@ function ConnectionForm() {
                 <ConnectionLabels draft={labels} change={setLabels}
                   groups={groups.map(g => g.name)} tagNames={tagNames} />
               </div>
+
+              <ConnectionAppearance form={form} suggested={!!suggestion &&
+                (suggestion.fields.color!==undefined || suggestion.fields.note!==undefined)}
+                onChange={patch=>setForm(prev=>({...prev,...patch}))}/>
 
               {file ? (
                 <Field label="数据库文件">
@@ -528,7 +618,7 @@ function ConnectionForm() {
                           <Field className="col-span-12" label="API Key" hint="优先于账号密码。使用 HTTPS 需开启 SSL / TLS。">
                             {credential('apiKey', 'Base64 编码')}
                           </Field>
-                        ) : (
+                        ) : kind === 'filesystem' ? null : (
                           <>
                             <Field className={kind === 'mongodb' ? 'col-span-6' : 'col-span-12'} label={form.type === 'dameng' ? '默认模式' : '默认数据库'}>
                               <Input
@@ -556,6 +646,11 @@ function ConnectionForm() {
                 </>
               )}
 
+              <DriverFields plan={plan} options={form.driverOptions} credential={f=>f.type==='file'
+                ?credential(driverSecret(f.key),undefined,()=>chooseDriverFile(f))
+                :credential(driverSecret(f.key),f.placeholder)}
+                onChange={driverOptions=>setForm({...form,driverOptions})}/>
+              {actions.controls}
               <label className="flex items-center gap-2 pt-1 cursor-pointer select-none">
                 <input
                   type="checkbox"
@@ -566,8 +661,35 @@ function ConnectionForm() {
                 <span>只读模式</span>
                 {form.env === 'prod' && <span className="text-[var(--cb-warning)]">生产库请同时使用只读账号</span>}
               </label>
+              {['mysql','postgresql','sqlite'].includes(form.type) && <label
+                className="flex items-start gap-2 text-xs text-[var(--cb-secondary)]">
+                <input type="checkbox" className="cb-connection-check"
+                  disabled={!form.deferCatalog && !active?.profile.capabilities.includes('sql.catalog-search')}
+                  checked={!!form.deferCatalog}
+                  onChange={e=>setForm({...form,deferCatalog:e.target.checked || undefined})}/>
+                <span>按需加载目录
+                  <small className="block text-[var(--cb-muted)]">{active?.profile.capabilities.includes('sql.catalog-search')
+                    ? '连接后使用在线查找。需要完整对象树时手动加载。'
+                    : '请更新连接器以使用在线查找。'}</small>
+                </span>
+              </label>}
+              {kind==='sql' && !file && <details className="text-[var(--cb-secondary)]">
+                <summary className="cursor-pointer text-[var(--cb-text)]">
+                  生产保护 · {form.env==='prod'?'整个连接':form.productionDatabases?.length?'已指定 '+form.productionDatabases.length+' 个库':'指定数据库'}
+                </summary>
+                <Field className="mt-2" label="受保护的数据库"
+                  hint="每行一个完整库名，最多 64 个。PROD 保护整个连接。跨库或无法确定范围的写入也会确认。">
+                  <Textarea rows={3} value={form.productionDatabases?.join('\n') ?? ''}
+                    aria-invalid={invalidProtection} placeholder="一个库名占一行"
+                    onChange={event=>setForm({...form,productionDatabases:event.target.value ? event.target.value.split('\n') : undefined})}/>
+                </Field>
+                <p className="mt-1 text-xs">AI、MCP 和 CLI 按整个连接应用生产保护。数据库账号权限仍由服务端控制。</p>
+              </details>}
             </>
           )}
+
+          {tab==='route' && <NetworkRouteFields form={form} state={network} sshReady={shareSupported}
+            change={route=>setForm(prev=>({...prev,route}))}/>}
 
           {tab === 'ssh' && (
             <div className="space-y-3.5">
@@ -576,7 +698,7 @@ function ConnectionForm() {
                   type="checkbox"
                   checked={form.ssh.enabled}
                   onChange={(e) =>
-                    setForm({ ...form, ssh: { ...form.ssh, enabled: e.target.checked } })
+                    setForm({ ...form, sshForward:undefined, ssh: { ...form.ssh, enabled: e.target.checked, share:undefined, sharedFrom:undefined,shareId:undefined } })
                   }
                   className="cb-connection-check"
                 />
@@ -584,17 +706,31 @@ function ConnectionForm() {
                   通过 SSH 跳板机连接
                 </span>
               </label>
-              {form.ssh.enabled && <div className="text-[var(--cb-secondary)]">
+              {form.ssh.enabled && !form.ssh.hostFingerprint && <div className="text-[var(--cb-secondary)]">
                 首次连接请核对跳板机指纹。
               </div>}
 
+              {form.ssh.enabled && (!!form.ssh.sharedFrom || (shareSupported && sources.length > 0)) &&
+                <Field label="跳板机配置">
+                  <Select aria-label="跳板机配置" value={expired ? 'expired' : form.ssh.sharedFrom || ''}
+                    onChange={event=>chooseJump(event.target.value)}>
+                    <option value="">独立配置</option>
+                    {expired && <option value="expired" disabled>原共享配置不可用</option>}
+                    {shareSupported && sources.map(c=><option value={c.id} key={c.id}>{c.name} · {c.ssh.host}:{c.ssh.port}</option>)}
+                  </Select>
+                </Field>}
+              {form.ssh.sharedFrom ? <div className="space-y-2 break-all text-[var(--cb-secondary)]">
+                <div>共享跳板机 · {form.ssh.username}@{form.ssh.host}:{form.ssh.port}</div>
+                <code className="select-text">{form.ssh.hostFingerprint}</code>
+                <p>只复用 SSH 登录。数据库的账号和权限由当前连接决定。</p>
+              </div> :
               <fieldset disabled={!form.ssh.enabled} className="space-y-3 min-w-0">
                 <div className="grid grid-cols-12 gap-3">
                   <Field className="col-span-9" label="跳板机地址 *">
                     <Input
                       value={form.ssh.host}
                       onChange={(e) =>
-                        setForm({ ...form, ssh: { ...form.ssh, host: e.target.value } })
+                        setForm({ ...form, ssh: { ...form.ssh, host: e.target.value, hostFingerprint:undefined, share:undefined } })
                       }
                       placeholder="bastion.company.com"
                       mono
@@ -608,7 +744,7 @@ function ConnectionForm() {
                       onChange={(e) =>
                         setForm({
                           ...form,
-                          ssh: { ...form.ssh, port: Number(e.target.value) },
+                          ssh: { ...form.ssh, port: Number(e.target.value), hostFingerprint:undefined, share:undefined },
                         })
                       }
                       mono
@@ -651,7 +787,7 @@ function ConnectionForm() {
                     <code className="break-all select-text">{form.ssh.hostFingerprint}</code>
                     <Button type="button" variant="ghost" size="sm" onClick={()=>{
                       if(window.confirm('仅在已确认跳板机更换密钥时清除指纹。下次连接前需要重新核对，是否继续？'))
-                        setForm({...form,ssh:{...form.ssh,hostFingerprint:undefined}});
+                        setForm({...form,ssh:{...form.ssh,hostFingerprint:undefined,share:undefined}});
                     }}>清除指纹</Button>
                   </div>
                 )}
@@ -681,7 +817,15 @@ function ConnectionForm() {
                     </Field>
                   </>
                 )}
-              </fieldset>
+                {form.ssh.enabled && form.ssh.hostFingerprint && (shareSupported || form.ssh.share) &&
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" className="cb-connection-check" checked={!!form.ssh.share}
+                      onChange={event=>setForm({...form,ssh:{...form.ssh,share:event.target.checked}})}/>
+                    允许同一环境的其他连接共享此跳板机
+                  </label>}
+                {form.ssh.enabled&&<SshForwardFields value={form.sshForward}
+                  change={sshForward=>setForm(prev=>({...prev,sshForward}))}/>}
+              </fieldset>}
             </div>
           )}
 
@@ -764,15 +908,23 @@ function ConnectionForm() {
 
         </div>
       </DialogBody>
+      {invalidProtection && <Alert tone="warning" className="cb-connection-notice">
+        请检查常规配置中的生产保护。请勿填写重复库名、空行、首尾空格或通配符。
+      </Alert>}
+      {issue && supported && <Alert tone="warning" className="cb-connection-notice">
+        {issue}
+        {tab!=='general' && <Button variant="ghost" size="sm" onClick={()=>setTab('general')}>前往常规配置</Button>}
+      </Alert>}
       {unsafe ? (
         <Alert tone="warning" className="cb-connection-notice">
-          连接目标或认证设置已变更。请重新填写或清除{[...blocked.map(field => secretNames[field]),
+          连接目标或认证设置已变更。请重新填写或清除{[...blocked.map(fieldName),
             ...(files.length ? ['密钥或证书路径'] : [])].join('、')}。
-          <Button variant="ghost" size="sm" onClick={() => setForm(discard())}>清除受影响的凭据</Button>
+          <Button variant="ghost" size="sm" onClick={() => setForm({...discard(),
+            driverOptions:form.driverOptions,driverSecrets:form.driverSecrets})}>清除受影响的凭据</Button>
         </Alert>
       ) : removed.length > 0 && (
         <Alert tone="warning" className="cb-connection-notice">
-          保存后将清除{removed.map(field => secretNames[field]).join('、')}。
+          保存后将清除{removed.map(fieldName).join('、')}。
         </Alert>
       )}
       {!unsafe && missingCredential && (
@@ -784,6 +936,11 @@ function ConnectionForm() {
           </Button>
         </Alert>
       )}
+      {routeIssue && <Alert tone="warning" className="cb-connection-notice">
+        {routeIssue} {uriConflict
+          ? tab!=='general' && <Button variant="ghost" size="sm" onClick={()=>setTab('general')}>前往常规配置</Button>
+          : tab!=='route' && <Button variant="ghost" size="sm" onClick={()=>setTab('route')}>前往代理与多跳</Button>}
+      </Alert>}
       {sshIssue && <Alert tone="warning" className="cb-connection-notice">
         {sshIssue} {tab!=='ssh' && <Button variant="ghost" size="sm" onClick={()=>setTab('ssh')}>前往 SSH 隧道</Button>}
       </Alert>}
@@ -798,17 +955,28 @@ function ConnectionForm() {
         }}/>
       {notice && <Alert tone={notice.tone} className="cb-connection-notice">{notice.text}</Alert>}
       <DialogFooter>
-        <Button onClick={handleTest} disabled={saving || (!testing && (!supported || unsafe || missingCredential))} className="mr-auto">
+        <Button onClick={handleTest} disabled={actions.busy || saving || (!testing && (!supported || unsafe || !!issue || invalidProtection || missingCredential))} className="mr-auto">
           {testing ? '取消测试' : '测试连接'}
         </Button>
         <Button variant="ghost" disabled={saving} onClick={close}>取消</Button>
-        <Button disabled={testing || saving || !supported || unsafe || missingUri} onClick={() => handleSave(false)}>
+        <Button disabled={actions.busy || testing || saving || !supported || unsafe || !!issue || invalidProtection || missingUri} onClick={() => handleSave(false)}>
           仅保存
         </Button>
-        <Button variant="primary" disabled={testing || saving || !supported || unsafe || missingCredential} onClick={() => handleSave(true)}>
+        <Button variant="primary" disabled={actions.busy || testing || saving || !supported || unsafe || !!issue || invalidProtection || missingCredential} onClick={() => handleSave(true)}>
           保存并连接
         </Button>
       </DialogFooter>
+      {pasteAddress && sqlDriver && <SqlAddressDialog driver={sqlDriver} onClose={() => setPasteAddress(false)}
+        onApply={(address, password) => {
+          const defaults = buildDefaultConfig(sqlDriver, active);
+          setForm({
+            ...form, ...address, password,
+            sshForward:undefined, ssh: defaults.ssh, ssl: address.ssl ?? defaults.ssl,
+            connectionTimeoutMs: address.connectionTimeoutMs ?? defaults.connectionTimeoutMs,
+          });
+          setTab('general');
+          setPasteAddress(false);
+        }} />}
     </Dialog>
   );
 }

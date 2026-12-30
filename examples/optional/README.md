@@ -1,5 +1,7 @@
 # ConnBase 可选插件
 
+官方插件免费开源。按[从源码安装](../../README.md#从源码安装)克隆含子模块的项目，运行 `pnpm install --frozen-lockfile` 和 `pnpm setup:plugins`，从发行页下载并校验 12 个连接器和 4 个工具到本目录。也可在 [GitHub](https://github.com/KungFuBytes/ConnBase-Plugins) 或 [Gitee](https://gitee.com/chaolemen/connbase-plugins) 按需下载，核对该版本的 SHA-256。
+
 在桌面端进入「扩展中心」，点击「导入本地插件」，选择单个 `.cbp` 文件。核对名称、权限后确认安装。每个包独立安装和卸载，包中不含连接地址、账号或测试数据。
 
 ## 连接器
@@ -11,7 +13,6 @@
 | MySQL / MariaDB | mysql.cbp | 3306 |
 | PostgreSQL | postgresql.cbp | 5432 |
 | SQLite | sqlite.cbp | 本机文件 |
-| 达梦 DM | dameng.cbp | 5236 |
 | 人大金仓 | kingbase.cbp | 54321 |
 | openGauss | opengauss.cbp | 5432 |
 | OceanBase | oceanbase.cbp | 2881 |
@@ -31,10 +32,8 @@
 
 三个文本工具都在本机处理，单次请求含操作指令最多 64 KiB，返回结果最多 256 KiB。常规运行入口默认格式化或编码。需要反向转换时，第一行写 `!compact`（JSON）或 `!decode`（URL、Base64），第二行开始写原文。若原文本身以指令开头，可通过面板处理。
 
-## 从项目源码重新打包
+## 修改插件
 
 源码按插件分别放在 `plugins/connectors/<名称>/` 和 `plugins/tools/<名称>/`。每个目录有独立清单和入口。MySQL 协议和 PostgreSQL 协议的共用实现位于 `plugins/drivers/`，构建时分别打入对应连接器，用户无需另装依赖包。
 
-在项目根目录执行 `pnpm install --frozen-lockfile` 后，可运行 `pnpm build:optional --only json` 单独构建 JSON 工具，或运行 `pnpm build:optional --only mysql` 单独构建 MySQL 连接器。完整构建使用 `pnpm build:optional`，产物写入本目录。修改后重新分发应递增对应插件的版本号。
-
-首次运行 `pnpm setup:drivers` 会创建并使用本机的 Ed25519 密钥，构建本目录中的插件。可通过 `CONNBASE_SIGNING_KEY` 指定已有私钥的文件路径。请妥善保管私钥，勿提交或随插件发布。连接器包含第三方依赖，仅供按授权本机构建使用。请遵守各依赖的许可条款，尤其不要再分发达梦驱动。
+`plugins/` 为 Git 子模块。请在独立插件仓库的 `dev` 分支开发，按[独立插件开发](../../docs/独立插件开发.md)使用 SDK 构建、校验并试装。修改后重新分发应递增对应插件版本。达梦仅提供适配器源码，禁止随项目再分发达梦驱动。

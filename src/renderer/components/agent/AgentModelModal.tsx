@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { isProduction } from '../../../shared/utils/production';
+import React, { useEffect, useRef, useState } from 'react';
+import { McpClients } from './McpClients';
 import {
   Check,
   CheckCircle2,
@@ -22,7 +24,7 @@ import { v4 as uuidv4 } from 'uuid';
 import type {
   AgentAuditEntry,
   AgentPermissionMode,
-  McpBridgeConfig,
+  McpBridgeSettings,
   ModelProfile,
   ModelProviderKind,
   SystemEnvInfo,
@@ -92,7 +94,6 @@ export const AgentModelModal: React.FC = () => {
   const [mcpPortInput, setMcpPortInput] = useState<string>('17654');
   const [mcpUpdating, setMcpUpdating] = useState(false);
   const [showToken, setShowToken] = useState(false);
-  const [snippetMode, setSnippetMode] = useState<'http' | 'stdio'>('http');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -133,40 +134,7 @@ export const AgentModelModal: React.FC = () => {
     setTesting(false);
   }, [draft]);
 
-  const mcpSnippetJson = useMemo(() => {
-    const endpoint = mcpStatus?.mcpEndpoint || `http://127.0.0.1:${agentConfig?.mcpBridge.port || 17654}/mcp`;
-    const token = mcpStatus?.token || agentConfig?.mcpBridge.token || '<your-token>';
-    const cliPath = mcpStatus?.cliScriptPath || 'dist-electron/cli.cjs';
-
-    if (snippetMode === 'http') {
-      return JSON.stringify(
-        {
-          mcpServers: {
-            nexusdb: {
-              url: endpoint,
-              headers: {
-                Authorization: `Bearer ${token}`,
-              },
-            },
-          },
-        },
-        null,
-        2
-      );
-    }
-    return JSON.stringify(
-      {
-        mcpServers: {
-          nexusdb: {
-            command: 'node',
-            args: [cliPath, 'mcp', ...(mcpStatus?.bridgeFilePath ? ['--bridge-file',mcpStatus.bridgeFilePath] : [])],
-          },
-        },
-      },
-      null,
-      2
-    );
-  }, [mcpStatus, agentConfig?.mcpBridge.port, agentConfig?.mcpBridge.token, snippetMode]);
+  useEffect(() => { setShowToken(false); }, [open, tab]);
 
   if (!open || !agentConfig) return null;
 
@@ -198,7 +166,7 @@ export const AgentModelModal: React.FC = () => {
     }
   };
 
-  const handleUpdateMcp = async (patch: Partial<McpBridgeConfig>, toastTitle?: string) => {
+  const handleUpdateMcp = async (patch: Partial<McpBridgeSettings>, toastTitle?: string) => {
     setMcpUpdating(true);
     try {
       await getApi().mcp.updateConfig(patch);
@@ -214,11 +182,11 @@ export const AgentModelModal: React.FC = () => {
   const handleRegenerateToken = async () => {
     setMcpUpdating(true);
     try {
-      await getApi().mcp.regenerateToken();
+      await getApi().mcp.regenerateCliToken();
       await Promise.all([loadAgentConfig(), refreshMcpStatus()]);
-      pushToast({ level: 'success', title: 'Bearer Token 已重新生成，旧令牌已失效' });
+      pushToast({ level: 'success', title: '已更新 CLI 令牌，MCP 客户端令牌不变' });
     } catch (err) {
-      pushToast({ level: 'error', title: '重置 Token 失败', detail: formatError(err) });
+      pushToast({ level: 'error', title: '重置 CLI 令牌 失败', detail: formatError(err) });
     } finally {
       setMcpUpdating(false);
     }
@@ -662,7 +630,7 @@ export const AgentModelModal: React.FC = () => {
                       </div>
                       <p className="text-[11px] text-[var(--cb-muted)] mt-0.5">
                         仅监听 127.0.0.1。退出桌面端或停止服务后，外部调用将不可用。
-                        {mcpStatus?.running && <>当前提供 {mcpStatus.exposedToolCount} 个 MCP 工具。</>}
+                        {mcpStatus?.running && <>可分配 {mcpStatus.exposedToolCount} 个工具，客户端需单独授权。</>}
                       </p>
                     </div>
                   </div>
@@ -685,11 +653,11 @@ export const AgentModelModal: React.FC = () => {
                 </div>
 
                 <p className="text-xs leading-relaxed text-[var(--cb-secondary)]">
-                  在「扩展中心 → 调用权限」分别授权 AI、MCP 和 CLI。MCP 与 CLI 共用桥接令牌，持有令牌的客户端可以访问两个入口。
+                  在扩展中心或工具箱授权插件，再为每个 MCP 客户端单独分配工具和连接。CLI 使用独立令牌。
                 </p>
                 {mcpStatus?.error && (
                   <div className="p-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-[11px] text-rose-500 dark:text-rose-300">
-                    端口监听异常：{mcpStatus.error}（请修改下方端口并应用）
+                    无法启动本机桥接。{mcpStatus.error}
                   </div>
                 )}
 
@@ -727,21 +695,21 @@ export const AgentModelModal: React.FC = () => {
 
                   <div className="col-span-8">
                     <label className="block text-[11px] text-[var(--cb-secondary)] mb-1">
-                      Bearer 认证令牌 (Authorization Header)
+                      CLI 专用令牌（请勿填入 MCP 客户端）
                     </label>
                     <div className="flex items-center gap-1.5">
                       <div className="relative flex-1">
                         <input
                           readOnly
                           type={showToken ? 'text' : 'password'}
-                          value={mcpStatus?.token || mcpCfg.token || ''}
+                          value={showToken ? (mcpStatus?.cliToken || mcpCfg.cliToken) : '••••••••••••••••'}
                           className="w-full pl-2.5 pr-8 py-1.5 text-xs font-mono-code rounded-md bg-[var(--cb-input)] border border-[var(--cb-border)] outline-none"
                         />
                         <button
                           type="button"
                           onClick={() => setShowToken((v) => !v)}
                           className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--cb-muted)]"
-                          title={showToken ? '隐藏令牌' : '显示令牌'}
+                          title={showToken ? '隐藏 CLI 令牌' : '显示 CLI 令牌'}
                         >
                           {showToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                         </button>
@@ -749,7 +717,7 @@ export const AgentModelModal: React.FC = () => {
                       <button
                         type="button"
                         onClick={() =>
-                          void handleCopy('token', mcpStatus?.token || mcpCfg.token || '', 'Bearer Token')
+                          void handleCopy('token', mcpStatus?.cliToken || mcpCfg.cliToken, 'CLI 令牌')
                         }
                         className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-md border border-[var(--cb-border-strong)] hover:bg-[var(--cb-hover)]"
                       >
@@ -765,7 +733,7 @@ export const AgentModelModal: React.FC = () => {
                         disabled={mcpUpdating}
                         onClick={() => void handleRegenerateToken()}
                         className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
-                        title="重新生成随机 Token（旧配置会立即失效）"
+                        title="重置 CLI 令牌，旧令牌立即失效"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         重置
@@ -779,7 +747,7 @@ export const AgentModelModal: React.FC = () => {
               <div className="p-4 rounded-xl border border-[var(--cb-border)] bg-[var(--cb-panel)] space-y-3">
                 <div className="text-xs font-semibold flex items-center gap-1.5">
                   <Shield className="w-4 h-4 text-[var(--cb-accent)]" />
-                  连接暴露白名单与生产保护
+                  全局连接范围与生产保护（CLI 及所有 MCP 客户端）
                 </div>
 
                 <label className="flex items-start gap-2.5 cursor-pointer">
@@ -828,7 +796,7 @@ export const AgentModelModal: React.FC = () => {
                   ) : (
                     <div className="grid grid-cols-2 gap-1.5 max-h-32 overflow-y-auto pr-1">
                       {connections.map((conn) => {
-                        const blockedByProd = mcpCfg.excludeProd && conn.env === 'prod';
+                        const blockedByProd = mcpCfg.excludeProd && isProduction(conn);
                         const checked = mcpCfg.allowedConnectionIds.includes(conn.id);
                         return (
                           <label
@@ -870,56 +838,7 @@ export const AgentModelModal: React.FC = () => {
                 </div>
               </div>
 
-              {/* 1-Click MCP Client Config Generator */}
-              <div className="p-4 rounded-xl border border-[var(--cb-border)] bg-[var(--cb-panel)] space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs font-semibold">
-                    一键复制 MCP 客户端配置（Cursor / Antigravity / Claude Desktop / Windsurf）
-                  </div>
-                  <div className="flex items-center gap-1 rounded-lg bg-[var(--cb-canvas)] p-0.5 border border-[var(--cb-border)] text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setSnippetMode('http')}
-                      className={`px-2.5 py-1 rounded-md transition-colors ${
-                        snippetMode === 'http'
-                          ? 'bg-[var(--cb-primary)] text-white font-medium'
-                          : 'text-[var(--cb-secondary)] hover:text-[var(--cb-text)]'
-                      }`}
-                    >
-                      Streamable HTTP (推荐)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSnippetMode('stdio')}
-                      className={`px-2.5 py-1 rounded-md transition-colors ${
-                        snippetMode === 'stdio'
-                          ? 'bg-[var(--cb-primary)] text-white font-medium'
-                          : 'text-[var(--cb-secondary)] hover:text-[var(--cb-text)]'
-                      }`}
-                    >
-                      Stdio 桥接 (通用)
-                    </button>
-                  </div>
-                </div>
-
-                <div className="relative">
-                  <pre className="p-3 rounded-lg bg-[var(--cb-canvas)] border border-[var(--cb-border)] text-[11px] font-mono-code overflow-x-auto text-[var(--cb-text)] leading-relaxed">
-                    {showToken ? mcpSnippetJson : mcpSnippetJson.replace(/Bearer [^"]+/, 'Bearer ••••••••')}
-                  </pre>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopy('mcp-json', mcpSnippetJson, 'MCP JSON 配置')}
-                    className="absolute top-2 right-2 flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium bg-[var(--cb-primary)] hover:bg-[var(--cb-primary-hover)] text-white shadow-sm"
-                  >
-                    {copiedId === 'mcp-json' ? (
-                      <Check className="w-3 h-3" />
-                    ) : (
-                      <Copy className="w-3 h-3" />
-                    )}
-                    复制 JSON
-                  </button>
-                </div>
-              </div>
+              <McpClients config={mcpCfg} status={mcpStatus} busy={mcpUpdating} copy={handleCopy} />
 
               {/* CLI Quick Reference */}
               <div className="p-4 rounded-xl border border-[var(--cb-border)] bg-[var(--cb-surface)]/30 space-y-2.5">
@@ -1109,7 +1028,14 @@ export const AgentModelModal: React.FC = () => {
                         <td className="px-2.5 py-1.5 font-mono-code text-[var(--cb-muted)] whitespace-nowrap">
                           {new Date(log.timestamp).toLocaleTimeString()}
                         </td>
-                        <td className="px-2.5 py-1.5 font-mono-code">{log.toolName}</td>
+                        <td className="px-2.5 py-1.5 font-mono-code">{log.toolName}
+                          {log.mcpClientId && <div className="text-[var(--cb-muted)] break-all" title={log.mcpClientId}>
+                            {mcpCfg.clients.find(c=>c.id===log.mcpClientId)?.name ?? '已撤销客户端'} · {log.mcpClientId.slice(0,8)}
+                          </div>}
+                          {log.connectionName && <div className="text-[var(--cb-muted)] break-all">
+                            {log.connectionName}{log.connectionId && ' · ' + log.connectionId}
+                          </div>}
+                        </td>
                         <td className="px-2.5 py-1.5">
                           <span
                             className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${

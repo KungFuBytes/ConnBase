@@ -1,12 +1,15 @@
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
-import { app, BrowserWindow, dialog, ipcMain, safeStorage } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage } from 'electron';
+import {assetScheme} from './plugins/panelAssets';
 import { windowIcon } from './windowIcon';
 import { AgentStore } from './agent/agentStore';
 import { AgentOrchestrator } from './agent/orchestrator';
 import { ConnectionRegistry } from './drivers/registry';
 import { registerIpcHandlers } from './ipc/registerHandlers';
+import { protectGridDrafts } from '@workbench/backend';
 import { registerUpdates } from './updates/register';
+import { registerDiagnostics } from './diagnostics/register';
 import { registerToolHandlers } from './ipc/toolHandlers';
 import { LocalBridgeServer } from './mcp/localBridgeServer';
 import { CryptoStore } from './security/cryptoStore';
@@ -21,9 +24,12 @@ if (process.env.NEXUS_DISABLE_GPU === '1') {
 }
 
 // Preserve explicit profiles used by tests, standalone demos and managed installs.
+// AppImage launchers may add this switch automatically on hosts without user namespaces.
+// Never open the vault or forward an unsafe launch to an existing workspace.
+const unsafeLinux = app.isPackaged && process.platform === 'linux' && app.commandLine.hasSwitch('no-sandbox');
 const customProfile = app.commandLine.hasSwitch('user-data-dir');
 const appData = app.getPath('appData');
-if (!customProfile) {
+if (!unsafeLinux && !customProfile) {
   const target = path.join(appData, 'connbase');
   mkdirSync(target, { recursive: true });
   app.setPath('userData', target);
@@ -34,8 +40,8 @@ const registry = new ConnectionRegistry();
 let mcpBridge: LocalBridgeServer | null = null;
 
 // Two writers to one profile could restore its previous lock settings from memory.
-const ownsProfile = app.requestSingleInstanceLock();
-if (!ownsProfile) app.quit();
+const ownsProfile = !unsafeLinux && app.requestSingleInstanceLock();
+if (!unsafeLinux && !ownsProfile) app.quit();
 app.on('second-instance', () => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -63,6 +69,7 @@ function createMainWindow(): void {
   });
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  protectGridDrafts(mainWindow);
   mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
 
   mainWindow.once('ready-to-show', () => {
@@ -81,14 +88,25 @@ function createMainWindow(): void {
   }
 }
 
+protocol.registerSchemesAsPrivileged([{scheme:assetScheme,
+  privileges:{standard:true,secure:true,supportFetchAPI:true,corsEnabled:true}}]);
+
 app.whenReady().then(async () => {
+  if (unsafeLinux) {
+    console.error('ConnBase: SANDBOX_REQUIRED');
+    dialog.showErrorBox('ConnBase 无法安全启动',
+      '启动参数已关闭浏览器沙箱，工作台未打开。请移除禁用沙箱的参数。若使用 AppImage，请改用适合当前系统的 DEB 或 RPM 安装包。');
+    app.exit(1);
+    return;
+  }
   if (!ownsProfile) return;
   const userDataDir = app.getPath('userData');
   const vault = new CryptoStore(safeStorage);
   const access = new WorkspaceAccess(vault, () => mainWindow);
   registerUpdates(access, userDataDir);
+  const diagnostics = registerDiagnostics(access, userDataDir);
   let runtime: ReturnType<typeof openRuntime> | undefined;
-  const bundles = app.isPackaged && process.platform === 'win32'
+  const bundles = process.versions.electron && app.isPackaged
     ? [userDataDir, path.join(app.getAppPath(), 'dist-electron', 'bundled-plugins.json'),
        path.join(process.resourcesPath, 'bundled-plugins')] as const : undefined;
   let checkedPlugins = false;
@@ -97,17 +115,25 @@ app.whenReady().then(async () => {
     const store = new AppStore(userDataDir, vault);
     const agentStore = new AgentStore(userDataDir, vault);
     const activeWindow = () => access.ready ? mainWindow : null;
-    const { scripts, panels, shutdown } = registerToolHandlers(
-      activeWindow, userDataDir, registry, store.getSettings().theme, vault);
-    const orchestrator = new AgentOrchestrator(store, registry, agentStore, signal => scripts.capabilities.agentTools(signal));
-    const cliScriptPath = app.isPackaged
+    const { storage, listForSync, scripts, panels, snapshots, shutdown, onPrivacyChanged } = registerToolHandlers(
+      activeWindow, userDataDir, registry, store.getSettings().theme, vault, () => agentStore.getConfig().schemaOnlyPrivacy,
+      id=>store.getConnectionById(id));
+    store.attachSyncSources({agent:agentStore,storage,list:listForSync});
+    panels.setEnvironment(store.getSettings());
+    const orchestrator = new AgentOrchestrator(store, registry, agentStore,
+      signal => scripts.capabilities.agentTools(signal), panels.ai,
+      (signal,check)=>scripts.capabilities.agentTools(signal,true,check));
+    const cliScriptPath = process.versions.electron && app.isPackaged
       ? path.join(process.resourcesPath, 'app.asar.unpacked', 'dist-electron', 'cli.cjs')
       : path.join(__dirname, 'cli.cjs');
     const bridge = new LocalBridgeServer(userDataDir, cliScriptPath, store, registry, agentStore, scripts.capabilities, access);
     mcpBridge = bridge;
     registerIpcHandlers({
-      access, getMainWindow: activeWindow, store, registry, agentStore, orchestrator, mcpBridge: bridge,
-      onThemeChanged: theme => panels.setTheme(theme),
+      access, getMainWindow: activeWindow, store, registry, snapshots, agentStore, orchestrator, mcpBridge: bridge,
+      events:panels.events,
+      onPrivacyChanged,
+      onPanelSettingsChanged: settings => panels.setEnvironment(settings),
+      checkPanelDraft:(request,id)=>panels.edits.requireDraft(request,id),
     });
     return { store, agentStore, bridge, orchestrator, shutdown };
   }
@@ -139,8 +165,10 @@ app.whenReady().then(async () => {
         checkedPlugins = true;
       }
       if (runtime.agentStore.getConfig().mcpBridge.enabled) await runtime.bridge.start();
+      diagnostics.schedule();
     },
     async stop() {
+      diagnostics.pause();
       if (!runtime) return;
       try {
         runtime.orchestrator.abortAll();
@@ -196,7 +224,7 @@ app.on('window-all-closed', () => {
   }
 });
 
-app.on('before-quit', async () => {
+app.on('will-quit', async () => {
   await Promise.all([
     registry.disconnectAll().catch(() => {}),
     mcpBridge?.stop().catch(() => {}),

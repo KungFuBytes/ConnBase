@@ -1,5 +1,7 @@
+import {fileTab} from '../workbench/fileTab';
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { connectorFor, enabledConnectors } from '../../../shared/plugins/catalog';
+import { independentServices, connectorFor, enabledConnectors } from '../../../shared/plugins/catalog';
+import {toolViews} from '../../../shared/types/localTools';
 import './commandPalette.css';
 import {
   Blocks,
@@ -116,7 +118,7 @@ function JumpDialog() {
         icon: <Plug/>, run: () => setAgentModalOpen(true, 'mcp') },
       { id: 'theme', group: '设置', label: settings.theme === 'dark' ? '切换浅色主题' : '切换深色主题',
         keywords: '外观 theme', icon: settings.theme === 'dark' ? <Sun/> : <Moon/>, run: toggleTheme },
-      { id: 'import', group: '操作', label: '导入连接配置', sublabel: 'JSON', keywords: 'import', icon: <Upload/>, run: importConnections },
+      { id: 'import', group: '操作', label: '导入连接配置', sublabel: 'ConnBase、DBeaver、Navicat、DataGrip', keywords: 'import json ncx xml', icon: <Upload/>, run: importConnections },
       { id: 'export', group: '操作', label: '导出连接配置', sublabel: '脱敏 JSON', keywords: 'export', icon: <Download/>, run: exportConnections },
     ];
 
@@ -126,6 +128,24 @@ function JumpDialog() {
         sublabel: connections.find(c=>c.id===tab.connectionId)?.name, icon: <LayoutPanelTop/>,
         run: () => { navigate('workbench'); setActiveTab(tab.id); },
       });
+    }
+    for(const plugin of connectorList) {
+      if(plugin.kind!=='tool' || !plugin.available)continue;
+      if(plugin.extension?.ui)list.push({
+        id:'panel-'+plugin.id,group:'插件工作台',label:plugin.name+' · 面板',sublabel:plugin.id,
+        keywords:plugin.name+' '+plugin.id+' panel',icon:<Blocks/>,
+        run:()=>useAppStore.getState().openPanelTab(plugin.id),
+      });
+      for(const view of toolViews(plugin.extension,'workbench'))list.push({
+        id:'workbench-'+plugin.id+'/'+view.id,group:'插件工作台',label:view.label,sublabel:plugin.name+' · '+plugin.id,
+        keywords:plugin.name+' '+plugin.id+' '+view.id,icon:<Blocks/>,
+        run:()=>useAppStore.getState().openToolWorkbench(plugin.id,view.id),
+      });
+    }
+    for(const {plugin,provider} of independentServices(connectorList)){
+      list.push({id:'standalone-files/'+plugin.id+'/'+provider.id,group:'文件服务',label:provider.label,
+        sublabel:plugin.name+' · 独立',keywords:'浏览文件 '+provider.rootUri+' '+plugin.id,icon:<FolderOpen/>,
+        run:()=>useAppStore.getState().openIndependentFiles(plugin.id,provider.id)});
     }
     for (const plugin of enabledConnectors(connectorList)) {
       list.push({
@@ -152,6 +172,11 @@ function JumpDialog() {
       });
 
       if (!isConn) continue;
+      if(plugin?.available)for(const provider of plugin.profile.filesystems??[]){
+        if(provider.scope!=='connection')continue;
+        list.push({id:'files-'+conn.id+'-'+provider.id,group:'文件服务',label:provider.label,sublabel:conn.name,
+          icon:<FolderOpen/>,keywords:'浏览文件 '+provider.rootUri+' '+conn.name,run:()=>{openTab(fileTab(conn,provider));}});
+      }
 
       if (isSqlDb(conn.type) && sqlTrees[conn.id]) {
         for (const db of sqlTrees[conn.id].databases) {

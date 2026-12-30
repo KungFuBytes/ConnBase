@@ -1,4 +1,7 @@
 import { buildSync } from 'esbuild';
+import { createHash } from 'node:crypto';
+import { parseCbpBytes } from '../src/main/tools/localToolPackage';
+import { driverPath } from './fixtures/workbenchContract';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,20 +20,34 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 it('installs only the explicitly imported archive in each fresh profile', async () => {
   const connectors = [
-    'clickhouse','dameng','elasticsearch','kingbase','mongodb','mssql','mysql','oceanbase',
+    'clickhouse','elasticsearch','kingbase','mongodb','mssql','mysql','oceanbase',
     'opengauss','postgresql','redis','sqlite','ssh',
   ];
   const names = [...connectors, 'binlog', 'json', 'base64', 'url'];
+  const lock: {plugins:{file:string;id:string;version:string;sha256:string}[]} =
+    JSON.parse(readFileSync('bundled-plugins.lock.json','utf8'));
   expect(readdirSync(packages).filter(name => name.endsWith('.cbp')).sort()).toEqual(names.map(n => n + '.cbp').sort());
   for (const name of names) {
     const store = new LocalToolStore(join(dir, name));
     expect(store.list()).toEqual([]);
-    const preview = await store.preview(join(packages, name + '.cbp'));
+    // Stable artifacts are checked against the release lock. Dev tests separately exercise
+    // signed candidates from the pinned submodule without replacing the release cache.
+    const file = name + '.cbp';
+    const pinned = lock.plugins.find(p => p.file === file)!;
+    expect(createHash('sha256').update(readFileSync(join(packages,file))).digest('hex')).toBe(pinned.sha256);
+    const path = driverPath(name);
+    const preview = await store.preview(path);
     expect(store.list()).toEqual([]);
     const [tool] = store.install(preview.token);
     const category = connectors.includes(name) ? 'connectors' : 'tools';
-    const spec = JSON.parse(readFileSync(join('plugins', category, name, 'manifest.json'), 'utf8'));
-    expect(tool).toMatchObject({ id: spec.id, version: spec.version, minAppVersion: spec.minAppVersion });
+    const source = JSON.parse(readFileSync(join('plugins', category, name, 'manifest.json'), 'utf8'));
+    expect(pinned.id).toBe(source.id);
+    const stable = path === join(packages,file);
+    const version = stable ? pinned.version : source.version;
+    const spec = stable && pinned.version !== source.version
+      ? parseCbpBytes(readFileSync(path),pinned.sha256).manifest : source;
+    expect(spec).toMatchObject({id:source.id,version});
+    expect(tool).toMatchObject({ id: spec.id, version, minAppVersion: spec.minAppVersion });
     if (category === 'connectors') {
       expect(tool.id).toBe('drivers.' + name);
       const {defaultPort, profile} = spec.extension.runtime;

@@ -6,7 +6,8 @@ import { crc32 } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inspectToolPackage, LocalToolStore, parsePublishManifest } from '../src/main/tools/localTools';
 import { textProfile, code, fixturePackage, scriptManifest } from './fixtures/toolPackage';
-import { readCbpBytes } from '../src/main/tools/localToolPackage';
+import { readCbpBytes, parseCbpBytes } from '../src/main/tools/localToolPackage';
+import { driverPath } from './fixtures/workbenchContract';
 import { buildToolPackage } from '../src/main/tools/buildPackage';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { matchesFilter } from '../src/shared/types/localTools';
@@ -221,7 +222,7 @@ describe('Binlog 脚本插件', () => {
 });
 
 describe('签名驱动', () => {
-  const archive = join('examples','optional','mysql.cbp');
+  const archive = driverPath('mysql');
   const raw = readFileSync(join('plugins','connectors','mysql','manifest.json'));
   const bytes = readFileSync(archive);
   const spec = JSON.parse(raw.toString());
@@ -231,6 +232,7 @@ describe('签名驱动', () => {
     const [row] = JSON.parse(readFileSync(join(directory, 'plugins.json'), 'utf8'));
     for (const [changes, reason] of [
       [{ capabilities:['mysql.binlog.read','db.custom'] }, /连接器能力/],
+      [{ fields:[{key:'extra',label:'通行凭据',type:'password'}] }, /连接器字段类型/],
       [{ kind:'redis', capabilities:[] }, /连接器类型/],
     ] as const) {
       const connector = { ...row.connector, profile:{ ...row.connector.profile,...changes } };
@@ -247,7 +249,11 @@ describe('签名驱动', () => {
   it('只导入完整 CBP，预览无法修改安装快照，驱动不匹配 Binlog 事件', async () => {
     await expect(store.preview('plugins/connectors/mysql/manifest.json')).rejects.toThrow(/driver.cjs/);
     const preview = await store.preview(archive);
-    expect(preview.tool).toMatchObject({id:'drivers.mysql', connector:preset, enabled:true});
+    const packaged = parseCbpBytes(bytes).manifest as typeof spec;
+    const {type:runtime, ...published} = packaged.extension.runtime;
+    expect(runtime).toBe('connector');
+    if (process.env.CONNBASE_TEST_DEV_CBP_DIR) expect(published).toEqual(preset);
+    expect(preview.tool).toMatchObject({id:'drivers.mysql', connector:published, enabled:true});
     expect(matchesFilter({position:4,endPosition:42,serverId:1,eventType:'Query',info:'SELECT 1'},preview.tool.filter)).toBe(false);
     preview.tool.connector!.profile.capabilities.length = 0;
     store.pendingPlugin(preview.token)!.connector!.defaultPort = 22;

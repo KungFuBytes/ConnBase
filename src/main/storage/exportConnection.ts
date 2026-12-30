@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { ConnectionConfig, ConnectionGroup } from '../../shared/types/connection';
 import { isLabelName } from '../../shared/utils/connectionLabels';
+import { validProductionList } from '../../shared/utils/production';
 
 const EXPORT_VERSION = 1;
 
@@ -18,6 +19,9 @@ export function isConnection(c: ConnectionConfig): boolean {
     hasLocalSource(c) &&
     (c.groupId === undefined || (typeof c.groupId === 'string' && !!c.groupId)) &&
     (c.tags === undefined || (Array.isArray(c.tags) && c.tags.every(isLabelName))) &&
+    (c.productionDatabases === undefined || validProductionList(c.productionDatabases)) &&
+    (c.deferCatalog === undefined || (typeof c.deferCatalog==='boolean' &&
+      ['mysql','postgresql','sqlite'].includes(c.type))) &&
     typeof c.host === 'string' && Number.isInteger(c.port) &&
     typeof c.createdAt === 'string' && typeof c.updatedAt === 'string' &&
     typeof c.ssh?.enabled === 'boolean' && typeof c.ssh.host === 'string' &&
@@ -63,6 +67,9 @@ export function exportConnection(c:ConnectionConfig):ConnectionConfig{
   return {
     id,connectorId,connectorSource,name,type,groupId,tags:c.tags?.slice(),env,color,port,username,authSource,
     redisDb,keySeparator,sshAuthMethod,readOnly,connectionTimeoutMs,createdAt,updatedAt,
+    productionDatabases:c.productionDatabases?.slice(),
+    deferCatalog:c.deferCatalog,
+    route:c.route===undefined?undefined:'unbound',
     host:plainHost(c.host),database:type==='sqlite'?undefined:c.database,
     ssh:{
       enabled:c.ssh.enabled,host:plainHost(c.ssh.host),port:c.ssh.port,

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "1.3",
+  "minAppVersion": "2.0.0-beta.4",
+  "id": "example.line-chart",
+  "name": "行长分析",
+  "description": "按行统计字符数，比较每行长度。",
+  "kind": "tool",
+  "author": "ConnBase SDK",
+  "version": "1.0.0",
+  "targets": [],
+  "permissions": ["ui:panel", "panel:fullscreen"],
+  "assets": ["assets/chart.css", "assets/chart.svg", "assets/labels.json", "assets/render.mjs", "assets/lengths.js"],
+  "localizations": {
+    "zh-CN": {"name": "行长分析","views":{"lengths":"行长统计"}},
+    "en": {"name":"Line lengths","description":"Count characters per line and compare lengths.","views":{"lengths":"Line statistics"}}
+  },
+  "extension": {
+    "ui": true,
+    "ai": false,
+    "runtime": {
+      "type": "quickjs",
+      "entry": "index.mjs",
+      "services": ["panel:fullscreen"],
+      "views": [{"id":"lengths","slot":"workbench","label":"行长统计"}]
+    }
+  }
+}

@@ -348,6 +348,7 @@ async function streamAnthropic(params: {
         let content = '';
         const toolCalls: LlmToolCall[] = [];
         let activeTool: { id: string; name: string; arguments: string } | null = null;
+        let initialInput = '';
         let sseBuf = '';
 
         res.setEncoding('utf8').on('data', (chunk: string) => {
@@ -364,6 +365,7 @@ async function streamAnthropic(params: {
                 return;
               }
               if (evt.type === 'content_block_start' && evt.content_block?.type === 'tool_use') {
+                initialInput = JSON.stringify(evt.content_block.input) ?? '';
                 activeTool = {
                   id: evt.content_block.id,
                   name: evt.content_block.name,
@@ -377,7 +379,8 @@ async function streamAnthropic(params: {
                   activeTool.arguments += evt.delta.partial_json || '';
                 }
               } else if (evt.type === 'content_block_stop' && activeTool) {
-                toolCalls.push(activeTool);
+                // An explicit empty object is a valid call. Missing input is not.
+                toolCalls.push({...activeTool, arguments: activeTool.arguments || initialInput});
                 activeTool = null;
               }
             } catch {

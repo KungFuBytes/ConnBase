@@ -1,38 +1,49 @@
 import { Button } from '../../design-system';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Blocks, Database, Plus, X } from 'lucide-react';
-import { connectorFor, matchingConnectors, matchingConnections, type Plugin, type ToolPlugin } from '../../../shared/plugins/catalog';
-import type { LocalTool, ToolPreview } from '../../../shared/types/localTools';
+import { ArrowRight, Blocks, Database, Plus, ShieldCheck, X } from 'lucide-react';
+import { isBinlogTool, boundToolsFor, connectorFor, matchingConnectors, matchingConnections, type Plugin, type ToolPlugin } from '../../../shared/plugins/catalog';
+import {toolViews,type LocalTool,type ToolPreview} from '../../../shared/types/localTools';
 import { formatError } from '../../../shared/utils/formatters';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import { dependencyMatch } from '../../store/dependency';
 import { ExtensionCenter } from './ExtensionCenter';
+import { channelName, type BrowseOfficial } from './OfficialPlugins';
 import { filterLabel, PluginSpec } from './PluginInfo';
 import { PluginLibrary, PluginNeeds } from './PluginLibrary';
 import { ProtocolWorkspace } from './ProtocolWorkspace';
 import { ExtensionRunner } from './ScriptRunner';
 
 const binlogTools = (plugins: Plugin[]) => plugins.filter((p): p is ToolPlugin =>
-  p.kind === 'tool' && p.available && p.targets.includes('mysql'));
+  p.kind === 'tool' && p.available && isBinlogTool(p));
 
-export function ConnectionTools({ connectionId, menu, close }: {
+export function ConnectionTools({ connectionId, menu, close, review }: {
   connectionId: string;
+  review?: (id:string) => void;
   menu?: { x: number; y: number };
   close?: () => void;
 }) {
   const plugins = useAppStore(s => s.plugins);
-  const connection = useAppStore(s => s.connections.find(c => c.id === connectionId && c.type === 'mysql'));
+  const connection = useAppStore(s => s.connections.find(c => c.id === connectionId));
   const tools = useAppStore(s => s.localTools);
   const open = useAppStore(s => s.openBinlog);
   const navigate = useAppStore(s => s.navigate);
   const visible = connection ? binlogTools(plugins).filter(tool =>
     matchingConnections(plugins,tool,[connection]).length > 0) : [];
-  if (!menu && !visible.length) return null;
+  const bound=connection?boundToolsFor(plugins,connection):[];
+  if (!menu && !visible.length && !bound.length) return null;
   const list = <div className="ct-tree" style={menu && {
     position: 'fixed', left: Math.min(menu.x, innerWidth - 255), top: Math.min(menu.y, innerHeight - 300),
   }}>
-    <small>MySQL 专项工具</small>
+    {bound.length>0 && <small>连接工具</small>}
+    {bound.length>0 && review && <button onClick={()=>{close?.();review(connectionId);}}>
+      <ShieldCheck/>本连接工具授权</button>}
+    {bound.map(({tool,binding,workbenchId,label})=><button key={[tool.id,binding.role,workbenchId].join('/')} title={tool.description}
+      onClick={()=>{
+        close?.();
+        useAppStore.getState().launchBinding({id:tool.id,connectionId,role:binding.role,workbenchId});
+      }}><Blocks/>{label}</button>)}
+    {visible.length>0 && <small>MySQL 专项工具</small>}
     {visible.map(p => {
       const item = tools.find(t => t.id === p.id);
       return <button key={p.id} title={item ? filterLabel(item) : p.description}
@@ -85,11 +96,14 @@ function Review({preview, remove, busy, error, onClose, onConfirm}: {
     </> : <>
       <p>{item.description}</p>
       <div className="ct-spec">
-        <span>插件来源</span><b>本地文件</b>
+        <span>插件来源</span><b>{preview?.integrity ? '官方目录 · '+channelName[preview.integrity.source] : '本地文件'}</b>
+        {preview?.integrity && <><span>发行摘要已核对</span><code className="ex-sha">{preview.integrity.sha256}</code></>}
+        {!preview?.integrity && preview?.packageHash && !item.extension &&
+          <><span>包 SHA-256</span><code className="ex-sha">{preview.packageHash}</code></>}
         <PluginSpec item={item}/>
       </div>
       {preview?.warning && <p className="ct-notice">{preview.warning}</p>}
-      <p>{item.connector ? '已验证 ConnBase 驱动签名。' : '本地包未验证作者身份。'}
+      <p>{item.publisher ? '已核对作者签名、仓库与审核发行摘要。' : item.connector ? '已验证 ConnBase 驱动签名。' : preview?.integrity ? '已核对官方发行包摘要。' : '本地包未验证作者身份。'}
         {item.extension ? '请核对权限和依赖。安装不会自动授权调用或启动本机程序。'
           : item.connector ? '此包包含已验签的驱动，使用连接时在桌面主进程中运行，具有本机文件和网络访问权限，可读取该连接的凭据。'
           : item.script ? '运行时会在本机隔离执行包内脚本。请只安装来源可信的插件，并避免输入敏感信息。'
@@ -116,8 +130,12 @@ export function usePackageReview() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [installedRevision, setInstalledRevision] = useState(0);
+  const [loading,setLoading]=useState(false);
 
-  function close() { setPreview(undefined); setRemove(undefined); setError(''); }
+  function close() {
+    if(preview?.integrity) void getApi().tools.cancelPreview().catch(()=>{});
+    setPreview(undefined); setRemove(undefined); setError('');
+  }
   async function perform(action: () => Promise<LocalTool[] | null | void>, title: string) {
     if (busy) return;
     setBusy(true);
@@ -138,6 +156,14 @@ export function usePackageReview() {
       return null;
     }, '');
   }
+  const previewOfficial:BrowseOfficial=(id,source)=>{
+    void perform(async()=>{
+      setLoading(true);
+      try { setPreview(await getApi().tools.previewOfficial(id,source)); }
+      finally { setLoading(false); }
+      return null;
+    },'');
+  };
   function confirm() {
     if (remove) void perform(() => getApi().tools.uninstall(remove.id), '插件已卸载');
     else if (preview) void perform(async () => {
@@ -152,16 +178,18 @@ export function usePackageReview() {
     void perform(() => getApi().tools.setEnabled(plugin.id, !plugin.enabled), title);
   }
   const review = (preview || remove) && <Review {...{preview,remove,error,busy}} onClose={close} onConfirm={confirm}/>;
-  return {busy,error,setError,preview,remove,setRemove,pick,installedRevision,toggle,review};
+  return {busy,error,setError,preview,remove,setRemove,pick,installedRevision,toggle,review,previewOfficial,loading};
 }
 
 export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
   const { connections, statuses, selectedConnectionId, selectConnection, newConnection, openBinlog,
     localTools, plugins, navigate, protocolPluginId, openProtocol } = useAppStore();
-  const [selectedTool, setSelectedTool] = useState<string>();
+  const initial=useAppStore(s=>s.bindingLaunch);
+  const [selectedTool, setSelectedTool] = useState<string|undefined>(initial?.id);
+  useEffect(()=>{if(initial)setSelectedTool(initial.id);},[initial]);
   const dependency = useAppStore(s => s.dependency);
   const focusPlugin = useAppStore(s => s.focusPlugin);
-  const {busy,error,setError,preview,remove,setRemove,pick,installedRevision,toggle,review} = usePackageReview();
+  const {busy,error,setError,preview,remove,setRemove,pick,installedRevision,toggle,review,previewOfficial,loading} = usePackageReview();
   const pending = busy || !!preview || !!remove;
   const available = binlogTools(plugins);
   // The Binlog tools share one selector. Revalidate the specific tool on launch.
@@ -179,7 +207,7 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
     if (!plugin.available) return;
     if (plugin.kind === 'protocol') return openProtocol(plugin.id);
     if (plugin.kind === 'connector') return newConnection(plugin.id);
-    if (plugin.targets.includes('mysql')) {
+    if (isBinlogTool(plugin)) {
       if (conn && matchingConnections(plugins,plugin,[conn]).length) openBinlog(conn.id, plugin.id);
       else {
         const provider = matchingConnectors(plugins,plugin)[0];
@@ -187,6 +215,8 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
       }
       return;
     }
+    const views=toolViews(plugin.extension,'workbench');
+    if(views.length===1)return useAppStore.getState().openToolWorkbench(plugin.id,views[0].id);
     setSelectedTool(plugin.id);
     navigate('tools');
   }
@@ -207,11 +237,13 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
   const scripts = localTools.filter(item => item.extension && plugins.some(p =>
     p.id === item.id && p.kind === 'tool' && p.available && p.runtime === 'extension'));
   const selected = scripts.find(item => item.id === selectedTool) ?? (!available.length ? scripts[0] : undefined);
+  const workbenches=toolViews(selected?.extension,'workbench');
+  const hasBindings=scripts.some(t=>t.extension && 'bindings' in t.extension.runtime);
   return <div className="cb-scroll">
     <div className="cb-home">
       {page === 'tools' && protocolPluginId ? <ProtocolWorkspace pluginId={protocolPluginId}/>
         : page === 'extensions' ? <ExtensionCenter busy={pending} error={!preview && !remove ? error : ''}
-          clearError={() => setError('')} importLocal={pick}>
+          clearError={() => setError('')} importLocal={pick} {...{previewOfficial,loading,installedRevision}}>
         <PluginLibrary key={[installedRevision,dependency?.id,focusPlugin].join('/')}
           focusId={dependency?.id ?? focusPlugin}
           actions={{ pending, hasMysql: !!conn, launch, toggle, remove: item => { setError(''); setRemove(item); } }}>
@@ -233,16 +265,19 @@ export function ToolCenter({page}: { page: 'tools' | 'extensions' }) {
         </article>)}
         {available.length > 0 && scripts.length > 0 && <div className="cbui-tabs">
           <button className="cbui-tab" aria-pressed={!selected} onClick={() => setSelectedTool(undefined)}>专项工具</button>
-          <button className="cbui-tab" aria-pressed={!!selected} onClick={() => setSelectedTool(selected?.id ?? scripts[0].id)}>独立工具</button>
+          <button className="cbui-tab" aria-pressed={!!selected} onClick={() => setSelectedTool(selected?.id ?? scripts[0].id)}>{hasBindings?'连接与独立工具':'独立工具'}</button>
         </div>}
         {selected ? <>
           <div className="cb-row qs-selector">
-            <label htmlFor="qs-select">选择独立工具</label>
+            <label htmlFor="qs-select">{hasBindings?'选择工具':'选择独立工具'}</label>
             <select id="qs-select" value={selected.id} onChange={e => setSelectedTool(e.target.value)}>
               {scripts.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}
             </select>
+            {workbenches.map(view=><Button key={view.id} onClick={()=>useAppStore.getState().openToolWorkbench(selected.id,view.id)}>
+              <Blocks/>打开工作台 · {view.label}
+            </Button>)}
           </div>
-          <ExtensionRunner key={[selected.id,selected.version,selected.scriptHash].join('/')} tool={selected}/>
+          <ExtensionRunner key={[selected.id,selected.version,selected.scriptHash].join('/')} tool={selected} initial={initial?.id===selected.id?initial:undefined}/>
         </> : <>
           {available.length > 0 && picker}
           {available.map(plugin => {

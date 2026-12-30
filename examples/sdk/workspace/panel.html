@@ -1,0 +1,99 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+body.cbui-panel { max-width:800px; gap:var(--cb-space-3) }
+[hidden] { display:none!important }
+#note { display:block; height:clamp(80px,35vh,320px); resize:vertical; line-height:1.55; padding:var(--cb-space-2) }
+#title { width:auto; flex:1 1 145px }
+#stats { color:var(--cb-secondary); font-variant-numeric:tabular-nums; margin-left:auto }
+output { color:var(--cb-secondary); overflow-wrap:anywhere }
+output[data-error=true] { color:var(--cb-danger) }
+body.widget { padding:var(--cb-space-2); gap:var(--cb-space-2) }
+.widget #note { height:clamp(72px,calc(100vh - 126px),400px) }
+.widget button { padding:0 8px }
+</style></head><body class="cbui-panel cbui-stack">
+<div class="cbui-row">
+  <label for="note" id="heading" class="cbui-title">工作便笺</label>
+  <span id="stats" aria-live="polite"></span>
+</div>
+<textarea class="cbui-input" id="note" placeholder="在这里输入临时记录，关闭后不保留。" maxlength="1024"></textarea>
+<div class="cbui-row" id="launch" hidden>
+  <label class="cbui-label" for="view">统计项</label>
+  <select class="cbui-input" id="view" style="width:auto"><option value="count">字符</option><option value="lines">行数</option></select>
+  <button class="cbui-button" data-variant="primary" id="pin">置顶便笺</button>
+  <button class="cbui-button" id="tab">打开统计标签</button>
+  <button class="cbui-button" id="run">打开脚本工作台</button>
+  <button class="cbui-button" id="unpin">关闭全部浮窗</button>
+</div>
+<div class="cbui-row" id="actions" hidden>
+  <button class="cbui-button" id="back" hidden>回到便笺</button>
+  <button class="cbui-button" id="size" hidden>放大</button>
+  <button class="cbui-button" id="files">文件服务</button>
+  <button class="cbui-button" data-variant="ghost" id="close">关闭当前</button>
+</div>
+<form class="cbui-row" id="rename" hidden>
+  <label class="cbui-label" for="title">标题</label>
+  <input class="cbui-input" id="title" maxlength="48" placeholder="输入短标题">
+  <button class="cbui-button">应用标题</button>
+  <button type="button" class="cbui-button" id="reset">还原标题</button>
+</form>
+<output id="status">打开新标签或浮窗时复制一次文本，各自的编辑互不影响。</output>
+<script>
+const el=id=>document.getElementById(id)
+let surface,seq=0,big=false
+const pending=new Map()
+function show(msg,error=false){
+  el('status').textContent=msg
+  el('status').dataset.error=String(error)
+}
+function stats(){
+  const text=el('note').value
+  const count=Array.from(text).length+' 字符',lines=(text?text.split('\n').length:0)+' 行'
+  el('stats').textContent=surface?.viewId==='lines'?lines:surface?.viewId==='count'?count:count+' · '+lines
+}
+function send(op,options={}){
+  const id='action_'+(++seq)
+  pending.set(id,op)
+  parent.postMessage({type:'connbase.workspace',id,op,...options},'*')
+}
+const entry=()=>({viewId:el('view').value,context:el('note').value})
+el('note').oninput=stats
+el('tab').onclick=()=>send('openPanel',entry())
+el('back').onclick=()=>send('openPanel',{viewId:null})
+el('run').onclick=()=>send('openWorkbench',{viewId:el('view').value})
+el('pin').onclick=()=>send('openFloating',{...entry(),width:440,height:294})
+el('unpin').onclick=()=>send('closeFloating')
+el('close').onclick=()=>send(surface.kind==='floating'?'closeFloating':'close')
+el('files').onclick=()=>send('openFiles')
+el('size').onclick=()=>send('setSize',big?{width:440,height:294}:{width:580,height:440})
+el('reset').onclick=()=>send('setTitle',{title:null})
+el('rename').onsubmit=e=>{e.preventDefault();send('setTitle',{title:el('title').value.trim()})}
+addEventListener('message',({source,data})=>{
+  if(source!==parent)return
+  if(data?.type==='connbase.ready' && !surface){
+    surface=data.surface
+    const widget=surface.kind==='floating'
+    document.body.classList.toggle('widget',widget)
+    el('note').value=surface.context??''
+    el('launch').hidden=widget
+    el('rename').hidden=widget
+    el('actions').hidden=false
+    el('size').hidden=!widget
+    el('back').hidden=!surface.viewId
+    if(surface.viewId){
+      el('view').value=surface.viewId
+      el('heading').textContent=surface.viewId==='lines'?'行数统计':'字符统计'
+      show(widget?'拖动标题栏可贴边。':'当前内容只保留在这个标签中。')
+    }
+    stats()
+  }
+  if(data?.type==='connbase.workspaceRevoked')show('此工作台权限已撤销。',true)
+  if(data?.type!=='connbase.workspaceResult' || !pending.has(data.id))return
+  const op=pending.get(data.id)
+  pending.delete(data.id)
+  if(data.error)return show(data.error,true)
+  if(op==='openFloating')show(data.value.reused?'已切回浮窗，保留原有内容。':'已打开置顶便笺。')
+  if(op==='closeFloating')show('已关闭浮窗。')
+  if(op==='setSize'){big=!big;el('size').textContent=big?'还原':'放大'}
+  if(op==='setTitle')send('getTitle')
+  if(op==='getTitle')show('当前标题为「'+data.value+'」')
+})
+</script></body></html>

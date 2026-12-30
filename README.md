@@ -1,195 +1,60 @@
 # ConnBase
 
-### Connect Everything · 连接一切，让工具自由生长
+**Windows 上的开源连接管理器，按需安装数据工作台和工具。** 保存一次 MySQL 连接，就能用它查表、执行 SQL，或在 Binlog 里追踪一笔订单从写入到删除的全过程。
 
-**一个面向 AI 时代的开源、跨平台、可扩展的开发与运维工具平台。**
+[Windows 安装指南](docs/ConnBase-使用指南.md) · [官方插件](https://github.com/KungFuBytes/ConnBase-Plugins) · [插件开发](sdk/README.md) · [更新说明](docs/版本与更新.md) · [MIT](LICENSE)
 
-在 ConnBase 的同一个窗口里，你可以管理数据库和 SSH 连接、编写 SQL、查看表关系、分析 MySQL 日志。
+![MySQL Binlog 分析实测，按表统计插入、更新和删除事件](docs/screenshots/mysql-binlog.png)
 
-**Windows x64 安装包 · v2.0.0-beta.4**　[GitHub 下载](https://github.com/KungFuBytes/ConnBase/releases/download/v2.0.0-beta.4/ConnBase-Setup-2.0.0-beta.4-x64.exe) · [Gitee 下载](https://gitee.com/chaolemen/connbase/releases/download/v2.0.0-beta.4/ConnBase-Setup-2.0.0-beta.4-x64.exe) · [安装与校验](docs/ConnBase-使用指南.md)
+## 下载 Windows x64 测试版
 
-直接运行安装包，首次使用无需 Node.js、插件构建环境或数据库服务器。新配置已配好 12 个连接器和 4 个工具，可以直接打开 JSON 格式化面板或连接 SQLite。本测试版未做 Windows 代码签名，安装前请核对发行页上的 SHA-256。
+| 文件 | 什么时候装 | GitHub | Gitee |
+| --- | --- | --- | --- |
+| **ConnBase 2.0.0-beta.5** · EXE | 先装底座，管理连接、凭据、插件和权限 | [GitHub 安装包](https://github.com/KungFuBytes/ConnBase/releases/download/v2.0.0-beta.5/ConnBase-Setup-2.0.0-beta.5-x64.exe) · [SHA-256](https://github.com/KungFuBytes/ConnBase/releases/download/v2.0.0-beta.5/ConnBase-Setup-2.0.0-beta.5-x64.exe.sha256) | [Gitee 安装包](https://gitee.com/chaolemen/connbase/releases/download/v2.0.0-beta.5/ConnBase-Setup-2.0.0-beta.5-x64.exe) · [SHA-256](https://gitee.com/chaolemen/connbase/releases/download/v2.0.0-beta.5/ConnBase-Setup-2.0.0-beta.5-x64.exe.sha256) |
+| **数据工作台 1.1.1** · CBW | 需要 SQL、数据表、SSH / SFTP 或 Binlog 时再装 | [GitHub 工作台](https://github.com/KungFuBytes/ConnBase/releases/download/v2.0.0-beta.5/ConnBase-Data-1.1.1-for-2.0.0-beta.5-win-x64.cbw) · [SHA-256](https://github.com/KungFuBytes/ConnBase/releases/download/v2.0.0-beta.5/ConnBase-Data-1.1.1-for-2.0.0-beta.5-win-x64.cbw.sha256) | [Gitee 工作台](https://gitee.com/chaolemen/connbase/releases/download/v2.0.0-beta.5/ConnBase-Data-1.1.1-for-2.0.0-beta.5-win-x64.cbw) · [SHA-256](https://gitee.com/chaolemen/connbase/releases/download/v2.0.0-beta.5/ConnBase-Data-1.1.1-for-2.0.0-beta.5-win-x64.cbw.sha256) |
 
-**从 beta.3 升级**　请先退出客户端，备份配置，再手动运行上方安装包。若提示插件索引不受支持，可选择「备份并安装随附插件」。第三方插件需重新安装符合 1.3 规范的版本。详见[覆盖安装步骤](docs/ConnBase-使用指南.md#覆盖安装)。此后点击左上角 **ConnBase** 即可[检查客户端更新](docs/版本与更新.md)。
+需要 .NET Framework 4.8 和系统 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。安装包小于 50 MB，不含连接器和工具。**工作台只与上表这一版底座配套**，请保留原始文件名。EXE 暂无 Windows 发布者签名，运行前请[核对 SHA-256](docs/ConnBase-使用指南.md#安装与启动)。
 
-[界面预览](#界面预览) · [从源码安装](#从源码安装) · [第一次使用](#第一次使用) · [打包安装](#打包安装) · [开发路线图](#开发路线图) · [开发插件](sdk/README.md) · [参与共建](#参与共建)
+已有旧版的用户请先保存工作并备份。轻量版使用独立工作空间，旧版配置不会自动迁入。[升级与备份](docs/ConnBase-使用指南.md#覆盖安装)
 
-[![ConnBase 深色主题下的 SQL 编辑器、SQLite 表结构与查询结果](docs/screenshots/sql-query.png)](docs/screenshots/sql-query.png)
+## 从安装到第一次查询
 
-**SQL 查询**　从 19,721 条模拟骑行记录中，找出 9 月出发次数最多的 10 个站点。左侧可查看字段和索引，右侧同时显示 SQL 和执行结果。
+1. 运行安装包，打开桌面上的 **ConnBase Core**。
+2. 在 **扩展中心 → 安装数据工作台** 选择下载的 `.cbw`，确认后重启。
+3. 在 **扩展中心 → 官方目录** 选 GitHub 或 Gitee，安装 SQLite 连接器。也可以[下载插件](https://gitee.com/chaolemen/connbase-plugins)，用 **导入本地插件** 打开 `.cbp`。
+4. 新建 SQLite 连接，选择本机数据库文件。测试并连接后按 `Ctrl+T`，执行 `SELECT 41 + 1 AS result;`，结果应为 `42`。
 
-## 界面预览
+![扩展中心管理单独安装的 SQLite、MySQL 连接器和 JSON 工具](docs/screenshots/extensions.png)
 
-以下截图来自 Windows 版 ConnBase v2.0.0-beta.2，使用演示数据和模拟日志。点击图片可查看大图。
+只想格式化 JSON？安装底座后，在扩展中心安装并打开 **JSON 格式化** 即可。这个工具不需要工作台和数据库连接。
 
-| **连接工作台** · 按环境和分组管理连接 | **ER 关系图** · 查看表结构与外键关系 |
-| :---: | :---: |
-| [![连接工作台中的分组、标签和 12 个连接器](docs/screenshots/connections.png)](docs/screenshots/connections.png) | [![城市骑行示例库中 6 张表的外键关系](docs/screenshots/er-diagram.png)](docs/screenshots/er-diagram.png) |
-| **MySQL Binlog** · 定位变更并核对事件详情 | **扩展中心** · 管理本地工具和调用权限 |
-| [![按日志位置查看 MySQL 插入、更新和删除事件](docs/screenshots/mysql-binlog.png)](docs/screenshots/mysql-binlog.png) | [![在扩展中心管理 JSON、URL、Binlog 和 Base64 工具](docs/screenshots/extensions.png)](docs/screenshots/extensions.png) |
+## 追踪 MySQL 数据变更
 
-## 我们想做什么？
+在装好工作台的客户端中安装 **MySQL 连接器** 和 **Binlog 分析**。打开工具箱，绑定已有的 MySQL 连接，或新建连接并先测试。工具会检查连接器能力、日志是否开启和账号是否有权读取事件。
 
-在日常开发和运维工作中，我们经常需要同时打开数据库客户端、SSH 终端、Redis 管理工具、接口调试工具以及各种格式转换工具。
+检测通过后，选一个日志文件，点击 **读取事件**。按库表和事件类型浏览，或做跨页统计，再跳回原始位置核对。页首截图来自本机 MySQL 8.4 的演示数据。[完整操作和权限排查](docs/ConnBase-使用指南.md#读取-mysql-binlog)
 
-每个工具都有独立的配置、操作方式和使用习惯。
+## 我们在做什么
 
-我们希望通过 ConnBase，将这些能力汇集到一个统一的桌面工作台中。
+让每个工具都能复用用户已经配好的连接，同时让用户看得清它会访问什么。底座负责连接管理、授权、插件运行和更新。工作台提供数据操作界面。连接器和工具独立发版，可单独启用、更新或卸载。
 
-**一次安装，按需扩展。缺少什么工具，就安装什么插件。**
+接下来会继续完善连接检测、故障提示和插件开发文档，让新工具接入时可以直接复用这些能力。官方插件免费开源，在 [GitHub](https://github.com/KungFuBytes/ConnBase-Plugins) 和 [Gitee](https://gitee.com/chaolemen/connbase-plugins) 独立维护。
 
-更重要的是，每个人都可以借助 AI 和开放的 SDK，快速创造属于自己的工具，并分享给其他人使用。
+## 从源码启动
 
-## 我们正在构建的能力
-
-| 方向 | 目标 |
-|---|---|
-| 🗄️ 数据库管理 | 支持主流数据库、国产数据库、SQL 编辑与数据分析 |
-| 🖥️ 服务器运维 | SSH、SFTP、文件管理、日志分析与资源监控 |
-| 🔌 插件生态 | 通过统一的插件规范，扩展各种连接器和专业工具 |
-| 🤖 AI 智能助手 | SQL 编写、故障排查、日志分析、辅助生成插件 |
-| 🛠️ 开发工具 | JSON、编码转换、接口调试、数据对比等常用工具 |
-| 🌐 网络与物联网 | 逐步探索 MQTT、Modbus、串口及网络协议调试 |
-| 🔒 本地与安全 | 本地优先、凭据保护、权限控制、支持离线环境 |
-| 🧩 开放能力 | SDK、CLI、MCP，让其他程序和 AI 使用 ConnBase 的能力 |
-
-## 我们希望 AI 能做什么？
-
-我们希望将来你可以直接向 ConnBase 提出这样的需求。
-
-- 帮我分析这条 SQL 为什么执行得这么慢。
-- 帮我查一下昨天有哪些数据被误删了。
-- 帮我分析服务器日志中的异常原因。
-- 帮我对比两个数据库的表结构差异。
-- 帮我写一个解析公司自定义报文的插件。
-
-我们希望 AI 能够在用户授权和安全限制下，调用真实工具完成工作，并让每一步操作都可以检查和追溯。
-
-## 开发路线图
-
-### 第一阶段 · 基础工作台
-
-- [x] 跨平台桌面客户端
-- [x] 13 种连接器
-- [x] SQL 编辑与数据管理
-- [x] SSH / SFTP
-- [x] MySQL Binlog 分析
-- [x] 插件系统与开发 SDK
-- [x] AI、CLI 与 MCP 基础能力
-- [x] 本地插件安装
-
-### 第二阶段 · 完善使用体验
-
-- [x] 提供开箱即用的 Windows x64 安装包
-- [ ] 提供 macOS 和 Linux 安装包
-- [ ] 完善国产数据库兼容性
-- [ ] 优化大数据量查询与展示性能
-- [ ] 完善数据对比与结构对比
-- [ ] 增强服务器监控与日志分析
-- [ ] 完善 AI 辅助排障能力
-
-### 第三阶段 · 丰富插件生态
-
-- [ ] Docker、Kubernetes 管理插件
-- [ ] Kafka、RabbitMQ 等中间件插件
-- [ ] HTTP、WebSocket 接口调试插件
-- [ ] MQTT、Modbus、串口调试插件
-- [ ] AI 辅助生成、测试和打包插件
-- [ ] 社区插件贡献与共享机制
-
-以上规划将根据社区需求持续调整。
-
-## 我们的理念
-
-- **简单**，让复杂的专业工具更容易使用。
-- **开放**，让开发者能够自由扩展功能。
-- **安全**，让用户掌握自己的数据和操作权限。
-- **自由**，按需安装，支持本地与离线使用。
-- **共建**，让每一个人的经验都有机会成为其他人可以使用的工具。
-
-## 参与共建
-
-ConnBase 欢迎每一位开发者、运维工程师、数据库管理员和技术爱好者参与。
-
-你可以[贡献代码](CONTRIBUTING.md)、[开发插件](docs/独立插件开发.md)、提交需求、反馈问题，也可以分享自己在实际工作中遇到的困难。
-
-**我们希望最终做到，当你需要一个专业工具时，打开 ConnBase 就够了。**
-
-## 当前开源版本
-
-ConnBase 是基于 Electron、React 和 TypeScript 的桌面数据库工作台。你可以在同一窗口查询关系型数据库与 NoSQL 数据库、使用 SSH / SFTP、核对 MySQL Binlog 事件，或用 SDK 编写本地工具。
-
-本仓库按 [MIT 许可证](LICENSE) 公开桌面端、插件和 SDK。插件从本地文件安装，项目不提供托管服务。
-
-## 从源码安装
-
-安装 [Node.js 24](https://nodejs.org/) 后，在终端执行 `npm install -g pnpm@12.29.0`，已有此版本可跳过。在仓库首页点击「Code」或「克隆/下载」，下载 ZIP 并解压，或使用 Git 克隆。进入包含 `package.json` 的目录，执行以下命令。
+准备 Git、Node.js 24 和 pnpm 12.29.0。克隆时包含插件子模块，或按[镜像克隆步骤](CONTRIBUTING.md#准备开发环境)从 Gitee 获取。
 
 ```sh
+git clone --recurse-submodules https://github.com/KungFuBytes/ConnBase.git
+cd ConnBase
 pnpm install --frozen-lockfile
-pnpm setup:drivers
+pnpm setup:plugins
 pnpm dev
 ```
 
-- `pnpm setup:drivers` 首次运行时生成本机 Ed25519 签名密钥，将 13 个连接器和 4 个工具构建到 [examples/optional](examples/optional)。仓库不提供预构建驱动包。
-- 默认私钥在 `~/.connbase/signing/driver.pem`，公钥在 `src/main/tools/driverPublicKey.ts`。两者都不提交。请妥善备份私钥。使用已有私钥时，先将环境变量 `CONNBASE_SIGNING_KEY` 指向仓库外的私钥文件。密钥不匹配时参阅[签名说明](docs/独立插件开发.md#签名与安装权限)。
-- `pnpm dev` 打开桌面工作台。开发时保留该终端，按 `Ctrl+C` 结束服务。若想脱离开发环境运行，可按下文生成安装包。
+`pnpm setup:plugins` 校验[官方插件版本和摘要](bundled-plugins.lock.json)。在 Windows 上执行 `pnpm dist:win` 构建安装包和工作台，执行 `pnpm verify:win` 做实机验收。[构建环境与验收范围](docs/Windows轻量底座.md)
 
-## 第一次使用
+- **开发插件** · [清单规范](sdk/MANIFEST.md) · [JSON Schema](sdk/manifest.schema.json) · [插件 API 1.3](docs/PLUGIN_API_1_3.md) · [独立插件开发](docs/独立插件开发.md)
+- **参与项目** · [贡献指南](CONTRIBUTING.md) · [设计规范](docs/ConnBase-Design-System.md) · [安全说明](SECURITY.md)
 
-**Windows 安装版**首次启动时会为新配置自动安装随包插件。已有配置不会被覆盖。如需补装，请从安装目录下的 `resources/bundled-plugins` 选择文件。
-
-**源码开发模式**需要手动安装插件。打开「扩展中心 → 导入本地插件」，选择刚构建的 `.cbp` 文件，核对名称和权限后确认安装。导入插件无需联网。
-
-**不连接数据库也可以试用。** 在「扩展中心」找到「JSON 格式化」（源码开发模式先导入 `json.cbp`），点击「打开面板」，输入 `{"a":1}` 并格式化。
-
-### 连接 MySQL 并查询
-
-1. 按 `Ctrl+N` 新建 MySQL 连接。源码开发模式请先导入 `examples/optional/mysql.cbp`。
-2. 填写测试实例的主机、端口和只读账号凭据。点击「测试连接」，成功后选择「保存并连接」。
-3. 在连接下打开 SQL 查询，输入 `SELECT 1 AS result` 并按 `Ctrl+Enter` 执行。结果应有一行，`result` 的值为 `1`。
-
-需要 SSH 跳板机时，确认 SSH 连接器已启用，启用 SSH 隧道并核对主机指纹。分析 MySQL Binlog 时，确认 Binlog 工具已启用，在工具箱选择匹配的 MySQL 连接或新建连接。连接后会自动检测二进制日志与读取权限。新版预检需要配套的 MySQL 连接器 2.1.0。
-
-**连接器驱动在桌面主进程中运行，可以读取当前连接凭据。** 只安装由可信密钥签名的驱动。工作台使用系统安全存储，应用锁默认关闭。共用设备请先阅读[本地安全说明](docs/本地安全.md)。启用模型服务前，检查允许发送的内容与工具权限。
-
-## 打包安装
-
-先完成依赖安装和 `pnpm setup:drivers`，再在目标平台执行对应命令。桌面产物写入 `release/`。Windows 打包时会重建插件，并按清单随包分发 12 个连接器和 4 个工具。其他平台的插件包单独保存在 `examples/optional/`，驱动的签名必须与桌面端内置公钥匹配。
-
-| 平台 | 打包命令 | 如何安装或启动 |
-| --- | --- | --- |
-| Windows x64 | `pnpm dist:win` | 运行生成的安装程序并依提示安装，或直接运行便携版 EXE。 |
-| macOS | `pnpm dist:mac` | 打开 DMG，将 ConnBase 拖到「应用程序」再启动。 |
-| Linux | `pnpm dist:linux` | 选择与发行版和架构匹配的 DEB 或 RPM，用系统软件管理器安装。也可给 AppImage 添加执行权限后运行。 |
-
-macOS 和 Linux 首次使用时，按上面的步骤导入所需插件。请勿把签名私钥复制到安装包或用户设备。第三方依赖遵循各自的许可证，**禁止随项目再分发达梦驱动**。
-
-## 开发与验证
-
-| 命令 | 用途 |
-| --- | --- |
-| `pnpm typecheck`、`pnpm test` | 检查类型并运行测试 |
-| `pnpm build` | 构建桌面端 |
-| `pnpm verify:win "安装目录/ConnBase.exe"` | 使用独立的临时配置，验证 Windows 打包版首次启动、JSON 格式化、SQLite 读写和重启后查询 |
-| `pnpm build:sdk`、`pnpm verify:sdk` | 在 `dist-sdk/` 生成 SDK，或重新构建并验证 |
-| `pnpm build:optional --only binlog` | 单独构建 Binlog 分析工具，无需驱动签名私钥 |
-| `pnpm design:verify` | 重新生成并检查离线组件手册 |
-
-开发第一个插件时，可以先从词频工具模板开始。以下命令在仓库根目录执行。
-
-```sh
-pnpm build:sdk
-node dist-sdk/cli.cjs init my-tool
-node dist-sdk/cli.cjs check my-tool
-node dist-sdk/cli.cjs pack my-tool my-tool.cbp
-```
-
-将生成的 `my-tool.cbp` 导入桌面端，在工具箱输入 `one two one`。结果应显示 `one` 两次、`two` 一次。桌面和 SDK 只接受 `schemaVersion: "1.3"` 的清单，插件自身版本独立管理。清单中须用 `minAppVersion` 指定最低客户端版本。
-
-## 文档
-
-- 使用工作台可查阅 [Windows 使用指南](docs/ConnBase-使用指南.md)和 [Binlog 行级解析验证](docs/Binlog-行级解析验证.md)。
-- 开发插件可查看 [manifest.json 清单规范](sdk/MANIFEST.md)、[JSON Schema](sdk/manifest.schema.json)、[SDK](sdk/README.md)、[本地开发与试跑](docs/本地工具.md)、[独立插件开发](docs/独立插件开发.md)和[插件规范 1.3](docs/PLUGIN_API_1_3.md)。
-- 阅读源码可从[技术架构](docs/TECH_SPEC_CONNBASE.md)、[连接器](plugins/connectors)、[工具](plugins/tools)、[设计规范](docs/ConnBase-Design-System.md)和[离线组件手册](docs/ConnBase-Design-System.html)入手。
-- 贡献代码前请阅读[贡献指南](CONTRIBUTING.md)。报告安全问题请参阅[安全说明](SECURITY.md)，不要公开凭据、连接配置、真实业务数据或未经脱敏的日志。
+反馈问题时请移除账号、令牌、连接配置、真实业务数据和未经脱敏的日志。

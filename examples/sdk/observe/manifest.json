@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.3",
+  "minAppVersion": "2.0.0-beta.4",
+  "id": "example.activity-monitor",
+  "kind": "tool",
+  "name": "工作区动态",
+  "description": "订阅本机运行状态和任务耗时，仅在面板内显示最近 100 条。",
+  "version": "1.0.0",
+  "targets": [],
+  "permissions": ["ui:panel", "events:connections", "events:queries", "events:transfers", "events:ai", "events:plugins"],
+  "extension": {
+    "runtime": {
+      "type": "quickjs",
+      "entry": "index.mjs",
+      "services": ["events:connections", "events:queries", "events:transfers", "events:ai", "events:plugins"]
+    },
+    "ui": true,
+    "ai": false
+  }
+}

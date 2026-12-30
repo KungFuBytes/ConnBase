@@ -1,15 +1,18 @@
 import { createHash } from 'node:crypto';
 import { crc32, deflateRawSync } from 'node:zlib';
+import {validAssetContent,validAssetList} from '../../shared/plugins/panelAssets';
 import { MAX_DRIVER, packageEntry, parseManifestBytes, requireValid } from './localToolPackage';
 import { inspectToolPackage } from './localTools';
 
 /** Only the SDK explicitly supplies code. Uploading a JSON file never reads adjacent files. */
-export function buildToolPackage(manifest: Buffer, code?: Buffer, panel?: Buffer, signDriver?: (checksums: Buffer) => Buffer): Buffer {
+export function buildToolPackage(manifest: Buffer, code?: Buffer, panel?: Buffer, signDriver?: (checksums: Buffer) => Buffer,
+  assets:ReadonlyMap<string,Buffer>=new Map(),signPublisher?:(sums:Buffer)=>Buffer): Buffer {
   requireValid(Buffer.isBuffer(manifest) && manifest.length > 0 && manifest.length <= 64 * 1024,
     '请选择非空的 UTF-8 JSON 清单，大小上限为 64 KB');
 
   const entries: Array<[string,Buffer]> = [['manifest.json', manifest]];
   const spec = parseManifestBytes(manifest);
+  requireValid(Object.hasOwn(spec,'publisher')===!!signPublisher && !(signDriver && signPublisher),'作者签名和清单必须匹配，禁止混用驱动签名');
   if (packageEntry(spec) === 'driver.cjs') requireValid(code && signDriver, '连接器需要 driver.cjs 及受信任的签名');
   if (code !== undefined) {
     const entry = packageEntry(spec);
@@ -21,12 +24,21 @@ export function buildToolPackage(manifest: Buffer, code?: Buffer, panel?: Buffer
     requireValid(Buffer.isBuffer(panel) && panel.length > 0 && panel.length <= 65536, 'panel.html 必须为 1 至 65536 字节');
     entries.push(['panel.html', panel]);
   }
+  if(assets.size || Object.hasOwn(spec,'assets')){
+    requireValid(panel && validAssetList(spec.assets) && spec.assets.length===assets.size,'面板资源清单或文件数量无效');
+    for(const path of spec.assets){
+      const data=assets.get(path);
+      requireValid(data && validAssetContent(path,data),'面板资源缺失或无效');
+      entries.push([path,data]);
+    }
+  }
   const checksums = Object.fromEntries(entries.map(([name, data]) => [
     name, createHash('sha256').update(data).digest('hex'),
   ]));
   const sums = Buffer.from(JSON.stringify(checksums));
   entries.push(['checksums.json', sums]);
   if (packageEntry(spec) === 'driver.cjs') entries.push(['signature.ed25519', signDriver!(sums)]);
+  if(signPublisher)entries.push(['publisher.ed25519',signPublisher(sums)]);
   const records: Buffer[] = [];
   const directory: Buffer[] = [];
   let offset = 0;

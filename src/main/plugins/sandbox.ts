@@ -34,7 +34,8 @@ function executeWasm(encoded:string, input:string): Reply {
     const {run}=new WebAssembly.Instance(module,{env:{memory}}).exports;
     if (typeof run!=='function') return {error:'entry'};
     const start=1048576;
-    const payload=new TextEncoder().encode(JSON.parse(input).text);
+    const data=JSON.parse(input);
+    const payload=new TextEncoder().encode(data.view || data.action?input:data.text);
     new Uint8Array(memory.buffer,start,payload.length).set(payload);
     const value=run(start,payload.length);
     if (typeof value!=='bigint') return {error:'result'};

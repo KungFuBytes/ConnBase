@@ -1,14 +1,16 @@
 import { appVersionIssue } from '../../../shared/utils/pluginCompatibility';
 import { Button, Input } from '../../design-system';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowRight, Blocks, ChevronDown, FileCode2, Network, Search, Trash2, X } from 'lucide-react';
-import { canCompose, supportsRequirements, toolRequirements, type Plugin } from '../../../shared/plugins/catalog';
+import { ArrowRight, Blocks, FolderOpen, ChevronDown, FileCode2, Network, Search, Trash2, X } from 'lucide-react';
+import { isBinlogTool, isConnector, missingRoles, canCompose, supportsRequirements, toolRequirements, type Plugin } from '../../../shared/plugins/catalog';
+import {connectionBindings} from '../../../shared/types/localTools';
 import type { LocalTool } from '../../../shared/types/localTools';
 import { useAppStore } from '../../store/useAppStore';
 import { DbIcon } from '../common/DbIcon';
 import { binlogRequirement, driverLabel, pluginTerms } from '../../../shared/plugins/labels';
 import { binlogScope, capabilityLabel, ExtensionInfo, filterLabel, transportLabel } from './PluginInfo';
 import { useExtensionActions } from './ExtensionActions';
+import { PackageCheck } from './PackageCheck';
 import './pluginLibrary.css';
 
 /** Offer one explicit action per missing dependency. */
@@ -25,7 +27,18 @@ export function PluginNeeds({plugin, busy}:{plugin: Plugin; busy: boolean}) {
         ...request, ...step, reason:'组合工具需要指定版本的插件。',
       })}>处理 {step.id} v{step.version} <ArrowRight size={13}/></button>)}
   </div>;
-  if (!plugin.targets.includes('mysql')) return null;
+  const providers=plugins.filter(isConnector);
+  const roles=missingRoles(providers,connectionBindings(plugin.extension));
+  if (roles.length) return <div className="cb-row ex-missing">
+    {roles.map(({binding,reason})=>{
+      const disabled=providers.find(p=>!p.enabled && supportsRequirements(p,binding));
+      const label=binding.targets.map(driverLabel).join(' 或 ');
+      return <button key={binding.role} className="ct-link" disabled={busy} onClick={()=>resolveDependency({
+        ...request,id:disabled?.id ?? 'drivers.'+binding.targets[0],requirements:binding,reason,
+      })}>{disabled?'启用 '+disabled.name:'查找 '+label+' 连接器'} · {binding.label}<ArrowRight size={13}/></button>;
+    })}
+  </div>;
+  if (!isBinlogTool(plugin)) return null;
   const requirements = toolRequirements(plugin);
   const disabled = plugins.find(p => p.kind === 'connector' && supportsRequirements(p,requirements) && !p.enabled);
   return <button className="ct-link ex-missing" disabled={busy} onClick={() => resolveDependency({
@@ -34,7 +47,7 @@ export function PluginNeeds({plugin, busy}:{plugin: Plugin; busy: boolean}) {
   })}>{disabled ? '启用 MySQL 连接器' : '导入 MySQL 连接器'} <ArrowRight size={13}/></button>;
 }
 
-function PluginSearch({ label, value, onChange }: {
+export function PluginSearch({ label, value, onChange }: {
   label: string; value: string; onChange: (value: string) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -92,8 +105,9 @@ function PluginIcon({ plugin }: { plugin: Plugin }) {
 }
 
 function Launch({ plugin, actions }: { plugin: Plugin; actions: Actions }) {
+  if(plugin.kind==='connector' && plugin.profile.transport==='standalone')return null;
   if (!plugin.available) return null;
-  const create = plugin.kind !== 'tool' || (plugin.targets.includes('mysql') && !actions.hasMysql);
+  const create = plugin.kind !== 'tool' || (isBinlogTool(plugin) && !actions.hasMysql);
   return <Button size="sm" className="pl-launch" disabled={actions.pending} onClick={() => actions.launch(plugin)}>
     {create ? '新建连接' : '打开'}<ArrowRight size={14}/>
   </Button>;
@@ -121,20 +135,31 @@ function InstalledPlugin({ plugin, item, actions }: {
     </div>
     <div className="ct-summary">
       <p>{item.description}</p>
-      <PluginNeeds plugin={plugin} busy={actions.pending}/>
+      {item.publisherBlock && <p role="alert" className="px-warning">{item.publisherBlock}。请核对发行信息或卸载插件。</p>}
+      {!item.publisherBlock && <PluginNeeds plugin={plugin} busy={actions.pending}/>}
       {item.extension ? <>
         <ExtensionInfo extension={item.extension}/>
         {!!missing.length && <p className="px-warning">请导入或启用 {missing.map(s => s.id + ' v' + s.version).join('、')}</p>}
-      </> : <div className="cb-row pl-meta">
+      </> : <div className={plugin.kind==='connector'?'pl-meta':'cb-row pl-meta'}>
         {plugin.kind === 'connector'
-          ? <>{driverLabel(plugin.driver)} 连接器 <span>·</span><code>{transportLabel(plugin)}</code>{capabilityLabel(plugin)}</>
+          ? <>{driverLabel(plugin.driver)} 连接器 · <code>{transportLabel(plugin)}</code>
+              {capabilityLabel(plugin) && <details className="mt-1">
+                <summary className="cursor-pointer text-[var(--cb-secondary)]">查看连接器能力</summary>
+                <p className="break-words">{capabilityLabel(plugin)}</p>
+              </details>}</>
           : <><span>{binlogRequirement}</span><code>{filterLabel(item)}</code>
               {item.script === 'mysql-binlog' && <span>{binlogScope}，禁止联网和文件访问</span>}</>}
       </div>}
+      {plugin.kind==='connector' && plugin.available && !item.publisherBlock && plugin.profile.filesystems?.filter(f=>f.scope==='standalone').map(f=>
+        <Button key={f.id} size="sm" className="max-w-full" disabled={actions.pending} title={f.label+' · '+f.rootUri}
+          onClick={()=>useAppStore.getState().openIndependentFiles(plugin.id,f.id)}>
+          <FolderOpen size={14}/><span className="truncate">打开 {f.label}</span>
+        </Button>)}
       {privileges.controls}
+      {!item.publisherBlock && (item.connector || item.script || item.publisher) && <PackageCheck item={item} key={item.id+'/'+item.version}/>}
     </div>
     <div className="cb-row pl-actions">
-      <Button size="sm" variant="ghost" disabled={actions.pending || privileges.busy || (!plugin.enabled && !!appVersionIssue(item.minAppVersion))} onClick={() => actions.toggle(plugin)}>
+      <Button size="sm" variant="ghost" disabled={!!item.publisherBlock || actions.pending || privileges.busy || (!plugin.enabled && !!appVersionIssue(item.minAppVersion))} onClick={() => actions.toggle(plugin)}>
         {plugin.enabled ? '停用' : '启用'}
       </Button>
       <Button size="sm" variant="ghost" className="pl-remove" disabled={actions.pending || privileges.busy} aria-label={'卸载 ' + item.name}
@@ -156,7 +181,7 @@ export function PluginLibrary({ actions, children, focusId }: { actions: Actions
       .some(value => value?.toLowerCase().includes(term))));
   if (!plugins.length) return <section className="ct-empty pl-empty" aria-label="已安装插件">
     <b>还没有安装插件</b>
-    <p>点击「导入本地插件」，选择 .cbp 插件包或 .json 筛选清单。</p>
+    <p>打开「官方目录」选择插件，或导入 .cbp 插件包或 .json 筛选清单。</p>
   </section>;
   return <section className="pl-library" aria-label="已安装插件">
     <div className="cb-row pl-controls">
@@ -169,7 +194,7 @@ export function PluginLibrary({ actions, children, focusId }: { actions: Actions
       <span className="cb-fill"/>
       <PluginSearch label="搜索已安装插件" value={query} onChange={setQuery}/>
     </div>
-    {matches.some(p => p.kind === 'tool' && p.targets.includes('mysql') && p.available) && children}
+    {matches.some(p => p.kind === 'tool' && isBinlogTool(p) && p.available) && children}
     {kinds.map(k => {
       const group = matches.filter(p => groupKind(p) === k.value);
       if (!group.length) return null;

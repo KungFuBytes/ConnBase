@@ -1,15 +1,17 @@
 import { attachTestDriver } from './fixtures/connector';
 import { createRequire } from 'node:module';
-import mysql, { type Pool } from 'mysql2/promise';
+import type { Pool } from 'mysql2/promise';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ConnectionConfig } from '../src/shared/types/connection';
+import type { DriverLogin } from '../src/shared/types/connection';
 import type { BinlogRequest } from '../src/shared/types/binlog';
 import { createAdapter } from '../plugins/connectors/mysql';
 import { createAdapter as createOceanbase } from '../plugins/connectors/oceanbase';
 import type { BaseAdapter } from '../sdk/adapter';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
-import { checkBinlog, listBinlogs, readBinlog } from '../src/main/tools/binlog';
+import { checkBinlog, listBinlogs, readBinlog } from '../plugins/workbenches/data/src/main/tools/binlog';
 
+// The driver workspace has its own mysql2 dependency. Intercept its pool, not the desktop test client.
+const mysql = createRequire(new URL('../plugins/drivers/mysql/package.json', import.meta.url))('mysql2/promise') as typeof import('mysql2/promise');
 const file = 'mysql-bin.000002';
 const request: BinlogRequest = { connectionId: 'mysql-1', file, position: 4, limit: 2 };
 const files = [
@@ -23,7 +25,7 @@ function event(pos: number, kind: string, info: string) {
   };
 }
 
-function testConnection(): ConnectionConfig {
+function testConnection(): DriverLogin {
   return {
     id: request.connectionId, name: 'MySQL', type: 'mysql', env: 'dev', readOnly: true,
     host: 'test.invalid', port: 3306, createdAt: '', updatedAt: '',

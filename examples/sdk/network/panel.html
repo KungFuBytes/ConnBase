@@ -1,0 +1,91 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+body.cbui-panel { gap:var(--cb-space-3) }
+header,section { flex-wrap:wrap }
+#repo { width:min(100%,245px) }
+h1 { margin-right:auto }
+small,output { font-size:var(--cb-font-sm); color:var(--cb-secondary); overflow-wrap:anywhere }
+output[data-error=true] { color:var(--cb-danger) }
+dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:var(--cb-space-3) var(--cb-space-5); margin:0 }
+dt { color:var(--cb-secondary) }
+dd { margin:0; overflow-wrap:anywhere }
+[hidden] { display:none }
+</style></head><body class="cbui-panel cbui-stack">
+<header class="cbui-row">
+  <h1 class="cbui-title">公开仓库概览</h1>
+  <small>api.github.com</small>
+</header>
+<section class="cbui-row">
+  <label for="repo" class="cbui-label">仓库</label>
+  <select id="repo" class="cbui-input">
+    <option>ConnBase</option><option>ConnBase-Plugins</option>
+  </select>
+  <button id="refresh" class="cbui-button" data-variant="primary">获取概览</button>
+  <button id="cancel" class="cbui-button" hidden>取消请求</button>
+</section>
+<output id="status">在「调用权限」中授权访问 GitHub，点击「获取概览」并确认网址。</output>
+<dl id="result" hidden>
+  <dt>仓库</dt><dd id="full"></dd>
+  <dt>默认分支</dt><dd id="branch"></dd>
+  <dt>星标</dt><dd id="stars"></dd>
+  <dt>最近推送</dt><dd id="pushed"></dd>
+</dl>
+<script>
+const el=id=>document.getElementById(id)
+const site='https://api.github.com'
+const repo=el('repo')
+let pending,seq=0
+function statusLine(text,error=false){
+  el('status').textContent=text
+  el('status').dataset.error=String(error)
+}
+function busy(id){
+  pending=id
+  el('refresh').disabled=repo.disabled=!!id
+  el('cancel').hidden=!id
+}
+repo.onchange=()=>{
+  el('result').hidden=true
+  statusLine('点击「获取概览」查看所选仓库。')
+}
+el('refresh').onclick=()=>{
+  busy('repo_'+(++seq))
+  el('result').hidden=true
+  statusLine('正在请求公开仓库信息…')
+  parent.postMessage({type:'connbase.network',id:pending,method:'GET',
+    url:site+'/repos/KungFuBytes/'+repo.value},'*')
+}
+el('cancel').onclick=()=>{
+  parent.postMessage({type:'connbase.networkCancel',id:pending},'*')
+  busy()
+  statusLine('已取消请求')
+}
+addEventListener('message',({source,data})=>{
+  if(source!==parent)return
+  if(data?.type==='connbase.networkRevoked' && data.service==='network:'+site){
+    busy()
+    el('result').hidden=true
+    statusLine('访问权限已撤销')
+    return
+  }
+  if(!pending || data?.type!=='connbase.networkResult' || data.id!==pending)return
+  busy()
+  if(data.error)return statusLine(data.error,true)
+  const value=data.value
+  if(!value)return statusLine('已取消请求')
+  if(value.status!==200)return statusLine('GitHub 返回 HTTP '+value.status+'，请稍后重试。',true)
+  try{
+    const info=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(value.bytes))
+    const date=new Date(info.pushed_at)
+    if(info.full_name!=='KungFuBytes/'+repo.value || typeof info.default_branch!=='string' ||
+       !Number.isSafeInteger(info.stargazers_count) || typeof info.pushed_at!=='string' || isNaN(date))throw Error()
+    el('full').textContent=info.full_name
+    el('branch').textContent=info.default_branch
+    el('stars').textContent=info.stargazers_count.toLocaleString('zh-CN')
+    el('pushed').textContent=date.toLocaleString('zh-CN')
+    el('result').hidden=false
+    statusLine('已更新仓库信息')
+  }catch{
+    statusLine('收到的仓库信息格式不正确，请重试。',true)
+  }
+})
+</script></body></html>

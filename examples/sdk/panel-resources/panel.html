@@ -1,0 +1,65 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="./assets/chart.css" data-chart-css>
+</head><body class="cbui-panel cbui-stack">
+<header class="cbui-row">
+  <img src="./assets/chart.svg" alt="">
+  <h1 class="cbui-title" id="title">行长分析</h1>
+  <button class="cbui-button" id="expand" disabled>全屏</button>
+</header>
+<label class="cbui-label" for="input" id="label">待分析文本</label>
+<textarea id="input" maxlength="16000" class="cbui-input" spellcheck="false"></textarea>
+<div class="cbui-row">
+  <button class="cbui-button" data-variant="primary" id="run" disabled>比较行长</button>
+  <output id="status"></output>
+</div>
+<div id="result"></div>
+<script>
+const el=id=>document.getElementById(id)
+let env,labels,asked=false,count,notice
+function update(){
+  if(!labels)return
+  const text=env.locale==='en'?labels.en:labels['zh-CN']
+  el('title').textContent=text.title
+  el('label').textContent=text.input
+  el('run').textContent=text.run
+  el('expand').textContent=document.fullscreenElement?text.exit:text.fullscreen
+  el('status').textContent=notice?text[notice]:count===undefined?text.hint:text.total+' · '+count
+  el('status').dataset.error=String(!!notice)
+}
+addEventListener('message',({source,data})=>{
+  if(source!==parent)return
+  if(data?.type==='connbase.environment'||data?.type==='connbase.ready'){
+    env=data
+    notice=undefined
+    if(data.type==='connbase.ready'&&!asked){
+      asked=true
+      parent.postMessage({type:'connbase.readAsset',path:'assets/labels.json',id:'labels'},'*')
+    }
+    update()
+  }
+  if(data?.type==='connbase.assetResult' && data.id==='labels'){
+    if(data.error){el('status').textContent=data.error;asked=false;return}
+    labels=JSON.parse(new TextDecoder().decode(data.bytes))
+    el('run').disabled=el('expand').disabled=false
+    update()
+  }
+})
+el('run').onclick=async()=>{
+  notice=undefined
+  try{
+    const {render}=await import('./assets/render.mjs')
+    count=render(el('result'),el('input').value)
+  }catch{notice='failed'}
+  update()
+}
+el('expand').onclick=async()=>{
+  notice=undefined
+  try{
+    if(document.fullscreenElement)await document.exitFullscreen()
+    else if(env.fullscreen && document.fullscreenEnabled)await document.documentElement.requestFullscreen()
+    else notice='denied'
+  }catch{notice='failed'}
+  update()
+}
+document.addEventListener('fullscreenchange',update)
+</script></body></html>

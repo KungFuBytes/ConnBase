@@ -1,4 +1,9 @@
-import { connectorFor, enabledConnectors, providesBinlog } from '../../../shared/plugins/catalog';
+import {openConnectionView} from '@workbench/connectionViews';
+import {dataAvailable} from '../../desktop';
+import { ObjectTree,CopiedTableBar,TransferRecoveryDialog } from '@workbench/views';
+import {fileTab,defaultFiles} from '../workbench/fileTab';
+import {connectionColor} from '../../../shared/utils/connectionEdits';
+import { isBinlogTool, boundToolsFor, connectorFor, enabledConnectors, providesBinlog } from '../../../shared/plugins/catalog';
 import React, { useState } from 'react';
 import {
   Bookmark,
@@ -33,7 +38,7 @@ import { DbIcon } from '../common/DbIcon';
 import { ConnectionTags } from '../common/ConnectionTags';
 import { filterConnections, searchable } from '../common/connectionSearch';
 import { ConnectionTools } from '../tools/ToolCenter';
-import { ObjectTree } from './ObjectTree';
+import { ConnectionBindingDialog } from '../tools/ConnectionBindingDialog';
 
 interface SidebarProps {
   width: number;
@@ -57,18 +62,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
   const saveGroup = useAppStore((s) => s.saveGroup);
   const openConnectionModal = useAppStore((s) => s.openConnectionModal);
   const plugins = useAppStore(s => s.plugins);
-  const hasBinlog = plugins.some(p => p.kind === 'tool' && p.targets.includes('mysql') && p.available);
-  const inactiveBinlog = plugins.find(p => p.id === 'tools.binlog' && p.kind === 'tool' && p.targets.includes('mysql'))
-    ?? plugins.find(p => p.kind === 'tool' && p.targets.includes('mysql'));
+  const hasBinlog = plugins.some(p => p.kind === 'tool' && isBinlogTool(p) && p.available);
+  const inactiveBinlog = plugins.find(p => p.id === 'tools.binlog' && p.kind === 'tool' && isBinlogTool(p))
+    ?? plugins.find(p => p.kind === 'tool' && isBinlogTool(p));
   const resolveDependency = useAppStore(s => s.resolveDependency);
   const connectors = enabledConnectors(plugins);
   const canCreate = connectors.length > 0 || plugins.some(p => p.kind === 'protocol' && p.available);
   const navigate = useAppStore(s => s.navigate);
   const openBinlog = useAppStore(s => s.openBinlog);
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [reviewId,setReviewId] = useState<string>();
   const openTab = useAppStore((s) => s.openTab);
-  const sqlTrees = useAppStore((s) => s.sqlTrees);
   const history = useAppStore((s) => s.history);
+  const [recoverTransfers, setRecoverTransfers] = useState(false);
   const clearHistory = useAppStore((s) => s.clearHistory);
   const snippets = useAppStore((s) => s.snippets);
   const deleteSnippet = useAppStore((s) => s.deleteSnippet);
@@ -90,18 +96,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
       const ok = await connect(conn.id);
       if (ok) {
         setExpandedConns((prev) => ({ ...prev, [conn.id]: true }));
-        if (conn.type === 'ssh') {
-          openTab(
-            {
-              kind: 'ssh-sftp',
-              title: `SSH+SFTP · ${conn.name}`,
-              connectionId: conn.id,
-              dbType: 'ssh',
-              sftpInitialPath: conn.sftpHomePath || '~',
-            },
-            true
-          );
-        }
+        openConnectionView(conn,'connect');
       }
     } else {
       setExpandedConns((prev) => ({ ...prev, [conn.id]: !(prev[conn.id] ?? true) }));
@@ -136,8 +131,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
   const renderConnectionNode = (conn: ConnectionConfig) => {
     const status = statuses[conn.id]?.status;
     const plugin = connectorFor(plugins,conn);
+    const files=defaultFiles(conn,plugins);
     const available = !!plugin?.available;
-    const canUseBinlog = hasBinlog && providesBinlog(plugin);
+    const hasTools = (dataAvailable && hasBinlog && providesBinlog(plugin)) || boundToolsFor(plugins,conn).length>0;
     const isConnected = available && status === 'connected';
     const isConnecting = status === 'connecting';
     const isExpanded = isConnected && (expandedConns[conn.id] ?? true);
@@ -147,7 +143,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
       <div key={conn.id} className="select-none">
         <div
           title={available ? [conn.name, plugin?.name, conn.tags?.join('、'), ENV_META[conn.env].label].filter(Boolean).join(' · ') : (plugin?.reason ?? '缺少原连接器') + '，点击管理插件'}
-          onContextMenu={canUseBinlog ? e => {
+          onContextMenu={hasTools ? e => {
             e.preventDefault();
             setMenu({ id: conn.id, x: e.clientX, y: e.clientY });
           } : undefined}
@@ -181,7 +177,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
 
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <span className="text-xs font-medium truncate">{conn.name}</span>
+              {conn.color && connectionColor(conn.color) && <span className="shrink-0 size-2 rounded-sm"
+                title={'标记颜色 '+conn.color} style={{backgroundColor:conn.color}}/>}
+              <span className="text-xs font-medium truncate" title={conn.note || conn.name}>{conn.name}</span>
               {!available && <span className="text-[10px] shrink-0 text-amber-500">{plugin ? '已停用' : '缺少插件'}</span>}
               {conn.env !== 'local' && <span
                 className="text-[length:var(--cb-font-xs)] px-1 rounded font-semibold shrink-0"
@@ -200,75 +198,22 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
           <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
             {isConnected ? (
               <>
-                <button
-                  title={isSqlDb(conn.type) ? '新建 SQL 查询' : '打开终端 / 浏览器'}
+                {(dataAvailable || files) && <button
+                  title={files?'浏览文件':isSqlDb(conn.type) ? '新建 SQL 查询' : '打开终端 / 浏览器'}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (isSqlDb(conn.type)) {
-                      openTab(
-                        {
-                          kind: 'sql-query',
-                          title: `查询 · ${conn.name}`,
-                          connectionId: conn.id,
-                          dbType: conn.type,
-                          database: sqlTrees[conn.id]?.databases[0]?.name || conn.database,
-                          initialSql: '',
-                        },
-                        false
-                      );
-                    } else if (conn.type === 'redis') {
-                      openTab(
-                        {
-                          kind: 'terminal',
-                          title: `Redis CLI · ${conn.name}`,
-                          connectionId: conn.id,
-                          dbType: 'redis',
-                          redisDb: conn.redisDb ?? 0,
-                        },
-                        false
-                      );
-                    } else if (conn.type === 'ssh') {
-                      openTab(
-                        {
-                          kind: 'ssh-terminal',
-                          title: `SSH · ${conn.name}`,
-                          connectionId: conn.id,
-                          dbType: 'ssh',
-                        },
-                        false
-                      );
-                    } else if (conn.type === 'elasticsearch') {
-                      openTab(
-                        {
-                          kind: 'terminal',
-                          title: `ES Console · ${conn.name}`,
-                          connectionId: conn.id,
-                          dbType: 'elasticsearch',
-                        },
-                        false
-                      );
-                    } else {
-                      openTab(
-                        {
-                          kind: 'terminal',
-                          title: `Mongo Shell · ${conn.name}`,
-                          connectionId: conn.id,
-                          dbType: 'mongodb',
-                          database: conn.database || 'admin',
-                        },
-                        false
-                      );
-                    }
+                    if(files)openTab(fileTab(conn,files));
+                    else openConnectionView(conn,'tree');
                   }}
                   className="p-1 rounded hover:bg-brand-500/20 text-[var(--cb-secondary)] hover:text-sky-400"
                 >
-                  {isSqlDb(conn.type) ? (
+                  {files?<Folder size={13}/>:isSqlDb(conn.type) ? (
                     <Code2 className="w-3 h-3" />
                   ) : (
                     <Terminal className="w-3 h-3" />
                   )}
-                </button>
-                <button
+                </button>}
+                {dataAvailable && !files && <button
                   title="刷新对象树"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -277,7 +222,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
                   className="p-1 rounded hover:bg-brand-500/20 text-[var(--cb-secondary)] hover:text-emerald-400"
                 >
                   <RefreshCw className="w-3 h-3" />
-                </button>
+                </button>}
                 <button
                   title="断开连接"
                   onClick={(e) => {
@@ -338,11 +283,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
           </div>
         </div>
 
-        {canUseBinlog && menu?.id === conn.id && (
-          <ConnectionTools connectionId={conn.id} menu={menu} close={() => setMenu(null)} />
+        {hasTools && menu?.id === conn.id && (
+          <ConnectionTools connectionId={conn.id} menu={menu} close={() => setMenu(null)}
+            review={isConnected ? setReviewId : undefined} />
         )}
-        {canUseBinlog && isExpanded && <ConnectionTools connectionId={conn.id} />}
-        {isExpanded && providesBinlog(plugin) && !hasBinlog && <div className="ct-tree">
+        {hasTools && isExpanded && <ConnectionTools connectionId={conn.id} review={setReviewId} />}
+        {dataAvailable && isExpanded && providesBinlog(plugin) && !hasBinlog && <div className="ct-tree">
           <button className="ct-link" onClick={() => {
             const toolId = inactiveBinlog?.id ?? 'tools.binlog';
             resolveDependency({
@@ -351,7 +297,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
             });
           }}><Plus/>{inactiveBinlog ? '检查 Binlog 工具' : '导入 Binlog 工具'}</button>
         </div>}
-        {isExpanded && <ObjectTree connection={conn} filter={objectFilter} />}
+        {isExpanded && plugin?.profile.filesystems?.filter(f=>f.scope==='connection').map(provider=>
+          <div className="ct-tree" key={provider.id}>
+            <button className="ct-link" title={provider.label+' · '+provider.rootUri}
+              onClick={()=>openTab(fileTab(conn,provider))}><Folder size={15}/><span className="truncate">{provider.label}</span></button>
+          </div>)}
+        {isExpanded && !files && <ObjectTree connection={conn} filter={objectFilter} />}
       </div>
     );
   };
@@ -379,9 +330,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
       <div className="cb-rail">
         <button aria-pressed={sidebarTab === 'explorer'} onClick={() => setSidebarTab('explorer')} title="连接与对象浏览器"><Database /></button>
         <button aria-pressed={sidebarTab === 'history'} onClick={() => setSidebarTab('history')} title="查询与工具历史"><Clock /></button>
-        <button aria-pressed={sidebarTab === 'snippets'} onClick={() => setSidebarTab('snippets')} title="收藏查询片段"><Bookmark /></button>
+        {dataAvailable && <button aria-pressed={sidebarTab === 'snippets'} onClick={() => setSidebarTab('snippets')} title="收藏查询片段"><Bookmark /></button>}
         <div className="flex-1" />
-        <button onClick={importConnections} title="导入连接配置 JSON"><Upload /></button>
+        <button onClick={importConnections} title="导入连接配置"><Upload /></button>
         <button onClick={exportConnections} title="导出连接配置（脱敏 JSON）" disabled={!connections.length}><Download /></button>
       </div>
       {/* Main Drawer */}
@@ -441,6 +392,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
                   className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-md bg-[var(--cb-input)] border border-[var(--cb-border)] focus:border-brand-500/70 outline-none text-[var(--cb-text)] placeholder:text-[var(--cb-muted)]"
                 />
               </div>
+              <CopiedTableBar/>
             </div>
 
             <div className="flex-1 overflow-y-auto px-1.5 py-2 space-y-2">
@@ -510,6 +462,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
                 </button>
               )}
             </div>
+            <div className="px-2 pt-2">
+              {dataAvailable && <Button size="sm" className="w-full" onClick={() => setRecoverTransfers(true)}>恢复多表传输</Button>}
+            </div>
             <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
               {history.length === 0 ? (
                 <div className="py-10 text-center text-xs text-[var(--cb-muted)]">
@@ -520,6 +475,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
                   <div
                     key={item.id}
                     onClick={() => {
+                      if (item.temporaryWrite) return;
                       const conn = connections.find((c) => c.id === item.connectionId);
                       if (item.binlog) return openBinlog(item.connectionId, item.binlog.toolId, item.binlog);
                       if (!conn) return;
@@ -537,7 +493,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
                         );
                       }
                     }}
-                    className="p-2 rounded-md border border-[var(--cb-border)] bg-[var(--cb-panel)] hover:border-brand-500/40 cursor-pointer space-y-1"
+                    className={'p-2 rounded-md border border-[var(--cb-border)] bg-[var(--cb-panel)] space-y-1'+
+                      (item.temporaryWrite ? '' : ' hover:border-brand-500/40 cursor-pointer')}
                   >
                     <div className="flex items-center justify-between gap-1 text-[10px]">
                       <span className="flex items-center gap-1 font-medium truncate">
@@ -552,9 +509,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
                         {item.status==='cancelled' && '已取消 · '}{formatDuration(item.durationMs)}
                       </span>
                     </div>
-                    <pre className="font-mono-code text-[11px] text-[var(--cb-text)] line-clamp-3 whitespace-pre-wrap break-all">
+                    {item.temporaryWrite ? <div className="text-[11px] text-[var(--cb-text)] break-all">
+                      临时写入{item.database && ' · '+item.database}
+                      {item.status==='success' && ' · 已提交'}
+                      {item.status==='error' && <div className="text-[var(--cb-warning)]">
+                        {item.errorMessage || '写入未完成，请检查授权和数据库状态。'}
+                      </div>}
+                    </div> : <pre className="font-mono-code text-[11px] text-[var(--cb-text)] line-clamp-3 whitespace-pre-wrap break-all">
                       {item.statement}
-                    </pre>
+                    </pre>}
                     <div className="text-[10px] text-[var(--cb-muted)] flex justify-between">
                       <span>{new Date(item.executedAt).toLocaleTimeString()}</span>
                       {item.rowCount !== undefined && <span>{item.rowCount} {item.binlog ? '个事件' : '行'}</span>}
@@ -632,6 +595,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
           </>
         )}
       </div>
+      {recoverTransfers && <TransferRecoveryDialog onClose={() => setRecoverTransfers(false)} />}
+      {reviewId && <ConnectionBindingDialog id={reviewId} onClose={()=>setReviewId(undefined)}/>}
     </aside>
   );
 };

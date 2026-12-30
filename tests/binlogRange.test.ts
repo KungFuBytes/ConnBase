@@ -3,9 +3,9 @@ import type { RowDataPacket } from 'mysql2/promise';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
 import type { createAdapter } from '../plugins/connectors/mysql';
-import { BinlogPlugin } from '../src/main/plugins/binlogPlugin';
-import { redactedBinlogReport } from '../src/main/tools/binlogRange';
-import { listBinlogs, readBinlog } from '../src/main/tools/binlog';
+import { BinlogPlugin } from '../plugins/workbenches/data/src/main/plugins/binlogPlugin';
+import { redactedBinlogReport } from '../plugins/workbenches/data/src/main/tools/binlogRange';
+import { listBinlogs, readBinlog } from '../plugins/workbenches/data/src/main/tools/binlog';
 import type { BinlogScanProgress, BinlogScanRequest } from '../src/shared/types/binlog';
 import type { LocalTool } from '../src/shared/types/localTools';
 import { attachTestDriver } from './fixtures/connector';
@@ -55,6 +55,7 @@ describe('Binlog range via the actual mysql2 and plugin host', () => {
     const progress:BinlogScanProgress[]=[];
     const report=await plugin.scan(request,analyzer,p=>progress.push(p));
     expect(report).toMatchObject({status:'complete',scanned:9,matched:9,coveredUntil:606,counts:{INSERT:1,UPDATE:1,DELETE:1}});
+    expect(report.groups.map(g => g.confirmedEvents)).toEqual([1,1,1]);
     expect(progress.map(p=>p.scanned)).toEqual([1,2,3,4,5,6,7,8,9]);
     expect(report.groups.map(g=>[g.database,g.table,g.operation,g.count,g.firstPosition,g.lastPosition])).toEqual([
       ['shop','orders','INSERT',1,249,249],['shop','orders','UPDATE',1,368,368],['shop','orders','DELETE',1,510,510],
@@ -65,6 +66,7 @@ describe('Binlog range via the actual mysql2 and plugin host', () => {
     await listBinlogs(registry,connectionId);
     const jump = await plugin.scan({...request,position:249,endPosition:314},analyzer);
     expect(jump.groups[0]).toMatchObject({operation:'INSERT',count:1});
+    expect(jump.groups[0]).toMatchObject({confirmedEvents:0,pendingEvents:0});
     expect(jump.groups[0].table).toBeUndefined();
     const known=await plugin.scan({...request,position:314,endPosition:456},analyzer);
     expect(known.groups).toMatchObject([{operation:'UPDATE',table:'orders',firstPosition:368}]);
@@ -73,14 +75,22 @@ describe('Binlog range via the actual mysql2 and plugin host', () => {
   it('honours an exclusive end position even when the server returns a longer final page',async()=>{
     const report=await plugin.scan({...request,limit:500,endPosition:368},analyzer);
     expect(report).toMatchObject({status:'complete',scanned:5,matched:5,coveredUntil:368,counts:{INSERT:1,UPDATE:0,DELETE:0}});
+    expect(report.groups[0]).toMatchObject({confirmedEvents:0,pendingEvents:1,pendingFrom:124});
+    const cutCommit = await plugin.scan({...request,limit:1,endPosition:600},analyzer);
+    expect(cutCommit.groups.map(g => [g.confirmedEvents, g.pendingEvents, g.pendingFrom]))
+      .toEqual([[0,1,124],[0,1,124],[0,1,124]]);
+    expect(JSON.parse(redactedBinlogReport(cutCommit)).groups[0])
+      .toMatchObject({confirmedEvents:0,pendingEvents:1,pendingFrom:124,unknownEvents:0});
     const filtered=await plugin.scan({...request,limit:2},filter);
     expect(filtered).toMatchObject({status:'complete',scanned:9,matched:1,groups:[{operation:'UPDATE',firstPosition:368}]});
+    expect(filtered.groups[0]).toMatchObject({confirmedEvents:1,pendingEvents:0});
     expect(filtered.groups).toHaveLength(1);
   });
 
   it('returns only confirmed coverage on cancellation, limits or rotation and supports retry',async()=>{
     const cancelled=await plugin.scan(request,analyzer,p=>{ if(p.scanned===4)plugin.cancel(p.requestId); });
     expect(cancelled).toMatchObject({status:'cancelled',scanned:4,coveredUntil:314,counts:{INSERT:1,UPDATE:0,DELETE:0}});
+    expect(cancelled.groups[0]).toMatchObject({confirmedEvents:0,pendingEvents:1,pendingFrom:124});
     const limited=await plugin.scan({...request,limit:500,maxEvents:3},analyzer);
     expect(limited).toMatchObject({status:'limit',scanned:3,coveredUntil:249});
     const adapter=registry.getSession(connectionId).adapter as MysqlAdapter;

@@ -1,4 +1,8 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import {desktop} from '../../desktop';
+import {PublisherCatalog} from './PublisherCatalog';
+import {PluginLanguage} from './PluginLanguage';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { OfficialPlugins, type BrowseOfficial } from './OfficialPlugins';
 import { ArrowLeft, FolderOpen } from 'lucide-react';
 import { Button } from '../../design-system';
 import { useAppStore } from '../../store/useAppStore';
@@ -10,10 +14,15 @@ interface Props {
   error: string;
   clearError: () => void;
   importLocal: () => void;
+  previewOfficial: BrowseOfficial;
+  loading: boolean;
+  installedRevision: number;
   children: ReactNode;
 }
 
-export function ExtensionCenter({ busy, error, clearError, importLocal, children }: Props) {
+export function ExtensionCenter({ busy, error, clearError, importLocal, previewOfficial, loading, installedRevision, children }: Props) {
+  const [browse,setBrowse]=useState(false);
+  useEffect(()=>setBrowse(false),[installedRevision]);
   const { electronMode, localTools, plugins, dependency, returnFromDependency } = useAppStore();
   const missing = dependency && dependencyStatus(dependency, localTools, plugins);
   const alert = useRef<HTMLDivElement>(null);
@@ -25,6 +34,9 @@ export function ExtensionCenter({ busy, error, clearError, importLocal, children
     <div className="cb-row cb-title ex-header">
       <h1>扩展中心</h1>
       <span className="cb-fill"/>
+      {desktop && <Button disabled={busy} onClick={()=>void desktop?.manage()}>{desktop.data?'卸载数据工作台':'安装数据工作台'}</Button>}
+      {electronMode && <PluginLanguage/>}
+      {electronMode && <PublisherCatalog busy={busy}/>}
       <Button variant="primary" disabled={busy || !electronMode} onClick={importLocal}>
         <FolderOpen/>导入本地插件
       </Button>
@@ -45,6 +57,11 @@ export function ExtensionCenter({ busy, error, clearError, importLocal, children
       <span className="cb-fill"/>
       <button className="ct-link" onClick={clearError}>关闭</button>
     </div>}
-    {children}
+    {electronMode && <div className="pl-kinds oc-toggle" role="group" aria-label="扩展目录">
+      <button aria-pressed={!browse} disabled={busy} onClick={()=>{clearError();setBrowse(false);}}>已安装</button>
+      <button aria-pressed={browse} disabled={busy} onClick={()=>{clearError();setBrowse(true);}}>官方目录</button>
+    </div>}
+    {browse ? <OfficialPlugins busy={busy} loading={loading} preview={previewOfficial}
+      initial={missing ? dependency?.id : undefined}/> : children}
   </>;
 }

@@ -1,4 +1,5 @@
 import type { DbType } from '../types/connection';
+import { assertReadOnlySql } from '../../../sdk/readOnlySql';
 import type { ColumnDraft, IndexDraft, RowMutation } from '../types/database';
 
 export type SqlDialect =
@@ -80,7 +81,7 @@ export function escapeSqlLiteral(value: unknown, dialect: SqlDialect): string {
     return `'${json.replace(/'/g, "''")}'`;
   }
   const str = String(value);
-  if (dialect === 'mysql') {
+  if (dialect === 'mysql' || dialect === 'oceanbase') {
     return `'${str.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
   }
   return `'${str.replace(/'/g, "''")}'`;
@@ -107,7 +108,7 @@ export function splitSqlStatements(sql: string): string[] {
 
     if (inLineComment) {
       current += ch;
-      if (ch === '\n') inLineComment = false;
+      if (ch === '\n' || ch === '\r') inLineComment = false;
       continue;
     }
 
@@ -264,6 +265,23 @@ export function buildMutationSql(
     return `INSERT INTO ${target} (${cols}) VALUES (${vals})`;
   }
 
+  const keys = buildWhereFromKeys(mutation.primaryKeys, dialect);
+  const original = mutation.originalValues;
+  if (!original || Array.isArray(original) || typeof original !== 'object' ||
+      Object.keys(original).some(k => Object.hasOwn(mutation.primaryKeys, k) || original[k] === undefined) ||
+      (mutation.type === 'update' && (Object.keys(original).length !== Object.keys(mutation.changes).length ||
+        Object.keys(mutation.changes).some(k => !Object.hasOwn(original, k))))) {
+    throw new Error('缺少有效的字段原值，请重新载入数据。');
+  }
+  const predicates = Object.entries(original).map(([name, value]) => {
+    const col = quoteIdent(name, dialect);
+    if (value === null) return `${col} IS NULL`;
+    const sql = escapeSqlLiteral(value, dialect);
+    if (typeof value === 'string' && (dialect === 'mysql' || dialect === 'oceanbase')) return `BINARY ${col} = BINARY ${sql}`;
+    if (typeof value === 'string' && dialect === 'sqlite') return `${col} COLLATE BINARY = ${sql}`;
+    return `${col} = ${sql}`;
+  });
+  const whereClause = [keys, ...predicates].join(' AND ');
   if (mutation.type === 'update') {
     const changeEntries = Object.entries(mutation.changes);
     if (changeEntries.length === 0) {
@@ -272,11 +290,9 @@ export function buildMutationSql(
     const setClause = changeEntries
       .map(([col, val]) => `${quoteIdent(col, dialect)} = ${escapeSqlLiteral(val, dialect)}`)
       .join(', ');
-    const whereClause = buildWhereFromKeys(mutation.primaryKeys, dialect);
     return `UPDATE ${target} SET ${setClause} WHERE ${whereClause}`;
   }
 
-  const whereClause = buildWhereFromKeys(mutation.primaryKeys, dialect);
   return `DELETE FROM ${target} WHERE ${whereClause}`;
 }
 
@@ -326,7 +342,7 @@ export function buildDDLStatements(params: {
   indexes?: IndexDraft[];
 }): string[] {
   const { dialect, database, schema, table, isNewTable, columns, indexes = [] } = params;
-  const target = qualifyTable(table, dialect, database, schema);
+  const target = dialect==='sqlite' ? 'main.'+quoteIdent(table,dialect) : qualifyTable(table, dialect, database, schema);
   const stmts: string[] = [];
 
   if (isNewTable) {
@@ -351,6 +367,9 @@ export function buildDDLStatements(params: {
         stmts.push(`ALTER TABLE ${target} DROP COLUMN ${dropName}`);
       } else if (col.status === 'modified') {
         const orig = col.originalName || col.name;
+        if (dialect === 'sqlite' && orig === col.name) {
+          throw Error('SQLite 修改已有列的类型或约束需要重建表。');
+        }
         if (orig !== col.name) {
           stmts.push(
             `ALTER TABLE ${target} RENAME COLUMN ${quoteIdent(orig, dialect)} TO ${quoteIdent(col.name, dialect)}`
@@ -382,23 +401,27 @@ export function buildDDLStatements(params: {
     }
   }
 
+  const drops: string[] = [];
   for (const idx of indexes) {
     if (idx.status === 'added' && idx.name.trim() && idx.columns.length > 0) {
       const uniqueSql = idx.unique ? 'UNIQUE ' : '';
       const colsSql = idx.columns.map((c) => quoteIdent(c, dialect)).join(', ');
       stmts.push(
-        `CREATE ${uniqueSql}INDEX ${quoteIdent(idx.name, dialect)} ON ${target} (${colsSql})`
+        `CREATE ${uniqueSql}INDEX ${dialect==='sqlite'?'main.':''}${quoteIdent(idx.name, dialect)} ON ${dialect==='sqlite'?quoteIdent(table,dialect):target} (${colsSql})`
       );
     } else if (idx.status === 'deleted' && idx.name.trim()) {
       if (dialect === 'mysql') {
         stmts.push(`DROP INDEX ${quoteIdent(idx.name, dialect)} ON ${target}`);
       } else {
-        stmts.push(`DROP INDEX IF EXISTS ${quoteIdent(idx.name, dialect)}`);
+        const index = dialect==='sqlite' ? 'main.'+quoteIdent(idx.name,dialect) :
+          dialect==='postgresql' ? qualifyTable(idx.name,dialect,database,schema) : quoteIdent(idx.name,dialect);
+        if (dialect === 'postgresql') drops.push(`DROP INDEX ${index}`);
+        else stmts.push(`DROP INDEX IF EXISTS ${index}`);
       }
     }
   }
 
-  return stmts;
+  return [...drops, ...stmts];
 }
 
 export function buildInsertSqlExport(
@@ -428,10 +451,12 @@ export function buildInsertSqlExport(
   return lines.join('\n') + '\n';
 }
 
-export function isDestructiveSql(sql: string): boolean {
-  const cleaned = sql
-    .replace(/--[^\n]*/g, ' ')
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .trim();
-  return /\b(DROP|TRUNCATE|DELETE|ALTER)\b/i.test(cleaned);
+export function isDestructiveSql(sql: string, dialect?: SqlDialect): boolean {
+  try {
+    for (const statement of splitSqlStatements(sql)) assertReadOnlySql(statement, dialect);
+    return false;
+  } catch {
+    // Prompt for anything we cannot establish is read-only, including executable comments.
+    return true;
+  }
 }

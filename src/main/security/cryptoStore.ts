@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { LOCK_MINUTES, type SecurityStatus } from '../../shared/types/security';
 
 interface SystemStorage {
+  readonly webServiceKey?:true;
   isEncryptionAvailable(): boolean;
   encryptString(plainText: string): Buffer;
   decryptString(encrypted: Buffer): string;
@@ -29,14 +30,14 @@ function bytes(value: string, length?: number) {
   return result;
 }
 
-function seal(key: Buffer, data: Buffer, context: string) {
+export function seal(key: Buffer, data: Buffer, context: string) {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   cipher.setAAD(Buffer.from(context));
   return Buffer.concat([iv, cipher.update(data), cipher.final(), cipher.getAuthTag()]).toString('base64');
 }
 
-function unseal(key: Buffer, value: string, context: string) {
+export function unseal(key: Buffer, value: string, context: string) {
   const raw = bytes(value);
   if (raw.length <= 28) throw new Error(invalid);
   const decipher = createDecipheriv('aes-256-gcm', key, raw.subarray(0, 12));
@@ -45,11 +46,11 @@ function unseal(key: Buffer, value: string, context: string) {
   return Buffer.concat([decipher.update(raw.subarray(12, -16)), decipher.final()]);
 }
 
-function passwordKey(password: string, salt: string): Promise<Buffer> {
+export function passwordKey(password: string, salt: string, label='主密码'): Promise<Buffer> {
   if (typeof password !== 'string' || !password.trim() || password.length > 256 ||
       Array.from(password).length < 10 || Array.from(password).length > 128 ||
       Buffer.from(password).toString() !== password) {
-    throw new Error('主密码需为 10 至 128 个字符，不能全为空白。');
+    throw new Error(label+'需为 10 至 128 个字符，不能全为空白。');
   }
   return new Promise((resolve, reject) => {
     scrypt(password, bytes(salt, 16), 32, { N: 131072, r: 8, p: 1, maxmem: 192 * 1024 * 1024 },
@@ -108,7 +109,8 @@ export class CryptoStore {
       enabled: !!this.header?.salt,
       idleMinutes: this.header?.idleMinutes ?? 15,
       confirmProduction: this.header?.confirmProduction ?? true,
-      backend: process.platform === 'win32' ? 'Windows DPAPI' :
+      backend: this.storage.webServiceKey ? 'Web 工作台服务密钥' :
+        process.platform === 'win32' ? 'Windows DPAPI' :
         process.platform === 'darwin' ? 'macOS 钥匙串' : 'Linux 系统密钥环',
     };
   }

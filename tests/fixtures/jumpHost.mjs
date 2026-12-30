@@ -4,7 +4,7 @@ import {createConnection} from 'node:net';
 import {once} from 'node:events';
 const {Server,utils}=ssh2;
 
-export async function startJumpHost(targetPort,{rejectForward=false}={}){
+export async function startJumpHost(targetPort,{rejectForward=false,destination}={}){
   const key=generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs1'});
   const fingerprint='SHA256:'+createHash('sha256').update(utils.parseKey(key).getPublicSSH()).digest('base64').replace(/=+$/,'');
   const connections=new Set(),sockets=new Set();
@@ -22,7 +22,9 @@ export async function startJumpHost(targetPort,{rejectForward=false}={}){
     });
     session.on('tcpip', (accept,reject,info)=>{
       observations.forwards++;
-      if(rejectForward||info.destIP!=='mysql.internal.test'||info.destPort!==3306)return reject();
+      const matches=destination?info.destIP===destination.host&&info.destPort===destination.port:
+        ['mysql.internal.test','second.internal.test'].includes(info.destIP)&&info.destPort===3306;
+      if(rejectForward||!matches)return reject();
       const upstream=createConnection(targetPort,'127.0.0.1');
       sockets.add(upstream);
       upstream.on('close',()=>sockets.delete(upstream));

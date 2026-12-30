@@ -1,0 +1,73 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+body.cbui-panel { min-height:100vh; gap:var(--cb-space-3) }
+section { flex-wrap:wrap }
+select.cbui-input { width:auto }
+textarea.cbui-input { min-height:96px; flex:1; font-family:var(--cb-font-mono,monospace) }
+[role=status] { color:var(--cb-secondary) }
+</style></head><body class="cbui-panel cbui-stack">
+<h1 class="cbui-title">JSON 缩进</h1>
+<section class="cbui-row">
+  <label class="cbui-label" for="indent">缩进宽度</label>
+  <select id="indent" class="cbui-input"><option value="2">2 个空格</option><option value="4">4 个空格</option></select>
+  <button id="save" class="cbui-button">保存设置</button>
+  <button id="remove" class="cbui-button" data-variant="ghost">删除设置</button>
+</section>
+<span id="note" role="status">只保存缩进宽度，不保存输入和输出。</span>
+<label class="cbui-label" for="source">输入 JSON</label>
+<textarea class="cbui-input" id="source" placeholder='{"answer":42}' spellcheck="false"></textarea>
+<section class="cbui-row">
+  <button id="run" class="cbui-button" data-variant="primary">格式化</button>
+  <span role="status" id="status"></span>
+</section>
+<label class="cbui-label" for="result">格式化结果</label>
+<textarea class="cbui-input" id="result" readonly></textarea>
+<script>
+const el=id=>document.getElementById(id)
+let loaded=false, changed=false, request='', operation='', runId='', seq=0
+function storage(op){
+  request='settings-'+(++seq)
+  operation=op
+  el('save').disabled=el('remove').disabled=true
+  const data={type:'connbase.storage',id:request,op,key:'indent'}
+  if(op==='set')data.value=el('indent').value
+  parent.postMessage(data,'*')
+}
+el('indent').onchange=()=>{changed=true}
+el('save').onclick=()=>storage('set')
+el('remove').onclick=()=>storage('delete')
+el('run').onclick=()=>{
+  const text=JSON.stringify({source:el('source').value,indent:Number(el('indent').value)})
+  runId='run-'+(++seq)
+  el('run').disabled=true
+  parent.postMessage({type:'connbase.run',id:runId,text},'*')
+}
+window.addEventListener('message',event=>{
+  if(event.source!==parent)return
+  const reply=event.data
+  if(reply?.type==='connbase.ready' && !loaded && !changed && !request){
+    loaded=true
+    storage('get')
+  }
+  if(reply?.type==='connbase.storageResult' && request && reply.id===request){
+    request=''
+    el('save').disabled=el('remove').disabled=false
+    const note=el('note')
+    if(reply.error){note.textContent=reply.error;return}
+    if(operation==='set')note.textContent='已保存缩进宽度'
+    if(operation==='delete'){
+      el('indent').value='2'
+      note.textContent='已删除设置'
+    }
+    if(operation==='get' && !changed && ['2','4'].includes(reply.value)){
+      el('indent').value=reply.value
+      note.textContent='已恢复缩进宽度'
+    }
+  }
+  if(reply?.type==='connbase.result' && runId && reply.id===runId){
+    runId=''
+    el('run').disabled=false
+    el('result').value=reply.result?.text??''
+    el('status').textContent=reply.error?'请检查 JSON 格式和大小':'格式化完成'
+  }
+})
+</script></body></html>

@@ -1,13 +1,14 @@
 import { Button } from '../../design-system';
 import { useEffect, useRef, useState } from 'react';
-import { AppWindow, FolderOpen, RefreshCw, ShieldCheck, Unlink } from 'lucide-react';
-import type { LocalTool } from '../../../shared/types/localTools';
+import { AppWindow, FolderOpen, PanelTop, RefreshCw, ShieldCheck, Unlink } from 'lucide-react';
+import {panelServices,type LocalTool} from '../../../shared/types/localTools';
 import type { ExtensionAccess } from '../../../shared/types/pluginScript';
 import { formatError } from '../../../shared/utils/formatters';
 import { getApi } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
+import {actionGrants,toolActions} from '../../../shared/utils/pluginActions';
 import { invocationChannels } from './PluginInfo';
-import { PluginAccessDialog } from './PluginAccessDialog';
+import { grantLabel, PluginAccessDialog } from './PluginAccessDialog';
 import './capabilities.css';
 
 export const pluginError = (error: unknown) => formatError(error)
@@ -20,7 +21,8 @@ export function useExtensionActions(tool: LocalTool, disabled: boolean) {
   const ext = tool.extension;
   const stdio = ext?.runtime.type === 'stdio';
   const pipeline = ext?.runtime.type === 'pipeline';
-  const channels = invocationChannels(tool);
+  const structured=toolActions(ext).length>0;
+  const channels = [...(structured?actionGrants(ext):invocationChannels(tool)),...panelServices(ext)];
   const requested = stdio || channels.length > 0;
   const [open, setOpen] = useState(false);
   const [access, setAccess] = useState<ExtensionAccess>();
@@ -88,14 +90,19 @@ export function useExtensionActions(tool: LocalTool, disabled: boolean) {
 
   const controls = (requested || ext?.ui) && <div className="px-actions">
     <div className="cb-row">
-      {ext?.ui && <Button disabled={busy || disabled}
-        onClick={() => void perform(() => getApi().plugins.openPanel(id))}><AppWindow/>打开面板</Button>}
+      {ext?.ui && <>
+        <Button disabled={busy || disabled}
+          onClick={()=>useAppStore.getState().openPanelTab(id)}><PanelTop/>在工作台打开面板</Button>
+        <Button disabled={busy || disabled}
+          onClick={() => void perform(() => getApi().plugins.openPanel(id))}><AppWindow/>在独立窗口打开</Button>
+      </>}
       {channels.length > 0 && access && <>
         <Button aria-haspopup="dialog" disabled={busy || (disabled && !granted.length)}
           onClick={() => { setOpen(true); void perform(); }}>
           <ShieldCheck/>调用权限</Button>
         <span className="px-channel-summary" data-granted={!!granted.length}>
-          {granted.length ? '已授权 ' + granted.join('、').toUpperCase() : channels.join(' · ').toUpperCase() + ' 未授权'}
+          {structured ? '已授权 '+granted.length+' / '+channels.length+' 项' :
+            granted.length ? '已授权 ' + granted.map(grantLabel).join('、') : channels.map(grantLabel).join(' · ') + ' 未授权'}
         </span>
       </>}
       {stdio && access && <>

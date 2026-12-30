@@ -2,8 +2,8 @@ import React, { useEffect, useImperativeHandle, useRef } from 'react';
 import { autocompletion } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { json } from '@codemirror/lang-json';
-import { MSSQL, MySQL, PLSQL, PostgreSQL, SQLite, sql } from '@codemirror/lang-sql';
-import { bracketMatching, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { keywordCompletionSource, schemaCompletionSource, sql } from '@codemirror/lang-sql';
+import { bracketMatching, defaultHighlightStyle, syntaxHighlighting, syntaxTree } from '@codemirror/language';
 import { Compartment, EditorState, type Extension } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
 import {
@@ -15,11 +15,15 @@ import {
   placeholder as cmPlaceholder,
 } from '@codemirror/view';
 import type { SqlDialect } from '../../../shared/utils/sqlUtils';
+import { sqlAtCursor } from '../../../shared/utils/sqlExecution';
+import { canUseSqlCatalog, inspectLimit, sqlLanguage, suggestSqlFields, type SqlCatalog } from './sqlSemantics';
 
 export interface CodeEditorHandle {
+  getSelectedOrCurrentSql: () => string;
   getSelectedOrAllText: () => string;
   getSelectedText: () => string;
   insertText: (text: string) => void;
+  jumpTo: (offset: number) => void;
   focus: () => void;
 }
 
@@ -28,11 +32,13 @@ interface CodeEditorProps {
   onChange?: (val: string) => void;
   language: 'sql' | 'json' | 'plain';
   dialect?: SqlDialect;
-  schema?: Record<string, string[]>;
+  catalog?: SqlCatalog;
   theme?: 'dark' | 'light';
   readOnly?: boolean;
   placeholder?: string;
   onExecute?: (selectedOrAll: string) => void;
+  onExecuteAll?: (script: string) => void;
+  onScript?: (action: 'save' | 'saveAs' | 'open') => void;
   className?: string;
 }
 
@@ -55,11 +61,13 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
       onChange,
       language,
       dialect = 'sqlite',
-      schema,
+      catalog,
       theme = 'dark',
       readOnly = false,
       placeholder,
       onExecute,
+      onExecuteAll,
+      onScript,
       className = '',
     },
     ref
@@ -68,29 +76,35 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
     const viewRef = useRef<EditorView | null>(null);
     const onChangeRef = useRef(onChange);
     const onExecuteRef = useRef(onExecute);
+    const onExecuteAllRef = useRef(onExecuteAll);
+    const onScriptRef = useRef(onScript);
     const langCompRef = useRef(new Compartment());
     const themeCompRef = useRef(new Compartment());
     const readOnlyCompRef = useRef(new Compartment());
 
     onChangeRef.current = onChange;
     onExecuteRef.current = onExecute;
+    onExecuteAllRef.current = onExecuteAll;
+    onScriptRef.current = onScript;
 
     const getLangExtension = (): Extension => {
-      if (language === 'json') return json();
+      if (language === 'json') return [json(), autocompletion()];
       if (language === 'sql') {
-        const sqlDialect =
-          dialect === 'mysql' || dialect === 'oceanbase'
-            ? MySQL
-            : dialect === 'postgresql' || dialect === 'kingbase' || dialect === 'opengauss'
-              ? PostgreSQL
-              : dialect === 'mssql'
-                ? MSSQL
-                : dialect === 'dameng'
-                  ? PLSQL
-                  : SQLite;
-        return sql({ dialect: sqlDialect, schema, upperCaseKeywords: true });
+        const language = sqlLanguage(dialect);
+        if (!catalog) return [sql({dialect:language,upperCaseKeywords:true}),autocompletion()];
+        const names = schemaCompletionSource({dialect:language,schema:catalog.names});
+        return [language.extension,autocompletion({override:[
+          context=>{
+            const {state,pos}=context;
+            if (state.doc.length>inspectLimit) return null;
+            const source=state.doc.toString(), parsed=syntaxTree(state);
+            const fields=suggestSqlFields(source,pos,dialect,catalog,parsed,context.explicit);
+            return fields ?? (canUseSqlCatalog(source,pos,parsed) ? names(context) : null);
+          },
+          keywordCompletionSource(language,true),
+        ]})];
       }
-      return [];
+      return autocompletion();
     };
 
     const getThemeExtension = (): Extension => {
@@ -100,6 +114,18 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
     };
 
     useImperativeHandle(ref, () => ({
+      jumpTo: offset => {
+        const view = viewRef.current;
+        if (!view) return;
+        view.dispatch({selection:{anchor:Math.min(view.state.doc.length,Math.max(offset,0))},scrollIntoView:true});
+        view.focus();
+      },
+      getSelectedOrCurrentSql: () => {
+        const state = viewRef.current?.state;
+        if (!state) return '';
+        const { from, to } = state.selection.main;
+        return sqlAtCursor(state.doc.toString(), from, to);
+      },
       getSelectedOrAllText: () => {
         const view = viewRef.current;
         if (!view) return value;
@@ -132,12 +158,30 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
       if (!containerRef.current) return;
 
       const execKeymap = keymap.of([
+        ...(['save', 'saveAs', 'open'] as const).map(action => ({
+          key: {save:'Mod-s', saveAs:'Mod-Shift-s', open:'Mod-o'}[action],
+          run: () => {
+            if (!onScriptRef.current) return false;
+            onScriptRef.current(action);
+            return true;
+          },
+        })),
+        {
+          key: 'Mod-Shift-Enter',
+          run: (view) => {
+            if (!onExecuteAllRef.current) return false;
+            onExecuteAllRef.current(view.state.doc.toString());
+            return true;
+          },
+        },
         {
           key: 'Mod-Enter',
           run: (view) => {
             if (onExecuteRef.current) {
               const { from, to } = view.state.selection.main;
-              const text = from !== to ? view.state.sliceDoc(from, to) : view.state.doc.toString();
+              const text = onExecuteAllRef.current
+                ? sqlAtCursor(view.state.doc.toString(), from, to)
+                : from !== to ? view.state.sliceDoc(from, to) : view.state.doc.toString();
               onExecuteRef.current(text);
               return true;
             }
@@ -157,7 +201,6 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
           highlightActiveLine(),
           history(),
           bracketMatching(),
-          autocompletion(),
           execKeymap,
           langCompRef.current.of(getLangExtension()),
           themeCompRef.current.of(getThemeExtension()),
@@ -204,7 +247,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
       viewRef.current?.dispatch({
         effects: langCompRef.current.reconfigure(getLangExtension()),
       });
-    }, [language, dialect, schema]);
+    }, [language, dialect, catalog]);
 
     // Reconfigure readOnly dynamically
     useEffect(() => {

@@ -22,20 +22,42 @@ export interface ModelProfile {
   isBuiltin?: boolean;
 }
 
-export interface McpBridgeConfig {
-  enabled: boolean;
-  port: number;
-  token: string;
-  excludeProd: boolean;
-  allowedConnectionIds: string[]; // empty = all non-excluded connections
+export type McpDiscovery = 'flat'|'lazy'|'both'|'auto';
+export interface McpClientPolicy {
+  name:string;
+  /** Empty means no access. Only an explicit "*" grants the whole global connection scope. */
+  connections:string[];
+  tools:string[];
+  discovery:McpDiscovery;
 }
+export interface McpClient extends McpClientPolicy {
+  id:string;
+  fingerprint:string;
+}
+export type McpClientChange =
+  | {kind:'create';policy:McpClientPolicy}
+  | {kind:'update';id:string;policy:McpClientPolicy}
+  | {kind:'remove'|'rotate';id:string};
+export interface McpClientReceipt {id:string;token?:string}
+export interface McpBridgeSettings {
+  enabled:boolean;
+  port:number;
+  excludeProd:boolean;
+  allowedConnectionIds:string[];
+}
+export interface McpBridgeConfig extends McpBridgeSettings {
+  cliToken:string;
+  clients:McpClient[];
+}
+export interface McpToolOption {name:string;label:string;pluginId?:string}
 
 export interface McpBridgeStatus {
   running: boolean;
   port: number;
   url: string;
   mcpEndpoint: string;
-  token: string;
+  cliToken:string;
+  tools:McpToolOption[];
   cliScriptPath: string;
   bridgeFilePath: string;
   exposedToolCount: number;
@@ -92,7 +114,14 @@ export interface AgentToolCallRecord {
   resultData?: unknown;
   error?: string;
   durationMs?: number;
-  // Write approval metadata
+  /** Local coordinates of a completed database read. Never accepted from the model. */
+  evidence?: {
+    number: number;
+    connectionRevision: string;
+    connectedAt: string;
+    database?: string;
+    sql?: string;
+  };
   approvalId?: string;
   connectionId?: string;
   connectionName?: string;
@@ -131,10 +160,12 @@ export interface AgentContextHint {
 }
 
 export interface AgentAuditEntry {
+  mcpClientId?:string;
   id: string;
   timestamp: string;
   toolName: string;
   risk: ToolRiskLevel;
+  connectionId?: string;
   connectionName?: string;
   summary: string;
   decision: 'auto' | 'approved' | 'rejected' | 'blocked';
@@ -165,9 +196,22 @@ export interface BinlogSnapshot extends BinlogEvidence {
   toolRevision: string;
 }
 
+/** Explicitly selected live database sessions. Local only, scoped to one conversation. */
+export interface AgentReadScope {
+  targets: Array<{ connectionId: string; connectionRevision: string; connectedAt: string }>;
+  productionConfirmed: boolean;
+  recipient: Pick<ModelProfile, 'id' | 'baseUrl' | 'model' | 'kind'>;
+  schemaOnlyPrivacy: boolean;
+  offlineMode: boolean;
+}
+
 export interface AgentRunRequest {
   runId: string;
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  /** Exclusive with context, overrides, and binlogAnalysis. */
+  readGrant?: string;
+  /** Host-side snapshot id, with the recipient reviewed for this turn. */
+  panel?: Pick<AgentReadScope,'recipient'|'schemaOnlyPrivacy'|'offlineMode'> & {id:string};
   context?: AgentContextHint;
   profileId?: string;
   permissionMode?: AgentPermissionMode;

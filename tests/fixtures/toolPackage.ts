@@ -57,7 +57,7 @@ export const runtimes = {
   wasm: { type: 'wasm', entry: 'index.wasm' },
   protocol: { type: 'protocol', entry: 'index.mjs', defaultPort: 4321, tls: true },
   pipeline: { type: 'pipeline', steps },
-  stdio: { type: 'stdio', service: 'demo.service' },
+  stdio: { type: 'stdio', service: 'demo.service', protocolVersion:1 },
 } as const;
 export const extensionBase = {
   schemaVersion: '1.3', minAppVersion: '2.0.0-beta.4', id: 'demo.extension', version: '1.0.0', name: '插件', description: '校验 CBP 1.3', targets: [],

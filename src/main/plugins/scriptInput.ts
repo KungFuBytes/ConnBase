@@ -1,7 +1,17 @@
 import type { ScriptInput, ScriptEvent } from '../../shared/types/pluginScript';
 import { scriptLimits } from '../../shared/types/pluginScript';
-import type { ScriptProfile } from '../../shared/types/localTools';
+import type { ScriptProfile,ToolView } from '../../shared/types/localTools';
+import {validResult} from './scriptRunner';
 import { isRecord, requireValid } from '../tools/localToolPackage';
+
+export function checkViewInput(view:ToolView,text:string){
+  if(view.slot!=='task')return;
+  const message='任务视图输入须与声明的来源和输出类型一致';
+  let body:unknown;
+  try{body=JSON.parse(text);}catch{throw Error(message);}
+  requireValid(isRecord(body) && Object.keys(body).length===3 && body.kind==='task' &&
+    body.source===view.source && validResult(body.result) && body.result.type===view.output,message);
+}
 
 /** One whitelist for real MySQL event pages and SDK input fixtures. Never spread a raw row. */
 export function scriptInput(profile: ScriptProfile, text: unknown, events?: unknown): ScriptInput {

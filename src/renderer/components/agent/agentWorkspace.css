@@ -66,6 +66,15 @@
 .cbai-setting select { color: var(--cb-text); min-width: 0; width: 100%; border: 1px solid var(--cb-border-strong); border-radius: 6px; background: var(--cb-input); padding: 8px; }
 .cbai-link { text-align: left; color: var(--cb-accent); font-size: 12px; overflow-wrap: anywhere; }
 .cbai-link:hover { text-decoration: underline; }
+.cbai-targets { display: grid; gap: 10px; overflow-wrap: anywhere; font-size: 13px; }
+.cbai-targets label { display: flex; align-items: flex-start; gap: 10px; padding-block: 6px; border-top: var(--ai-line); }
+.cbai-targets input { margin-top: 3px; accent-color: var(--cb-accent); }
+.cbai-targets input:focus-visible { outline: 2px solid var(--cb-accent); outline-offset: 2px; }
+.cbai-targets label:has(input:disabled) { color: var(--cb-muted); }
+.cbai-targets [role=alert] { color: var(--cb-danger); }
+.cbai-binding, .cbai-evidence { overflow-wrap: anywhere; }
+.cbai-evidence { color: var(--cb-secondary); padding: 0 10px 7px; font-size: 11px; }
+.cbai-evidence button { margin-left: 8px; }
 .cbai-binding, .cbai-privacy { background: var(--cb-canvas); border-radius: 8px; padding: 11px; font-size: 12px; }
 .cbai-binding small { margin-left: auto; font-weight: 600; }
 .cbai-binding p { margin-block: 4px; }
@@ -74,6 +83,13 @@
 .cbai-center { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .cbai-scroll { flex: 1; overflow: auto; display: flex; flex-direction: column; padding: 0 clamp(16px, 3vw, 46px); }
 .cbai-start { margin: auto; width: min(100%, 680px); padding: 24px 0; }
+.cbai-suggestions { overflow-wrap: anywhere; max-height: min(36vh, 320px); overflow: auto; flex: none; }
+.cbai-suggestions button { white-space: normal; overflow-wrap: anywhere; }
+.cbai-panel-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; padding: 14px 0; border-bottom: var(--ai-line); }
+.cbai-panel-summary > div { flex: 1 1 160px; min-width: 0; }
+.cbai-composer > .cbai-other-prompts { max-height: 32vh; overflow: auto; padding: 0 6px 8px; }
+.cbai-other-prompts summary { color: var(--cb-accent); cursor: pointer; font-size: 12px; }
+.cbai-other-prompts .cbai-suggestions { padding: 8px 0; }
 .cbai-start h1 { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
 .cbai-start p { color: var(--cb-secondary); text-align: center; }
 .cbai-prompts { border-top: var(--ai-line); }

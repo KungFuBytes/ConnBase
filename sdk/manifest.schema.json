@@ -9,12 +9,31 @@
     "schemaVersion": { "const": "1.3" },
     "minAppVersion": { "$ref": "#/properties/version" },
     "kind": { "enum": ["connector", "tool"] },
+    "publisher": {
+      "type":"object","additionalProperties":false,"required":["keyId","githubUrl","giteeUrl"],
+      "properties":{
+        "keyId":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "githubUrl":{"type":"string","maxLength":220,"pattern":"^(?:$|https://github[.]com/(?!.*[.][.])[A-Za-z0-9][A-Za-z0-9_.-]{0,99}(?<![.])/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}(?<![.])(?<![.][gG][iI][tT]))$"},
+        "giteeUrl":{"type":"string","maxLength":220,"pattern":"^(?:$|https://gitee[.]com/(?!.*[.][.])[A-Za-z0-9][A-Za-z0-9_.-]{0,99}(?<![.])/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}(?<![.])(?<![.][gG][iI][tT]))$"}
+      },
+      "not":{"properties":{"githubUrl":{"const":""},"giteeUrl":{"const":""}}}
+    },
     "id": {
       "type": "string",
       "maxLength": 100,
       "pattern": "^(?!(?:builtin|connbase|binlog)(?:[.-]|$))[a-z0-9]+(?:[.-][a-z0-9]+)*$"
     },
     "name": { "$ref": "#/definitions/shortText" },
+    "assets": {
+      "type":"array","minItems":1,"maxItems":64,"uniqueItems":true,
+      "items":{"type":"string","maxLength":160,
+        "pattern":"^assets/(?:[A-Za-z0-9_][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*/){0,4}[A-Za-z0-9_][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*\\.(?:js|mjs|css|json|txt|png|jpg|jpeg|webp|gif|svg|woff|woff2)$"}
+    },
+    "localizations":{
+      "type":"object","minProperties":1,"maxProperties":16,
+      "propertyNames":{"pattern":"^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-[A-Z]{2}|-[0-9]{3})?$"},
+      "additionalProperties":{"$ref":"#/definitions/localization"}
+    },
     "author": { "type": "string", "maxLength": 100, "allOf": [{ "$ref": "#/definitions/text" }] },
     "description": { "type": "string", "maxLength": 512, "allOf": [{ "$ref": "#/definitions/text" }] },
     "version": {
@@ -22,12 +41,20 @@
       "maxLength": 64,
       "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?!0[0-9]+(?:\\.|\\+|$))[A-Za-z0-9-]+(?:\\.(?!0[0-9]+(?:\\.|\\+|$))[A-Za-z0-9-]+)*)?(?:\\+[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)?$"
     },
-    "targets": { "type": "array", "description": "Binlog 工具使用 [\"mysql\"]，其他运行方式必须为空数组。连接器通过 runtime.driver 声明驱动。" },
+    "targets": { "type": "array", "description": "连接工具按绑定角色合并驱动标识并按首次出现顺序去重。Binlog 运行方式使用 [\"mysql\"]。其他类型为空数组。" },
     "permissions": { "type": "array", "description": "只声明当前运行方式和面板、AI 功能允许的权限。设备型号不代表权限。" },
     "extension": {
       "type": "object",
       "required": ["runtime", "ui", "ai"],
       "additionalProperties": false,
+      "if":{"properties":{"runtime":{"type":"object","properties":{"actions":{}},"required":["actions"]}}},
+      "then":{
+        "if":{"properties":{"runtime":{"type":"object","properties":{
+          "actions":{"type":"array","contains":{"type":"object","properties":{"channels":{"type":"array","contains":{"const":"ai"}}}}}
+        }}}},
+        "then":{"properties":{"ai":{"const":true}}},
+        "else":{"properties":{"ai":{"const":false}}}
+      },
       "properties": {
         "runtime": { "type": "object" },
         "ui": { "type": "boolean" },
@@ -35,7 +62,58 @@
       }
     }
   },
+  "allOf":[{"if":{"properties":{"assets":{}},"required":["assets"]},"then":{"properties":{"extension":{"type":"object","properties":{"ui":{"const":true}}}}}},
+    {"if":{"properties":{"publisher":{}},"required":["publisher"]},
+     "then":{"properties":{"kind":{"const":"tool"},"author":{},"id":{"type":"string","pattern":"^(?!(?:drivers|tools)(?:[.-]|$))"}},"required":["author"]}}
+  ],
   "oneOf": [
+    {
+      "title": "需要连接的工具",
+      "allOf": [{
+        "if":{"properties":{"extension":{"type":"object","properties":{"ai":{"const":true}}}}},
+        "then":{"properties":{"permissions":{"type":"array","contains":{"const":"ai:tool"}},
+          "extension":{"type":"object","properties":{"runtime":{"type":"object","properties":{"actions":{}},"required":["actions"]}}}}},
+        "else":{"properties":{"permissions":{"type":"array","not":{"contains":{"const":"ai:tool"}}}}}
+      },{
+        "if": { "properties": { "extension": { "type": "object", "properties": {
+          "runtime": { "type": "object", "properties": {
+            "bindings": { "type": "array", "contains": { "type": "object", "properties": {
+              "access": { "enum": ["routine","schema"] }
+            } } }
+          } }
+        } } } },
+        "then": { "properties": { "permissions": { "type": "array", "contains": { "const": "schema:read" } } } },
+        "else": { "properties": { "permissions": { "type": "array", "not": { "contains": { "const": "schema:read" } } } } }
+      }],
+      "if": { "properties": { "extension": { "type": "object", "properties": {
+        "runtime": { "type": "object", "properties": {
+          "bindings": { "type": "array", "contains": { "type": "object", "properties": {
+            "access": { "const": "plan" }
+          } } }
+        } }
+      } } } },
+      "then": { "properties": { "permissions": { "type": "array", "contains": { "const": "plans:read" } } } },
+      "else": { "properties": { "permissions": { "type": "array", "not": { "contains": { "const": "plans:read" } } } } },
+      "properties": {
+        "kind": { "const": "tool" },
+        "targets": { "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true, "items": { "$ref": "#/definitions/driver" } },
+        "permissions": {
+          "enum": [
+            ["connections:bind"], ["connections:bind","schema:read"], ["connections:bind","data:read"], ["connections:bind","schema:read","data:read"],
+            ["connections:bind","plans:read"], ["connections:bind","schema:read","plans:read"], ["connections:bind","data:read","plans:read"],
+            ["connections:bind","schema:read","data:read","plans:read"],
+            ["connections:bind","ai:tool"], ["connections:bind","schema:read","ai:tool"], ["connections:bind","data:read","ai:tool"],
+            ["connections:bind","schema:read","data:read","ai:tool"], ["connections:bind","plans:read","ai:tool"],
+            ["connections:bind","schema:read","plans:read","ai:tool"], ["connections:bind","data:read","plans:read","ai:tool"],
+            ["connections:bind","schema:read","data:read","plans:read","ai:tool"]
+          ]
+        },
+        "extension": { "type": "object", "properties": {
+          "runtime": { "$ref": "#/definitions/boundTool" },
+          "ui": { "const": false }
+        } }
+      }
+    },
     {
       "title": "独立签名驱动",
       "properties": {
@@ -155,9 +233,456 @@
           "ui": { "const": true }, "ai": { "const": true }
         } }
       }
+    },
+    {
+      "title": "带宿主服务的面板",
+      "properties": {
+        "kind": { "const": "tool" }, "targets": { "const": [] },
+        "permissions": { "type":"array", "uniqueItems":true },
+        "extension": { "type": "object", "properties": {
+          "runtime": { "$ref": "#/definitions/serviceRuntime" }, "ui": { "const": true }
+        } }
+      },
+      "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+        "services": { "type":"array", "contains":{"$ref":"#/definitions/originService"} }
+      } } } } } },
+      "then": {
+        "properties": { "permissions": {
+          "type":"array", "minItems":2, "maxItems":90,
+          "items":{"anyOf":[{"enum":["ui:panel","ai:tool"]},{"$ref":"#/definitions/panelService"}]},
+          "contains":{"const":"ui:panel"}
+        } },
+        "if":{ "properties": { "extension": { "type":"object", "properties": { "ai":{"const":true} } } } },
+        "then":{ "properties": { "permissions":{"type":"array","contains":{"const":"ai:tool"}} } },
+        "else":{ "properties": { "permissions":{"type":"array","not":{"contains":{"const":"ai:tool"}}} } }
+      },
+      "else": {
+        "if": { "properties": { "extension": { "type": "object", "properties": { "ai": { "const": true } } } } },
+        "then": { "properties": { "permissions": { "oneOf": [
+            {"type":"array","minItems":3,"maxItems":3,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":4,"maxItems":4,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":5,"maxItems":5,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":6,"maxItems":6,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":7,"maxItems":7,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":8,"maxItems":8,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":9,"maxItems":9,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":10,"maxItems":10,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":11,"maxItems":11,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":12,"maxItems":12,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":13,"maxItems":13,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":14,"maxItems":14,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":15,"maxItems":15,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":16,"maxItems":16,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":17,"maxItems":17,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]},
+            {"type":"array","minItems":18,"maxItems":18,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"const":"ai:tool"}]}
+        ] } } },
+        "else": { "properties": { "permissions": { "oneOf": [
+            {"type":"array","minItems":2,"maxItems":2,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":3,"maxItems":3,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":4,"maxItems":4,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":5,"maxItems":5,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":6,"maxItems":6,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":7,"maxItems":7,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":8,"maxItems":8,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":9,"maxItems":9,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":10,"maxItems":10,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":11,"maxItems":11,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":12,"maxItems":12,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":13,"maxItems":13,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":14,"maxItems":14,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":15,"maxItems":15,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":16,"maxItems":16,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]},
+            {"type":"array","minItems":17,"maxItems":17,"items":[{"const":"ui:panel"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"},{"$ref":"#/definitions/service"}]}
+        ] } } }
+      },
+      "allOf":[
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services":{"type":"array","contains":{"$ref":"#/definitions/browserService"}}
+          } } } } } },
+          "then": { "properties":{"permissions":{"type":"array","contains":{"$ref":"#/definitions/browserService"}}} },
+          "else": { "properties":{"permissions":{"type":"array","not":{"contains":{"$ref":"#/definitions/browserService"}}}} }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services":{"type":"array","contains":{"$ref":"#/definitions/networkService"}}
+          } } } } } },
+          "then": { "properties":{"permissions":{"type":"array","contains":{"$ref":"#/definitions/networkService"}}} },
+          "else": { "properties":{"permissions":{"type":"array","not":{"contains":{"$ref":"#/definitions/networkService"}}}} }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"storage:local"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"storage:local"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"storage:local"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"events:connections"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"events:connections"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"events:connections"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"events:queries"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"events:queries"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"events:queries"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"events:transfers"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"events:transfers"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"events:transfers"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"events:ai"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"events:ai"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"events:ai"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"events:plugins"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"events:plugins"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"events:plugins"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"clipboard:read"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"clipboard:read"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"clipboard:read"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"clipboard:write"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"clipboard:write"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"clipboard:write"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"files:read"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"files:read"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"files:read"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"files:write"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"files:write"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"files:write"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"workspace:tabs"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"workspace:tabs"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"workspace:tabs"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"workspace:files"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"workspace:files"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"workspace:files"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"workspace:floating"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"workspace:floating"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"workspace:floating"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"panel:fullscreen"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"panel:fullscreen"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"panel:fullscreen"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"connections:edit"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"connections:edit"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"connections:edit"}}} } }
+        },
+        {
+          "if": { "properties": { "extension": { "type":"object", "properties": { "runtime": { "type":"object", "properties": {
+            "services": { "type":"array", "contains":{"const":"ai:conversation"} }
+          } } } } } },
+          "then": { "properties": { "permissions":{"type":"array","contains":{"const":"ai:conversation"}} } },
+          "else": { "properties": { "permissions":{"type":"array","not":{"contains":{"const":"ai:conversation"}}} } }
+        }
+      ]
     }
   ],
   "definitions": {
+    "labels":{"type":"object","minProperties":1,"additionalProperties":{"$ref":"#/definitions/shortText"}},
+    "localization":{
+      "type":"object","minProperties":1,"additionalProperties":false,
+      "properties":{
+        "name":{"$ref":"#/definitions/shortText"},
+        "description":{"$ref":"#/properties/description"},
+        "views":{"$ref":"#/definitions/labels"},
+        "bindings":{"$ref":"#/definitions/labels"},
+        "actions":{"$ref":"#/definitions/labels"},
+        "filesystems":{"$ref":"#/definitions/labels"},
+        "fields":{"type":"object","minProperties":1,"additionalProperties":{
+          "type":"object","minProperties":1,"additionalProperties":false,
+          "properties":{
+            "label":{"$ref":"#/definitions/shortText"},
+            "description":{"type":"string","maxLength":256,"allOf":[{"$ref":"#/definitions/text"}]},
+            "placeholder":{"type":"string","maxLength":128,"allOf":[{"$ref":"#/definitions/text"}]},
+            "options":{"$ref":"#/definitions/labels"}
+          }
+        }}
+      }
+    },
+    "service": {"enum": ["storage:local","events:connections","events:queries","events:transfers","events:ai","events:plugins","clipboard:read","clipboard:write","files:read","files:write","workspace:tabs","workspace:files","workspace:floating","panel:fullscreen","connections:edit","ai:conversation"]},
+    "networkService": {
+      "description":"每个 HTTPS 来源分别授权。每包最多 64 个。CLI 另核对来源数量、权限值及顺序。",
+      "type":"string", "maxLength":275, "pattern":"^network:https://(?=.{1,253}(?::|$))(?:(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?!(?:local|localhost|internal|localdomain|home|lan|arpa|onion|invalid|test)(?::|$))[a-z]{2,63}(?::(?!443$)(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+    },
+    "browserService": {
+      "description":"最多 8 个 HTTP 或 HTTPS 浏览器来源。CLI 核对规范来源、IPv6 写法、数量及权限顺序。",
+      "type":"string", "maxLength":275, "pattern":"^browser:(?!(?:https://.+:443|http://.+:80)$)https?://(?:(?=.{1,253}(?::|$))(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)*(?!(?:0x[0-9a-f]*|[0-9]+)(?::|$))[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?|(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|\\[(?=[0-9a-f]*:)[0-9a-f:]{2,39}\\])(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+    },
+    "originService":{"oneOf":[{"$ref":"#/definitions/networkService"},{"$ref":"#/definitions/browserService"}]},
+    "panelService":{"oneOf":[{"$ref":"#/definitions/service"},{"$ref":"#/definitions/originService"}]},
+    "toolActions":{"allOf":[{"$ref":"#/definitions/actionList"},{"type":"array","items":{"type":"object","not":{"type":"object","properties":{"roles":{}},"required":["roles"]}}}]},
+    "actionList": {
+      "type":"array","minItems":1,"maxItems":16,"uniqueItems":true,
+      "items":{
+        "type":"object","additionalProperties":false,
+        "required":["id","label","description","channels","inputSchema"],
+        "properties":{
+          "id":{"type":"string","pattern":"^(?!(?:constructor|prototype|lifecycle)$)[a-z][a-z0-9_]{0,23}$"},
+          "label":{"type":"string","minLength":1,"maxLength":48},
+          "description":{"$ref":"#/definitions/actionDescription"},
+          "channels":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"enum":["ai","mcp","cli"]}},
+          "roles":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,31}$"}},
+          "inputSchema":{"$ref":"#/definitions/actionObject"}
+        }
+      }
+    },
+    "actionDescription":{"type":"string","minLength":1,"maxLength":256},
+    "actionKey":{"type":"string","pattern":"^(?!(?:constructor|prototype|connectionId|connectionName|lifecycle)$)[A-Za-z][A-Za-z0-9_]{0,47}$"},
+    "actionObject":{
+      "type":"object","additionalProperties":false,"required":["type","properties","additionalProperties"],
+      "properties":{
+        "type":{"const":"object"},"description":{"$ref":"#/definitions/actionDescription"},
+        "properties":{"type":"object","maxProperties":32,"propertyNames":{"$ref":"#/definitions/actionKey"},
+          "additionalProperties":{"$ref":"#/definitions/actionSchema"}},
+        "required":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"$ref":"#/definitions/actionKey"}},
+        "additionalProperties":{"const":false}
+      }
+    },
+    "actionSchema":{
+      "oneOf":[
+        {"$ref":"#/definitions/actionObject"},
+        {"type":"object","additionalProperties":false,"required":["type","items"],"properties":{
+          "type":{"const":"array"},"description":{"$ref":"#/definitions/actionDescription"},
+          "items":{"$ref":"#/definitions/actionSchema"},
+          "minItems":{"type":"integer","minimum":0,"maximum":1024},"maxItems":{"type":"integer","minimum":0,"maximum":1024}
+        }},
+        {"type":"object","additionalProperties":false,"required":["type"],"properties":{
+          "type":{"const":"string"},"description":{"$ref":"#/definitions/actionDescription"},
+          "enum":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}},
+          "minLength":{"type":"integer","minimum":0,"maximum":65536},"maxLength":{"type":"integer","minimum":0,"maximum":65536}
+        }},
+        {"type":"object","additionalProperties":false,"required":["type"],"properties":{
+          "type":{"enum":["number","integer"]},"description":{"$ref":"#/definitions/actionDescription"},
+          "minimum":{"type":"number"},"maximum":{"type":"number"}
+        }},
+        {"type":"object","additionalProperties":false,"required":["type"],"properties":{
+          "type":{"const":"boolean"},"description":{"$ref":"#/definitions/actionDescription"}
+        }}
+      ]
+    },
+    "serviceRuntime": {
+      "type": "object", "required": ["type","entry","services"], "additionalProperties": false,
+      "properties": {
+        "type": { "enum": ["quickjs","wasm"] },
+        "entry": { "enum": ["index.mjs","index.wasm"] },
+        "views": { "$ref": "#/definitions/panelViews" },
+        "actions": { "$ref": "#/definitions/toolActions" },
+        "services": { "type":"array", "minItems":1, "maxItems":88, "uniqueItems":true, "items":{"$ref":"#/definitions/panelService"} }
+      },
+      "allOf": [{
+        "if":{"properties":{"services":{"type":"array","allOf":[
+          {"contains":{"const":"workspace:tabs"}},{"contains":{"const":"ai:conversation"}}
+        ]}}},
+        "else":{"properties":{"views":{"$ref":"#/definitions/views"}}}
+      }],
+      "if": { "properties": { "type": { "const": "quickjs" } } },
+      "then": { "properties": { "entry": { "const": "index.mjs" } } },
+      "else": { "properties": { "entry": { "const": "index.wasm" } } }
+    },
+    "recommendation": {
+      "type":"object","additionalProperties":false,"required":["id","label","prompt"],
+      "properties":{
+        "id":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,31}$"},
+        "label":{"type":"string","minLength":1,"maxLength":200},
+        "prompt":{"type":"string","minLength":1,"maxLength":32000},
+        "order":{"type":"integer","minimum":-1000000,"maximum":1000000}
+      }
+    },
+    "view": {
+      "type": "object", "required": ["id","slot","label"], "additionalProperties": false,
+      "properties": {
+        "id": { "type":"string", "pattern":"^[a-z][a-z0-9_-]{0,31}$" },
+        "slot": { "enum": ["workbench","result","task"] },
+        "recommendations":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":20,"items":{"$ref":"#/definitions/recommendation"}},
+        "source": { "$ref": "#/properties/id" },
+        "output": { "enum": ["text","json","table"] },
+        "label": { "$ref": "#/definitions/role/properties/label" }
+      },
+      "allOf":[{"if":{"properties":{"slot":{"const":"workbench"}}},"else":{"properties":{"recommendations":false}}}],
+      "if": { "properties": { "slot": { "const": "task" } } },
+      "then": { "properties":{"source":true,"output":true}, "required": ["source","output"] },
+      "else": { "properties": { "source": false, "output": false } }
+    },
+    "views": {
+      "allOf":[{"$ref":"#/definitions/panelViews"},{"type":"array","items":{"type":"object","properties":{"recommendations":false}}}]
+    },
+    "panelViews": {
+      "type":"array", "minItems":1, "maxItems":8, "uniqueItems":true, "items":{"$ref":"#/definitions/view"}
+    },
+    "boundTool": {
+      "type": "object",
+      "required": ["type", "entry", "bindings"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "enum": ["quickjs", "wasm"] },
+        "entry": { "enum": ["index.mjs", "index.wasm"] },
+        "views": { "allOf": [
+          { "$ref":"#/definitions/views" },
+          { "type":"array", "items":{ "type":"object","properties":{"slot":{"const":"workbench"}} } }
+        ] },
+        "actions":{"allOf":[{"$ref":"#/definitions/actionList"},{"type":"array","items":{"type":"object","properties":{"roles":{}},"required":["roles"]}}]},
+        "bindings": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": { "$ref": "#/definitions/role" } }
+      },
+      "if": { "properties": { "type": { "const": "quickjs" } } },
+      "then": { "properties": { "entry": { "const": "index.mjs" } } },
+      "else": { "properties": { "entry": { "const": "index.wasm" } } }
+    },
+    "role": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role","label","targets","capabilities","access"],
+      "properties": {
+        "role": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$" },
+        "label": { "type": "string", "pattern": "^(?! )(?!.* $)[\\p{L}\\p{N}_ .-]{1,32}$" },
+        "targets": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "$ref": "#/definitions/driver" } },
+        "capabilities": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z][a-z0-9.-]{0,63}$" } },
+        "access": { "enum": ["summary", "schema", "rows", "plan", "routine"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "access": { "enum": ["schema", "rows"] } } },
+          "then": { "properties": {
+            "targets": { "type": "array", "items": { "enum": ["mysql","postgresql","sqlite"] } },
+            "capabilities": { "type": "array", "contains": { "const": "sql.schema-session" } }
+          } }
+        },
+        {
+          "if": { "properties": { "access": { "const": "routine" } } },
+          "then": { "properties": {
+            "capabilities": { "type": "array", "allOf": [
+              { "type": "array", "contains": { "const": "sql.routines" } },
+              { "type": "array", "contains": { "const": "sql.catalog-search" } }
+            ] }
+          } }
+        },
+        {
+          "if": { "properties": { "access": { "const": "plan" } } },
+          "then": { "properties": {
+            "targets": { "type": "array", "items": { "enum": ["mysql","postgresql","sqlite"] } },
+            "capabilities": { "type": "array", "contains": { "const": "sql.catalog-search" } }
+          } }
+        },
+        {
+          "if": { "properties": { "access": { "const": "rows" } } },
+          "then": { "properties": { "capabilities": { "type": "array", "contains": { "const": "sql.stream-rows" } } } }
+        }
+      ]
+    },
+    "driverKey": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9_]{0,31}$" },
+    "driverInteger": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647 },
+    "fieldConditions": {
+      "type":"array", "minItems":1, "maxItems":8, "items":{"$ref":"#/definitions/fieldCondition"}
+    },
+    "fieldCondition": {
+      "type":"object", "additionalProperties":false,
+      "properties":{
+        "field":{"$ref":"#/definitions/driverKey"},
+        "oneOf":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,
+          "items":{"anyOf":[{"type":"string","minLength":1,"maxLength":4096},{"type":"boolean"},{"$ref":"#/definitions/driverInteger"}]}},
+        "not":{"$ref":"#/definitions/fieldCondition"},
+        "allOf":{"$ref":"#/definitions/fieldConditions"},
+        "anyOf":{"$ref":"#/definitions/fieldConditions"}
+      },
+      "oneOf":[
+        {"properties":{"field":true,"oneOf":true},"required":["field","oneOf"],"maxProperties":2},
+        {"properties":{"not":true},"required":["not"],"maxProperties":1},
+        {"properties":{"allOf":true},"required":["allOf"],"maxProperties":1},
+        {"properties":{"anyOf":true},"required":["anyOf"],"maxProperties":1}
+      ]
+    },
+    "driverAction": {
+      "type":"object","additionalProperties":false,"required":["id","label","writes"],
+      "properties":{
+        "id":{"type":"string","pattern":"^[a-z][a-z0-9-]{0,31}$"},
+        "label":{"type":"string","minLength":1,"maxLength":48},
+        "when":{"enum":["always","create","edit"]},
+        "variant":{"enum":["primary","secondary","ghost","danger"]},
+        "writes":{"type":"array","maxItems":24,"uniqueItems":true,"items":{"$ref":"#/definitions/driverKey"}},
+        "timeoutMs":{"type":"integer","minimum":1,"maximum":120000},
+        "requiresValidForm":{"type":"boolean"},
+        "closeOnSuccess":{"type":"boolean"}
+      },
+      "if":{"properties":{"writes":{"type":"array","minItems":1}}},
+      "then":{"properties":{"closeOnSuccess":{"const":false}}}
+    },
+    "driverField": {
+      "type":"object", "additionalProperties":false, "required":["key","label","type"],
+      "properties":{
+        "key":{"$ref":"#/definitions/driverKey"},
+        "label":{"type":"string","minLength":1,"maxLength":48},
+        "description":{"type":"string","minLength":1,"maxLength":160},
+        "required":{"type":"boolean"},
+        "visibleWhen":{"$ref":"#/definitions/fieldCondition"},
+        "requiredWhen":{"$ref":"#/definitions/fieldCondition"},
+        "type":{"enum":["text","textarea","password","file","number","boolean","radio","select"]},
+        "accept":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":true,
+          "items":{"type":"string","pattern":"^\\.[a-z0-9]{1,12}$"}},
+        "placeholder":{"type":"string","minLength":1,"maxLength":80},
+        "default":true, "min":{"$ref":"#/definitions/driverInteger"}, "max":{"$ref":"#/definitions/driverInteger"},
+        "options":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,
+          "items":{"type":"object","additionalProperties":false,"required":["label","value"],
+            "properties":{"label":{"type":"string","minLength":1,"maxLength":48},"value":{"type":"string","minLength":1,"maxLength":64}}}}
+      },
+      "if":{"properties":{"type":{"const":"file"}}},
+      "else":{"properties":{"accept":false}},
+      "oneOf":[
+        {"properties":{"type":{"const":"file"},"default":false,"min":false,"max":false,"options":false,"placeholder":false}},
+        {"properties":{"type":{"const":"password"},"default":false,"min":false,"max":false,"options":false}},
+        {"properties":{"type":{"const":"text"},"default":{"type":"string","minLength":1,"maxLength":256},"min":false,"max":false,"options":false}},
+        {"properties":{"type":{"const":"textarea"},"default":{"type":"string","minLength":1,"maxLength":4096},"min":false,"max":false,"options":false}},
+        {"properties":{"type":{"const":"number"},"default":{"$ref":"#/definitions/driverInteger"},"options":false,"placeholder":false}},
+        {"properties":{"type":{"const":"boolean"},"default":{"type":"boolean"},"min":false,"max":false,"options":false,"placeholder":false}},
+        {"required":["options"],"properties":{"options":true,"type":{"enum":["select","radio"]},"default":{"type":"string","minLength":1,"maxLength":64},"min":false,"max":false,"placeholder":false}}
+      ]
+    },
     "connector": {
       "type": "object",
       "additionalProperties": false,
@@ -179,9 +704,23 @@
           "required": ["kind","transport","accentColor","capabilities"],
           "additionalProperties": false,
           "properties": {
-            "kind": { "enum": ["sql","mongodb","redis","elasticsearch","ssh"] },
-            "transport": { "enum": ["tcp","file","ssh"] },
+            "kind": { "enum": ["sql","mongodb","redis","elasticsearch","ssh","filesystem"] },
+            "filesystems":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{
+              "type":"object","additionalProperties":false,"required":["scope","id","label","rootUri","capabilities"],
+              "properties":{
+                "scope":{"enum":["connection","standalone"]},
+                "id":{"type":"string","maxLength":64,"pattern":"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$"},
+                "label":{"type":"string","minLength":1,"maxLength":60},
+                "rootUri":{"type":"string","maxLength":512,"pattern":"^(?!(?:file|data|javascript|blob|about):)[a-z][a-z0-9+.-]{0,31}://[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*/(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*/)*$"},
+                "capabilities":{"type":"array","uniqueItems":true,"contains":{"const":"read"},
+                  "if":{"contains":{"const":"upload"}},"then":{"contains":{"const":"write"}},
+                  "items":{"enum":["read","write","mkdir","rename","delete","download","upload"]}}
+              }
+            }},
+            "transport": { "enum": ["tcp","file","ssh","standalone"] },
             "accentColor": { "type": "string", "pattern": "^#[a-fA-F0-9]{6}$" },
+            "fields": { "type":"array", "minItems":1, "maxItems":24,"items":{"$ref":"#/definitions/driverField"} },
+            "actions":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"$ref":"#/definitions/driverAction"}},
             "defaults": {
               "type": "object", "additionalProperties": false,
               "properties": { "username":{"$ref":"#/definitions/shortText"}, "database":{"$ref":"#/definitions/shortText"} }
@@ -189,15 +728,25 @@
             "capabilities": { "type":"array", "uniqueItems":true, "maxItems":16,
               "items": { "type": "string", "pattern": "^[a-z][a-z0-9.-]{0,63}$" } }
           },
+          "if":{"properties":{"kind":{"const":"filesystem"}}},
+          "then":{"properties":{"filesystems":{}},"required":["filesystems"],
+            "if":{"properties":{"transport":{"const":"standalone"}}},
+            "then":{"properties":{
+              "fields":false,"actions":false,"defaults":false,"capabilities":{"type":"array","maxItems":0},
+              "filesystems":{"type":"array","items":{"type":"object","properties":{"scope":{"const":"standalone"}}}}
+            }},
+            "else":{"properties":{"filesystems":{"type":"array","contains":{"type":"object","properties":{"scope":{"const":"connection"}}}}}}
+          },
           "oneOf": [
             {"properties":{"kind":{"const":"sql"},"transport":{"const":"file"}}},
+            {"properties":{"kind":{"const":"filesystem"},"transport":{"const":"standalone"}}},
             {"properties":{"kind":{"const":"ssh"},"transport":{"const":"ssh"}}},
             {"properties":{"kind":{"not":{"const":"ssh"}},"transport":{"const":"tcp"}}}
           ]
         },
         "defaultPort": { "type": "integer", "maximum": 65535 }
       },
-      "if": { "properties": { "profile": { "type":"object", "properties":{"transport":{"const":"file"}} } } },
+      "if": { "properties": { "profile": { "type":"object", "properties":{"transport":{"enum":["file","standalone"]}} } } },
       "then": { "properties": { "defaultPort": { "const": 0 } } },
       "else": { "properties": { "defaultPort": { "type": "integer", "minimum": 1 } } }
     },
@@ -240,16 +789,19 @@
     "stdio": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "service"],
+      "required": ["type", "service", "protocolVersion"],
       "properties": {
         "type": { "const": "stdio" },
+        "protocolVersion": { "const": 1 },
         "service": { "type": "string", "maxLength": 100, "pattern": "^[a-z0-9]+(?:[.-][a-z0-9]+)*$" }
       }
     },
     "compute": {
       "oneOf": [
-        { "const": { "type": "quickjs", "entry": "index.mjs" } },
-        { "const": { "type": "wasm", "entry": "index.wasm" } },
+        { "type": "object", "required": ["type","entry"], "additionalProperties": false,
+          "properties": { "type": { "const": "quickjs" }, "entry": { "const": "index.mjs" }, "views": { "$ref": "#/definitions/views" }, "actions":{"$ref":"#/definitions/toolActions"} } },
+        { "type": "object", "required": ["type","entry"], "additionalProperties": false,
+          "properties": { "type": { "const": "wasm" }, "entry": { "const": "index.wasm" }, "views": { "$ref": "#/definitions/views" }, "actions":{"$ref":"#/definitions/toolActions"} } },
         {
           "type": "object",
           "additionalProperties": false,

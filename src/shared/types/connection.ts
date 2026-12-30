@@ -1,9 +1,20 @@
+import type { DriverValue } from '../../../sdk/index';
+export type { DriverValue, DriverAction, DriverField, FieldCondition } from '../../../sdk/index';
+
 /** Stable driver identifier from the installed connector. */
 export type DbType = string;
 
 export type DbCategory = 'sql' | 'nosql' | 'server';
 
 export type EnvTag = 'local' | 'dev' | 'staging' | 'prod';
+
+export interface NetworkRef {id:string;revision:string}
+export type NetworkRoute = NetworkRef[] | 'unbound';
+
+export interface SshForward {
+  port?:number;
+  lan?:{address:string;peer:string};
+}
 
 export interface SSHConfig {
   enabled: boolean;
@@ -14,6 +25,11 @@ export interface SSHConfig {
   password?: string;
   /** OpenSSH SHA256 fingerprint verified for this jump host by the user. */
   hostFingerprint?: string;
+  /** The owner opts in after host verification. A borrower pins the owner's public jump settings. */
+  share?: boolean;
+  sharedFrom?: string;
+  /** Host-issued sharing grant. Disabling sharing invalidates outstanding references. */
+  shareId?: string;
   privateKeyPath?: string;
   privateKey?: string;
   passphrase?: string;
@@ -39,7 +55,8 @@ export const CONNECTION_SECRETS = [
   'ssh.password', 'ssh.privateKey', 'ssh.passphrase',
 ] as const;
 
-export type ConnectionSecret = typeof CONNECTION_SECRETS[number];
+export type DriverSecret = `driver.${string}`;
+export type ConnectionSecret = typeof CONNECTION_SECRETS[number] | DriverSecret;
 
 export interface ConnectionConfig {
   id: string;
@@ -49,13 +66,23 @@ export interface ConnectionConfig {
   connectorId?: string;
   /** Pins an imported plugin to its original distribution channel. */
   connectorSource?: string;
+  /** Declared non-secret fields of the selected driver. */
+  driverOptions?: Record<string,DriverValue>;
+  /** Only supplied on input and to the authorized driver. Never sent in saved records or to tools. */
+  driverSecrets?: Record<string,string>;
   name: string;
   type: DbType;
   groupId?: string;
   /** User-defined labels, independent from the environment and its access rules. */
   tags?: string[];
   env: EnvTag;
+  /** Exact database names. PROD protects the entire connection. */
+  productionDatabases?:string[];
+  /** Skip automatic full SQL catalog loads. The user can still explicitly request one. */
+  deferCatalog?:boolean;
   color?: string;
+  /** Local note, excluded from plugin logins and connection exports. */
+  note?:string;
   // Network fields
   host: string;
   port: number;
@@ -78,6 +105,10 @@ export interface ConnectionConfig {
   sshPassphrase?: string;
   sftpHomePath?: string;
   // Security & Tunnel
+  /** Ordered desktop-only network profiles. Exports require explicit rebinding. */
+  route?:NetworkRoute;
+  /** Host-only forwarding policy. Never supplied to a driver or another device. */
+  sshForward?:SshForward;
   ssh: SSHConfig;
   ssl: SSLConfig;
   // Options
@@ -87,7 +118,43 @@ export interface ConnectionConfig {
   updatedAt: string;
 }
 
-export type ConnectionStep = 'plugin' | 'ssh' | 'connect' | 'ping';
+/** Driver input has no authority to reference credentials kept by the desktop. */
+export type DriverLogin = Omit<ConnectionConfig,'savedSecrets'|'route'|'sshForward'>;
+export type DriverInputSpec={
+  prompt:string;
+  title?:string;
+  timeoutMs?:number;
+} & (
+  | {kind:'secret'|'text'|'confirm';choices?:never}
+  | {kind:'choice';choices:Array<{label:string;value:string}>}
+);
+export interface DriverInputHost {
+  /** Available for the current connect call only. Cancellation stops the connection attempt. */
+  requestInput(spec:DriverInputSpec):Promise<string>;
+}
+export interface ConnectionQuestion {
+  connectorId:string;
+  connectorName:string;
+  version:string;
+  connectionName:string;
+  env:EnvTag;
+  intent:'test'|'connect';
+  spec:DriverInputSpec;
+  expiresAt:number;
+}
+export interface PendingConnectionQuestion extends ConnectionQuestion {id:string}
+export interface DriverActionRequest {
+  id:string;
+  version:string;
+  mode:'create'|'edit';
+  requestId:string;
+}
+export interface DriverActionResponse {
+  success:boolean;
+  message?:string;
+  fieldValues?:Record<string,DriverValue>;
+}
+export type ConnectionStep = 'plugin' | 'ssh' | 'route' | 'connect' | 'ping';
 export interface ConnectionDiagnostic {
   stage: ConnectionStep | 'dns' | 'tcp' | 'handshake' | 'tls' | 'auth' | 'database' | 'forward';
   code: string;
@@ -110,6 +177,8 @@ export interface ActiveConnectionState {
   serverVersion?: string;
   latencyMs?: number;
   sshActive?: boolean;
+  sshForward?:{port:number;lan?:SshForward['lan']};
+  networkLayers?:number;
   sslActive?: boolean;
   error?: string;
   connectedAt?: string;

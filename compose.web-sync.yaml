@@ -1,0 +1,19 @@
+# Optional overlay. Keep the profile and the external wrapping key read-only.
+services:
+  workspace:
+    environment:
+      CONNBASE_WEB_SYNC_DIR: /var/lib/connbase-web
+      CONNBASE_WEB_SYNC_KEY_FILE: /run/secrets/connbase-web.key
+      CONNBASE_WEBDAV_USER_AGENT: "${CONNBASE_WEBDAV_USER_AGENT:-ConnBase}"
+    volumes:
+      - type: bind
+        source: "${CONNBASE_WEB_SYNC_DIR:?Set an absolute path for Web workspaces}"
+        target: /var/lib/connbase-web
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${CONNBASE_WEB_SYNC_KEY_FILE:?Set an absolute path to the separate service key}"
+        target: /run/secrets/connbase-web.key
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "1.3",
+  "minAppVersion": "2.0.0-beta.4",
+  "kind": "tool",
+  "id": "example.query-data",
+  "version": "1.0.0",
+  "name": "列值抽样",
+  "author": "ConnBase SDK",
+  "description": "在工具快照中选择实时只读查询，按首列降序抽取最多十个非空值。",
+  "targets": [],
+  "permissions": [],
+  "extension": {
+    "runtime": { "type": "quickjs", "entry": "index.mjs" },
+    "ui": false,
+    "ai": false
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "schemaVersion": "1.3",
+  "minAppVersion": "2.0.0-beta.4",
+  "id": "example.workspace-notes",
+  "kind": "tool",
+  "name": "工作便笺",
+  "author": "ConnBase SDK",
+  "description": "临时记录文字，在独立标签或置顶浮窗中统计字数、行数。可请求在主窗口选择文件服务。",
+  "version": "1.0.0",
+  "targets": [],
+  "permissions": ["ui:panel", "workspace:tabs", "workspace:floating", "workspace:files"],
+  "extension": {
+    "runtime": {
+      "type": "quickjs",
+      "entry": "index.mjs",
+      "views": [
+        {"id":"count","slot":"workbench","label":"字符统计"},
+        {"id":"lines","slot":"workbench","label":"行数统计"}
+      ],
+      "services": ["workspace:tabs", "workspace:floating", "workspace:files"]
+    },
+    "ui": true,
+    "ai": false
+  }
+}

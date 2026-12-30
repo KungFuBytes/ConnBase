@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { stripVTControlCharacters } from 'node:util';
+import {isBridgeFile} from '../shared/utils/bridgeFile';
 import type { PluginCapabilityInfo } from '../shared/types/pluginCapability';
 import { scriptLimits, type ScriptResult } from '../shared/types/pluginScript';
 
@@ -88,11 +89,15 @@ function defaultBridgeFilePath(): string {
   return path.join(xdg, 'connbase', 'bridge.json');
 }
 
-function resolveBridgeInfo(flags: Record<string, string | boolean>): BridgeConnectionInfo {
+function resolveBridgeInfo(flags: Record<string, string | boolean>,mcp=false): BridgeConnectionInfo {
   const flagUrl = typeof flags.url === 'string' ? flags.url.trim() : '';
   const flagToken = typeof flags.token === 'string' ? flags.token.trim() : '';
   const envUrl = (process.env.NEXUS_BRIDGE_URL || '').trim();
   const envToken = (process.env.NEXUS_BRIDGE_TOKEN || '').trim();
+  if(mcp && !(envToken || flagToken))throw Error('请在桌面为此 MCP 客户端签发令牌，设置 NEXUS_BRIDGE_TOKEN');
+  const selected=flagUrl || envUrl;
+  if(selected && !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/?$/.test(selected))
+    throw Error('本机桥接地址须为 http://127.0.0.1 加端口');
 
   if ((flagUrl || envUrl) && (flagToken || envToken)) {
     return {
@@ -115,20 +120,20 @@ function resolveBridgeInfo(flags: Record<string, string | boolean>): BridgeConne
     );
   }
 
-  let parsed: { port?: number; token?: string; pid?: number };
+  let parsed:unknown;
   try {
     parsed = JSON.parse(fs.readFileSync(bridgeFile, 'utf8'));
   } catch {
     throw new Error(`无法解析本机桥接配置文件: ${bridgeFile}`);
   }
 
-  if (!parsed.port || !parsed.token) {
-    throw new Error(`本机桥接配置文件缺少 port 或 token: ${bridgeFile}`);
+  if (!isBridgeFile(parsed)) {
+    throw new Error('本机桥接配置文件格式无效，请用当前版本桌面重新启动桥接');
   }
 
   return {
     url: (flagUrl || envUrl || `http://127.0.0.1:${parsed.port}`).replace(/\/+$/, ''),
-    token: flagToken || envToken || parsed.token,
+    token: flagToken || envToken || parsed.cliToken,
     source: bridgeFile,
     pid: parsed.pid,
   };
@@ -256,7 +261,16 @@ function toCsv(columns: string[], rows: Array<Record<string, unknown>>): string 
 
 function printHelp(): void {
   console.log(`ConnBase CLI (connbase) v${version}
-零外部服务器，直连本机运行中的 ConnBase 桌面端安全桥接服务。
+默认连接本机桌面端。使用 --profile 明确选择独立只读模式。
+
+无需桌面端的命令（授权配置与桌面完全分开，输出 JSON）：
+  connbase --profile <file> doctor          检查签名包、连接与授权列
+  connbase --profile <file> ls              列出允许的连接和表别名
+  connbase --profile <file> schema <conn> <table>
+  connbase --profile <file> summary <conn> <table>  统计总行数与逐列空值
+  connbase --profile <file> rows <conn> <table> [--page 1] [--limit 50]
+  connbase --profile <file> mcp             启动独立只读 MCP stdio
+  connbase --profile <file> web [--port 7357] 启动本机只读 Web 工作台
 
 用法:
   connbase <command> [options]
@@ -266,6 +280,7 @@ function printHelp(): void {
   ls [--json]                             列出当前授权暴露的连接配置
   plugin list [--json]                    列出已授权 CLI 的插件，JSON 输出含输入定义的数组
   plugin run <id> (--text <文本> | --stdin) [--json]
+  plugin run <id> --action <动作> [--target <连接动作目标>] (--args <JSON> | --stdin) [--json]
                                           通过底座运行插件，JSON 输出含 type 的结果对象
   plugin run <id> --connection <名称或ID> --file <日志名> --position <起点> --limit <数量>
                                           分析一页 Binlog，另可指定 --text 或 --stdin 及 --json
@@ -285,7 +300,7 @@ function printHelp(): void {
   sftp cat <conn> <remotePath>            读取 SFTP 远程文本文件
   export <conn> <table> [--db <db>] [--schema <s?>] [--format csv|json|sql] [-o <file>]
                                           导出表/集合/索引数据到标准输出或文件
-  mcp                                     启动 Stdio JSON-RPC 2.0 MCP Server 桥接（供 Claude/Cursor 等客户端调用）
+  mcp                                     启动 MCP stdio，须提供单独的客户端令牌
 
 全局选项:
   --url <http://127.0.0.1:port>           指定桥接服务地址（或设置 NEXUS_BRIDGE_URL）
@@ -337,7 +352,7 @@ async function pluginCommand({ positionals, flags }: ParsedArgs) {
   const [, action, id] = positionals;
   const allowed = new Set(['json', 'url', 'token', 'bridge-file']);
   if (action === 'run') {
-    for (const key of ['text', 'stdin', 'connection', 'file', 'position', 'limit']) allowed.add(key);
+    for (const key of ['action', 'target', 'args', 'text', 'stdin', 'connection', 'file', 'position', 'limit']) allowed.add(key);
   }
   for (const [key, value] of Object.entries(flags)) {
     const bool = key === 'stdin' || key === 'json';
@@ -353,8 +368,8 @@ async function pluginCommand({ positionals, flags }: ParsedArgs) {
     if (flags.json) console.log(JSON.stringify(plugins, null, 2));
     else if (!plugins.length) console.log('暂无已授权 CLI 的插件。请在扩展中心检查插件权限。');
     else console.log(stripVTControlCharacters(renderTable(
-      ['ID', 'NAME', 'VERSION', 'MIN APP', 'KIND', 'DESCRIPTION'],
-      plugins.map(p => [p.id, p.name, p.version, p.minAppVersion, p.kind, p.description])
+      ['ID', 'ACTION', 'TARGET', 'NAME', 'VERSION', 'MIN APP', 'KIND', 'DESCRIPTION'],
+      plugins.map(p => [p.id, p.action || '-', p.target || '-', p.name, p.version, p.minAppVersion, p.kind, p.description])
     )));
     return;
   }
@@ -362,13 +377,26 @@ async function pluginCommand({ positionals, flags }: ParsedArgs) {
     throw new Error('用法: connbase plugin list 或 connbase plugin run <id> [选项]');
   }
   const page = binlogArgs(flags);
+  const structured=flags.action!==undefined || flags.args!==undefined;
+  if(flags.target!==undefined && (!structured || typeof flags.target!=='string' ||
+    !/^[0-9a-f-]{36}$/.test(flags.target)))throw Error('请用 plugin list --json 核对当前连接动作目标。');
+  if(structured && (typeof flags.action!=='string' || !/^[a-z][a-z0-9_]{0,23}$/.test(flags.action) ||
+    page || flags.text!==undefined || !!flags.stdin===(flags.args!==undefined))){
+    throw Error('请使用 --action 指定动作，并使用 --args 或 --stdin 提供一个 JSON 对象。');
+  }
   if (flags.stdin && flags.text !== undefined) throw new Error('--stdin 与 --text 不能同时使用。');
-  if (!page && !flags.stdin && flags.text === undefined) throw new Error('请指定 --text 或 --stdin。');
+  if (!structured && !page && !flags.stdin && flags.text === undefined) throw new Error('请指定 --text 或 --stdin。');
   const bridge = pluginBridge(flags);
-  const text = flags.stdin ? await readPluginText() : String(flags.text ?? '');
+  const text = flags.stdin ? await readPluginText() : String(flags.args ?? flags.text ?? '');
   if (Buffer.byteLength(text) > scriptLimits.maxTextBytes) throw new Error('插件输入不能超过 64 KiB。');
+  let args:unknown;
+  if(structured){
+    try{args=JSON.parse(text);}catch{throw Error('动作参数必须是合法的 JSON 对象。');}
+    if(!args || typeof args!=='object' || Array.isArray(args))throw Error('动作参数必须是 JSON 对象。');
+  }
   const { result } = await apiRequest<{ result: ScriptResult }>(
-    bridge, 'POST', '/api/v1/plugins/run', { id, arguments: { text, ...page } }
+    bridge, 'POST', '/api/v1/plugins/run', structured
+      ? {id,action:flags.action,target:flags.target,arguments:args} : {id,arguments:{text,...page}}
   );
   if (!result || !['text', 'json', 'table'].includes(result.type)) throw new Error('底座返回的插件结果无效。');
   if (flags.json) console.log(JSON.stringify(result, null, 2));
@@ -380,92 +408,88 @@ async function pluginCommand({ positionals, flags }: ParsedArgs) {
 // ─── Stdio MCP Bridge (`connbase mcp`) ────────────────────────
 
 async function runMcpStdioBridge(flags: Record<string, string | boolean>): Promise<void> {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    crlfDelay: Infinity,
-  });
-
-  // Process messages sequentially to keep JSON-RPC order deterministic
+  const rl = readline.createInterface({ input:process.stdin, crlfDelay:Infinity });
+  const calls = new Map<string|number, AbortController>();
+  let session: {id:string;bridge:BridgeConnectionInfo} | undefined;
   let chain = Promise.resolve();
+  const error = (id:unknown, code:number, message:string) => {
+    process.stdout.write(JSON.stringify({jsonrpc:'2.0', id, error:{code,message}})+'\n');
+  };
+  const headers = (bridge:BridgeConnectionInfo) => ({
+    'Content-Type':'application/json',
+    Authorization:'Bearer '+bridge.token,
+    ...(session && {'Mcp-Session-Id':session.id}),
+  });
 
-  rl.on('line', (rawLine) => {
-    const trimmed = rawLine.trim();
-    if (!trimmed) return;
+  // Read notifications immediately. Preserve the input order for ordinary messages.
+  rl.on('line', raw => {
+    if (!raw.trim()) return;
+    let msg:Record<string,unknown>;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      chain = chain.then(()=>error(null,-32700,'Parse error: invalid JSON'));
+      return;
+    }
+    if (!msg || Array.isArray(msg) || typeof msg!=='object' || msg.jsonrpc!=='2.0' || typeof msg.method!=='string') {
+      chain = chain.then(()=>error(null,-32600,'Invalid Request'));
+      return;
+    }
+    const hasId = Object.hasOwn(msg,'id');
+    if (msg.method==='notifications/cancelled' && !hasId) {
+      const id = (msg.params as {requestId?:unknown} | undefined)?.requestId;
+      if (typeof id==='number' || typeof id==='string') calls.get(id)?.abort();
+      return;
+    }
 
+    const id = msg.id;
+    const tracked = msg.method==='tools/call' && (typeof id==='string' || typeof id==='number');
+    if (tracked && calls.has(id)) {
+      chain = chain.then(()=>error(id,-32600,'Duplicate active request id'));
+      return;
+    }
+    const controller = new AbortController();
+    if (tracked) calls.set(id,controller);
+    const {signal} = controller;
     chain = chain.then(async () => {
-      let msg: Record<string, unknown>;
       try {
-        msg = JSON.parse(trimmed) as Record<string, unknown>;
-      } catch {
-        process.stdout.write(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id: null,
-            error: { code: -32700, message: 'Parse error: invalid JSON' },
-          }) + '\n'
-        );
-        return;
-      }
-
-      const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined;
-
-      try {
-        const bridge = resolveBridgeInfo(flags);
-        const resp = await fetch(`${bridge.url}/mcp`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${bridge.token}`,
-          },
-          body: JSON.stringify(msg),
+        if (signal.aborted) return;
+        const bridge = resolveBridgeInfo(flags,true);
+        if (session && (session.bridge.url!==bridge.url || session.bridge.token!==bridge.token)) {
+          throw Error('桥接已变化，请重新连接 MCP。');
+        }
+        const resp = await fetch(bridge.url+'/mcp', {
+          method:'POST', headers:headers(bridge), body:JSON.stringify(msg), signal, redirect:'error',
         });
-
-        if (resp.status === 202 || resp.status === 204) {
-          return;
-        }
-
-        const text = await resp.text();
+        const body = (await resp.text()).trim();
+        if (signal.aborted || resp.status===202 || resp.status===204) return;
         if (!resp.ok) {
-          if (hasId) {
-            process.stdout.write(
-              JSON.stringify({
-                jsonrpc: '2.0',
-                id: msg.id ?? null,
-                error: {
-                  code: -32001,
-                  message: `Bridge HTTP ${resp.status}: ${text || resp.statusText}`,
-                },
-              }) + '\n'
-            );
-          }
+          if (hasId) error(id,-32001,'Bridge HTTP '+resp.status);
           return;
         }
-
-        if (text.trim()) {
-          process.stdout.write(text.trim() + '\n');
+        if (msg.method==='initialize') {
+          const key = resp.headers.get('Mcp-Session-Id');
+          if (key) session = {id:key,bridge};
         }
+        if (body) process.stdout.write(body+'\n');
       } catch (err) {
-        if (hasId) {
-          process.stdout.write(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id: msg.id ?? null,
-              error: {
-                code: -32000,
-                message: err instanceof Error ? err.message : String(err),
-              },
-            }) + '\n'
-          );
-        }
+        if (hasId && !signal.aborted) error(id,-32000,err instanceof Error ? err.message : String(err));
+      } finally {
+        if (tracked) calls.delete(id);
       }
     });
   });
 
-  await new Promise<void>((resolve) => {
-    rl.on('close', () => {
-      void chain.finally(resolve);
-    });
-  });
+  await new Promise<void>(resolve=>rl.once('close',()=>{void chain.then(resolve);}));
+  if (session) {
+    const {bridge} = session;
+    try {
+      const response = await fetch(bridge.url+'/mcp', {
+        method:'DELETE', headers:headers(bridge), signal:AbortSignal.timeout(1500), redirect:'error',
+      });
+      await response.body?.cancel();
+    } catch { /* Disconnected sessions also expire on the host. */ }
+  }
 }
 
 // ─── Main Command Dispatcher ─────────────────────────────────
@@ -482,6 +506,11 @@ async function main(): Promise<void> {
   if (!cmd || cmd === 'help' || flags.help || flags.h) {
     printHelp();
     return;
+  }
+
+  if ('profile' in flags) {
+    const {standalone}=await import('./standalone');
+    return standalone(positionals,flags);
   }
 
   if (cmd === 'mcp') {

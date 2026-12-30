@@ -1,7 +1,27 @@
 import type { ConnectionConfig, ConnectionDiagnostic, ConnectionStep } from '../../shared/types/connection';
 
 type Failure = { message: string; diagnostic: ConnectionDiagnostic };
+export function networkFault(code?:string){
+  switch(code){
+    case 'TUNNEL_AUTH':return 'HTTP 隧道认证失败，请核对隧道令牌。';
+    case 'TUNNEL_TARGET':return 'HTTP 隧道未接通指定目标，请核对获准的主机和端口。';
+    case 'TUNNEL_TIMEOUT':return 'HTTP 隧道建立超时，请检查服务及其到目标的网络。';
+    case 'TUNNEL_BUSY':return 'HTTP 隧道服务繁忙，请稍后重试。';
+    case 'TUNNEL_CLOSED':return 'HTTP 隧道已关闭，请重新连接。';
+    case 'TUNNEL_PROTOCOL':return '无法建立 HTTP 隧道，请核对 HTTPS 地址、证书和 HTTP/2 支持。';
+    case 'PROXY_TARGET':return '代理无法连接指定目标，请核对主机、端口和转发权限。';
+    case 'PROXY_AUTH':return '代理拒绝了指定的认证方式或凭据。';
+    case 'PROXY_TIMEOUT':return '代理握手超时，请检查网络路径和代理服务。';
+    case 'PROXY_CLOSED':case 'PROXY_PROTOCOL':return '无法与代理建立连接，请核对类型、地址和端口。';
+    case 'SSH_HOST_CHANGED':return 'SSH 主机指纹已变化，请重新核对后更新配置。';
+    case 'SSH_AUTH':case 'SSH_KEY':return 'SSH 登录失败，请检查认证方式、凭据或私钥。';
+  }
+}
+
 const codeSet = new Set([
+  'SSH_LISTENER','SSH_PORT_BUSY','SSH_BIND','SSH_LAN_ADDRESS','SSH_LAN_DECLINED',
+  'PROXY_TARGET','PROXY_AUTH','PROXY_TIMEOUT','PROXY_CLOSED','PROXY_PROTOCOL',
+  'TUNNEL_AUTH','TUNNEL_TARGET','TUNNEL_TIMEOUT','TUNNEL_BUSY','TUNNEL_CLOSED','TUNNEL_PROTOCOL',
   'PROTOCOL_CONNECTION_LOST','ECONNRESET','EPIPE','ECONNREFUSED','EHOSTUNREACH','ENETUNREACH',
   'ETIMEDOUT','ERR_SOCKET_CONNECTION_TIMEOUT','ENOTFOUND','EAI_AGAIN','ER_ACCESS_DENIED_ERROR',
   'ER_DBACCESS_DENIED_ERROR','ER_BAD_DB_ERROR','ER_CON_COUNT_ERROR','HANDSHAKE_SSL_ERROR',
@@ -16,17 +36,21 @@ const codeSet = new Set([
 // and never echo credentials even if an adapter accidentally returns one as a banner.
 export function safeServerVersion(version: unknown, config: ConnectionConfig): string | undefined {
   if (typeof version !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9 ._()+/~,-]{0,159}$/.test(version)) return;
+  if(!containsCredential(version,config))return version;
+}
+
+export function containsCredential(value:string,config:ConnectionConfig) {
   const { ssh, ssl } = config;
   const secrets = [config.password, config.apiKey, config.uri, config.sshPrivateKey, config.sshPassphrase,
     config.sshPrivateKeyPath, ssh.password, ssh.privateKey, ssh.privateKeyPath, ssh.passphrase,
-    ssl.keyPath, ssl.certPath, ssl.caPath];
+    ssl.keyPath, ssl.certPath, ssl.caPath, ...Object.values(config.driverSecrets??{})];
   // MongoDB multi-host connection strings are not necessarily valid WHATWG URLs.
   const login = config.uri?.trim().match(/^[^:/]+:\/\/([^/@]*)@/)?.[1];
   if (login) {
     try { secrets.push(...login.split(':').map(value => decodeURIComponent(value))); }
-    catch { return; }
+    catch { return true; }
   }
-  if (!secrets.some(secret => secret && version.includes(secret))) return version;
+  return secrets.some(secret=>secret && value.includes(secret));
 }
 
 // Return only known diagnostics. Driver messages often contain names, addresses, keys or SQL.
@@ -37,7 +61,23 @@ export function connectionFailure(error:unknown, step:ConnectionStep, config:Con
   const fail=(stage:ConnectionDiagnostic['stage'],message:string,hint:string,safeCode=code): Failure=>({
     message,diagnostic:{stage,code:safeCode,hint},
   });
+  if(code==='SSH_PORT_BUSY')return fail('forward','指定的本地端口已被占用。','请关闭占用端口的程序、换一个端口或留空自动分配。');
+  if(code==='SSH_BIND')return fail('forward','无法监听指定的地址或端口。','请检查网卡地址、端口和系统权限。');
+  if(code==='SSH_LAN_ADDRESS')return fail('forward','局域网地址不可用。','请选择当前网卡，并填写同一子网内另一台设备的 IPv4 地址。');
+  if(code==='SSH_LAN_DECLINED')return fail('forward','本次局域网转发未获确认。','请重新连接并核对设备，或关闭局域网转发。');
+  if(code==='SSH_LISTENER')return fail('forward','SSH 端口设置无效。','请检查最后一跳、固定端口和获准设备地址。');
+  if(code.startsWith('PROXY_'))return fail('route','代理连接失败。',networkFault(code)!);
+  if(code.startsWith('TUNNEL_'))return fail('route','HTTP 隧道连接失败。',networkFault(code)!);
+  if(step==='route' && !code.startsWith('SSH_'))
+    return fail('route','网络路由不可用。','请核对路由顺序、环境和配置版本。');
+  if(step==='connect'){
+    if(err.code==='INPUT_REQUIRED')return fail(step,'连接器需要桌面交互验证。','请在桌面工作台手动连接。',err.code);
+    if(err.code==='INPUT_CANCELLED')return fail(step,'已取消连接验证。','需要连接时请重新发起。',err.code);
+    if(err.code==='INPUT_TIMEOUT')return fail(step,'连接验证超时。','请重试并在提示时间内完成验证。',err.code);
+    if(err.code==='INPUT_INVALID')return fail(step,'连接验证请求或回答无效。','请核对输入和连接器版本。',err.code);
+  }
   if(step==='plugin'){
+    if(err.code==='DRIVER_FILE')return fail(step,'连接器所需的本机文件不可用。','请检查文件是否已移动或无读取权限，编辑连接后重新选择。','DRIVER_FILE');
     if (/SSH 隧道/.test(detail)) return fail(step,'SSH 隧道连接器不可用。','请在扩展中心安装并启用一个支持 SSH 隧道的连接器。','PLUGIN_UNAVAILABLE');
     if (/快照缺失|签名无效/.test(detail)) return fail(step,'连接器文件缺失或签名无效。','请从扩展中心重新安装受信任的连接器。','PLUGIN_UNAVAILABLE');
     if(/安全停用|已停用|停用此/.test(detail)) return fail(step,'该插件版本已停用。','请到扩展中心检查版本状态或安装可用版本。','PLUGIN_DISABLED');

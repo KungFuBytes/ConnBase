@@ -26,7 +26,7 @@ export async function asset(url: string, signal: AbortSignal) {
   throw new Error('更新地址重定向过多');
 }
 
-async function json(response: Response, limit = 98304) {
+export async function json(response: Response, limit = 98304) {
   const reader = response.body?.getReader();
   valid(reader && response.status === 200, '更新服务暂时不可用');
   let length = 0;
@@ -44,10 +44,12 @@ async function json(response: Response, limit = 98304) {
 }
 
 export type UpdateEvent = 'check' | 'download' | 'install' | 'success';
+export function checkServiceOrigin(origin: string) {
+  valid(!origin || /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?(?:\/[a-z0-9_-]+)*$/i.test(origin), '更新服务地址无效');
+}
+
 export class UpdateSource {
-  constructor(readonly origin: string) {
-    valid(!origin || /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?(?:\/[a-z0-9_-]+)*$/i.test(origin), '更新服务地址无效');
-  }
+  constructor(readonly origin: string) { checkServiceOrigin(origin); }
 
   async latest(target: UpdateTarget, channel: UpdateChannel, abort: AbortSignal): Promise<DesktopRelease | undefined> {
     const deadline = () => AbortSignal.any([abort, AbortSignal.timeout(15000)]);
