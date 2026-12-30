@@ -1,39 +1,34 @@
 import { extname, join } from 'node:path';
 import type { CryptoStore } from '../security/cryptoStore';
-import { writeFile } from 'node:fs/promises';
 import { ScriptHost } from '../plugins/scriptHost';
 import { PluginSnapshots } from '../plugins/pluginSnapshots';
-import {ToolBindings} from '../plugins/toolBindings';
-import type {BindingRef,BindingRequest,BindingRun} from '../../shared/types/toolBindings';
+import { ToolBindings } from '../plugins/toolBindings';
+import type { BindingRef, BindingRequest, BindingRun } from '../../shared/types/toolBindings';
 import { SnapshotSources } from '../plugins/snapshotSources';
 import type { SnapshotRequest, TaskViewRequest, ToolQueryRequest } from '../../shared/types/pluginSnapshot';
 import { ExtensionGrants, identity, fingerprint } from '../plugins/extensionGrants';
 import { PluginPanels } from '../plugins/panels';
-import {PanelStorage} from '../plugins/panelStorage';
-import {toolRevision} from '../../shared/utils/binlogAnalysis';
+import { PanelStorage } from '../plugins/panelStorage';
+import { toolRevision } from '../../shared/utils/binlogAnalysis';
 import { ProtocolHost } from '../plugins/protocolHost';
 import { readBounded, requireValid } from '../tools/localToolPackage';
 import { catalogLimit } from '../tools/publishers';
 import { resolveMembers } from '../plugins/extensionProgram';
-import {actionGrant,parseGrant} from '../../shared/utils/pluginActions';
+import { actionGrant, parseGrant } from '../../shared/utils/pluginActions';
 import { supportsGrant, type PluginGrant, type ProtocolProfile, type ScriptRequest } from '../../shared/types/pluginScript';
-import {isBrowserService,isWorkspaceService,isClipboardService,isEventService,isFileService,isNetworkService,isPanelService,serviceInfo} from '../../shared/types/localTools';
+import { isBrowserService, isWorkspaceService, isClipboardService, isEventService, isFileService, isNetworkService, isPanelService, serviceInfo } from '../../shared/types/localTools';
 import { connectorFor, pluginCatalog } from '../../shared/plugins/catalog';
-import {PanelEdits} from '../plugins/panelEdits';
-import type {ConnectionConfig} from '../../shared/types/connection';
+import { PanelEdits } from '../plugins/panelEdits';
+import type { ConnectionConfig } from '../../shared/types/connection';
 import { app, dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import type { ConnectionRegistry } from '../drivers/registry';
-import { BinlogPlugin } from '../plugins/binlogPlugin';
 import { LocalToolStore } from '../tools/localTools';
 import { OfficialCatalog } from '../tools/officialCatalog';
 import type { LocalTool } from '../../shared/types/localTools';
 import type { AppSettings } from '../../shared/types/workspace';
-import type { BinlogRequest, BinlogReport, BinlogScanRequest } from '../../shared/types/binlog';
-import { redactedBinlogReport } from '../tools/binlogRange';
-import { LocalBinlogFiles } from '../tools/localBinlogFiles';
-
-import {CatalogFeed} from '../tools/catalogFeed';
-import {catalogAddress} from '../../shared/utils/catalogAddress';
+import { CatalogFeed } from '../tools/catalogFeed';
+import { catalogAddress } from '../../shared/utils/catalogAddress';
+import { registerDataTools } from '@workbench/backend';
 
 export function registerToolHandlers(window: () => BrowserWindow | null, directory: string, registry: ConnectionRegistry,
   theme: AppSettings['theme'], vault: CryptoStore, schemaOnly: () => boolean = () => true,
@@ -45,7 +40,7 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
   const tools = new LocalToolStore(join(directory, 'plugins'));
   let official:OfficialCatalog|undefined;
   function catalog() {
-    return official ??= new OfficialCatalog(tools, app.isPackaged
+    return official ??= new OfficialCatalog(tools, !process.versions.electron && app.isPackaged ? null : app.isPackaged
       ? join(process.resourcesPath,'bundled-plugins') : join(app.getAppPath(),'examples','optional'));
   }
   function resetPreview() {
@@ -166,19 +161,22 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     clearAccess(id,tools.list());
     invalidate();
   }
-  const binlog = new BinlogPlugin(registry,tools);
-  const localFiles = new LocalBinlogFiles(() => window()?.webContents.mainFrame);
+  if('manageWorkbench' in dialog && typeof dialog.manageWorkbench==='function'){
+    const manage=dialog.manageWorkbench;
+    handle('desktop:manage',()=>{ensureActive(generation);return manage();});
+  }
+  const stopHandlers=registerDataTools(window,registry,tools,handle,()=>generation,ensureActive);
   function shutdown() {
     sourceRevision++;
     feed.close();
     generation++;
     bindings.clear();
-    localFiles.close();
+    stopHandlers?.();
     resetPreview();
     snapshots.revoke();
     snapshots.sources.clear();
     snapshots.tasks.clear();
-    pendingAccess.clear(); panels.closeAll(); scripts.cancelAll(); protocols.close(); binlog.cancelAll();
+    pendingAccess.clear(); panels.closeAll(); scripts.cancelAll(); protocols.close();
   }
   app.on('before-quit',shutdown);
   app.on('window-all-closed',shutdown);
@@ -471,49 +469,6 @@ export function registerToolHandlers(window: () => BrowserWindow | null, directo
     reset(id);
     panels.events.plugin('removed');
     return tools.list();
-  });
-  handle('binlog:check', (id: string, ref: Pick<LocalTool,'id'|'version'>) => binlog.check(id,ref));
-  handle('binlog:read', (request: BinlogRequest, ref: Pick<LocalTool, 'id' | 'version'>) =>
-    binlog.read(request, ref));
-  handle('binlog:scan', (request:BinlogScanRequest, ref:Pick<LocalTool,'id'|'version'>) => {
-    const target = window()!.webContents;
-    return binlog.scan(request,ref,progress=>{
-      if (target.isDestroyed() || window()?.webContents !== target) binlog.cancel(progress.requestId);
-      else target.send('binlog:progress',progress);
-    });
-  });
-  handle('binlog:cancel', (id:string) => binlog.cancel(id));
-  handle('binlog:localCancel', (id: string) => localFiles.cancel(id));
-  handle('binlog:localClose', (token: string) => localFiles.close(token));
-  handle('binlog:localPage', (id: string, token: string, firstRow: number) => localFiles.page(id, token, firstRow));
-  handle('binlog:localExport', (token: string) => localFiles.export(token, async () => {
-    const selected = await dialog.showSaveDialog(window()!, {
-      title: '导出全文件脱敏事务摘要', defaultPath: 'binlog-transactions.json',
-      filters: [{ name: 'JSON', extensions: ['json'] }],
-    });
-    return selected.canceled ? undefined : selected.filePath;
-  }));
-  handle('binlog:local', async (id: string, ...args: unknown[]) => {
-    requireValid(args.length === 0, '无效的本地日志请求');
-    return localFiles.open(id, async () => {
-      const selected = await dialog.showOpenDialog(window()!, {
-        title: '选择已轮换的 MySQL 8 原始 Binlog · 只读预览', properties: ['openFile', 'dontAddToRecent'],
-      });
-      return selected.canceled ? undefined : selected.filePaths[0];
-    });
-  });
-  handle('binlog:export', async (report:BinlogReport) => {
-    const epoch = generation;
-    const json = redactedBinlogReport(report);
-    const selected = await dialog.showSaveDialog(window()!, {
-      title:'导出脱敏 Binlog 摘要', defaultPath:'binlog-summary.json',
-      filters:[{name:'JSON',extensions:['json']}],
-    });
-    if (selected.canceled || !selected.filePath) return false;
-    ensureActive(epoch);
-    if (!/\.json$/i.test(selected.filePath)) throw new Error('请将摘要保存为 JSON 文件。');
-    await writeFile(selected.filePath,json,{encoding:'utf8',mode:0o600});
-    return true;
   });
   return { storage,listForSync:()=>tools.list(),scripts, panels, snapshots, shutdown, onPrivacyChanged:()=>bindings.privacyChanged() };
 }

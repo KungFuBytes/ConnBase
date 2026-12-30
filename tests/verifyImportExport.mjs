@@ -40,8 +40,8 @@ try {
         import { useState } from 'react';
         import { createRoot } from 'react-dom/client';
         import '../src/renderer/index.css';
-        import { ExportModal } from '../src/renderer/components/modals/ExportModal';
-        import { ImportModal } from '../src/renderer/components/modals/ImportModal';
+        import { ExportModal } from '../plugins/workbenches/data/src/renderer/components/modals/ExportModal';
+        import { ImportModal } from '../plugins/workbenches/data/src/renderer/components/modals/ImportModal';
         window.nexusApi = { io: { exportData: window.doExport, importData: window.doImport, onProgress: () => () => {} } };
         function App() {
           const [mode, setMode] = useState(null);

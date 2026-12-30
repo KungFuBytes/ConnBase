@@ -1,7 +1,7 @@
 import {expect,it,vi} from 'vitest';
 import type {SqlSchemaSession} from '../sdk/adapter';
 import type {ConnectionRegistry} from '../src/main/drivers/registry';
-import {captureScope} from '../src/main/io/comparisonScope';
+import {captureScope} from '../plugins/workbenches/data/src/main/io/comparisonScope';
 import type {TransferTable} from '../src/shared/types/transfer';
 
 const sql='SELECT EXTRACT(EPOCH FROM pg_catalog.pg_postmaster_start_time())::text AS cb_started';

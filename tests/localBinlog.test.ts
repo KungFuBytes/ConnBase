@@ -6,8 +6,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
 import { testCrypto } from './fixtures/testCrypto';
-import { decodeBinlog, readLocalBinlog } from '../src/main/tools/localBinlog';
-import { LocalBinlogFiles, localBinlogSummary } from '../src/main/tools/localBinlogFiles';
+import { decodeBinlog, readLocalBinlog } from '../plugins/workbenches/data/src/main/tools/localBinlog';
+import { LocalBinlogFiles, localBinlogSummary } from '../plugins/workbenches/data/src/main/tools/localBinlogFiles';
 
 const frame = (type: number, data: Buffer = Buffer.alloc(0)) => ({type,data});
 const magic = Buffer.from([0xfe,0x62,0x69,0x6e]);

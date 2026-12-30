@@ -1,6 +1,6 @@
 import {expect,it,vi} from 'vitest';
-import {SelectedSync} from '../src/main/io/selectedSync';
-import type {ComparisonData} from '../src/main/io/largeComparison';
+import {SelectedSync} from '../plugins/workbenches/data/src/main/io/selectedSync';
+import type {ComparisonData} from '../plugins/workbenches/data/src/main/io/largeComparison';
 import type {ComparedRow,ComparisonMapping} from '../src/shared/types/rowComparison';
 import type {SqlVerifiedMerge,SqlRowStream} from '../sdk/adapter';
 import type {IoJob} from '../src/main/io/jobs';

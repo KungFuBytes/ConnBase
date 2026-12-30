@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyVerifiedDdl, prepareDdl } from '../src/main/ipc/tableDdl';
+import { applyVerifiedDdl, prepareDdl } from '../plugins/workbenches/data/src/main/ipc/tableDdl';
 import { buildDDLStatements } from '../src/shared/utils/sqlUtils';
 import type { ColumnDraft, DDLChangeRequest } from '../src/shared/types/database';
 

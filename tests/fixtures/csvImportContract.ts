@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import type {WebContents} from 'electron';
 import {expect} from 'vitest';
-import {CsvImports} from '../../src/main/io/csvImports';
+import {CsvImports} from '../../plugins/workbenches/data/src/main/io/csvImports';
 import type {ConnectionRegistry} from '../../src/main/drivers/registry';
 import type {ImportMapping} from '../../src/shared/types/workspace';
 import {checkCsvUpdates} from './csvUpdateContract';

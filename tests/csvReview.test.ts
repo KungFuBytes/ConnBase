@@ -7,12 +7,12 @@ import { readSheet } from 'read-excel-file/universal-single-thread';
 import type { WebContents } from 'electron';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { SqlVerifiedMerge } from '../sdk/adapter';
-import { CsvImports } from '../src/main/io/csvImports';
+import { CsvImports } from '../plugins/workbenches/data/src/main/io/csvImports';
 import { AppStore } from '../src/main/storage/appStore';
 import { testCrypto } from './fixtures/testCrypto';
 import type { CsvStreamRequest, ImportMapping } from '../src/shared/types/workspace';
 
-vi.mock('../src/main/io/importKeys', () => ({
+vi.mock('../plugins/workbenches/data/src/main/io/importKeys', () => ({
   tableUniqueKeys: async () => ({ options: [{ index:'by_sku', fields:['sku'] }], stamp:'structure' }),
 }));
 const base = { connectionId:'c', database:'shop', tableOrCollection:'items', dbType:'mysql', format:'csv' } as const;

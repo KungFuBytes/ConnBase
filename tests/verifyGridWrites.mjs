@@ -53,7 +53,7 @@ try {
       load: id => id !== entry ? undefined : `
         import { createRoot } from 'react-dom/client';
         import '../src/renderer/index.css';
-        import { TableDataTab } from '../src/renderer/components/workbench/TableDataTab';
+        import { TableDataTab } from '../plugins/workbenches/data/src/renderer/components/workbench/TableDataTab';
         import { useAppStore } from '../src/renderer/store/useAppStore';
         const handlers = new Set();
         window.notifyProgress = event => handlers.forEach(handler=>handler(event));

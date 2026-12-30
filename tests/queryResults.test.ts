@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import { explainRows, resultSlice, resultOrder } from '../src/renderer/components/workbench/queryResultModel';
+import { explainRows, resultSlice, resultOrder } from '../plugins/workbenches/data/src/renderer/components/workbench/queryResultModel';
 
 describe('Result set presentation', () => {
   it('filters nulls and literals, keeps stable numeric sorting, and never mutates source data', () => {

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { assertReadOnlySql } from '../sdk/readOnlySql';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
-import { ActivityArchives, readSqlActivity, validateActivityRequest } from '../src/main/ipc/sqlActivity';
-import { activityQueries } from '../src/main/ipc/sqlActivityQueries';
+import { ActivityArchives, readSqlActivity, validateActivityRequest } from '../plugins/workbenches/data/src/main/ipc/sqlActivity';
+import { activityQueries } from '../plugins/workbenches/data/src/main/ipc/sqlActivityQueries';
 import type { SqlActivityRequest } from '../src/shared/types/sqlActivity';
 
 const req:SqlActivityRequest = {connectionId:'active',database:'db-private',requestId:'refresh-1',sessionToken:null};

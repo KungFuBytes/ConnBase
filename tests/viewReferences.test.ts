@@ -1,6 +1,6 @@
 import {expect,it,vi} from 'vitest';
 import {assertReadOnlySql} from '../sdk/readOnlySql';
-import {sqliteSources,readReferences} from '../src/main/ipc/viewReferences';
+import {sqliteSources,readReferences} from '../plugins/workbenches/data/src/main/ipc/viewReferences';
 
 it.each(['mysql','postgresql'] as const)('keeps catalog queries within the %s read-only contract',async engine=>{
   const name="可见' ? 数据",database='db',schema=engine==='postgresql'?'sales':undefined;

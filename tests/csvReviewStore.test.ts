@@ -6,8 +6,8 @@ import { strFromU8, unzipSync } from 'fflate';
 import { readSheet } from 'read-excel-file/universal-single-thread';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
-import { CsvReviewError, CsvReviewStore } from '../src/main/io/csvReviewStore';
-import { csvFileIdentity } from '../src/main/io/csvReviewFiles';
+import { CsvReviewError, CsvReviewStore } from '../plugins/workbenches/data/src/main/io/csvReviewStore';
+import { csvFileIdentity } from '../plugins/workbenches/data/src/main/io/csvReviewFiles';
 
 type Options = Parameters<typeof CsvReviewStore.create>[0];
 const check = () => {};

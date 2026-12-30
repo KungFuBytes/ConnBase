@@ -2,7 +2,7 @@ import {describe,expect,it} from 'vitest';
 import type {ComparisonColumn,ComparisonConversion,ComparisonEngine,ComparisonMappingChoices} from '../src/shared/types/rowComparison';
 import {conversionFor,conversionValue,sameConversion,compileConversion,comparisonKeyCodec} from '../src/shared/utils/comparisonConversion';
 import {ComparisonError} from '../src/shared/utils/comparisonRows';
-import {resolveMapping} from '../src/main/io/comparisonMapping';
+import {resolveMapping} from '../plugins/workbenches/data/src/main/io/comparisonMapping';
 
 const col=(type:string,name='v',primaryKey=false):ComparisonColumn=>({name,primaryKey,type});
 function rule(engine:ComparisonEngine,from:string,to:string) {

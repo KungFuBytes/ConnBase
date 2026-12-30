@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { expect } from 'vitest';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
-import { DesignerPreviews } from '../../src/main/ipc/tableDdl';
+import { DesignerPreviews } from '../../plugins/workbenches/data/src/main/ipc/tableDdl';
 import type { DDLChangeRequest } from '../../src/shared/types/database';
 
 // Called only by the signed connector fixtures for the loopback cluster and a temporary SQLite file.

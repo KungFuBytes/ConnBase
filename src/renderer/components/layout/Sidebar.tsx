@@ -1,3 +1,6 @@
+import {openConnectionView} from '@workbench/connectionViews';
+import {dataAvailable} from '../../desktop';
+import { ObjectTree,CopiedTableBar,TransferRecoveryDialog } from '@workbench/views';
 import {fileTab,defaultFiles} from '../workbench/fileTab';
 import {connectionColor} from '../../../shared/utils/connectionEdits';
 import { isBinlogTool, boundToolsFor, connectorFor, enabledConnectors, providesBinlog } from '../../../shared/plugins/catalog';
@@ -36,9 +39,6 @@ import { ConnectionTags } from '../common/ConnectionTags';
 import { filterConnections, searchable } from '../common/connectionSearch';
 import { ConnectionTools } from '../tools/ToolCenter';
 import { ConnectionBindingDialog } from '../tools/ConnectionBindingDialog';
-import { ObjectTree } from './ObjectTree';
-import { CopiedTableBar } from './ObjectTransfer';
-import { TransferRecoveryDialog } from '../workbench/TransferRecoveryDialog';
 
 interface SidebarProps {
   width: number;
@@ -73,7 +73,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [reviewId,setReviewId] = useState<string>();
   const openTab = useAppStore((s) => s.openTab);
-  const sqlTrees = useAppStore((s) => s.sqlTrees);
   const history = useAppStore((s) => s.history);
   const [recoverTransfers, setRecoverTransfers] = useState(false);
   const clearHistory = useAppStore((s) => s.clearHistory);
@@ -97,18 +96,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
       const ok = await connect(conn.id);
       if (ok) {
         setExpandedConns((prev) => ({ ...prev, [conn.id]: true }));
-        if (conn.type === 'ssh') {
-          openTab(
-            {
-              kind: 'ssh-sftp',
-              title: `SSH+SFTP · ${conn.name}`,
-              connectionId: conn.id,
-              dbType: 'ssh',
-              sftpInitialPath: conn.sftpHomePath || '~',
-            },
-            true
-          );
-        }
+        openConnectionView(conn,'connect');
       }
     } else {
       setExpandedConns((prev) => ({ ...prev, [conn.id]: !(prev[conn.id] ?? true) }));
@@ -145,7 +133,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
     const plugin = connectorFor(plugins,conn);
     const files=defaultFiles(conn,plugins);
     const available = !!plugin?.available;
-    const hasTools = (hasBinlog && providesBinlog(plugin)) || boundToolsFor(plugins,conn).length>0;
+    const hasTools = (dataAvailable && hasBinlog && providesBinlog(plugin)) || boundToolsFor(plugins,conn).length>0;
     const isConnected = available && status === 'connected';
     const isConnecting = status === 'connecting';
     const isExpanded = isConnected && (expandedConns[conn.id] ?? true);
@@ -210,66 +198,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
           <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
             {isConnected ? (
               <>
-                <button
+                {(dataAvailable || files) && <button
                   title={files?'浏览文件':isSqlDb(conn.type) ? '新建 SQL 查询' : '打开终端 / 浏览器'}
                   onClick={(e) => {
                     e.stopPropagation();
                     if(files)openTab(fileTab(conn,files));
-                    else if (isSqlDb(conn.type)) {
-                      openTab(
-                        {
-                          kind: 'sql-query',
-                          title: `查询 · ${conn.name}`,
-                          connectionId: conn.id,
-                          dbType: conn.type,
-                          database: sqlTrees[conn.id]?.databases[0]?.name || conn.database,
-                          initialSql: '',
-                        },
-                        false
-                      );
-                    } else if (conn.type === 'redis') {
-                      openTab(
-                        {
-                          kind: 'terminal',
-                          title: `Redis CLI · ${conn.name}`,
-                          connectionId: conn.id,
-                          dbType: 'redis',
-                          redisDb: conn.redisDb ?? 0,
-                        },
-                        false
-                      );
-                    } else if (conn.type === 'ssh') {
-                      openTab(
-                        {
-                          kind: 'ssh-terminal',
-                          title: `SSH · ${conn.name}`,
-                          connectionId: conn.id,
-                          dbType: 'ssh',
-                        },
-                        false
-                      );
-                    } else if (conn.type === 'elasticsearch') {
-                      openTab(
-                        {
-                          kind: 'terminal',
-                          title: `ES Console · ${conn.name}`,
-                          connectionId: conn.id,
-                          dbType: 'elasticsearch',
-                        },
-                        false
-                      );
-                    } else {
-                      openTab(
-                        {
-                          kind: 'terminal',
-                          title: `Mongo Shell · ${conn.name}`,
-                          connectionId: conn.id,
-                          dbType: 'mongodb',
-                          database: conn.database || 'admin',
-                        },
-                        false
-                      );
-                    }
+                    else openConnectionView(conn,'tree');
                   }}
                   className="p-1 rounded hover:bg-brand-500/20 text-[var(--cb-secondary)] hover:text-sky-400"
                 >
@@ -278,8 +212,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
                   ) : (
                     <Terminal className="w-3 h-3" />
                   )}
-                </button>
-                {!files && <button
+                </button>}
+                {dataAvailable && !files && <button
                   title="刷新对象树"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -354,7 +288,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
             review={isConnected ? setReviewId : undefined} />
         )}
         {hasTools && isExpanded && <ConnectionTools connectionId={conn.id} review={setReviewId} />}
-        {isExpanded && providesBinlog(plugin) && !hasBinlog && <div className="ct-tree">
+        {dataAvailable && isExpanded && providesBinlog(plugin) && !hasBinlog && <div className="ct-tree">
           <button className="ct-link" onClick={() => {
             const toolId = inactiveBinlog?.id ?? 'tools.binlog';
             resolveDependency({
@@ -396,7 +330,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
       <div className="cb-rail">
         <button aria-pressed={sidebarTab === 'explorer'} onClick={() => setSidebarTab('explorer')} title="连接与对象浏览器"><Database /></button>
         <button aria-pressed={sidebarTab === 'history'} onClick={() => setSidebarTab('history')} title="查询与工具历史"><Clock /></button>
-        <button aria-pressed={sidebarTab === 'snippets'} onClick={() => setSidebarTab('snippets')} title="收藏查询片段"><Bookmark /></button>
+        {dataAvailable && <button aria-pressed={sidebarTab === 'snippets'} onClick={() => setSidebarTab('snippets')} title="收藏查询片段"><Bookmark /></button>}
         <div className="flex-1" />
         <button onClick={importConnections} title="导入连接配置"><Upload /></button>
         <button onClick={exportConnections} title="导出连接配置（脱敏 JSON）" disabled={!connections.length}><Download /></button>
@@ -529,7 +463,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ width }) => {
               )}
             </div>
             <div className="px-2 pt-2">
-              <Button size="sm" className="w-full" onClick={() => setRecoverTransfers(true)}>恢复多表传输</Button>
+              {dataAvailable && <Button size="sm" className="w-full" onClick={() => setRecoverTransfers(true)}>恢复多表传输</Button>}
             </div>
             <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
               {history.length === 0 ? (

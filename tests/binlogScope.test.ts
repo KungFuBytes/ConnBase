@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { BinlogReport } from '../src/shared/types/binlog';
-import { matchesTable, tableReport } from '../src/renderer/components/tools/binlogScope';
-import { redactedBinlogReport } from '../src/main/tools/binlogRange';
+import { matchesTable, tableReport } from '../plugins/workbenches/data/src/renderer/components/tools/binlogScope';
+import { redactedBinlogReport } from '../plugins/workbenches/data/src/main/tools/binlogRange';
 
 const target = { database: 'orders', table: 'items' };
 const first = { ...target, operation: 'UPDATE' as const, count: 2, firstPosition: 20, lastPosition: 25, sourcePosition: 10,

@@ -1,5 +1,5 @@
 import {expect,it,vi} from 'vitest';
-import {previewDml} from '../src/main/ipc/dmlPreview';
+import {previewDml} from '../plugins/workbenches/data/src/main/ipc/dmlPreview';
 import type {ConnectionRegistry} from '../src/main/drivers/registry';
 import type {SqlParameter} from '../src/shared/utils/sqlParameters';
 import {calculateColumn} from '../src/main/ipc/dmlCalculation';

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ConnectionConfig } from '../src/shared/types/connection';
 import type { DatabaseTree, SchemaNode } from '../src/shared/types/database';
-import { captureCatalog, currentCatalog, destination, validSource } from '../src/renderer/components/layout/tableClipboard';
+import { captureCatalog, currentCatalog, destination, validSource } from '../plugins/workbenches/data/src/renderer/components/layout/tableClipboard';
 
 const connection = { id: 'demo', updatedAt: 'r1', env: 'dev', type: 'postgresql', readOnly: true,
   password: 'private-test-value' } as ConnectionConfig;

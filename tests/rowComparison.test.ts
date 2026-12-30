@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ColumnMeta, TableStructure } from '../src/shared/types/database';
 import type { NexusApi } from '../src/shared/types/ipc';
-import { compareTableRows, comparisonExport, type CompareTable } from '../src/renderer/components/workbench/rowComparison';
+import { compareTableRows, comparisonExport, type CompareTable } from '../plugins/workbenches/data/src/renderer/components/workbench/rowComparison';
 
 const left: CompareTable = { connectionId: 'a', connectionName: 'A', database: 'main', table: 'orders', dialect: 'postgresql' };
 const right: CompareTable = { ...left, connectionId: 'b', connectionName: 'B' };

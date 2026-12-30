@@ -12,7 +12,7 @@ const { output } = await build({
     load: id => id !== entry ? undefined : `
       import { createRoot } from 'react-dom/client';
       import '../src/renderer/index.css';
-      import { TransferDialog } from '../src/renderer/components/workbench/TransferDialog';
+      import { TransferDialog } from '../plugins/workbenches/data/src/renderer/components/workbench/TransferDialog';
       import { useAppStore } from '../src/renderer/store/useAppStore';
       const source = { connectionId:'a', database:'shop', table:'orders' };
       const target = { connectionId:'b', database:'sales', table:'archive' };

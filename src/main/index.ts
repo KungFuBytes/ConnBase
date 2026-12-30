@@ -7,7 +7,7 @@ import { AgentStore } from './agent/agentStore';
 import { AgentOrchestrator } from './agent/orchestrator';
 import { ConnectionRegistry } from './drivers/registry';
 import { registerIpcHandlers } from './ipc/registerHandlers';
-import { protectGridDrafts } from './ipc/tableGrid';
+import { protectGridDrafts } from '@workbench/backend';
 import { registerUpdates } from './updates/register';
 import { registerDiagnostics } from './diagnostics/register';
 import { registerToolHandlers } from './ipc/toolHandlers';
@@ -106,7 +106,7 @@ app.whenReady().then(async () => {
   registerUpdates(access, userDataDir);
   const diagnostics = registerDiagnostics(access, userDataDir);
   let runtime: ReturnType<typeof openRuntime> | undefined;
-  const bundles = app.isPackaged
+  const bundles = process.versions.electron && app.isPackaged
     ? [userDataDir, path.join(app.getAppPath(), 'dist-electron', 'bundled-plugins.json'),
        path.join(process.resourcesPath, 'bundled-plugins')] as const : undefined;
   let checkedPlugins = false;
@@ -123,7 +123,7 @@ app.whenReady().then(async () => {
     const orchestrator = new AgentOrchestrator(store, registry, agentStore,
       signal => scripts.capabilities.agentTools(signal), panels.ai,
       (signal,check)=>scripts.capabilities.agentTools(signal,true,check));
-    const cliScriptPath = app.isPackaged
+    const cliScriptPath = process.versions.electron && app.isPackaged
       ? path.join(process.resourcesPath, 'app.asar.unpacked', 'dist-electron', 'cli.cjs')
       : path.join(__dirname, 'cli.cjs');
     const bridge = new LocalBridgeServer(userDataDir, cliScriptPath, store, registry, agentStore, scripts.capabilities, access);

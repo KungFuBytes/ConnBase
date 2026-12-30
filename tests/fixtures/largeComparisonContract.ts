@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
-import { compareLargeTables } from '../../src/main/io/largeComparison';
+import { compareLargeTables } from '../../plugins/workbenches/data/src/main/io/largeComparison';
 import { checkBusinessComparison } from './businessComparisonContract';
 import type { ConnectionConfig } from '../../src/shared/types/connection';
 

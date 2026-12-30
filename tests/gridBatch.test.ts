@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ColumnMeta, TableDataResponse } from '../src/shared/types/database';
-import { batchLimit, batchValue, previewBatch, submitBatch } from '../src/renderer/components/workbench/gridBatch';
+import { batchLimit, batchValue, previewBatch, submitBatch } from '../plugins/workbenches/data/src/renderer/components/workbench/gridBatch';
 
 const columns: ColumnMeta[] = ['tenant','id','status','note'].map((name, i) =>
   ({name,type:'TEXT',nullable:i===3,primaryKey:i<2,defaultValue:null}));

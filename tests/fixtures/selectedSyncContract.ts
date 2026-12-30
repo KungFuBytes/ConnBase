@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { expect } from 'vitest';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
-import { LargeComparisons } from '../../src/main/io/comparisonReports';
+import { LargeComparisons } from '../../plugins/workbenches/data/src/main/io/comparisonReports';
 import { IoJobs } from '../../src/main/io/jobs';
 import { comparisonPageSize, type ComparedRow, type LargeComparisonRequest } from '../../src/shared/types/rowComparison';
 import { ComparisonError } from '../../src/shared/utils/comparisonRows';

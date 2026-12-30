@@ -1,6 +1,6 @@
 import type { DbType } from '../../shared/types/connection';
 import type { BinlogLocation } from '../../shared/types/workspace';
-import type { BinlogTable } from '../components/tools/binlogScope';
+import type { BinlogTable } from '@workbench/renderer/components/tools/binlogScope';
 import { isBinlogTool, pluginCatalog, supportsRequirements, type Plugin, type ToolRequirements } from '../../shared/plugins/catalog';
 import {connectionBindings,type LocalTool} from '../../shared/types/localTools';
 import type { DesktopPage } from './useAppStore';

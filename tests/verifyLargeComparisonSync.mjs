@@ -14,7 +14,7 @@ const bundle = await build({
       if (id === entry) return `
         import { createRoot } from 'react-dom/client';
         import '../src/renderer/index.css';
-        import { LargeComparisonDialog } from '../src/renderer/components/workbench/LargeComparisonDialog';
+        import { LargeComparisonDialog } from '../plugins/workbenches/data/src/renderer/components/workbench/LargeComparisonDialog';
         import { useAppStore } from '../src/renderer/store/useAppStore';
         import { comparisonPageSize } from '../src/shared/types/rowComparison';
         const make = (connectionId, table) => ({ connectionId, connectionName: connectionId, database: 'db',

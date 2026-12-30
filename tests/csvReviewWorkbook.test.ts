@@ -1,7 +1,7 @@
 import { strFromU8, unzipSync } from 'fflate';
 import { readSheet } from 'read-excel-file/universal-single-thread';
 import { expect, it } from 'vitest';
-import { csvReviewWorkbook } from '../src/main/io/csvReviewWorkbook';
+import { csvReviewWorkbook } from '../plugins/workbenches/data/src/main/io/csvReviewWorkbook';
 import type { ImportDifference } from '../src/shared/types/workspace';
 
 const summary = {

@@ -1,7 +1,7 @@
 import {EventEmitter} from 'node:events';
 import {expect} from 'vitest';
 import type {ConnectionRegistry} from '../../src/main/drivers/registry';
-import {TemporarySqlWrites} from '../../src/main/ipc/temporarySql';
+import {TemporarySqlWrites} from '../../plugins/workbenches/data/src/main/ipc/temporarySql';
 import type {ConnectionConfig} from '../../src/shared/types/connection';
 
 export async function checkTemporaryPostgres(registry:ConnectionRegistry,config:ConnectionConfig) {

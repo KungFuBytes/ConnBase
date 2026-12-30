@@ -14,7 +14,7 @@ const { output } = await build({
       import { useState } from 'react';
       import { createRoot } from 'react-dom/client';
       import '../src/renderer/index.css';
-      import { ImportModal } from '../src/renderer/components/modals/ImportModal';
+      import { ImportModal } from '../plugins/workbenches/data/src/renderer/components/modals/ImportModal';
       import { useAppStore } from '../src/renderer/store/useAppStore';
 
       const initial = { connectionId: 'test', dbType: 'sqlite', database: 'main', tableOrCollection: 'codes' };

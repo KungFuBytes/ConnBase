@@ -8,6 +8,9 @@ export default defineConfig({
   base: './',
   resolve: {
     alias: {
+      '@host': __dirname,
+      '@studio': path.resolve(__dirname,'plugins/workbenches/data/src'),
+      '@workbench': path.resolve(__dirname, process.env.CONNBASE_CORE_ONLY === '1' ? 'desktop/windows/empty' : 'plugins/workbenches/data/src'),
       '@shared': path.resolve(__dirname, 'src/shared'),
       '@renderer': path.resolve(__dirname, 'src/renderer'),
       '@main': path.resolve(__dirname, 'src/main'),

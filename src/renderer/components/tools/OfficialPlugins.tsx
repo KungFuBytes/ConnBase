@@ -1,3 +1,4 @@
+import {desktop} from '../../desktop';
 import {useEffect,useState} from 'react';
 import {Search} from 'lucide-react';
 import type {OfficialEntry, OfficialSource} from '../../../shared/types/localTools';
@@ -20,7 +21,7 @@ export function OfficialPlugins({busy,loading,preview,initial}:{
   const [rows,setRows]=useState<OfficialEntry[]>();
   const [problem,setProblem]=useState(false);
   const [query,setQuery]=useState(initial ?? '');
-  const [source,setSource]=useState<OfficialSource>('offline');
+  const [source,setSource]=useState<OfficialSource>(desktop?'github':'offline');
   const [category,setCategory]=useState('all');
   useEffect(()=>{
     let active=true;
@@ -28,7 +29,7 @@ export function OfficialPlugins({busy,loading,preview,initial}:{
     return ()=>{active=false;};
   },[]);
   if (problem) return <p role="alert" className="ct-error">官方目录不可用，请核对客户端安装文件。</p>;
-  if (!rows) return <p role="status">正在核验离线插件…</p>;
+  if (!rows) return <p role="status">正在读取插件目录…</p>;
   const entries=rows.map(entry=>{
     const {tool,id,version}=entry;
     const current=installed.find(p=>p.id===id);
@@ -55,7 +56,7 @@ export function OfficialPlugins({busy,loading,preview,initial}:{
       <label>获取方式
         <Select aria-label="获取方式" disabled={busy} value={source}
           onChange={event=>setSource(event.target.value as OfficialSource)}>
-          {Object.entries(channelName).map(([id,name])=><option key={id} value={id}>{name}</option>)}
+          {Object.entries(channelName).filter(([id])=>!desktop||id!=='offline').map(([id,name])=><option key={id} value={id}>{name}</option>)}
         </Select>
       </label>
     </div>

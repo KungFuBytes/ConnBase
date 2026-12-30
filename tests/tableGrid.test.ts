@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { applyGridMutations, getGridData, protectGridDrafts } from '../src/main/ipc/tableGrid';
+import { applyGridMutations, getGridData, protectGridDrafts } from '../plugins/workbenches/data/src/main/ipc/tableGrid';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
 import type { ApplyMutationsRequest, ColumnMeta, TableDataResponse } from '../src/shared/types/database';
 import {
   applyCellEdit, editDraft, emptyDraftHistory, emptyGridDraft, gridChanges, redoDraft, revertChange, undoDraft,
-} from '../src/renderer/components/workbench/gridDraft';
-import { buildGridFilter } from '../src/shared/utils/gridFilters';
+} from '../plugins/workbenches/data/src/renderer/components/workbench/gridDraft';
+import { buildGridFilter } from '../plugins/workbenches/data/src/shared/utils/gridFilters';
 import { useAppStore } from '../src/renderer/store/useAppStore';
 import { EventEmitter } from 'node:events';
 import type { BrowserWindow } from 'electron';

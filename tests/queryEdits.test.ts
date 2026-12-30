@@ -3,7 +3,7 @@ import {SqliteAdapter} from '../plugins/connectors/sqlite/adapter';
 import type {SqlBoundQuery} from '../sdk/adapter';
 import type {ConnectionRegistry} from '../src/main/drivers/registry';
 import {SnapshotSources} from '../src/main/plugins/snapshotSources';
-import {QueryEdits} from '../src/main/ipc/queryEdits';
+import {QueryEdits} from '../plugins/workbenches/data/src/main/ipc/queryEdits';
 import {simpleSelection} from '../src/main/ipc/querySelection';
 import {bindParameters,hideParameterDetails} from '../src/shared/utils/sqlParameters';
 

@@ -1,6 +1,6 @@
 import {EventEmitter} from 'node:events';
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {ManualSqlSessions} from '../src/main/ipc/manualSql';
+import {ManualSqlSessions} from '../plugins/workbenches/data/src/main/ipc/manualSql';
 
 function setup() {
   const owner = Object.assign(new EventEmitter(),{id:3,isDestroyed:()=>false});

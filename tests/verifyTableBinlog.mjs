@@ -14,8 +14,8 @@ const bundle = await build({
       if (id === entry) return `
         import { createRoot } from 'react-dom/client';
         import '../src/renderer/index.css';
-        import { ObjectTree } from '../src/renderer/components/layout/ObjectTree';
-        import { BinlogTab } from '../src/renderer/components/tools/BinlogTab';
+        import { ObjectTree } from '../plugins/workbenches/data/src/renderer/components/layout/ObjectTree';
+        import { BinlogTab } from '../plugins/workbenches/data/src/renderer/components/tools/BinlogTab';
         import { useAppStore } from '../src/renderer/store/useAppStore';
         if (!crypto.randomUUID) crypto.randomUUID = () => 'synthetic-request';
         const driver = { kind: 'connector', id: 'drivers.mysql', source: 'local', driver: 'mysql',

@@ -6,7 +6,8 @@ export const assetScheme='cb-asset';
 
 // One opaque authority per panel session. A URL from another panel never resolves here.
 export class PanelAssets {
-  readonly base=assetScheme+'://p-'+randomUUID()+'/';
+  readonly base=!process.versions.electron && process.env.CONNBASE_NATIVE_SHELL
+    ? 'https://p-'+randomUUID()+'.assets.connbase.invalid/' : assetScheme+'://p-'+randomUUID()+'/';
   private alive=true;
   constructor(private files:ReadonlyMap<string,Buffer>){}
 
@@ -22,6 +23,10 @@ export class PanelAssets {
   }
   install(session:Session){
     if(!this.files.size)return;
+    if('stageAssets' in session && typeof session.stageAssets==='function') {
+      session.stageAssets([...this.files].map(([path,bytes])=>({url:this.base+path,mime:assetType(path),bytes:bytes.toString('base64')})));
+      return;
+    }
     session.protocol.handle(assetScheme,request=>{
       if(!this.accepts(request.url,request.method))return new Response(null,{status:404});
       const {bytes,mime}=this.read(request.url.slice(this.base.length));
@@ -34,7 +39,8 @@ export class PanelAssets {
   }
   dispose(session:Session){
     this.alive=false;
-    if(this.files.size)session.protocol.unhandle(assetScheme);
+    if('stageAssets' in session && typeof session.stageAssets==='function')session.stageAssets([]);
+    else if(this.files.size)session.protocol.unhandle(assetScheme);
     this.files=new Map();
   }
 }

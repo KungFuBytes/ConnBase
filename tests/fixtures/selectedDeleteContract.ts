@@ -6,7 +6,7 @@ import type {ConnectionConfig} from '../../src/shared/types/connection';
 import type {LargeComparisonRequest} from '../../src/shared/types/rowComparison';
 import type {ConnectionRegistry} from '../../src/main/drivers/registry';
 import {IoJobs} from '../../src/main/io/jobs';
-import {LargeComparisons} from '../../src/main/io/comparisonReports';
+import {LargeComparisons} from '../../plugins/workbenches/data/src/main/io/comparisonReports';
 
 // The caller supplies an isolated MySQL/PostgreSQL instance or two temporary SQLite files.
 export async function checkSelectedDelete(registry:ConnectionRegistry,config:ConnectionConfig) {

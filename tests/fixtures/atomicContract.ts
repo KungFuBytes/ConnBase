@@ -8,7 +8,7 @@ import type { ConnectionConfig } from '../../src/shared/types/connection';
 import type { IoProgress, TransferBatchRequest, TransferItem, TransferMode } from '../../src/shared/types/transfer';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
 import { IoJobs } from '../../src/main/io/jobs';
-import { TransferBatches } from '../../src/main/io/transferBatch';
+import { TransferBatches } from '../../plugins/workbenches/data/src/main/io/transferBatch';
 
 // Both connections live inside exercise's private database or disposable SQLite directory.
 export async function checkAtomicBatch(registry:ConnectionRegistry,config:ConnectionConfig) {

@@ -4,7 +4,7 @@ import { identity, type ExtensionGrants } from './extensionGrants';
 import { asText, compute, resolveMembers } from './extensionProgram';
 import type { ConnectionRegistry } from '../drivers/registry';
 import type { LocalToolStore } from '../tools/localTools';
-import { readBinlog } from '../tools/binlog';
+import { readBinlog } from '@workbench/main/tools/binlog';
 import { requireValid, isRecord } from '../tools/localToolPackage';
 import { runScript } from './scriptRunner';
 import { reportPluginFailure } from '../diagnostics/capture';

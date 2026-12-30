@@ -1,5 +1,5 @@
 import { expect,it } from 'vitest';
-import { AtomicRows } from '../src/main/io/atomicOrder';
+import { AtomicRows } from '../plugins/workbenches/data/src/main/io/atomicOrder';
 
 const tables=['staff','teams'].map(table=>({database:'sample',connectionId:'target',table}));
 const insert={action:'insert',before:null} as const;

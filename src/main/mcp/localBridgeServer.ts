@@ -18,7 +18,7 @@ import type { AgentStore } from '../agent/agentStore';
 import { assertReadOnlyShellCommand, assertReadOnlySql } from '../agent/guardrails';
 import { createAgentTools, type AgentToolSpec } from '../agent/tools';
 import type { ConnectionRegistry } from '../drivers/registry';
-import { serializeExportContent } from '../io/importExport';
+import { serializeExportContent } from '../io/exportContent';
 import type { PluginCapabilities, PluginCapability } from '../plugins/capabilities';
 import { requireValid, isRecord } from '../tools/localToolPackage';
 import type { AppStore } from '../storage/appStore';

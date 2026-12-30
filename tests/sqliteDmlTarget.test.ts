@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { SqlAdapter, SqlCatalogSearch } from '../sdk/adapter';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
-import { previewDml } from '../src/main/ipc/dmlPreview';
-import { sqliteDmlTarget, verifySqliteDmlTable } from '../src/main/ipc/sqliteDmlTarget';
+import { previewDml } from '../plugins/workbenches/data/src/main/ipc/dmlPreview';
+import { sqliteDmlTarget, verifySqliteDmlTable } from '../plugins/workbenches/data/src/main/ipc/sqliteDmlTarget';
 import { attachTestDriver } from './fixtures/connector';
 
 const signal = new AbortController().signal;

@@ -3,9 +3,9 @@ import {expect,it,vi} from 'vitest';
 import type {WebContents} from 'electron';
 import type {CreateDefinition,CreateParent,CycleResult,SqlSchemaCreate,SqlSchemaCycle} from '../sdk/adapter';
 import {deploymentGroups,deploymentOrder,deploymentSteps,type DeploymentResult,type SchemaDeploymentRequest} from '../src/shared/types/schemaDeployment';
-import {SchemaDeployments} from '../src/main/ipc/schemaDeployment';
-import {executeCycle,prepareCycle} from '../src/main/ipc/schemaCycle';
-import type {CreatePlan} from '../src/main/ipc/schemaCreate';
+import {SchemaDeployments} from '../plugins/workbenches/data/src/main/ipc/schemaDeployment';
+import {executeCycle,prepareCycle} from '../plugins/workbenches/data/src/main/ipc/schemaCycle';
+import type {CreatePlan} from '../plugins/workbenches/data/src/main/ipc/schemaCreate';
 
 function startup() {
   const owner=Object.assign(new EventEmitter(),{isDestroyed:()=>false}) as unknown as WebContents;

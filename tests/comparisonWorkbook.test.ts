@@ -1,8 +1,8 @@
 import { strFromU8, unzipSync } from 'fflate';
 import { readSheet } from 'read-excel-file/universal-single-thread';
 import { expect, it } from 'vitest';
-import { reviewWorkbook } from '../src/main/io/reviewWorkbook';
-import { comparisonWorkbook } from '../src/main/io/comparisonWorkbook';
+import { reviewWorkbook } from '../plugins/workbenches/data/src/main/io/reviewWorkbook';
+import { comparisonWorkbook } from '../plugins/workbenches/data/src/main/io/comparisonWorkbook';
 import type { ComparedRow, ComparisonSummary } from '../src/shared/types/rowComparison';
 import { ComparisonError } from '../src/shared/utils/comparisonRows';
 

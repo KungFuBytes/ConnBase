@@ -1,5 +1,5 @@
 import {expect,it,vi} from 'vitest';
-import {conversionTargets,precisePostgresColumns} from '../src/main/io/conversionTargets';
+import {conversionTargets,precisePostgresColumns} from '../plugins/workbenches/data/src/main/io/conversionTargets';
 import type {SqlAdapter} from '../sdk/adapter';
 import type {ComparisonMapping} from '../src/shared/types/rowComparison';
 import type {ColumnMeta} from '../src/shared/types/database';

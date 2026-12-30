@@ -4,10 +4,10 @@ import type { WebContents } from 'electron';
 import { expect } from 'vitest';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
 import { IoJobs } from '../../src/main/io/jobs';
-import { TableTransfers } from '../../src/main/io/transfer';
-import { TransferBatches } from '../../src/main/io/transferBatch';
+import { TableTransfers } from '../../plugins/workbenches/data/src/main/io/transfer';
+import { TransferBatches } from '../../plugins/workbenches/data/src/main/io/transferBatch';
 import type { IoProgress, TransferBatchRequest, TransferItem, TransferRequest } from '../../src/shared/types/transfer';
-import { SchemaDeployments } from '../../src/main/ipc/schemaDeployment';
+import { SchemaDeployments } from '../../plugins/workbenches/data/src/main/ipc/schemaDeployment';
 import type { DeploymentPlan, SchemaDeploymentRequest, SchemaPair } from '../../src/shared/types/schemaDeployment';
 
 export async function checkSchemaCreate(registry: ConnectionRegistry, connectionId: string, database: string,

@@ -1,5 +1,5 @@
 import { describe,expect,it } from 'vitest';
-import { localGrid,type LocalGridFilter } from '../src/renderer/components/workbench/localGrid';
+import { localGrid,type LocalGridFilter } from '../plugins/workbenches/data/src/renderer/components/workbench/localGrid';
 
 const empty:LocalGridFilter={field:'',value:'',query:'',sort:''};
 const column=(values:unknown[],filter:Partial<LocalGridFilter>={})=>

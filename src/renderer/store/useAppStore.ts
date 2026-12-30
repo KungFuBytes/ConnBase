@@ -1,3 +1,4 @@
+import {dataAvailable} from '../desktop';
 import {fileTab,defaultFiles} from '../components/workbench/fileTab';
 import { independentServices, offersConnection, isBinlogTool, connectorFor, matchingConnectors, matchingConnections, toolRequirements, enabledConnectors, pluginCatalog, type Plugin, type ToolPlugin } from '../../shared/plugins/catalog';
 import {connectionBindings,toolViews,panelServices,type LocalTool} from '../../shared/types/localTools';
@@ -6,7 +7,7 @@ import {defaultPluginLocale,localizedTool,validPluginLocale} from '../../shared/
 import {routineKey,routineLabel,type BindingLaunch} from '../../shared/types/toolBindings';
 import type {StandaloneFileTab,ToolWorkspaceTab} from '../../shared/types/workspace';
 import type { BinlogLocation } from '../../shared/types/workspace';
-import type { BinlogTable } from '../components/tools/binlogScope';
+import type { BinlogTable } from '@workbench/renderer/components/tools/binlogScope';
 import { create } from 'zustand';
 import { v4 as uuidv4 } from 'uuid';
 import type {
@@ -425,6 +426,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       connectionTool:tool && {id:tool.id, version:tool.version,...(binding && {binding})} });
   },
   openBinlog: (connectionId, toolId, at, target) => {
+    if(!dataAvailable){get().navigate('extensions');get().pushToast({level:'info', title:'请先安装数据工作台'});return;}
     const { connections, plugins, openTab, pushToast } = get();
     const connection = connections.find(c => c.id === connectionId && c.type === 'mysql');
     if (!connection) {
@@ -832,6 +834,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   refreshSchema: async (id, invalidateStructures=true,origin='manual') => {
+    if (!dataAvailable) return;
     const conn = get().connections.find((c) => c.id === id);
     if (!conn) return;
     const api = getApi();

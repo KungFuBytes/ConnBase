@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ImportPreview } from '../src/shared/types/workspace';
-import { CsvInputError, scanCsv } from '../src/main/io/csvStream';
+import { CsvInputError, scanCsv } from '../plugins/workbenches/data/src/main/io/csvStream';
 
 let folder: string, path: string;
 const signal = new AbortController().signal;

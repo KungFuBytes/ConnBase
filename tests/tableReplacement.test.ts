@@ -6,7 +6,7 @@ import type { SqlBatch,SqlVerifiedReplace } from '../sdk/adapter';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
 import type { ReplaceRequest } from '../src/shared/types/transfer';
 import { IoJobs } from '../src/main/io/jobs';
-import { TableReplacements } from '../src/main/io/tableReplacement';
+import { TableReplacements } from '../plugins/workbenches/data/src/main/io/tableReplacement';
 import { ProductionDeclined } from '../src/main/ipc/production';
 
 const source={connectionId:'origin',database:'shop',table:'items'};

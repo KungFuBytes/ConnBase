@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {resolveMapping} from '../src/main/io/comparisonMapping';
+import {resolveMapping} from '../plugins/workbenches/data/src/main/io/comparisonMapping';
 import {ComparisonError} from '../src/shared/utils/comparisonRows';
 import type {ComparisonMapping,ComparisonMappingChoices} from '../src/shared/types/rowComparison';
 

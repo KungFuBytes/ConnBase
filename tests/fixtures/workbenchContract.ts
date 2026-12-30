@@ -1,8 +1,8 @@
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
-import {ManualSqlSessions} from '../../src/main/ipc/manualSql';
-import {QueryEdits} from '../../src/main/ipc/queryEdits';
+import {ManualSqlSessions} from '../../plugins/workbenches/data/src/main/ipc/manualSql';
+import {QueryEdits} from '../../plugins/workbenches/data/src/main/ipc/queryEdits';
 import {checkCsvImport} from './csvImportContract';
 import {checkBusinessImport} from './businessImportContract';
 import {SnapshotSources} from '../../src/main/plugins/snapshotSources';
@@ -10,11 +10,11 @@ import {executeToolQuery,planToolQuery} from '../../src/main/plugins/toolQuery';
 import {ToolBindings} from '../../src/main/plugins/toolBindings';
 import type {LocalTool} from '../../src/shared/types/localTools';
 import {expect} from 'vitest';
-import {applyGridMutations, getGridData} from '../../src/main/ipc/tableGrid';
+import {applyGridMutations, getGridData} from '../../plugins/workbenches/data/src/main/ipc/tableGrid';
 import type {ConnectionRegistry} from '../../src/main/drivers/registry';
 import {buildExplainStatement} from '../../src/shared/utils/sqlFormatter';
 import {bindParameters,hideParameterDetails} from '../../src/shared/utils/sqlParameters';
-import {previewDml} from '../../src/main/ipc/dmlPreview';
+import {previewDml} from '../../plugins/workbenches/data/src/main/ipc/dmlPreview';
 import type {RowMutation} from '../../src/shared/types/database';
 
 // Signed development artifacts can be exercised without replacing the release cache.

@@ -1,12 +1,12 @@
 import {expect,it,vi} from 'vitest';
 import type {SqlVerifiedDelete} from '../sdk/adapter';
-import {SelectedDelete} from '../src/main/io/selectedDelete';
+import {SelectedDelete} from '../plugins/workbenches/data/src/main/io/selectedDelete';
 import type {IoJob} from '../src/main/io/jobs';
-import type {ComparisonData} from '../src/main/io/largeComparison';
+import type {ComparisonData} from '../plugins/workbenches/data/src/main/io/largeComparison';
 import type {ConnectionRegistry} from '../src/main/drivers/registry';
 import type {ComparedRow,ComparisonSummary} from '../src/shared/types/rowComparison';
-import {validDeletePreview} from '../src/renderer/components/workbench/SelectedDelete';
-import {validPage} from '../src/renderer/components/workbench/SelectedSync';
+import {validDeletePreview} from '../plugins/workbenches/data/src/renderer/components/workbench/SelectedDelete';
+import {validPage} from '../plugins/workbenches/data/src/renderer/components/workbench/SelectedSync';
 
 const expected='1'.repeat(64),key={id:42},right={...key,label:'delete me'};
 const visible:ComparedRow={key,right,status:'right',different:[]};

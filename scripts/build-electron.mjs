@@ -34,6 +34,7 @@ export async function buildElectron(watch = false) {
     format: 'cjs',
     sourcemap: true,
     external,
+    alias: { '@host':root, '@workbench':path.join(root,'plugins/workbenches/data/src'), '@studio':path.join(root,'plugins/workbenches/data/src') },
     plugins: [aliasPlugin],
     logLevel: 'info',
   };

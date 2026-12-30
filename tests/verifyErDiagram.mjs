@@ -14,7 +14,7 @@ const bundle = await build({
       if (id === entry) return `
         import { createRoot } from 'react-dom/client';
         import '../src/renderer/index.css';
-        import { ErDiagramTab } from '../src/renderer/components/workbench/ErDiagramTab';
+        import { ErDiagramTab } from '../plugins/workbenches/data/src/renderer/components/workbench/ErDiagramTab';
         import { useAppStore } from '../src/renderer/store/useAppStore';
         useAppStore.setState({ openTab: tab => { window.opened = tab; } });
         window.calls = [];

@@ -4,7 +4,7 @@ import { expect } from 'vitest';
 import type { WebContents } from 'electron';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
 import { ComparisonError } from '../../src/shared/utils/comparisonRows';
-import { LargeComparisons } from '../../src/main/io/comparisonReports';
+import { LargeComparisons } from '../../plugins/workbenches/data/src/main/io/comparisonReports';
 import { IoJobs } from '../../src/main/io/jobs';
 import type { LargeComparisonRequest, ComparisonMatch } from '../../src/shared/types/rowComparison';
 

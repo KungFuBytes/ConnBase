@@ -5,8 +5,8 @@ import { assertReadOnlySql } from '../sdk/readOnlySql';
 import type { SqlBoundQuery, SqlSchemaSession } from '../sdk/adapter';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
 import type { ImportTarget } from '../src/shared/types/workspace';
-import { importKeys } from '../src/main/io/importKeys';
-import { businessLookup } from '../src/main/io/businessImport';
+import { importKeys } from '../plugins/workbenches/data/src/main/io/importKeys';
+import { businessLookup } from '../plugins/workbenches/data/src/main/io/businessImport';
 
 const target: ImportTarget = {
   connectionId: 'local', dbType: 'sqlite', database: 'main', tableOrCollection: 'products', format: 'xlsx',

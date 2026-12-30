@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dependencyMatch, dependencyStatus } from '../src/renderer/store/dependency';
 import { PluginHost } from '../src/main/plugins/pluginHost';
-import { BinlogPlugin } from '../src/main/plugins/binlogPlugin';
+import { BinlogPlugin } from '../plugins/workbenches/data/src/main/plugins/binlogPlugin';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
 import {
   connectorFields, connectorFor, enabledConnectors, matchingConnections, matchingConnectors,

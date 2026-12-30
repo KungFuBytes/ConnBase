@@ -7,7 +7,7 @@ import type { WebContents } from 'electron';
 import { expect } from 'vitest';
 import type { SqlVerifiedMerge } from '../../sdk/adapter';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
-import { CsvImports } from '../../src/main/io/csvImports';
+import { CsvImports } from '../../plugins/workbenches/data/src/main/io/csvImports';
 import type { CsvReviewFilter, CsvStreamRequest, ImportMapping, ImportSelection, ImportTarget } from '../../src/shared/types/workspace';
 
 type Action<T> = T extends CsvStreamRequest ? Omit<T, keyof ImportTarget | 'requestId'> : never;

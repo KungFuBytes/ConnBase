@@ -60,7 +60,7 @@ async function download(entry:Release, source:Exclude<OfficialSource,'offline'>,
 export class OfficialCatalog {
   private pending?:AbortController;
   private cache?:Promise<OfficialEntry[]>;
-  constructor(private store:LocalToolStore, private directory:string, private request:typeof fetch = fetch) {}
+  constructor(private store:LocalToolStore, private directory:string|null, private request:typeof fetch = fetch) {}
 
   list():Promise<OfficialEntry[]> {
     return this.cache ??= this.entries();
@@ -72,6 +72,7 @@ export class OfficialCatalog {
       validate(release);
       const {id,version,sha256}=release;
       const item:OfficialEntry={id,version,sha256};
+      if(this.directory===null) {results.push(item);continue;}
       try {
         item.tool=inspectRelease(release,await readCbpBytes(join(this.directory,release.file)));
       } catch {
@@ -96,7 +97,8 @@ export class OfficialCatalog {
     const controller=this.pending=new AbortController();
     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(45000)]);
     try {
-      const bytes=source==='offline' ? await readCbpBytes(join(this.directory,entry.file))
+      if(source==='offline' && this.directory===null)throw Error('请从发行渠道下载或导入本地插件。');
+      const bytes=source==='offline' ? await readCbpBytes(join(this.directory!,entry.file))
         : await download(entry,source as 'github'|'gitee',signal,this.request);
       signal.throwIfAborted();
       const result=this.store.reviewOfficial(entry,bytes);

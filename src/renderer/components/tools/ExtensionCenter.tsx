@@ -1,3 +1,4 @@
+import {desktop} from '../../desktop';
 import {PublisherCatalog} from './PublisherCatalog';
 import {PluginLanguage} from './PluginLanguage';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -33,6 +34,7 @@ export function ExtensionCenter({ busy, error, clearError, importLocal, previewO
     <div className="cb-row cb-title ex-header">
       <h1>扩展中心</h1>
       <span className="cb-fill"/>
+      {desktop && <Button disabled={busy} onClick={()=>void desktop?.manage()}>{desktop.data?'卸载数据工作台':'安装数据工作台'}</Button>}
       {electronMode && <PluginLanguage/>}
       {electronMode && <PublisherCatalog busy={busy}/>}
       <Button variant="primary" disabled={busy || !electronMode} onClick={importLocal}>

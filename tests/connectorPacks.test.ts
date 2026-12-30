@@ -16,7 +16,7 @@ import { checkTemporaryPostgres } from './fixtures/temporaryPostgres';
 import {checkWorkbench, driverPath} from './fixtures/workbenchContract';
 import {checkSqlActivity} from './fixtures/sqlActivityContract';
 import { checkLargeComparison } from './fixtures/largeComparisonContract';
-import { readSlowLog } from '../src/main/tools/slowLog';
+import { readSlowLog } from '../plugins/workbenches/data/src/main/tools/slowLog';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';

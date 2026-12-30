@@ -6,7 +6,7 @@ import type { ConnectionConfig } from '../../src/shared/types/connection';
 import type { ReplaceRequest,TransferTable } from '../../src/shared/types/transfer';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
 import { IoJobs } from '../../src/main/io/jobs';
-import { TableReplacements } from '../../src/main/io/tableReplacement';
+import { TableReplacements } from '../../plugins/workbenches/data/src/main/io/tableReplacement';
 
 // Only the disposable servers/files set up by connectorPacks.test.ts.
 export async function checkReplacement(registry:ConnectionRegistry,config:ConnectionConfig) {

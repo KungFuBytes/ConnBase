@@ -3,7 +3,7 @@ import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
 import { ProductionDeclined } from '../src/main/ipc/production';
-import { TemporarySqlWrites, temporaryFailureOutcome, type TemporarySqlOpen, type TemporarySqlRequest } from '../src/main/ipc/temporarySql';
+import { TemporarySqlWrites, temporaryFailureOutcome, type TemporarySqlOpen, type TemporarySqlRequest } from '../plugins/workbenches/data/src/main/ipc/temporarySql';
 import type { PluginHost } from '../src/main/plugins/pluginHost';
 import type { ConnectionConfig } from '../src/shared/types/connection';
 import type { QueryExecutionResponse } from '../src/shared/types/database';

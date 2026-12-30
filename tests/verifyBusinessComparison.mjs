@@ -13,7 +13,7 @@ const bundle = await build({
     load: id => id !== entry ? undefined : `
       import { createRoot } from 'react-dom/client';
       import '../src/renderer/index.css';
-      import { LargeComparisonDialog } from '../src/renderer/components/workbench/LargeComparisonDialog';
+      import { LargeComparisonDialog } from '../plugins/workbenches/data/src/renderer/components/workbench/LargeComparisonDialog';
       import { useAppStore } from '../src/renderer/store/useAppStore';
       const conn = id => ({ id, type: 'postgresql', name: id, env: 'dev', updatedAt: '1' });
       const endpoint = (connectionId, table) => ({

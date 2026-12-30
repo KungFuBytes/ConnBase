@@ -3,7 +3,7 @@ import { ConnectionRegistry } from '../src/main/drivers/registry';
 import { attachTestDriver } from './fixtures/connector';
 import type { DatabaseTree, ForeignKeyMeta, TableStructure } from '../src/shared/types/database';
 import { catalogFor, filterObjects, objectId, printableDdl, readIncoming, resolveForeignKey, validateStructure,
-  type CatalogEntry } from '../src/renderer/components/layout/sqlObjects';
+  type CatalogEntry } from '../plugins/workbenches/data/src/renderer/components/layout/sqlObjects';
 
 const table = (name: string) => ({ type:'table' as const, name });
 const catalog = catalogFor({databases:[

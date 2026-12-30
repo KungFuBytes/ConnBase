@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { loadSqlJs } from '../plugins/connectors/sqlite/adapter';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
 import { IoJobs } from '../src/main/io/jobs';
-import { TableTransfers } from '../src/main/io/transfer';
+import { TableTransfers } from '../plugins/workbenches/data/src/main/io/transfer';
 import type { ConnectionConfig } from '../src/shared/types/connection';
 import type { TransferItem, TransferRequest } from '../src/shared/types/transfer';
 import { attachTestDriver, signedDriver } from './fixtures/connector';

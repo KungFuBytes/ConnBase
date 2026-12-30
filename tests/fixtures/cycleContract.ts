@@ -6,10 +6,10 @@ import type { WebContents } from 'electron';
 import { expect } from 'vitest';
 import type { ConnectionConfig } from '../../src/shared/types/connection';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
-import { SchemaDeployments } from '../../src/main/ipc/schemaDeployment';
+import { SchemaDeployments } from '../../plugins/workbenches/data/src/main/ipc/schemaDeployment';
 import { deploymentSteps,type SchemaDeploymentRequest } from '../../src/shared/types/schemaDeployment';
 import { IoJobs } from '../../src/main/io/jobs';
-import { TransferBatches } from '../../src/main/io/transferBatch';
+import { TransferBatches } from '../../plugins/workbenches/data/src/main/io/transferBatch';
 import type { TransferBatchRequest,TransferItem } from '../../src/shared/types/transfer';
 
 // Called only inside exercise's fresh, disposable driver profile and databases.

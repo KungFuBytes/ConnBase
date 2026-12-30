@@ -5,9 +5,9 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { readSheet } from 'read-excel-file/universal-single-thread';
 import { describe, expect, it, vi } from 'vitest';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
-import { exportDatasetToFile, handleImportRequest } from '../src/main/io/importExport';
-import { maxWorkbookBytes, readExcelWorkbook } from '../src/main/io/excelImport';
-import { textWorkbook } from '../src/main/io/textWorkbook';
+import { exportDatasetToFile, handleImportRequest } from '../plugins/workbenches/data/src/main/io/importExport';
+import { maxWorkbookBytes, readExcelWorkbook } from '../plugins/workbenches/data/src/main/io/excelImport';
+import { textWorkbook } from '../plugins/workbenches/data/src/main/io/textWorkbook';
 import { attachTestDriver } from './fixtures/connector';
 
 function workbook(values: (string | number | null)[][], extra = '') {

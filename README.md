@@ -6,9 +6,11 @@
 
 在 ConnBase 的同一个窗口里，你可以管理数据库和 SSH 连接、编写 SQL、查看表关系、分析 MySQL 日志。
 
-**Windows x64 安装包 · v2.0.0-beta.4**　[GitHub 下载](https://github.com/KungFuBytes/ConnBase/releases/download/v2.0.0-beta.4/ConnBase-Setup-2.0.0-beta.4-x64.exe) · [Gitee 下载](https://gitee.com/chaolemen/connbase/releases/download/v2.0.0-beta.4/ConnBase-Setup-2.0.0-beta.4-x64.exe) · [安装与校验](docs/ConnBase-使用指南.md)
+**当前 dev 版** 使用系统 WebView2，安装包与数据工作台分开构建。请先看 [Windows 轻量底座安装与使用](docs/Windows轻量底座.md)。
 
-直接运行安装包，首次使用无需 Node.js、插件构建环境或数据库服务器。新配置已配好 12 个连接器和 4 个工具，可以直接打开 JSON 格式化面板或连接 SQLite。本测试版未做 Windows 代码签名，安装前请核对发行页上的 SHA-256。
+**已发行的桌面版 · Windows x64 v2.0.0-beta.4**　[GitHub 下载](https://github.com/KungFuBytes/ConnBase/releases/download/v2.0.0-beta.4/ConnBase-Setup-2.0.0-beta.4-x64.exe) · [Gitee 下载](https://gitee.com/chaolemen/connbase/releases/download/v2.0.0-beta.4/ConnBase-Setup-2.0.0-beta.4-x64.exe) · [安装与校验](docs/ConnBase-使用指南.md)
+
+已发行的 v2.0.0-beta.4 直接运行安装包，首次使用无需 Node.js、插件构建环境或数据库服务器。新配置已配好 12 个连接器和 4 个工具，可以直接打开 JSON 格式化面板或连接 SQLite。本测试版未做 Windows 代码签名，安装前请核对发行页上的 SHA-256。
 
 **免费开源插件**　[GitHub 源码与下载](https://github.com/KungFuBytes/ConnBase-Plugins) · [Gitee 源码与下载](https://gitee.com/chaolemen/connbase-plugins) · [安装或更新插件](#当前开源版本)
 
@@ -159,7 +161,9 @@ pnpm dev
 
 在本地开发版中，可从[官方目录](docs/官方插件目录.md)核对插件来源与权限。数据库连接可配置[共享跳板机](docs/共享跳板机.md)和[指定库生产保护](docs/生产库写入保护.md)。查询变慢时，先看[会话诊断](docs/会话诊断.md)，再按需选择[多连接只读分析](docs/AI-多连接只读分析.md)或将[脱敏快照](docs/插件数据快照.md)交给已安装工具。共享跳板机需要 SSH/SFTP 2.0.2，部分能力需要尚未发行的开发包。
 
-**桌面安装版和便携版**首次启动时会为新配置自动安装随包插件。已有配置保留原有插件选择。需要补装时，在扩展中心选择随附的 `.cbp` 文件。Windows 和 Linux 的目录是程序旁的 `resources/bundled-plugins`，macOS 的目录是 `ConnBase.app/Contents/Resources/bundled-plugins`。
+**当前 Windows 开发版**通过「扩展中心」安装工作台与连接器。
+
+**已发行桌面版和其他平台的集成版**首次启动时会为新配置自动安装随包插件。已有配置保留原有插件选择。需要补装时，在扩展中心选择随附的 `.cbp` 文件。Windows 和 Linux 的目录是程序旁的 `resources/bundled-plugins`，macOS 的目录是 `ConnBase.app/Contents/Resources/bundled-plugins`。
 
 **源码开发模式**需要手动安装插件。打开「扩展中心 → 导入本地插件」，选择 `examples/optional/` 中的 `.cbp` 文件，核对名称和权限后确认安装。导入插件无需联网。
 
@@ -181,7 +185,7 @@ pnpm dev
 
 | 平台 | 打包命令 | 如何安装或启动 |
 | --- | --- | --- |
-| Windows x64 | `pnpm dist:win` | 运行生成的安装程序并依提示安装，或直接运行便携版 EXE。 |
+| Windows x64 | `pnpm dist:win` | 运行 `release/core-win` 中的 Core 安装程序。可另装同批构建的 `.cbw`。 |
 | macOS | `pnpm dist:mac` | 打开 DMG，将 ConnBase 拖到「应用程序」再启动。 |
 | Linux | `pnpm dist:linux` | 选择对应架构的 DEB、RPM 或 AppImage，参见 [Linux 安装与升级](docs/Linux安装与升级.md)。 |
 

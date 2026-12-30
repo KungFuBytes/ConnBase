@@ -69,8 +69,8 @@ try {
       load: id => id !== entry ? undefined : `
         import { createRoot } from 'react-dom/client';
         import '../src/renderer/index.css';
-        import { TableDataTab } from '../src/renderer/components/workbench/TableDataTab';
-        import { QueryResults } from '../src/renderer/components/workbench/QueryResults';
+        import { TableDataTab } from '../plugins/workbenches/data/src/renderer/components/workbench/TableDataTab';
+        import { QueryResults } from '../plugins/workbenches/data/src/renderer/components/workbench/QueryResults';
         import { useAppStore } from '../src/renderer/store/useAppStore';
         window.nexusApi = {
           sql:{ getTableData:window.readPage, prepareQueryEdit:window.editPreview, applyQueryEdit:window.editResult },

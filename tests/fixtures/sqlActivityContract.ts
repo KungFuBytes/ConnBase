@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, vi } from 'vitest';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
-import { readSqlActivity } from '../../src/main/ipc/sqlActivity';
+import { readSqlActivity } from '../../plugins/workbenches/data/src/main/ipc/sqlActivity';
 import { activitySummary } from '../../src/main/storage/activityArchive';
 import type { ConnectionConfig } from '../../src/shared/types/connection';
 

@@ -3,7 +3,7 @@ import type {WebContents} from 'electron';
 import {afterEach,expect,it,vi} from 'vitest';
 import type {SqlCatalogSearch,SqlCatalogResult} from '../sdk/adapter';
 import type {CatalogRequest} from '../src/shared/types/catalog';
-import {CatalogSearch} from '../src/main/ipc/catalogSearch';
+import {CatalogSearch} from '../plugins/workbenches/data/src/main/ipc/catalogSearch';
 
 const owner=()=>Object.assign(new EventEmitter(),{isDestroyed:()=>false}) as unknown as WebContents;
 const base={requestId:'unique',connectionId:'test'};

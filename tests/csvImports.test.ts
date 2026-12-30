@@ -6,9 +6,9 @@ import {join} from 'node:path';
 import type {WebContents} from 'electron';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import type {SqlBatch,SqlVerifiedAppend} from '../sdk/adapter';
-import {CsvImports} from '../src/main/io/csvImports';
+import {CsvImports} from '../plugins/workbenches/data/src/main/io/csvImports';
 import type {CsvStreamRequest,ImportMapping} from '../src/shared/types/workspace';
-import {checkCsvMapping} from '../src/shared/utils/importMapping';
+import {checkCsvMapping} from '../plugins/workbenches/data/src/shared/utils/importMapping';
 
 let dir:string, file:string;
 const rows=(n=259)=>'id,text\n'+Array.from({length:n},(_,i)=>(i+1)+',0'+i).join('\n');

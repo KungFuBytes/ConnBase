@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect } from 'vitest';
-import { handleImportRequest } from '../../src/main/io/importDataset';
+import { handleImportRequest } from '../../plugins/workbenches/data/src/main/io/importDataset';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
 
 export async function checkBusinessImport(registry: ConnectionRegistry, connectionId: string, database: string) {

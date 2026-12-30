@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SqlBoundQuery } from '../sdk/adapter';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
-import { assertAbsent, assertBusinessKey, comparisonKeys } from '../src/main/io/comparisonKeys';
+import { assertAbsent, assertBusinessKey, comparisonKeys } from '../plugins/workbenches/data/src/main/io/comparisonKeys';
 import { SqliteAdapter } from '../plugins/connectors/sqlite/adapter';
 import { validateBoundSql } from '../plugins/drivers/boundSql';
 import { assertReadOnlySql } from '../sdk/readOnlySql';
@@ -10,7 +10,7 @@ import type { TransferTable } from '../src/shared/types/transfer';
 import { ComparisonError } from '../src/shared/utils/comparisonRows';
 
 const catalogs = vi.hoisted(() => vi.fn());
-vi.mock('../src/main/io/importKeys', () => ({ tableUniqueKeys: catalogs }));
+vi.mock('../plugins/workbenches/data/src/main/io/importKeys', () => ({ tableUniqueKeys: catalogs }));
 
 const left = { connectionId: 'left', database: 'shop', table: 'old_items' };
 const right = { connectionId: 'right', database: 'shop', table: 'items' };

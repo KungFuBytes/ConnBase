@@ -4,8 +4,8 @@ import type { WebContents } from 'electron';
 import { expect } from 'vitest';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
 import { IoJobs } from '../../src/main/io/jobs';
-import { TableTransfers } from '../../src/main/io/transfer';
-import { TransferBatches } from '../../src/main/io/transferBatch';
+import { TableTransfers } from '../../plugins/workbenches/data/src/main/io/transfer';
+import { TransferBatches } from '../../plugins/workbenches/data/src/main/io/transferBatch';
 import type {
   TransferCounts, TransferDecision, TransferItem, TransferRequest, TransferTable,
 } from '../../src/shared/types/transfer';

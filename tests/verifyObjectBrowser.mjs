@@ -15,7 +15,7 @@ const bundle = await build({
         import { createRoot } from 'react-dom/client';
         import { useState } from 'react';
         import '../src/renderer/index.css';
-        import { ObjectTree } from '../src/renderer/components/layout/ObjectTree';
+        import { ObjectTree } from '../plugins/workbenches/data/src/renderer/components/layout/ObjectTree';
         import { useAppStore } from '../src/renderer/store/useAppStore';
         const connections = ['one','two'].map(id=>({id,name:id,type:'postgresql',env:'dev',updatedAt:'cfg-'+id}));
         const table = name => ({name,type:'table'});

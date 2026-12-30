@@ -2,7 +2,7 @@ import {EventEmitter} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import type {WebContents} from 'electron';
 import {expect} from 'vitest';
-import {SchemaDeployments} from '../../src/main/ipc/schemaDeployment';
+import {SchemaDeployments} from '../../plugins/workbenches/data/src/main/ipc/schemaDeployment';
 import type {SchemaDeploymentRequest} from '../../src/shared/types/schemaDeployment';
 import type {ConnectionRegistry} from '../../src/main/drivers/registry';
 

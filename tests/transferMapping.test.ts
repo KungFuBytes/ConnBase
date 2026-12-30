@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ColumnMeta } from '../src/shared/types/database';
-import { inspectMapping, matchingFields } from '../src/renderer/components/workbench/TransferMappingPanel';
+import { inspectMapping, matchingFields } from '../plugins/workbenches/data/src/renderer/components/workbench/TransferMappingPanel';
 
 const column = (name: string, primaryKey = false): ColumnMeta => ({
   name, type: 'TEXT', primaryKey, nullable: false, defaultValue: null,

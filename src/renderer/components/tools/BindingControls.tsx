@@ -1,3 +1,4 @@
+import {dataAvailable} from '../../desktop';
 import {useLayoutEffect,useRef,useState} from 'react';
 import {Button,Field,Select} from '../../design-system';
 import {boundActions} from '../../../shared/utils/pluginActions';
@@ -170,6 +171,7 @@ function RoleChoice({tool,plugin,role,busy,grant,update,initial,fixed,choice,cho
     {grant?<p className="break-all">已授权 · {bindingScope(role.access,scope,grant.planDatabase,grant.routine)}</p>
       :config && status?.status==='connected' && (role.access==='summary'
         ? <div><Button size="sm" disabled={busy} onClick={()=>void approve()}>授权{role.label}</Button></div>
+        : !dataAvailable ? <p>请在扩展中心安装数据工作台，再选择数据库对象。</p>
         : role.access==='routine'
         ? <RoutineScope key={JSON.stringify([config.id,status.connectedAt,routineKey(initial?.routine)])}
             config={config} role={role} busy={busy} onGrant={approve} initial={initial?.routine}/>

@@ -11,7 +11,7 @@ import {
   importDatasetFromFile,
   parseImportRecords,
   serializeExportContent,
-} from '../src/main/io/importExport';
+} from '../plugins/workbenches/data/src/main/io/importExport';
 import { createDemoSqliteFile } from './fixtures/demoSqlite';
 
 const tmpDirs: string[] = [];

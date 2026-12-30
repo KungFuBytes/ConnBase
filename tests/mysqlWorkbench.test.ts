@@ -13,7 +13,7 @@ import {readFile, realpath, writeFile} from 'node:fs/promises';
 import {describe,it,expect,vi} from 'vitest';
 import {ConnectionRegistry} from '../src/main/drivers/registry';
 import {attachTestDriver} from './fixtures/connector';
-import {exportDatasetToFile,importDatasetFromFile} from '../src/main/io/importExport';
+import {exportDatasetToFile,importDatasetFromFile} from '../plugins/workbenches/data/src/main/io/importExport';
 import type {ConnectionConfig} from '../src/shared/types/connection';
 
 describe.skipIf(!process.env.CONNBASE_TEST_MYSQL_HOME)('MySQL 8 隔离工作台',()=>{

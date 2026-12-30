@@ -9,7 +9,7 @@ import { LocalToolStore } from '../src/main/tools/localTools';
 import { buildToolPackage } from '../src/main/tools/buildPackage';
 import { ConnectionRegistry } from '../src/main/drivers/registry';
 import { ScriptHost } from '../src/main/plugins/scriptHost';
-import { BinlogPlugin } from '../src/main/plugins/binlogPlugin';
+import { BinlogPlugin } from '../plugins/workbenches/data/src/main/plugins/binlogPlugin';
 import { pluginCatalog } from '../src/shared/plugins/catalog';
 import { scriptInput } from '../src/main/plugins/scriptInput';
 import type { ScriptRequest } from '../src/shared/types/pluginScript';

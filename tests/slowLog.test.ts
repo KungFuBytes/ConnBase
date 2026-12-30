@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import mysql from 'mysql2/promise';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { readSlowLog, validateSlowLogRequest } from '../src/main/tools/slowLog';
+import { readSlowLog, validateSlowLogRequest } from '../plugins/workbenches/data/src/main/tools/slowLog';
 
 let dir: string, path: string;
 beforeEach(async () => {

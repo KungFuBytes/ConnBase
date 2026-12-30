@@ -8,7 +8,7 @@ import { createAdapter } from '../plugins/connectors/mysql';
 import { createAdapter as createOceanbase } from '../plugins/connectors/oceanbase';
 import type { BaseAdapter } from '../sdk/adapter';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
-import { checkBinlog, listBinlogs, readBinlog } from '../src/main/tools/binlog';
+import { checkBinlog, listBinlogs, readBinlog } from '../plugins/workbenches/data/src/main/tools/binlog';
 
 // The driver workspace has its own mysql2 dependency. Intercept its pool, not the desktop test client.
 const mysql = createRequire(new URL('../plugins/drivers/mysql/package.json', import.meta.url))('mysql2/promise') as typeof import('mysql2/promise');

@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
-import { availableTables, diffStructures, reviewScript, sameTable, validateStructure } from '../src/renderer/components/workbench/tableStructureDiff';
+import { availableTables, diffStructures, reviewScript, sameTable, validateStructure } from '../plugins/workbenches/data/src/renderer/components/workbench/tableStructureDiff';
 import type { ColumnMeta, TableStructure } from '../src/shared/types/database';
 
 const column = (name: string, values: Partial<ColumnMeta> = {}): ColumnMeta =>

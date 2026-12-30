@@ -1,9 +1,9 @@
+import {openConnectionView} from '@workbench/connectionViews';
+import { DataTab } from '@workbench/views';
 import {fileTab,defaultFiles} from './components/workbench/fileTab';
 import {VirtualFilesTab} from './components/workbench/VirtualFilesTab';
 import React, { useEffect, useState } from 'react';
-import { isSqlDb } from '../shared/utils/sqlUtils';
 import { ToolCenter } from './components/tools/ToolCenter';
-import { BinlogTab } from './components/tools/BinlogTab';
 import { ToolWorkbench } from './components/tools/ScriptRunner';
 import './components/tools/tools.css';
 import { AgentModelModal } from './components/agent/AgentModelModal';
@@ -18,17 +18,6 @@ import { TitleBar } from './components/layout/TitleBar';
 import { CommandPalette } from './components/modals/CommandPalette';
 import { SecurityGate } from './components/security/SecurityGate';
 import { SecurityDialog } from './components/security/SecurityDialog';
-import { ElasticsearchIndexTab } from './components/workbench/ElasticsearchIndexTab';
-import { ErDiagramTab } from './components/workbench/ErDiagramTab';
-import { MongoCollectionTab } from './components/workbench/MongoCollectionTab';
-import { RedisBrowserTab } from './components/workbench/RedisBrowserTab';
-import { SftpBrowserTab } from './components/workbench/SftpBrowserTab';
-import { SqlQueryTab } from './components/workbench/SqlQueryTab';
-import { SshSftpSplitTab } from './components/workbench/SshSftpSplitTab';
-import { SshTerminalTab } from './components/workbench/SshTerminalTab';
-import { TableDataTab } from './components/workbench/TableDataTab';
-import { TableDesignerTab } from './components/workbench/TableDesignerTab';
-import { TerminalTab } from './components/workbench/TerminalTab';
 import { WelcomeView } from './components/workbench/WelcomeView';
 import {PanelRoutes} from './components/tools/PanelRoutes';
 import {PanelConnectionEdits} from './components/tools/PanelConnectionEdits';
@@ -54,7 +43,6 @@ function Workspace() {
   const connections = useAppStore((s) => s.connections);
   const statuses = useAppStore((s) => s.statuses);
   const selectedConnectionId = useAppStore((s) => s.selectedConnectionId);
-  const sqlTrees = useAppStore((s) => s.sqlTrees);
 
   const savedWidth=useAppStore(s=>s.settings.sidebarWidth??244);
   const [dragWidth,setDragWidth]=useState<number>();
@@ -125,46 +113,7 @@ function Workspace() {
           e.preventDefault();
           const files=defaultFiles(conn,useAppStore.getState().plugins);
           if(files)openTab(fileTab(conn,files));
-          else if (isSqlDb(conn.type)) {
-            openTab(
-              {
-                kind: 'sql-query',
-                title: `SQL 查询 ${tabs.length + 1}`,
-                connectionId: conn.id,
-                dbType: conn.type,
-                database: sqlTrees[conn.id]?.databases[0]?.name || conn.database,
-                initialSql: '',
-              },
-              false
-            );
-          } else if (conn.type === 'ssh') {
-            openTab(
-              {
-                kind: 'ssh-terminal',
-                title: `SSH · ${conn.name}`,
-                connectionId: conn.id,
-                dbType: 'ssh',
-              },
-              false
-            );
-          } else {
-            openTab(
-              {
-                kind: 'terminal',
-                title:
-                  conn.type === 'redis'
-                    ? `Redis CLI · ${conn.name}`
-                    : conn.type === 'elasticsearch'
-                      ? `ES Console · ${conn.name}`
-                      : `Mongo Shell · ${conn.name}`,
-                connectionId: conn.id,
-                dbType: conn.type,
-                database: conn.database,
-                redisDb: conn.redisDb ?? 0,
-              },
-              false
-            );
-          }
+          else openConnectionView(conn,'shortcut');
         }
       }
     };
@@ -174,7 +123,6 @@ function Workspace() {
     connections,
     statuses,
     selectedConnectionId,
-    sqlTrees,
     tabs.length,
     openConnectionModal,
     setCommandPaletteOpen,
@@ -236,20 +184,9 @@ function Workspace() {
                     key={tab.id}
                     className={`h-full w-full ${isActive ? 'block' : 'hidden'}`}
                   >
-                    {tab.kind === 'binlog' && <BinlogTab tab={tab} />}
+                    {tab.kind !== 'plugin' && tab.kind !== 'virtual-files' && tab.kind !== 'standalone-files' && <DataTab tab={tab}/>}
                     {tab.kind === 'plugin' && <ToolWorkbench tab={tab}/>}
-                    {tab.kind === 'sql-query' && <SqlQueryTab tab={tab} />}
-                    {tab.kind === 'sql-table' && <TableDataTab tab={tab} />}
-                    {tab.kind === 'sql-designer' && <TableDesignerTab tab={tab} />}
-                    {tab.kind === 'er-diagram' && <ErDiagramTab tab={tab} />}
-                    {tab.kind === 'mongo-collection' && <MongoCollectionTab tab={tab} />}
-                    {tab.kind === 'redis-browser' && <RedisBrowserTab tab={tab} />}
-                    {tab.kind === 'es-index' && <ElasticsearchIndexTab tab={tab} />}
-                    {tab.kind === 'ssh-terminal' && <SshTerminalTab tab={tab} />}
-                    {tab.kind === 'sftp-browser' && <SftpBrowserTab tab={tab} />}
                     {(tab.kind === 'virtual-files' || tab.kind === 'standalone-files') && <VirtualFilesTab tab={tab}/>}
-                    {tab.kind === 'ssh-sftp' && <SshSftpSplitTab tab={tab} />}
-                    {tab.kind === 'terminal' && <TerminalTab tab={tab} />}
                   </div>
                 );
               })

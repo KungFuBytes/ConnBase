@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { expect } from 'vitest';
 import type { ConnectionRegistry } from '../../src/main/drivers/registry';
-import { CatalogSearch } from '../../src/main/ipc/catalogSearch';
+import { CatalogSearch } from '../../plugins/workbenches/data/src/main/ipc/catalogSearch';
 import type { CatalogRequest, CatalogResult, SqlCatalogItem } from '../../src/shared/types/catalog';
 import type { ConnectionConfig } from '../../src/shared/types/connection';
 import { quoteIdent } from '../../src/shared/utils/sqlUtils';

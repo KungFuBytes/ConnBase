@@ -2,8 +2,8 @@ import { expect, it } from 'vitest';
 import type { ForeignKeyMeta, TableStructure } from '../src/shared/types/database';
 import {
   ER_BATCH, erCatalog, erGraph, erLayout, erLine, readErTables, type ErTable,
-} from '../src/renderer/components/workbench/erDiagram';
-import { mermaidEr, svgEr } from '../src/renderer/components/workbench/erDiagramExport';
+} from '../plugins/workbenches/data/src/renderer/components/workbench/erDiagram';
+import { mermaidEr, svgEr } from '../plugins/workbenches/data/src/renderer/components/workbench/erDiagramExport';
 
 const table = (name: string) => ({ name, type: 'table' as const });
 const many = erCatalog({ databases: [{ name: 'db', tables: Array.from({ length: 217 }, (_, i) => table('t' + i)) }] }, 'db');

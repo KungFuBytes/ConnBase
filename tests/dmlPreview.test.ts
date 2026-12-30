@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { previewDml } from '../src/main/ipc/dmlPreview';
+import { previewDml } from '../plugins/workbenches/data/src/main/ipc/dmlPreview';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
 import { assertReadOnlySql } from '../sdk/readOnlySql';
 

@@ -18,7 +18,7 @@ jobs:
         with:
           node-version: 24
       - run: node scripts/check-public.mjs
-      - run: node --test scripts/verify-dev.test.mjs scripts/fetch-plugins.test.mjs
+      - run: node --test scripts/verify-dev.test.mjs scripts/fetch-plugins.test.mjs scripts/desktop-wire.test.mjs
       - run: npm install -g pnpm@12.29.0
       - run: pnpm install --frozen-lockfile
       - run: pnpm setup:plugins
@@ -30,5 +30,10 @@ jobs:
       - run: pnpm verify:sdk
       - run: node scripts/build-notices.mjs
       - run: node scripts/prepare-desktop.mjs
-      - run: pnpm exec electron-builder --win --dir --x64 --publish never --config electron-builder.windows.cjs
-      - run: node scripts/verify-packaged-app.mjs release/win-unpacked/ConnBase.exe
+      - name: Build Windows x64 core and optional workbench
+        shell: pwsh
+        run: |
+          $env:MAKENSIS = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (!(Test-Path -LiteralPath $env:MAKENSIS)) { choco install nsis -y --no-progress }
+          pnpm dist:win
+      - run: pnpm verify:win

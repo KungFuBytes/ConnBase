@@ -2,7 +2,7 @@ import { describe, expect, it, afterEach } from 'vitest';
 import { mkdtemp, readdir, readFile, writeFile, link, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SqlScriptFiles } from '../src/main/io/sqlScriptFiles';
+import { SqlScriptFiles } from '../plugins/workbenches/data/src/main/io/sqlScriptFiles';
 
 const work: string[]=[];
 async function setup(){

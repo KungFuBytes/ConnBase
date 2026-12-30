@@ -1,3 +1,5 @@
+import {openConnectionView} from '@workbench/connectionViews';
+import {desktop,dataAvailable} from '../../desktop';
 import {fileTab,defaultFiles} from '../workbench/fileTab';
 import {offersConnection} from '../../../shared/plugins/catalog';
 import { UpdateCenter } from './UpdateCenter';
@@ -20,13 +22,13 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { isSqlDb } from '../../../shared/utils/sqlUtils';
 import { getApi, isElectronAvailable } from '../../services/api';
 import { useAppStore } from '../../store/useAppStore';
 import './shell.css';
 
 export function WindowControls() {
   const [maximized, setMaximized] = useState(false);
+  if (desktop) return null;
   const handleMaximize = async () => {
     await getApi().window.maximizeToggle();
     setMaximized(await getApi().window.isMaximized());
@@ -64,7 +66,6 @@ export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityO
   const toggleAgentPanel = useAppStore((s) => s.toggleAgentPanel);
   const setAgentModalOpen = useAppStore((s) => s.setAgentModalOpen);
   const openTab = useAppStore((s) => s.openTab);
-  const sqlTrees = useAppStore((s) => s.sqlTrees);
 
   const canCreate = useAppStore(s => s.plugins.some(p => p.available && offersConnection(p)));
   const activeConn = connections.find((c) => c.id === selectedConnectionId);
@@ -77,63 +78,7 @@ export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityO
       return;
     }
     if(files)return void openTab(fileTab(activeConn,files));
-    if (isSqlDb(activeConn.type)) {
-      const dbName = sqlTrees[activeConn.id]?.databases[0]?.name || activeConn.database;
-      openTab(
-        {
-          kind: 'sql-query',
-          title: `查询 · ${activeConn.name}`,
-          connectionId: activeConn.id,
-          dbType: activeConn.type,
-          database: dbName,
-          initialSql: '-- 在此编写 SQL，按 Ctrl+Enter 执行\n',
-        },
-        false
-      );
-    } else if (activeConn.type === 'redis') {
-      openTab(
-        {
-          kind: 'redis-browser',
-          title: `Redis DB${activeConn.redisDb ?? 0} · ${activeConn.name}`,
-          connectionId: activeConn.id,
-          dbType: 'redis',
-          redisDb: activeConn.redisDb ?? 0,
-        },
-        true
-      );
-    } else if (activeConn.type === 'ssh') {
-      openTab(
-        {
-          kind: 'ssh-sftp',
-          title: `SSH+SFTP · ${activeConn.name}`,
-          connectionId: activeConn.id,
-          dbType: 'ssh',
-          sftpInitialPath: activeConn.sftpHomePath || '~',
-        },
-        true
-      );
-    } else if (activeConn.type === 'elasticsearch') {
-      openTab(
-        {
-          kind: 'terminal',
-          title: `ES Console · ${activeConn.name}`,
-          connectionId: activeConn.id,
-          dbType: 'elasticsearch',
-        },
-        false
-      );
-    } else {
-      openTab(
-        {
-          kind: 'terminal',
-          title: `Mongo Shell · ${activeConn.name}`,
-          connectionId: activeConn.id,
-          dbType: 'mongodb',
-          database: activeConn.database || 'admin',
-        },
-        false
-      );
-    }
+    openConnectionView(activeConn,'toolbar');
   };
 
   return (
@@ -155,7 +100,7 @@ export const TitleBar: React.FC<{ onSecurityOpen: () => void }> = ({ onSecurityO
         {!agentPanelOpen && page === 'workbench' && <>
           <button aria-pressed={sidebarVisible} onClick={toggleSidebar} title="折叠或展开侧边栏"><PanelLeft /></button>
           {canCreate && <button onClick={() => openConnectionModal(null)} title="新建连接 (Ctrl+N)"><Plus /></button>}
-          {activeStatus?.status === 'connected' && <button onClick={handleNewQuery} title={files?'浏览文件 (Ctrl+T)':'新建查询 (Ctrl+T)'}><Terminal /></button>}
+          {(files||dataAvailable) && activeStatus?.status === 'connected' && <button onClick={handleNewQuery} title={files?'浏览文件 (Ctrl+T)':'新建查询 (Ctrl+T)'}><Terminal /></button>}
         </>}
         <button className="cb-find" title="快速跳转 (Ctrl+K)" onClick={() => setCommandPaletteOpen(true)}><Search /><span>快速跳转</span><kbd>Ctrl K</kbd></button>
         {isElectronAvailable() && <button type="button" title={syncTitle?syncTitle+' · 同步工作台':'同步工作台'} aria-description={syncTitle||undefined} aria-label="同步工作台" onClick={()=>setSync(true)}>

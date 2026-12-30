@@ -17,6 +17,9 @@
     "noEmit": true,
     "baseUrl": ".",
     "paths": {
+      "@host/*": ["*"],
+      "@studio/*": ["plugins/workbenches/data/src/*"],
+      "@workbench/*": ["plugins/workbenches/data/src/*"],
       "@shared/*": ["src/shared/*"],
       "@renderer/*": ["src/renderer/*"],
       "@main/*": ["src/main/*"]

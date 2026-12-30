@@ -1,3 +1,4 @@
+import {dataAvailable} from '../../desktop';
 import { useState } from 'react';
 import { ArrowRight, Check, FileClock, FolderOpen, FolderInput, Loader2, Network, Plus, Search, Settings2, Upload, X } from 'lucide-react';
 import { independentServices, offersConnection, isBinlogTool, connectorFor, enabledConnectors, matchingConnections } from '../../../shared/plugins/catalog';
@@ -70,7 +71,7 @@ function SavedConnections() {
               : navigate('extensions')}>
               {plugin?.reason || '缺少原连接器'} · 管理插件
             </button> : <>
-              {binlog?.kind==='tool' && state==='connected' && matchingConnections(plugins,binlog,[c]).length > 0 && <Button variant="ghost" size="sm" onClick={()=>openBinlog(c.id,binlog.id)}><FileClock/>{binlog.name}</Button>}
+              {dataAvailable && binlog?.kind==='tool' && state==='connected' && matchingConnections(plugins,binlog,[c]).length > 0 && <Button variant="ghost" size="sm" onClick={()=>openBinlog(c.id,binlog.id)}><FileClock/>{binlog.name}</Button>}
               <Button size="sm" className="wb-connect" disabled={state==='connecting'} data-state={state}
                 onClick={()=>{ choose(); if (state!=='connected') void connect(c.id); }}>
                 {state==='connected' ? <><Check/>已连接</> : state==='connecting' ? <><Loader2 className="animate-spin"/>连接中…</> : '连接'}

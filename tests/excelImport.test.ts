@@ -1,6 +1,6 @@
 import { strToU8, unzipSync, zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
-import { maxWorkbookBytes, readExcelWorkbook } from '../src/main/io/excelImport';
+import { maxWorkbookBytes, readExcelWorkbook } from '../plugins/workbenches/data/src/main/io/excelImport';
 
 type Tab = { name: string; data: string; state?: string; extra?: string; relationship?: number };
 function workbook(...tabs: Tab[]) {

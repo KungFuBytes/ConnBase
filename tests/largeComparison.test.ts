@@ -9,8 +9,8 @@ import type { WebContents } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import type { SqlPush } from '../sdk/adapter';
 import type { ConnectionRegistry } from '../src/main/drivers/registry';
-import { LargeComparisons } from '../src/main/io/comparisonReports';
-import { ComparisonSpool } from '../src/main/io/comparisonSpool';
+import { LargeComparisons } from '../plugins/workbenches/data/src/main/io/comparisonReports';
+import { ComparisonSpool } from '../plugins/workbenches/data/src/main/io/comparisonSpool';
 import { IoJobs } from '../src/main/io/jobs';
 import type { LargeComparisonRequest } from '../src/shared/types/rowComparison';
 

@@ -3,7 +3,7 @@ import type {WebContents} from 'electron';
 import {expect,it,vi} from 'vitest';
 import type {SchemaInspection,SchemaStep,SqlSchemaSession} from '../sdk/adapter';
 import type {SchemaDeploymentRequest} from '../src/shared/types/schemaDeployment';
-import {SchemaDeployments} from '../src/main/ipc/schemaDeployment';
+import {SchemaDeployments} from '../plugins/workbenches/data/src/main/ipc/schemaDeployment';
 import {quoteIdent,qualifyTable} from '../src/shared/utils/sqlUtils';
 
 const windowOwner=()=>Object.assign(new EventEmitter(),{isDestroyed:()=>false}) as unknown as WebContents;

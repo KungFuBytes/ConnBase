@@ -14,7 +14,7 @@ const bundle = await build({
       if (id === entry) return `
         import { createRoot } from 'react-dom/client';
         import '../src/renderer/index.css';
-        import { ObjectTree } from '../src/renderer/components/layout/ObjectTree';
+        import { ObjectTree } from '../plugins/workbenches/data/src/renderer/components/layout/ObjectTree';
         import { useAppStore } from '../src/renderer/store/useAppStore';
         const mysql = { id: 'outside', type: 'mysql', env: 'dev', name: 'MySQL' };
         const source = { id: 'one', type: 'postgresql', env: 'dev', name: 'Source' };
