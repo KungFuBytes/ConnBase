@@ -2,11 +2,51 @@
 import {spawn,execFileSync} from 'node:child_process';
 import {existsSync,readFileSync,mkdtempSync,writeFileSync,statSync} from 'node:fs';
 import {createHash,randomUUID} from 'node:crypto';
-import {join,resolve} from 'node:path';
+import {createRequire} from 'node:module';
+import {dirname,join,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:net';
+
+// WebView2 runtimes prior to Edge 159 may expose embedded views as 'other' or 'webview' CDP targets.
+process.env.PW_CHROMIUM_ATTACH_TO_OTHER='1';
+const pwReq=createRequire(createRequire(import.meta.url).resolve('playwright'));
+const {ws:WS,wsServer:WSServer}=pwReq(join(dirname(pwReq.resolve('playwright-core/package.json')),'lib/utilsBundle.js'));
+
+async function startCdpNormalizer(port){
+ const {webSocketDebuggerUrl}=await (await fetch('http://127.0.0.1:'+port+'/json/version',{signal:AbortSignal.timeout(3000)})).json();
+ const wss=new WSServer({host:'127.0.0.1',port:0});
+ await new Promise((ok,fail)=>{wss.once('listening',ok);wss.once('error',fail)});
+ const sockets=new Set();
+ wss.on('connection',client=>{
+  const upstream=new WS(webSocketDebuggerUrl);
+  sockets.add(client);sockets.add(upstream);
+  const queue=[];let open=false;
+  upstream.on('open',()=>{open=true;while(queue.length)upstream.send(queue.shift())});
+  client.on('message',data=>{const text=data.toString();if(open)upstream.send(text);else queue.push(text)});
+  upstream.on('message',data=>{
+   let text=data.toString();
+   try{
+    const msg=JSON.parse(text);
+    const info=msg?.params?.targetInfo;
+    if(info && (info.type==='webview' || String(info.url||'').includes('.connbase.invalid'))){
+     info.type='page';
+     if(!info.browserContextId)info.browserContextId='connbase-default';
+     text=JSON.stringify(msg);
+    }
+   }catch{}
+   if(client.readyState===1)client.send(text);
+  });
+  const close=()=>{try{client.close()}catch{}try{upstream.close()}catch{}};
+  client.on('close',close);client.on('error',close);
+  upstream.on('close',close);upstream.on('error',close);
+ });
+ return {
+  endpoint:'ws://127.0.0.1:'+wss.address().port,
+  close:async()=>{for(const s of sockets)try{s.terminate?.();s.close?.()}catch{}await new Promise(r=>wss.close(()=>r()))}
+ };
+}
 
 const root=resolve('release/core-win');
 const version=JSON.parse(readFileSync('package.json','utf8')).version;
@@ -42,7 +82,7 @@ const port=await new Promise((ok,fail)=>{let s=createServer();s.once('error',fai
 const child=spawn(exe,[],{windowsHide:true,env:{...env,CONNBASE_TEST_DEBUG_PORT:String(port)},stdio:['ignore','ignore','pipe']});
 let stderr='';child.stderr.on('data',b=>{stderr+=b});
 console.log('PID',child.pid);const timer=setTimeout(()=>{console.log('timeout');child.kill()},90000);timer.unref();
-let browser,p,ready=false,completed=false;
+let browser,cdpProxy,p,ready=false,completed=false,targets=[];
 try{
 const deadline=Date.now()+30000;
 while(Date.now()<deadline){
@@ -50,13 +90,23 @@ while(Date.now()<deadline){
  await delay(200);
  try{
   const r=await fetch('http://127.0.0.1:'+port+'/json/list',{signal:AbortSignal.timeout(1500)});
-  if((await r.json()).some(a=>a.url.includes('app.connbase.invalid'))){ready=true;break}
+  targets=await r.json();
+  if(targets.some(a=>a.url.includes('app.connbase.invalid'))){ready=true;break}
  }catch{}
 }
 assert.ok(ready,'WebView2 did not open the ConnBase page within 30s.'+(stderr?' '+stderr.trim():' Check the Evergreen runtime and window startup.'));
-browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout:6000});
-p=browser.contexts().flatMap(c=>c.pages()).find(x=>x.url().includes('app.connbase.invalid'));
-assert.ok(p,'WebView2 debug port opened without a ConnBase window');
+const findAppPage=()=>browser.contexts().flatMap(c=>c.pages()).find(x=>x.url().includes('app.connbase.invalid'));
+if(process.env.CONNBASE_FORCE_CDP_PROXY!=='1'){
+ browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout:10000,isWebView:true});
+ for(let i=0;i<20&&!p;i++){p=findAppPage();if(!p)await delay(200)}
+}
+if(!p){
+ if(browser){await browser.close().catch(()=>{});browser=undefined}
+ cdpProxy=await startCdpNormalizer(port);
+ browser=await chromium.connectOverCDP(cdpProxy.endpoint,{timeout:10000,isWebView:true});
+ for(let i=0;i<30&&!p;i++){p=findAppPage();if(!p)await delay(200)}
+}
+assert.ok(p,'WebView2 debug port opened without a ConnBase window: '+JSON.stringify(targets.map(t=>({type:t.type,url:t.url}))));
 p.setDefaultTimeout(15000);
 p.on('pageerror',e=>console.log('Page error',e.message.slice(0,155)));
 p.on('console',m=>{if(['warn','warning','error'].includes(m.type()))console.log(m.type(),m.text().slice(0,155))});
@@ -179,6 +229,7 @@ completed=true;
 }finally{
  if(p)await Promise.race([p.evaluate(()=>{void window.nexusApi?.window.close()}).catch(()=>{}),delay(3000)]);
  if(browser)await browser.close().catch(()=>{});
+ if(cdpProxy)await cdpProxy.close().catch(()=>{});
  for(let i=0;i<15&&child.exitCode===null;i++)await delay(200);
  if(child.exitCode===null)child.kill();
  clearTimeout(timer);
