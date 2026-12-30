@@ -40,15 +40,21 @@ const env={...process.env,CONNBASE_TEST_PROFILE:profile};
 const port=await new Promise((ok,fail)=>{let s=createServer();s.once('error',fail);s.listen(0,'127.0.0.1',()=>{let p=s.address().port;s.close(()=>ok(p))})});
 const child=spawn(exe,[],{windowsHide:true,env:{...env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port},stdio:'ignore'});
 console.log('PID',child.pid);const timer=setTimeout(()=>{console.log('timeout');child.kill()},72000);timer.unref();
-let browser,p;
+let browser,p,ready=false,completed=false;
 try{
-for(let n=0;n<70;n++){
+const deadline=Date.now()+30000;
+while(Date.now()<deadline){
  if(child.exitCode!==null)throw Error('Exited '+child.exitCode);
  await delay(200);
- try{const r=await fetch('http://127.0.0.1:'+port+'/json/list');if((await r.json()).some(a=>a.url.includes('app.connbase.invalid')))break}catch{}
+ try{
+  const r=await fetch('http://127.0.0.1:'+port+'/json/list',{signal:AbortSignal.timeout(1500)});
+  if((await r.json()).some(a=>a.url.includes('app.connbase.invalid'))){ready=true;break}
+ }catch{}
 }
+assert.ok(ready,'WebView2 did not open the ConnBase page within 30s. Check the Evergreen runtime and window startup.');
 browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout:4000});
 p=browser.contexts().flatMap(c=>c.pages()).find(x=>x.url().includes('app.connbase.invalid'));
+assert.ok(p,'WebView2 debug port opened without a ConnBase window');
 p.setDefaultTimeout(6000);
 p.on('pageerror',e=>console.log('Page error',e.message.slice(0,155)));
 p.on('console',m=>{if(['warn','warning','error'].includes(m.type()))console.log(m.type(),m.text().slice(0,155))});
@@ -167,13 +173,15 @@ const configs=await p.evaluate(()=>nexusApi.connections.list());
 assert.ok(JSON.stringify(configs).includes('验收 SQLite'));
 console.log('Plugins and connections survived removal');
 }
+completed=true;
 }finally{
  if(p)await Promise.race([p.evaluate(()=>{void window.nexusApi?.window.close()}).catch(()=>{}),delay(3000)]);
  if(browser)await browser.close().catch(()=>{});
  for(let i=0;i<15&&child.exitCode===null;i++)await delay(200);
  if(child.exitCode===null)child.kill();
  clearTimeout(timer);
- assert.equal(child.exitCode,0,'App did not close normally');
+ // A teardown assertion must never mask the startup or interaction failure.
+ if(completed)assert.equal(child.exitCode,0,'App did not close normally');
 }
 }
 await verify(1);

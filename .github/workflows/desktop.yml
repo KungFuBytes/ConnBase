@@ -17,6 +17,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Check WebView2 Evergreen for the Windows installation test
+        shell: pwsh
+        run: |
+          $client = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          function Get-WebView2Version {
+            foreach ($key in @("HKLM:\SOFTWARE\WOW6432Node\$client", "HKCU:\SOFTWARE\$client")) {
+              $pv = Get-ItemPropertyValue -LiteralPath $key -Name pv -ErrorAction SilentlyContinue
+              if ($pv -and [version]$pv -gt [version]'0.0.0.0') { return $pv }
+            }
+          }
+          $version = Get-WebView2Version
+          if (!$version) {
+            Write-Host 'Installing missing WebView2 Evergreen runtime on the test runner'
+            choco install webview2-runtime -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "WebView2 install failed ($LASTEXITCODE)" }
+            $version = Get-WebView2Version
+            if (!$version) { throw 'WebView2 runtime not detected' }
+          }
+          Write-Host "WebView2 Evergreen $version"
       - run: node scripts/check-public.mjs
       - run: node --test scripts/verify-dev.test.mjs scripts/fetch-plugins.test.mjs scripts/desktop-wire.test.mjs
       - run: npm install -g pnpm@12.29.0
