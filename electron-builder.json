@@ -3,7 +3,11 @@
   "productName": "ConnBase",
   "dmg": { "artifactName": "ConnBase-dmg-${version}-${arch}.dmg" },
   "deb": { "artifactName": "ConnBase-deb-${version}-${arch}.deb" },
-  "rpm": { "artifactName": "ConnBase-rpm-${version}-${arch}.rpm" },
+  "rpm": {
+    "artifactName": "ConnBase-rpm-${version}-${arch}.rpm",
+    "afterRemove": "scripts/linux/rpm-after-remove.sh",
+    "fpm": ["--rpm-posttrans", "scripts/linux/rpm-posttrans.sh"]
+  },
   "appImage": { "artifactName": "ConnBase-AppImage-${version}-${arch}.AppImage" },
   "directories": {
     "output": "release"

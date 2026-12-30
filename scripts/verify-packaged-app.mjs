@@ -3,18 +3,14 @@
 import assert from 'node:assert/strict';
 import { copyFile, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { _electron } from 'playwright';
 
 const target = process.argv[2] ?? process.env.CONNBASE_TEST_EXE;
 assert.ok(target, 'Pass the packaged ConnBase executable or set CONNBASE_TEST_EXE');
 const executablePath = await realpath(resolve(target));
-assert.equal(basename(executablePath).toLowerCase(), process.platform === 'win32' ? 'connbase.exe' : 'connbase');
-const resources = process.platform === 'darwin' ? '../Resources' : 'resources';
-const bundles = await readdir(join(dirname(executablePath), resources, 'bundled-plugins'));
-const expected = bundles.filter(file => file.endsWith('.cbp')).sort();
-assert.ok(expected.includes('sqlite.cbp') && expected.includes('json.cbp'));
-assert.ok(!expected.includes('dameng.cbp'), 'Do not distribute the Dameng driver');
+const image = process.platform === 'linux' && executablePath.endsWith('.AppImage');
+if (!image) assert.equal(basename(executablePath).toLowerCase(), process.platform === 'win32' ? 'connbase.exe' : 'connbase');
 
 const env = { ...process.env };
 for (const key of Object.keys(env)) {
@@ -53,6 +49,18 @@ async function launch() {
   }));
   assert.equal(new URL(page.url()).protocol, 'file:');
   assert.ok(new URL(page.url()).pathname.toLowerCase().endsWith('/resources/app.asar/dist/index.html'));
+  // The AppImage mount exists only while the desktop is running.
+  const runtime = await desktop.evaluate(({ app, BrowserWindow }) => ({
+    packaged: app.isPackaged, resources: process.resourcesPath, image: process.env.APPIMAGE,
+    sandbox: !app.commandLine.hasSwitch('no-sandbox') &&
+      BrowserWindow.getAllWindows().every(window => window.webContents.getLastWebPreferences().sandbox === true),
+  }));
+  assert.ok(runtime.packaged && runtime.sandbox, 'Expected packaged desktop with sandbox enabled');
+  if (image) assert.equal(await realpath(runtime.image), executablePath);
+  const bundles = await readdir(join(runtime.resources, 'bundled-plugins'));
+  const expected = bundles.filter(file => file.endsWith('.cbp')).sort();
+  assert.ok(expected.includes('sqlite.cbp') && expected.includes('json.cbp'));
+  assert.ok(!expected.includes('dameng.cbp'), 'Do not distribute the Dameng driver');
   const index = await readFile(join(profile, 'plugins', 'plugins.json'), 'utf8');
   assert.ok(index.includes('drivers.sqlite') && index.includes('tools.json'));
   const enabled = await page.evaluate(async () => (await window.nexusApi.tools.list())

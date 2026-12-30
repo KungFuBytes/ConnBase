@@ -183,11 +183,11 @@ pnpm dev
 | --- | --- | --- |
 | Windows x64 | `pnpm dist:win` | 运行生成的安装程序并依提示安装，或直接运行便携版 EXE。 |
 | macOS | `pnpm dist:mac` | 打开 DMG，将 ConnBase 拖到「应用程序」再启动。 |
-| Linux | `pnpm dist:linux` | 选择与发行版和架构匹配的 DEB 或 RPM，用系统软件管理器安装。也可给 AppImage 添加执行权限后运行。 |
+| Linux | `pnpm dist:linux` | 选择对应架构的 DEB、RPM 或 AppImage，参见 [Linux 安装与升级](docs/Linux安装与升级.md)。 |
 
 在 Debian 12 x64 上只构建 DEB 时，先安装 `binutils`（提供 `ar`）和 `xz-utils`，在项目根目录执行 `pnpm prepare:desktop` 和 `pnpm exec electron-builder --linux deb --x64 --publish never`。例如，安装 `2.0.0-beta.4` 时执行 `sudo apt install ./release/ConnBase-deb-2.0.0-beta.4-amd64.deb`，其他版本请替换为实际文件名。升级前退出程序，再用同一命令安装新包。以普通用户运行 `connbase`，并确保当前图形会话的系统密钥环已解锁。系统安全存储不可用时会报错，见[本地安全说明](docs/本地安全.md)。
 
-安装后可运行 `pnpm verify:desktop /usr/bin/connbase` 验收 DEB，macOS 使用 `/Applications/ConnBase.app/Contents/MacOS/ConnBase`。验收仅操作临时配置。新配置会校验随包插件摘要与驱动签名，校验失败时请重新获取完整安装包。请勿将签名私钥复制到安装包或用户设备。第三方依赖遵循各自的许可证，**禁止随项目再分发达梦驱动**。
+安装后可运行 `pnpm verify:desktop /usr/bin/connbase` 验收 DEB 和 RPM，AppImage 传入可执行的 `.AppImage` 路径，macOS 使用 `/Applications/ConnBase.app/Contents/MacOS/ConnBase`。验收仅操作临时配置。新配置会校验随包插件摘要与驱动签名，校验失败时请重新获取完整安装包。请勿将签名私钥复制到安装包或用户设备。第三方依赖遵循各自的许可证，**禁止随项目再分发达梦驱动**。
 
 ## 开发与验证
 

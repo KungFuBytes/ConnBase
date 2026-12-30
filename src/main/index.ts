@@ -24,9 +24,12 @@ if (process.env.NEXUS_DISABLE_GPU === '1') {
 }
 
 // Preserve explicit profiles used by tests, standalone demos and managed installs.
+// AppImage launchers may add this switch automatically on hosts without user namespaces.
+// Never open the vault or forward an unsafe launch to an existing workspace.
+const unsafeLinux = app.isPackaged && process.platform === 'linux' && app.commandLine.hasSwitch('no-sandbox');
 const customProfile = app.commandLine.hasSwitch('user-data-dir');
 const appData = app.getPath('appData');
-if (!customProfile) {
+if (!unsafeLinux && !customProfile) {
   const target = path.join(appData, 'connbase');
   mkdirSync(target, { recursive: true });
   app.setPath('userData', target);
@@ -37,8 +40,8 @@ const registry = new ConnectionRegistry();
 let mcpBridge: LocalBridgeServer | null = null;
 
 // Two writers to one profile could restore its previous lock settings from memory.
-const ownsProfile = app.requestSingleInstanceLock();
-if (!ownsProfile) app.quit();
+const ownsProfile = !unsafeLinux && app.requestSingleInstanceLock();
+if (!unsafeLinux && !ownsProfile) app.quit();
 app.on('second-instance', () => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -89,6 +92,13 @@ protocol.registerSchemesAsPrivileged([{scheme:assetScheme,
   privileges:{standard:true,secure:true,supportFetchAPI:true,corsEnabled:true}}]);
 
 app.whenReady().then(async () => {
+  if (unsafeLinux) {
+    console.error('ConnBase: SANDBOX_REQUIRED');
+    dialog.showErrorBox('ConnBase 无法安全启动',
+      '启动参数已关闭浏览器沙箱，工作台未打开。请移除禁用沙箱的参数。若使用 AppImage，请改用适合当前系统的 DEB 或 RPM 安装包。');
+    app.exit(1);
+    return;
+  }
   if (!ownsProfile) return;
   const userDataDir = app.getPath('userData');
   const vault = new CryptoStore(safeStorage);
