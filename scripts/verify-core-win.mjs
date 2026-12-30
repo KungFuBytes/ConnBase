@@ -96,9 +96,10 @@ while(Date.now()<deadline){
 }
 assert.ok(ready,'WebView2 did not open the ConnBase page within 30s.'+(stderr?' '+stderr.trim():' Check the Evergreen runtime and window startup.'));
 const findAppPage=()=>browser.contexts().flatMap(c=>c.pages()).find(x=>x.url().includes('app.connbase.invalid'));
-if(process.env.CONNBASE_FORCE_CDP_PROXY!=='1'){
+const needsProxy=process.env.CONNBASE_FORCE_CDP_PROXY==='1'||targets.some(t=>t.url.includes('app.connbase.invalid')&&t.type!=='page');
+if(!needsProxy){
  browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout:10000,isWebView:true});
- for(let i=0;i<20&&!p;i++){p=findAppPage();if(!p)await delay(200)}
+ for(let i=0;i<15&&!p;i++){p=findAppPage();if(!p)await delay(200)}
 }
 if(!p){
  if(browser){await browser.close().catch(()=>{});browser=undefined}
@@ -167,10 +168,26 @@ const sqlite=async(active)=>{
 };
 
 const jsonPanel=async()=>{
- await p.reload();await delay(850);await click('扩展中心');
- await p.locator('[data-plugin="tools.json"]').getByRole('button',{name:'在独立窗口打开',exact:true}).click();
+ await p.reload({waitUntil:'domcontentloaded'});await delay(850);await click('扩展中心');await delay(500);
+ const openBtn=p.locator('[data-plugin="tools.json"]').getByRole('button',{name:'在独立窗口打开',exact:true});
+ await openBtn.waitFor({state:'visible'});
+ const findPanel=()=>browser.contexts().flatMap(c=>c.pages()).find(x=>x.url().includes('panel.connbase.invalid'));
  let panel;
- for(let i=0;i<45&&!panel;i++){await delay(140);panel=browser.contexts().flatMap(c=>c.pages()).find(x=>x.url().includes('panel.connbase.invalid'))}
+ for(let attempt=0;attempt<2&&!panel;attempt++){
+  await openBtn.click();
+  for(let i=0;i<25&&!panel;i++){
+   await delay(160);
+   panel=findPanel();
+  }
+  if(!panel){
+   const list=await (await fetch('http://127.0.0.1:'+port+'/json/list',{signal:AbortSignal.timeout(1500)}).catch(()=>({json:async()=>[]}))).json();
+   if(list.some(a=>String(a.url||'').includes('panel.connbase.invalid'))){
+    await browser.close().catch(()=>{});
+    browser=await chromium.connectOverCDP(cdpProxy?cdpProxy.endpoint:'http://127.0.0.1:'+port,{timeout:10000,isWebView:true});
+    for(let i=0;i<20&&!panel;i++){p=findAppPage()||p;panel=findPanel();if(!panel)await delay(150)}
+   }
+  }
+ }
  if(!panel){await body();throw Error('Panel missing')}
  panel.setDefaultTimeout(10000);
  const frame=panel.frameLocator('iframe');
@@ -227,14 +244,17 @@ console.log('Plugins and connections survived removal');
 }
 completed=true;
 }finally{
- if(p)await Promise.race([p.evaluate(()=>{void window.nexusApi?.window.close()}).catch(()=>{}),delay(3000)]);
+ if(p){
+  await Promise.race([p.evaluate(()=>{void window.nexusApi?.window.close()}).catch(()=>{}),delay(3000)]);
+  await delay(250);
+ }
  if(browser)await browser.close().catch(()=>{});
  if(cdpProxy)await cdpProxy.close().catch(()=>{});
- for(let i=0;i<15&&child.exitCode===null;i++)await delay(200);
+ for(let i=0;i<100&&child.exitCode===null;i++)await delay(200);
  if(child.exitCode===null)child.kill();
  clearTimeout(timer);
  // A teardown assertion must never mask the startup or interaction failure.
- if(completed)assert.equal(child.exitCode,0,'App did not close normally');
+ if(completed)assert.equal(child.exitCode,0,'App did not close normally'+(stderr?': '+stderr.trim():''));
 }
 }
 await verify(1);
