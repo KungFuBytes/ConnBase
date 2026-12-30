@@ -140,9 +140,13 @@ function InstalledPlugin({ plugin, item, actions }: {
       {item.extension ? <>
         <ExtensionInfo extension={item.extension}/>
         {!!missing.length && <p className="px-warning">请导入或启用 {missing.map(s => s.id + ' v' + s.version).join('、')}</p>}
-      </> : <div className="cb-row pl-meta">
+      </> : <div className={plugin.kind==='connector'?'pl-meta':'cb-row pl-meta'}>
         {plugin.kind === 'connector'
-          ? <>{driverLabel(plugin.driver)} 连接器 <span>·</span><code>{transportLabel(plugin)}</code>{capabilityLabel(plugin)}</>
+          ? <>{driverLabel(plugin.driver)} 连接器 · <code>{transportLabel(plugin)}</code>
+              {capabilityLabel(plugin) && <details className="mt-1">
+                <summary className="cursor-pointer text-[var(--cb-secondary)]">查看连接器能力</summary>
+                <p className="break-words">{capabilityLabel(plugin)}</p>
+              </details>}</>
           : <><span>{binlogRequirement}</span><code>{filterLabel(item)}</code>
               {item.script === 'mysql-binlog' && <span>{binlogScope}，禁止联网和文件访问</span>}</>}
       </div>}

@@ -330,7 +330,7 @@ parent.postMessage({type:"connbase.storage", id:"reset", op:"delete", key:"inden
 }
 ```
 
-浏览器权限和 `network:` 分别声明、独立授权。同一域名换协议、子域名或端口都要重新声明。使用规范的 HTTP 或 HTTPS 来源，小写主机名，省略默认端口。IPv4 使用完整点分十进制，IPv6 使用带方括号的规范写法，例如 `browser:http://[::1]:8080`。清单拒绝路径、尾斜杠、通配符、用户名、密码、查询和片段。优先使用 HTTPS。
+浏览器权限和 `network:` 分别声明、独立授权。同一域名换协议、子域名或端口都要重新声明。清单可声明规范的 HTTP 或 HTTPS 来源，小写主机名，省略默认端口。IPv4 使用完整点分十进制，IPv6 使用带方括号的规范写法，例如 `browser:https://[::1]:8443`。清单拒绝路径、尾斜杠、通配符、用户名、密码、查询和片段。Windows 轻量版仅允许通过系统浏览器打开 HTTPS 链接，在询问授权前拒绝 HTTP。
 
 收到 `connbase.ready` 后确认 `services` 包含相应来源。用户在面板中点击或按键时发送请求。
 

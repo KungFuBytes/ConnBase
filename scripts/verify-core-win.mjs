@@ -11,7 +11,7 @@ import {createServer} from 'node:net';
 const root=resolve('release/core-win');
 const version=JSON.parse(readFileSync('package.json','utf8')).version;
 const data=JSON.parse(readFileSync('plugins/workbenches/data/manifest.json','utf8')).version;
-const installer=join(root,'ConnBase-Core-'+version+'-win-x64.exe');
+const installer=join(root,'ConnBase-Setup-'+version+'-x64.exe');
 const pack=join(root,'ConnBase-Data-'+data+'-for-'+version+'-win-x64.cbw');
 const dir=mkdtempSync(join(root,'accept-'));
 const profile=join(dir,'profile');

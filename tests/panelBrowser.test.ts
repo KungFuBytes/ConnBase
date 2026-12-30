@@ -90,6 +90,17 @@ function fixture(){
   return {browser,grants,tool,owner,hide(){visible=false;},approve};
 }
 
+it('rejects HTTP on the native Windows host before asking for permission',async()=>{
+  vi.stubEnv('CONNBASE_NATIVE_SHELL','ConnBase.exe');
+  try {
+    const {browser,grants,tool}=fixture();
+    grants.grant(tool,second,true);
+    expect(await browser.open('http://[::1]:8080/guide')).toMatchObject({error:expect.stringContaining('HTTPS')});
+    expect(prompt.confirm).not.toHaveBeenCalled();
+    expect(prompt.open).not.toHaveBeenCalled();
+  } finally {vi.unstubAllEnvs()}
+});
+
 it('rejects undeclared origins and credentials before prompting, even if network access is granted',async()=>{
   const {browser,grants,tool,approve}=fixture();
   grants.grant(tool,network,true);

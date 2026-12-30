@@ -1,10 +1,10 @@
 # Windows 轻量底座
 
-当前 `dev` 生成两个分开的文件。安装程序只放连接管理、凭据保护、插件运行和授权、扩展中心、文件服务、通用 AI、MCP/CLI 和更新等宿主能力。主程序不会预装连接器、工具或数据工作台。
+Windows 轻量版提供两个独立文件。安装程序只放连接管理、凭据保护、插件运行和授权、扩展中心、文件服务、通用 AI、MCP/CLI 和更新等宿主能力。主程序不会预装连接器、工具或数据工作台。
 
 | 文件 | 用途 |
 | --- | --- |
-| `ConnBase-Core-<版本>-win-x64.exe` | Windows x64 单用户安装程序。包含本地 Node 服务，使用系统 WebView2。严格小于 50,000,000 字节。 |
+| `ConnBase-Setup-<版本>-x64.exe` | Windows x64 单用户安装程序。包含本地 Node 服务，使用系统 WebView2。严格小于 50,000,000 字节。 |
 | `ConnBase-Data-<工作台版本>-for-<版本>-win-x64.cbw` | 可选的受信任数据工作台。提供 SQL、对象树、数据表、NoSQL、SSH/SFTP、导入导出、比对、日志等界面和执行逻辑。 |
 | `*.cbp` | 按需安装的连接器或工具。开发机上的样例在 `examples/optional`。 |
 
@@ -13,7 +13,7 @@
 ## 安装
 
 1. 使用 Windows x64、.NET Framework 4.8 和 [Microsoft Edge WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/)。机器缺少 WebView2 时先安装运行时。客户端不会在首次运行时下载浏览器或 Electron。
-2. 在可信来源取得 EXE 和相应的 `.sha256`。用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 核对文件。开发构建未做 Windows 发布者签名。
+2. 在可信来源取得 EXE 和相应的 `.sha256`。用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 核对文件。本版未做 Windows 发布者签名，更新清单使用单独的签名。
 3. 运行 EXE，启动菜单和桌面入口为 **ConnBase Core**。默认安装在 `%LOCALAPPDATA%\Programs\ConnBaseCore`。程序使用独立的 `%APPDATA%\ConnBaseCore` 工作空间和 Windows 当前用户的凭据保护。原桌面版、已有连接和用户文件保留在原处。
 4. 在 **扩展中心 → 官方目录** 选择 GitHub 或 Gitee，预览版本和权限并确认安装。也可选择 **导入本地插件** 安装 `.cbp`。只有已在对应渠道发行的版本可以在线取得。
 5. 需要数据界面时，打开 **扩展中心 → 安装数据工作台**，选择与这个安装包配套的 `.cbw`，核对后重启。卸载工作台也在扩展中心完成，保存工作并重启。插件安装状态和连接继续保留。

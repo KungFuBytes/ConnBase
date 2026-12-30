@@ -8,7 +8,10 @@ const transport=window.chrome.webview;
 function post(channel,args,id){
   const omitted=[];
   args.forEach((value,index)=>{if(value===undefined)omitted.push(index)});
-  transport.postMessage(encode({channel,args,id,omitted}));
+  const message=encode({channel,args,id,omitted});
+  // Match the native receiver's WebMessageAsJson limit before it drops the request.
+  if(JSON.stringify(message).length>33554432)throw Error('单次请求过大，请减少数据量或分批处理。');
+  transport.postMessage(message);
 }
 transport.addEventListener('message',({data})=>{
   decode(data);

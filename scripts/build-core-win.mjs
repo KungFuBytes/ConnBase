@@ -17,7 +17,7 @@ const vendor=join(out,'vendor');
 const native=join(root,'desktop/windows');
 const studio=join(root,'plugins/workbenches/data');
 const icon=join(root,'assets/brand/ConnBase.ico');
-const exe='ConnBase-Core-'+version+'-win-x64.exe';
+const exe='ConnBase-Setup-'+version+'-x64.exe';
 const coreOnly=process.argv.includes('--core-only');
 const stageOnly=process.argv.includes('--stage-only');
 const digest=file=>createHash('sha256').update(readFileSync(file)).digest('hex');

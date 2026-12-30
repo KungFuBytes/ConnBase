@@ -17,6 +17,8 @@ export class PanelBrowser {
     const target=browserTarget(value);
     if(!target || !panelServices(this.tool.extension).includes(target.service))
       return {error:'网址无效或未声明此浏览器来源'};
+    if(!process.versions.electron && process.env.CONNBASE_NATIVE_SHELL && !target.url.startsWith('https:'))
+      return {error:'Windows 轻量版仅支持在系统浏览器中打开 HTTPS 地址'};
     if(process.platform==='win32' && target.url.length>2081)
       return {error:'Windows 打开的网址长度不能超过 2081 个字符'};
     if(this.pending)return {error:'请先处理当前打开网页的请求'};
