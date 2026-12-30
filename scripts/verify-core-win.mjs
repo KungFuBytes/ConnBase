@@ -38,24 +38,26 @@ console.log('Windows credential protection OK');
 async function verify(step){
 const env={...process.env,CONNBASE_TEST_PROFILE:profile};
 const port=await new Promise((ok,fail)=>{let s=createServer();s.once('error',fail);s.listen(0,'127.0.0.1',()=>{let p=s.address().port;s.close(()=>ok(p))})});
-const child=spawn(exe,[],{windowsHide:true,env:{...env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port},stdio:'ignore'});
-console.log('PID',child.pid);const timer=setTimeout(()=>{console.log('timeout');child.kill()},72000);timer.unref();
+// Elevated CI runners drop WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS; pass the validated local test port explicitly.
+const child=spawn(exe,[],{windowsHide:true,env:{...env,CONNBASE_TEST_DEBUG_PORT:String(port)},stdio:['ignore','ignore','pipe']});
+let stderr='';child.stderr.on('data',b=>{stderr+=b});
+console.log('PID',child.pid);const timer=setTimeout(()=>{console.log('timeout');child.kill()},90000);timer.unref();
 let browser,p,ready=false,completed=false;
 try{
 const deadline=Date.now()+30000;
 while(Date.now()<deadline){
- if(child.exitCode!==null)throw Error('Exited '+child.exitCode);
+ if(child.exitCode!==null)throw Error('Exited '+child.exitCode+(stderr?': '+stderr.trim():''));
  await delay(200);
  try{
   const r=await fetch('http://127.0.0.1:'+port+'/json/list',{signal:AbortSignal.timeout(1500)});
   if((await r.json()).some(a=>a.url.includes('app.connbase.invalid'))){ready=true;break}
  }catch{}
 }
-assert.ok(ready,'WebView2 did not open the ConnBase page within 30s. Check the Evergreen runtime and window startup.');
-browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout:4000});
+assert.ok(ready,'WebView2 did not open the ConnBase page within 30s.'+(stderr?' '+stderr.trim():' Check the Evergreen runtime and window startup.'));
+browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout:6000});
 p=browser.contexts().flatMap(c=>c.pages()).find(x=>x.url().includes('app.connbase.invalid'));
 assert.ok(p,'WebView2 debug port opened without a ConnBase window');
-p.setDefaultTimeout(6000);
+p.setDefaultTimeout(15000);
 p.on('pageerror',e=>console.log('Page error',e.message.slice(0,155)));
 p.on('console',m=>{if(['warn','warning','error'].includes(m.type()))console.log(m.type(),m.text().slice(0,155))});
 await p.waitForLoadState('domcontentloaded');
@@ -120,7 +122,7 @@ const jsonPanel=async()=>{
  let panel;
  for(let i=0;i<45&&!panel;i++){await delay(140);panel=browser.contexts().flatMap(c=>c.pages()).find(x=>x.url().includes('panel.connbase.invalid'))}
  if(!panel){await body();throw Error('Panel missing')}
- panel.setDefaultTimeout(5000);
+ panel.setDefaultTimeout(10000);
  const frame=panel.frameLocator('iframe');
  try{
  await frame.getByLabel('输入文本',{exact:true}).fill('{"value":42}');

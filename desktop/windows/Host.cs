@@ -17,8 +17,10 @@ using Map = System.Collections.Generic.Dictionary<string,object>;
 namespace ConnBase {
   internal sealed partial class Host : ApplicationContext {
     static readonly Encoding Utf8 = new UTF8Encoding(false, true);
-    static readonly string Home = Path.GetFullPath(Environment.GetEnvironmentVariable("CONNBASE_TEST_PROFILE")
-      ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ConnBaseCore"));
+    static readonly string TestProfile = Environment.GetEnvironmentVariable("CONNBASE_TEST_PROFILE");
+    static readonly string Home = Path.GetFullPath(String.IsNullOrEmpty(TestProfile)
+      ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ConnBaseCore")
+      : TestProfile);
     static readonly string Bin = AppDomain.CurrentDomain.BaseDirectory;
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 67108864, RecursionLimit = 128 };
     readonly Dictionary<int, Surface> views = new Dictionary<int, Surface>();
@@ -57,11 +59,13 @@ namespace ConnBase {
           using (var host = new Host()) Application.Run(host);
           mutex.ReleaseMutex();
         }
-        return 0;
-      } catch (WebView2RuntimeNotFoundException) {
-        Error("未找到 Microsoft Edge WebView2 运行时。请先从 Microsoft 安装 WebView2 Evergreen，再启动 ConnBase。");
+        return Environment.ExitCode;
+      } catch (WebView2RuntimeNotFoundException e) {
+        if (!String.IsNullOrEmpty(TestProfile)) Console.Error.WriteLine(e);
+        else Error("未找到 Microsoft Edge WebView2 运行时。请先从 Microsoft 安装 WebView2 Evergreen，再启动 ConnBase。");
       } catch (Exception e) {
-        if (args.Length == 0) Error("未能启动 ConnBase，现有数据已保留。\n" + e.Message);
+        if (!String.IsNullOrEmpty(TestProfile)) Console.Error.WriteLine(e);
+        else if (args.Length == 0) Error("未能启动 ConnBase，现有数据已保留。\n" + e.Message);
       }
       return 1;
     }
@@ -109,7 +113,14 @@ namespace ConnBase {
       child.ErrorDataReceived += (s,e) => { /* Drain diagnostic output without logging private values. */ };
       SystemEvents.SessionSwitch += Switch;
       SystemEvents.PowerModeChanged += Power;
-      environment = CoreWebView2Environment.CreateAsync(null,Path.Combine(Home,"webview"),null);
+      CoreWebView2EnvironmentOptions options = null;
+      int debugPort;
+      if (!String.IsNullOrEmpty(TestProfile) &&
+          Int32.TryParse(Environment.GetEnvironmentVariable("CONNBASE_TEST_DEBUG_PORT"), out debugPort) &&
+          debugPort >= 1024 && debugPort <= 65535) {
+        options = new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = "--remote-debugging-port=" + debugPort };
+      }
+      environment = CoreWebView2Environment.CreateAsync(null,Path.Combine(Home,"webview"),options);
       child.Start();
       child.BeginOutputReadLine();
       child.BeginErrorReadLine();
@@ -133,7 +144,11 @@ namespace ConnBase {
       if(!child.HasExited) {
         child.StandardInput.Close();
         if(!child.WaitForExit(3000)) child.Kill();
-      } else if(child.ExitCode!=0) Error("本地服务意外退出，工作空间数据已保留。");
+      } else if(child.ExitCode!=0) {
+        Environment.ExitCode = 1;
+        if (!String.IsNullOrEmpty(TestProfile)) Console.Error.WriteLine("Node host exited with " + child.ExitCode);
+        else Error("本地服务意外退出，工作空间数据已保留。");
+      }
       child.Dispose();
       ClearSession();
       dispatcher.Dispose();
@@ -184,7 +199,12 @@ namespace ConnBase {
         if(token!="") Send(new {type="answer",token,value=answer});
       } catch (Exception e) {
         if(token!="") Send(new {type="answer",token,failed=true});
-        if(id==1 && !stopping && !views.ContainsKey(1)) { Error("窗口初始化失败。\n"+e.Message); Shutdown(); }
+        if(id==1 && !stopping && !views.ContainsKey(1)) {
+          Environment.ExitCode = 1;
+          if (!String.IsNullOrEmpty(TestProfile)) Console.Error.WriteLine(e);
+          else Error("窗口初始化失败。\n"+e.Message);
+          Shutdown();
+        }
       }
     }
 
@@ -326,7 +346,9 @@ namespace ConnBase {
         core.ProcessFailed+=(s,e)=>{
           if(e.ProcessFailedKind==CoreWebView2ProcessFailedKind.RenderProcessExited ||
              e.ProcessFailedKind==CoreWebView2ProcessFailedKind.BrowserProcessExited) {
-            Error("WebView2 已退出，请重新启动 ConnBase。");
+            Environment.ExitCode = 1;
+            if (!String.IsNullOrEmpty(TestProfile)) Console.Error.WriteLine("WebView2 ProcessFailed: " + e.ProcessFailedKind);
+            else Error("WebView2 已退出，请重新启动 ConnBase。");
             if(id==1) Shutdown();
           }
         };
